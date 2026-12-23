@@ -1,5 +1,6 @@
-//! Tests of the stop request that a workflow run gives to the inline step that
-//! runs in its wake-up. Each test runs the engine on PostgreSQL.
+//! Tests of the stop request that a workflow run gives to the inline step or to
+//! the database step that runs in its wake-up. Each test runs the engine on
+//! PostgreSQL.
 
 #![deny(
     clippy::too_many_lines,
@@ -10,11 +11,13 @@
     clippy::unused_result_ok
 )]
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
 use uuid::Uuid;
 
+use super::claim_fence_tests::database_target;
 use super::started_step_tests::{cancel, cancel_with};
 use super::step_attempt_tests::{
     long_wake_up, runs_no_code, states_after_the_ending, step_end_hook, step_run_end, turn,
@@ -22,6 +25,9 @@ use super::step_attempt_tests::{
 };
 use super::tests::DurableFixture;
 use super::*;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
+use crate::broker::pools::handle_for_test_url;
 use crate::catalog::{AttemptEndedBy, EndingTaskPolicy, RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::worker::executor::child_host::{run_cancel_signal, CancelCause, RunStopRequest};
 use crate::worker::executor::wake_up_host::WakeUpWorkBell;
@@ -168,6 +174,172 @@ async fn a_cancel_that_lets_running_tasks_finish_leaves_the_inline_step_alone() 
     })
     .await
     .expect("the turn runs");
+    let end = step_run_end(&fx, run).await.expect("the step ended");
+    assert_eq!(
+        (end.outcome, end.final_attempt),
+        (RunEndKind::Completed.to_db_code(), Some(1))
+    );
+}
+
+/// Where the database step takes its connection from.
+#[derive(Debug, Clone, Copy)]
+enum StepConnection {
+    /// A pool of one connection, which the wake-up uses too: an isolated child.
+    TheOnlyOneOfTheWakeUp,
+    /// A pool of the steps: a shared child.
+    OfTheStepPool,
+}
+
+/// What the body of the database step does around the stop of its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepBody {
+    /// It writes a row, and its next statement runs for longer than the test.
+    RunsAStatementAtTheStop,
+    /// It returns, and the stop comes after it.
+    ReturnsBeforeTheStop,
+}
+
+/// The longest time from the stop of the run to the end of the wake-up: far
+/// below the statement of the body, and above the first look with a slow server.
+const STOPPED_WITHIN: Duration = Duration::from_secs(15);
+
+/// Runs one wake-up of a run whose database step meets `stop`, on `connection`.
+/// Gives how the wake-up ended, and the run.
+async fn database_step_that_meets(
+    fx: &Arc<DurableFixture>,
+    stop: RunStop,
+    connection: StepConnection,
+    step_body: StepBody,
+) -> (Result<DurableTurnOutcome, BrokerError>, Uuid) {
+    let one = NonZeroU32::MIN;
+    let steps = handle_for_test_url(fx.db.url())
+        .database_step_pool(one, false)
+        .expect("the settings of a test database are accepted");
+    let steps = Arc::new(steps);
+    let (wake_up_pool, step_pool) = match connection {
+        StepConnection::TheOnlyOneOfTheWakeUp => (Arc::clone(&steps), StepPool::SameAsWakeUp),
+        StepConnection::OfTheStepPool => (
+            Arc::clone(&fx.pool),
+            StepPool::Separate {
+                pool: Arc::clone(&steps),
+            },
+        ),
+    };
+    let options = DurableRunOptions {
+        step_pool,
+        ..long_wake_up(fx)
+    };
+    let work_came = options.work_came.clone();
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let target = DatabaseStepTarget {
+        pool: steps,
+        ..database_target(fx)
+    };
+    let during = Arc::clone(fx);
+    let turn = run_durable_wake_up(wake_up_pool, StatementLog::Off, &begun, &options, |ctx| {
+        Box::pin(async move {
+            let config = DatabaseStepConfig::default();
+            let hooks = step_end_hook("work.echo");
+            let _step = ctx
+                .database_step(
+                    &target,
+                    "work.db",
+                    b"{}".to_vec(),
+                    config,
+                    &hooks,
+                    |mut tx| {
+                        let (during, work_came) = (Arc::clone(&during), work_came.clone());
+                        Box::pin(async move {
+                            tx.execute_sql(
+                                "probe_write",
+                                "INSERT INTO stop_probe VALUES (1)",
+                                &[],
+                                &[],
+                            )
+                            .await?;
+                            if step_body == StepBody::RunsAStatementAtTheStop {
+                                stop.happens(&during, run, &work_came).await;
+                                tx.execute_sql("probe_sleep", "SELECT pg_sleep(60)", &[], &[])
+                                    .await?;
+                            }
+                            Ok(b"\"done\"".to_vec())
+                        })
+                    },
+                )
+                .await?;
+            stop.happens(&during, run, &work_came).await;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    });
+    let report = tokio::time::timeout(STOPPED_WITHIN, turn)
+        .await
+        .expect("the wake-up ends soon after the stop of its run");
+    (report.map(|report| report.outcome), run)
+}
+
+async fn fixture_with_a_probe_table() -> Arc<DurableFixture> {
+    let fx = Arc::new(DurableFixture::new().await);
+    fx.db
+        .client()
+        .batch_execute("CREATE TABLE stop_probe (id integer)")
+        .await
+        .expect("the table of the body");
+    fx
+}
+
+async fn probe_rows(fx: &DurableFixture) -> i64 {
+    fx.db
+        .client()
+        .query_one("SELECT count(*) FROM stop_probe", &[])
+        .await
+        .expect("read the rows of the body")
+        .get(0)
+}
+
+/// The stop of the run cancels the statement of a database step that runs, also
+/// where the step holds the only connection of its child. The transaction rolls
+/// back, the step leaves no row and starts no hook, and the next wake-up ends
+/// the run.
+#[tokio::test]
+async fn a_running_database_step_stops_with_its_run_and_writes_nothing() {
+    for connection in [
+        StepConnection::TheOnlyOneOfTheWakeUp,
+        StepConnection::OfTheStepPool,
+    ] {
+        for stop in [RunStop::Cancel, RunStop::Deadline] {
+            let fx = fixture_with_a_probe_table().await;
+            let body = StepBody::RunsAStatementAtTheStop;
+            let (turned, run) = database_step_that_meets(&fx, stop, connection, body).await;
+            assert!(
+                matches!(turned, Ok(DurableTurnOutcome::Suspend { .. })),
+                "{connection:?}, {stop:?}: {turned:?}"
+            );
+            let ended = turn(&fx, &long_wake_up(&fx), runs_no_code).await;
+            assert!(ended.is_ok(), "{connection:?}, {stop:?}: {ended:?}");
+            assert_eq!(probe_rows(&fx).await, 0, "{connection:?}, {stop:?}");
+            assert_eq!(
+                states_after_the_ending(&fx, run).await,
+                (stop.run_state().to_db_code(), Vec::new(), 0),
+                "{connection:?}, {stop:?}: the run, its steps and the hook runs"
+            );
+        }
+    }
+}
+
+/// A database step whose body returned before the stop of its run keeps its end:
+/// its writes and its output commit.
+#[tokio::test]
+async fn a_database_step_that_returned_before_the_stop_of_its_run_commits() {
+    let fx = fixture_with_a_probe_table().await;
+    let (_turned, run) = database_step_that_meets(
+        &fx,
+        RunStop::Cancel,
+        StepConnection::TheOnlyOneOfTheWakeUp,
+        StepBody::ReturnsBeforeTheStop,
+    )
+    .await;
+    assert_eq!(probe_rows(&fx).await, 1);
     let end = step_run_end(&fx, run).await.expect("the step ended");
     assert_eq!(
         (end.outcome, end.final_attempt),

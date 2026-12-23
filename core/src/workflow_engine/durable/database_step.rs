@@ -7,8 +7,12 @@
 //! The transaction holds the lock of the open database step of its run from its
 //! open to its commit ([`LOCK_NS_DATABASE_STEP`]), and the locks of the run (its
 //! row and its run lock) only for the writes of its end. So a signal or a command
-//! of the run does not wait for the body. A pause or a cancel that comes during
-//! the body leaves the end of the step as it is, as for an inline step.
+//! of the run does not wait for the body. A pause that comes during the body
+//! leaves the end of the step as it is, and so does a cancel that lets the
+//! running steps finish. Any other stop of the run stops the body, as for an
+//! inline step ([`RunStopWatch`]): a cancel or a fail that includes the running
+//! tasks, the deadline of the run, and the end of its end window. A body that
+//! returned before it keeps its end.
 //!
 //! The step takes one connection of its [`StepPool`] and holds it to its end.
 //! It waits for a free one until the time limit or the cancel of its wake-up:
@@ -26,7 +30,7 @@
 //!    retry that is not due yet ends the attempt unbegun.
 //! 3. **Body**: `SET LOCAL statement_timeout` and `lock_timeout` to the
 //!    budget, `SAVEPOINT horsies_db_step_body`, and a watchdog that fires at
-//!    the budget or at the wake-up's cancel. After that fire no statement of
+//!    the budget, at the wake-up's cancel or at the stop of the run. After that fire no statement of
 //!    the body's own SQL starts, and the watchdog sends a cancel request for
 //!    the session when the body goes on. The request takes no connection of a
 //!    pool: the steps of a child can hold every connection that it has. Each
@@ -52,6 +56,9 @@
 //!      its hooks, both from the first attempt;
 //!    - it returned after a refused call or a failed statement of its
 //!      transaction: the attempt fails with `STEP_TRANSACTION_ABORTED`;
+//!    - the stop of the run stopped it: nothing commits, and the next wake-up
+//!      ends the run. A step in its first attempt leaves no row. A step with an
+//!      earlier attempt is open, so the ending cancels it and starts its hooks;
 //!    - the wake-up's time limit or its cancel stopped it, or the
 //!      transaction was lost (a lost connection, or an abort of the server for a
 //!      conflict, SQLSTATE class 40, whatever the body gave after it): nothing
@@ -130,6 +137,7 @@ use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::step_definitions::{ListedTask, STEP_TASK};
 use crate::workflow_engine::durable::step_hooks::{
     read_declared_step_hook_plan_in, read_step_hook_plan_in,
@@ -339,6 +347,9 @@ pub(crate) struct DatabaseStepCall<'a> {
     pub(crate) phase: &'a WakeUpPhaseTracker,
     pub(crate) wake_up_deadline: Instant,
     pub(crate) cancel: &'a CancellationToken,
+    /// Tells when the run asks its running steps to stop. It reads on another
+    /// connection than the one that the step holds.
+    pub(crate) run_stop: RunStopWatch<'a>,
 }
 
 /// Transaction handle passed to durable database step user code.
@@ -406,7 +417,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// each statement has a record.
     ///
     /// Errors: the watchdog fired (the attempt passed its budget, or its
-    /// wake-up was stopped). The statement is not sent and has no record, and
+    /// wake-up or its run was stopped). The statement is not sent and has no record, and
     /// the transaction stays as it was, so it can still write the end of the
     /// attempt.
     fn start_statement(
@@ -419,7 +430,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
                 self.log.log_text(statement, sql);
                 Ok(self.unit_deadline())
             }
-            WatchdogFire::StepTimeout | WatchdogFire::WakeUpLimit => {
+            WatchdogFire::StepTimeout | WatchdogFire::WakeUpLimit | WatchdogFire::RunStop => {
                 Err(StatementFailure::NotSent {
                     statement,
                     cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
@@ -704,16 +715,24 @@ pub enum DatabaseStepOutcome {
     WakeUpTimeLimit {
         step_seq: i32,
     },
+    /// The run asked its running steps to stop while the body ran: the
+    /// transaction rolled back, as for `WakeUpTimeLimit`, and the next wake-up
+    /// ends the run.
+    StoppedByRunStop {
+        step_seq: i32,
+    },
     LostClaim,
     RunAbsent,
 }
 
-/// Which bound the watchdog met.
+/// What made the watchdog fire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WatchdogFire {
     NotFired,
     StepTimeout,
     WakeUpLimit,
+    /// The run asked its running steps to stop.
+    RunStop,
 }
 
 impl WatchdogFire {
@@ -722,6 +741,7 @@ impl WatchdogFire {
             Self::NotFired => 0,
             Self::StepTimeout => 1,
             Self::WakeUpLimit => 2,
+            Self::RunStop => 3,
         }
     }
 
@@ -735,6 +755,7 @@ impl WatchdogFire {
             0 => Self::NotFired,
             1 => Self::StepTimeout,
             2 => Self::WakeUpLimit,
+            3 => Self::RunStop,
             other => panic!("the database step watchdog stored the fire code {other}"),
         }
     }
@@ -792,6 +813,8 @@ enum BodyEnd {
     Returned(Vec<u8>),
     /// The wake-up's time limit or its cancel stopped the body.
     StoppedByWakeUp,
+    /// The stop of the run stopped the body.
+    StoppedByRunStop,
     /// The body raised its own error or passed its own time limit.
     Failed(AttemptFailure),
     /// The transaction cannot commit (a lost connection, a transient abort).
@@ -809,7 +832,8 @@ impl BodyEnd {
     const fn phase(&self) -> WakeUpPhase {
         match self {
             Self::StoppedByWakeUp => WakeUpPhase::DatabaseStepUserSql,
-            Self::Returned(_)
+            Self::StoppedByRunStop
+            | Self::Returned(_)
             | Self::Failed(_)
             | Self::TransactionLost(_)
             | Self::DeclaredCodeRefused(_) => WakeUpPhase::HorsiesDbCall,
@@ -1382,10 +1406,12 @@ where
     >,
 {
     let _code_of_the_step = call.phase.enter(WakeUpPhase::DatabaseStepUserSql);
+    let run_stopped = CancellationToken::new();
     let watchdog = BodyWatchdog::arm(WatchdogArm {
         session: tx.cancel_target(),
         budget,
         wake_up_cancel: call.cancel.clone(),
+        run_stopped: run_stopped.clone(),
     });
     let started = Instant::now();
     let result = {
@@ -1403,7 +1429,15 @@ where
             pool_role: call.target.pool.role(),
             ids: call.target.ids,
         };
-        body(step_tx).await
+        let mut running = body(step_tx);
+        tokio::select! {
+            biased;
+            result = &mut running => result,
+            () = call.run_stop.asks_to_stop() => {
+                run_stopped.cancel();
+                running.await
+            }
+        }
     };
     // A transaction that can only roll back has no constraint to check: the end
     // of the attempt names what aborted it.
@@ -1446,9 +1480,10 @@ fn limit_passed(fired: WatchdogFire, ran: Duration, budget: StepBudget) -> Watch
         WatchdogFire::NotFired if ran >= Duration::from_millis(budget.millis) => {
             budget.bound.fire()
         }
-        seen @ (WatchdogFire::NotFired | WatchdogFire::StepTimeout | WatchdogFire::WakeUpLimit) => {
-            seen
-        }
+        seen @ (WatchdogFire::NotFired
+        | WatchdogFire::StepTimeout
+        | WatchdogFire::WakeUpLimit
+        | WatchdogFire::RunStop) => seen,
     }
 }
 
@@ -1473,8 +1508,8 @@ fn lost_to_a_conflict(aborted_by: Option<AbortedBy>) -> Option<BrokerError> {
 }
 
 /// How the body of an attempt ended. The limits come first
-/// ([`limit_passed`]): the wake-up's cancel, or its limit, stops the attempt
-/// whatever the body gave, and the step's own timeout is `TASK_TIMEOUT`
+/// ([`limit_passed`]): the wake-up's cancel, or its limit, or the stop of the
+/// run stops the attempt whatever the body gave, and the step's own timeout is `TASK_TIMEOUT`
 /// whatever the body gave. Then an abort of the server for a conflict loses the
 /// transaction ([`lost_to_a_conflict`]). Then the body's result: a statement refused at a
 /// time bound (its SQLSTATE) is the timeout of the bound that the budget came
@@ -1488,6 +1523,7 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
     } = run;
     match (wake_up_cancelled, fired) {
         (true, _) | (false, WatchdogFire::WakeUpLimit) => return BodyEnd::StoppedByWakeUp,
+        (false, WatchdogFire::RunStop) => return BodyEnd::StoppedByRunStop,
         (false, WatchdogFire::StepTimeout) => return BodyEnd::Failed(timed_out()),
         (false, WatchdogFire::NotFired) => {}
     }
@@ -1690,10 +1726,12 @@ struct WatchdogArm {
     session: CancelTarget,
     budget: StepBudget,
     wake_up_cancel: CancellationToken,
+    /// Cancelled when the run asks its running steps to stop.
+    run_stopped: CancellationToken,
 }
 
-/// The watchdog of the body of one attempt: it fires at the budget or at the
-/// wake-up's cancel, and then cancels what the session of the attempt still
+/// The watchdog of the body of one attempt: it fires at the budget, at the
+/// wake-up's cancel or at the stop of the run, and then cancels what the session of the attempt still
 /// runs.
 struct BodyWatchdog {
     body_ended: CancellationToken,
@@ -1734,10 +1772,10 @@ impl BodyWatchdog {
     }
 }
 
-/// The watchdog task: waits for the end of the body, the wake-up's cancel or
-/// the budget. At a fire it records the bound that passed (the wake-up's cancel
+/// The watchdog task: waits for the end of the body, the wake-up's cancel, the
+/// stop of the run or the budget. At a fire it records what passed (the wake-up's cancel
 /// stops the body as the wake-up's time limit does), and sends one cancel
-/// request when the body goes on. After a stop of the wake-up nothing more is
+/// request when the body goes on. After a stop of the wake-up or of the run nothing more is
 /// written in the session, so the request goes out at once; after the timeout
 /// of the step the server comes first ([`SERVER_TIMEOUT_FIRST`]).
 ///
@@ -1748,17 +1786,20 @@ async fn watch_body(
     body_ended: CancellationToken,
     fired: FireRecord,
 ) -> CancelRequest {
-    let passed = tokio::select! {
+    let (passed, server_first) = tokio::select! {
         biased;
         () = body_ended.cancelled() => return CancelRequest::NotSent,
-        () = arm.wake_up_cancel.cancelled() => StepBound::WakeUpLimit,
-        () = tokio::time::sleep(Duration::from_millis(arm.budget.millis)) => arm.budget.bound,
+        () = arm.wake_up_cancel.cancelled() => (WatchdogFire::WakeUpLimit, Duration::ZERO),
+        () = arm.run_stopped.cancelled() => (WatchdogFire::RunStop, Duration::ZERO),
+        () = tokio::time::sleep(Duration::from_millis(arm.budget.millis)) => {
+            let server_first = match arm.budget.bound {
+                StepBound::StepTimeout => SERVER_TIMEOUT_FIRST,
+                StepBound::WakeUpLimit => Duration::ZERO,
+            };
+            (arm.budget.bound.fire(), server_first)
+        }
     };
-    fired.write(passed.fire());
-    let server_first = match passed {
-        StepBound::StepTimeout => SERVER_TIMEOUT_FIRST,
-        StepBound::WakeUpLimit => Duration::ZERO,
-    };
+    fired.write(passed);
     tokio::select! {
         biased;
         () = body_ended.cancelled() => return CancelRequest::NotSent,
@@ -1802,6 +1843,12 @@ async fn end_attempt(
         BodyEnd::StoppedByWakeUp => {
             roll_back_attempt(tx, named, deadline).await;
             Ok(stopped_by_wake_up(call))
+        }
+        BodyEnd::StoppedByRunStop => {
+            roll_back_attempt(tx, named, deadline).await;
+            Ok(AttemptEnd::Ended(DatabaseStepOutcome::StoppedByRunStop {
+                step_seq: call.req.step_seq,
+            }))
         }
         BodyEnd::TransactionLost(error) => {
             roll_back_attempt(tx, named, deadline).await;
