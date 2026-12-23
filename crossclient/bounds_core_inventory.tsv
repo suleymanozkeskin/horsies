@@ -683,6 +683,7 @@ core/src/test_runtime/engine.rs	CLAIM_LIMIT	usize	16	no
 core/src/test_runtime/engine.rs	END_BATCH_QUEUE	usize	256	no
 core/src/test_runtime/engine.rs	MAX_CLAIM_RENEW_AGE	Duration	Duration::from_secs(180)	no
 core/src/test_runtime/engine.rs	OWNER_DEATH_SPAN	Duration	Duration::from_secs(30)	no
+core/src/test_runtime/engine.rs	OWNER_SETTLE_SPAN	Duration	Duration::from_secs(20)	no
 core/src/test_runtime/engine.rs	SELF_STOP_AFTER	Duration	Duration::from_secs(120)	no
 core/src/test_runtime/engine.rs	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
 core/src/test_runtime/stepping.rs	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
