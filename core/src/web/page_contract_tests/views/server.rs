@@ -13,8 +13,9 @@ use crate::web::commands::CommandView;
 use crate::web::common::{ApiCode, ErrorBody};
 use crate::web::feed_stream::{kind_text, EventView, GroupView};
 use crate::web::fleet_now::{
-    CoverageView, FleetView, HeldTaskState, HeldTasksView, NamedCountView, OldestView, PartView,
-    ServedClassView, WaitingView, WakeUpsView,
+    BusySeatsView, CapView, CapsView, CoverageView, FleetView, HeldTaskState, HeldTasksView,
+    NamedCountView, OldestView, PartView, QueueCapView, ServedClassView, WaitingView,
+    WakeUpCountView, WakeUpsView,
 };
 use crate::web::name_list::NameListView;
 use crate::web::ops_routes::{CheckView, HealthView};
@@ -282,6 +283,11 @@ fn fleet_now() -> FleetView {
         state,
         count: 3,
     };
+    let turns = |count| WakeUpCountView {
+        queue: "default".to_owned(),
+        execution: ExecutionMode::SharedAsync,
+        count,
+    };
     FleetView {
         age_ms: 900,
         queues: vec!["default".to_owned(), "reports".to_owned()],
@@ -298,6 +304,7 @@ fn fleet_now() -> FleetView {
         held_tasks: PartView::Read {
             value: vec![
                 held(HeldTaskState::NotClaimableYet),
+                held(HeldTaskState::WaitsForLimitPlace),
                 held(HeldTaskState::WaitsForWorkflowRun),
                 held(HeldTaskState::Claimed),
                 held(HeldTaskState::Running),
@@ -309,7 +316,31 @@ fn fleet_now() -> FleetView {
             value: WakeUpsView {
                 waiting: vec![waiting],
                 oldest: vec![oldest],
+                held: vec![turns(1)],
+                waits_for_limit_place: vec![turns(3)],
             },
+        },
+        caps: PartView::Read {
+            value: CapsView {
+                queues: vec![QueueCapView {
+                    queue: "default".to_owned(),
+                    cap: CapView {
+                        limit: 12,
+                        in_use: 11,
+                    },
+                }],
+                cluster: Some(CapView {
+                    limit: 40,
+                    in_use: 14,
+                }),
+            },
+        },
+        busy_seats: PartView::Read {
+            value: vec![BusySeatsView {
+                worker_id: 7,
+                execution: ExecutionMode::SharedAsync,
+                busy: 2,
+            }],
         },
         open_workflow_runs: PartView::Read {
             value: vec![count("ACTIVE", 12), count("QUARANTINED_WHILE_PAUSED", 1)],

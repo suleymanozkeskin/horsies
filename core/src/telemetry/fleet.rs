@@ -136,12 +136,55 @@ pub struct QueueTasksRead {
     /// or a delayed start.
     pub later: Vec<(ClassKey, WaitingCount)>,
     pub other: Vec<(ClassKey, LiveTaskStatus, u64)>,
+    /// The entries that wait for a place of their run limit. They are in the
+    /// waiting ones of `other` too.
+    pub limit_lines: Vec<(ClassKey, u64)>,
+    /// The begun attempts of each worker.
+    pub seated: Vec<SeatedWork>,
+    /// The caps, from the moment of `other`.
+    pub caps: CapsRead,
 }
 
-/// The due wake-ups that wait, by class.
+/// The attempts or the turns that run on the seats of one mode of a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeatedWork {
+    pub worker_id: i32,
+    pub execution: ExecutionMode,
+    pub count: u64,
+}
+
+/// A cap on the claimed and begun entries, and how many it counts now. After a
+/// cap was lowered, more can be in use than its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapUse {
+    pub limit: u64,
+    pub in_use: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClusterCap {
+    #[default]
+    NoCap,
+    Capped(CapUse),
+}
+
+/// The caps of the queues by name, a queue with no cap left out, and the cap of
+/// the cluster.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CapsRead {
+    pub queues: Vec<(String, CapUse)>,
+    pub cluster: ClusterCap,
+}
+
+/// The wake-ups by class: the due ones that wait, the claimed ones, and the ones
+/// that wait for a place of their run limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WakeUpBacklogRead {
     pub due: Vec<(ClassKey, DueWork)>,
+    pub held: Vec<(ClassKey, u64)>,
+    pub limit_lines: Vec<(ClassKey, u64)>,
+    /// The turns of each worker: a claimed wake-up has a seat.
+    pub seated: Vec<SeatedWork>,
 }
 
 /// The last run of a schedule.
@@ -286,23 +329,57 @@ pub(crate) static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
-/// The claimed, begun and stop-requested task entries, by the lease index, and the
-/// parked, limit-waiting and arriving entries, by the index of the parked ones. No
-/// entry is both claimed and parked (CHECKs of the table), so each counts once. One
-/// condition with OR has no index: it would read every waiting entry too.
+/// Two parts from one snapshot: the claimed, begun and stop-requested task
+/// entries by worker with the parked, limit-waiting and arriving ones (part 1),
+/// and the permits in use of each cap (part 2). The capacities of a pool sum to
+/// its limit, or to the permits in use while more run than the limit. The queue
+/// of the cluster cap is NULL.
+///
+/// The claimed entries come by the lease index and the others by the index of the
+/// parked ones. No entry is both claimed and parked (CHECKs of the table), so each
+/// counts once. One condition with OR has no index: it would read every waiting
+/// entry too. A parked entry has no worker.
 static READ_OTHER_TASKS: TypedStatement = TypedStatement::new(
     "fleet_read_other_tasks",
-    "SELECT q.name AS queue, r.execution_mode AS mode, a.state AS state, count(*)::int8 AS counted \
+    "SELECT 1::int2 AS part, q.name AS queue, r.execution_mode AS mode, a.state AS state, \
+            a.worker_id AS worker_id, count(*)::int8 AS counted, NULL::int8 AS cap \
      FROM ( \
-         SELECT c.route_id, c.state FROM horsies.horsies_attempt_queue c \
+         SELECT c.route_id, c.state, c.worker_id FROM horsies.horsies_attempt_queue c \
          WHERE c.claimed_at IS NOT NULL \
          UNION ALL \
-         SELECT p.route_id, p.state FROM horsies.horsies_attempt_queue p \
+         SELECT p.route_id, p.state, NULL::int4 FROM horsies.horsies_attempt_queue p \
          WHERE p.parked_at IS NOT NULL \
      ) a \
      JOIN horsies.horsies_claim_routes r ON r.route_id = a.route_id \
      JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-     GROUP BY 1, 2, 3",
+     GROUP BY q.name, r.execution_mode, a.state, a.worker_id \
+     UNION ALL \
+     SELECT 2::int2, q.name, NULL::int2, NULL::int2, NULL::int4, \
+            sum(s.capacity - s.free)::int8, p.permit_limit::int8 \
+     FROM horsies.horsies_queue_permit_pools p \
+     JOIN horsies.horsies_queue_permit_stripes s ON s.pool_id = p.pool_id \
+     LEFT JOIN horsies.horsies_queues q ON q.queue_id = p.queue_id \
+     GROUP BY p.pool_id, q.name, p.permit_limit",
+    &[],
+);
+
+/// The claimed wake-ups by worker, over the index of the claimed ones, and the
+/// wake-ups in the lines of the run limits, whose worker is NULL.
+static READ_HELD_WAKE_UPS: TypedStatement = TypedStatement::new(
+    "fleet_read_held_wake_ups",
+    "SELECT q.name AS queue, r.execution_mode AS mode, w.worker_id AS worker_id, \
+            count(*)::int8 AS counted \
+     FROM horsies.horsies_wake_up_queue w \
+     JOIN horsies.horsies_claim_routes r ON r.route_id = w.route_id \
+     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
+     WHERE w.worker_id IS NOT NULL GROUP BY 1, 2, 3 \
+     UNION ALL \
+     SELECT q.name, r.execution_mode, NULL::int4, count(*)::int8 \
+     FROM horsies.horsies_run_limit_waiters x \
+     JOIN horsies.horsies_wake_up_queue w ON w.workflow_run_id = x.subject_id \
+     JOIN horsies.horsies_claim_routes r ON r.route_id = w.route_id \
+     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
+     WHERE x.subject_kind = 2 GROUP BY 1, 2",
     &[],
 );
 
@@ -566,16 +643,87 @@ async fn read_queue_tasks(pool: &CorePool) -> Result<QueueTasksRead, QueryFailed
         read.later
             .push((class, waiting_count_of(statement.name(), later)?));
     }
-    let rows = rows_of(pool, &READ_OTHER_TASKS, None).await?;
-    for row in &rows {
-        let statement = &READ_OTHER_TASKS;
-        let class = class_of(row, statement)?;
-        let status = task_status_of(statement.name(), column(row, statement, "state")?)?;
-        let counted: i64 = column(row, statement, "counted")?;
-        read.other
-            .push((class, status, count_of(statement.name(), counted)?));
+    let statement = &READ_OTHER_TASKS;
+    for row in &rows_of(pool, statement, None).await? {
+        let part: i16 = column(row, statement, "part")?;
+        match part {
+            1 => add_held_tasks(&mut read, row)?,
+            2 => add_cap(&mut read.caps, row)?,
+            other => {
+                return Err(QueryFailed::Stored {
+                    statement: statement.name(),
+                    reason: format!("the part {other} is not known"),
+                })
+            }
+        }
     }
     Ok(read)
+}
+
+/// Adds `count` to the entry `key` of `counts`.
+fn add_count<K: PartialEq>(counts: &mut Vec<(K, u64)>, key: K, count: u64) {
+    match counts.iter_mut().find(|(held, _)| *held == key) {
+        Some((_, total)) => *total += count,
+        None => counts.push((key, count)),
+    }
+}
+
+/// Adds `count` to the work of `worker_id` on its seats of the mode `execution`.
+fn add_seated(seated: &mut Vec<SeatedWork>, worker_id: i32, execution: ExecutionMode, count: u64) {
+    let of_the_mode =
+        |work: &&mut SeatedWork| work.worker_id == worker_id && work.execution == execution;
+    match seated.iter_mut().find(of_the_mode) {
+        Some(work) => work.count += count,
+        None => seated.push(SeatedWork {
+            worker_id,
+            execution,
+            count,
+        }),
+    }
+}
+
+/// Adds one count of the live task entries. The rows of a class come once for
+/// each worker.
+fn add_held_tasks(read: &mut QueueTasksRead, row: &Row) -> Result<(), QueryFailed> {
+    let statement = &READ_OTHER_TASKS;
+    let class = class_of(row, statement)?;
+    let state: i16 = column(row, statement, "state")?;
+    let status = task_status_of(statement.name(), state)?;
+    let counted: i64 = column(row, statement, "counted")?;
+    let count = count_of(statement.name(), counted)?;
+    let worker_id: Option<i32> = column(row, statement, "worker_id")?;
+    if let (LiveTaskStatus::Running | LiveTaskStatus::Cancelling, Some(worker_id)) =
+        (status, worker_id)
+    {
+        add_seated(&mut read.seated, worker_id, class.execution, count);
+    }
+    if state == AttemptQueueState::WaitsForLimitPlace.to_db_code() {
+        add_count(&mut read.limit_lines, class.clone(), count);
+    }
+    let same =
+        |(held, of, _): &&mut (ClassKey, LiveTaskStatus, u64)| *held == class && *of == status;
+    match read.other.iter_mut().find(same) {
+        Some((_, _, total)) => *total += count,
+        None => read.other.push((class, status, count)),
+    }
+    Ok(())
+}
+
+/// Adds one cap. The row of the cluster has no queue.
+fn add_cap(caps: &mut CapsRead, row: &Row) -> Result<(), QueryFailed> {
+    let statement = &READ_OTHER_TASKS;
+    let limit: i64 = column(row, statement, "cap")?;
+    let in_use: i64 = column(row, statement, "counted")?;
+    let cap = CapUse {
+        limit: count_of(statement.name(), limit)?,
+        in_use: count_of(statement.name(), in_use)?,
+    };
+    let queue: Option<String> = column(row, statement, "queue")?;
+    match queue {
+        Some(queue) => caps.queues.push((queue, cap)),
+        None => caps.cluster = ClusterCap::Capped(cap),
+    }
+    Ok(())
 }
 
 async fn read_wake_up_backlog(pool: &CorePool) -> Result<WakeUpBacklogRead, QueryFailed> {
@@ -585,7 +733,25 @@ async fn read_wake_up_backlog(pool: &CorePool) -> Result<WakeUpBacklogRead, Quer
         .iter()
         .map(|row| Ok((class_of(row, statement)?, due_work_of(row, statement)?)))
         .collect::<Result<Vec<_>, QueryFailed>>()?;
-    Ok(WakeUpBacklogRead { due })
+    let mut read = WakeUpBacklogRead {
+        due,
+        ..WakeUpBacklogRead::default()
+    };
+    let statement = &READ_HELD_WAKE_UPS;
+    for row in &rows_of(pool, statement, None).await? {
+        let class = class_of(row, statement)?;
+        let counted: i64 = column(row, statement, "counted")?;
+        let count = count_of(statement.name(), counted)?;
+        let worker_id: Option<i32> = column(row, statement, "worker_id")?;
+        match worker_id {
+            Some(worker_id) => {
+                add_seated(&mut read.seated, worker_id, class.execution, count);
+                add_count(&mut read.held, class, count);
+            }
+            None => add_count(&mut read.limit_lines, class, count),
+        }
+    }
+    Ok(read)
 }
 
 async fn read_open_workflows(
@@ -1303,31 +1469,36 @@ mod tests {
         }
     }
 
+    fn queue_tasks() -> QueueTasksRead {
+        QueueTasksRead {
+            due: vec![
+                (
+                    class("default", ExecutionMode::Isolated),
+                    due_work(WaitingCount::Exactly(4), 90),
+                ),
+                (
+                    class("reports", ExecutionMode::Isolated),
+                    due_work(WaitingCount::PastLimit, 5),
+                ),
+            ],
+            later: vec![(
+                class("default", ExecutionMode::Isolated),
+                WaitingCount::Exactly(3),
+            )],
+            other: vec![(
+                class("default", ExecutionMode::Isolated),
+                LiveTaskStatus::Running,
+                2,
+            )],
+            ..QueueTasksRead::default()
+        }
+    }
+
     fn reading() -> FleetReading {
         FleetReading {
             queue_names: vec!["default".to_owned(), "reports".to_owned()],
             code_schedule_names: vec!["nightly".to_owned()],
-            queue_tasks: answered(QueueTasksRead {
-                due: vec![
-                    (
-                        class("default", ExecutionMode::Isolated),
-                        due_work(WaitingCount::Exactly(4), 90),
-                    ),
-                    (
-                        class("reports", ExecutionMode::Isolated),
-                        due_work(WaitingCount::PastLimit, 5),
-                    ),
-                ],
-                later: vec![(
-                    class("default", ExecutionMode::Isolated),
-                    WaitingCount::Exactly(3),
-                )],
-                other: vec![(
-                    class("default", ExecutionMode::Isolated),
-                    LiveTaskStatus::Running,
-                    2,
-                )],
-            }),
+            queue_tasks: answered(queue_tasks()),
             oldest_waiting: answered(vec![
                 due_for(90, "default", ExecutionMode::Isolated),
                 due_for(5, "reports", ExecutionMode::Isolated),
@@ -1508,6 +1679,7 @@ mod tests {
                 class("default", ExecutionMode::SharedAsync),
                 due_work(WaitingCount::Exactly(1), 1),
             )],
+            ..WakeUpBacklogRead::default()
         });
 
         let text = text_of(&sample);
@@ -1727,6 +1899,7 @@ mod tests {
             )],
             later: Vec::new(),
             other: Vec::new(),
+            ..QueueTasksRead::default()
         });
         sample.workers = answered(WorkerFactsRead {
             workers: vec![WorkerEntry::Reported(live)],
@@ -1863,6 +2036,7 @@ mod tests {
                 (first_iso.clone(), LiveTaskStatus::Running, 2),
                 (second_iso.clone(), LiveTaskStatus::Running, 5),
             ],
+            ..QueueTasksRead::default()
         });
         sample.oldest_waiting = answered(vec![
             ClassAge {
@@ -1920,12 +2094,14 @@ mod tests {
             ],
             later: Vec::new(),
             other: Vec::new(),
+            ..QueueTasksRead::default()
         });
         sample.wake_up_backlog = answered(WakeUpBacklogRead {
             due: vec![
                 (first_iso, due_work(WaitingCount::Exactly(2), 18)),
                 (second_iso, due_work(WaitingCount::Exactly(6), 5)),
             ],
+            ..WakeUpBacklogRead::default()
         });
         sample.workers = answered(WorkerFactsRead {
             workers: Vec::new(),
@@ -1963,6 +2139,31 @@ mod tests {
         assert!(
             text.contains("horsies_schedule_last_run_age_seconds{schedule=\"(unknown)\"} 33\n"),
             "{text}"
+        );
+    }
+
+    /// The read of the running turns uses the index of the claimed wake-ups: it does not
+    /// read the waiting ones, however many there are.
+    #[tokio::test]
+    async fn the_read_of_the_held_wake_ups_reads_no_waiting_entry() {
+        use crate::test_support::queue_plans::{
+            fill_wake_up_queue, plan_in_a_core_session, reads_index,
+        };
+        let database = crate::test_support::TestDatabase::create().await;
+        let client = crate::test_support::connect(database.url()).await;
+        fill_wake_up_queue(&client).await;
+
+        let plan = plan_in_a_core_session(&client, READ_HELD_WAKE_UPS.sql()).await;
+
+        assert!(
+            reads_index(&plan, "horsies_wake_up_queue_claimed_by_worker"),
+            "{plan:#?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("Seq Scan on horsies_wake_up_queue")),
+            "{plan:#?}"
         );
     }
 

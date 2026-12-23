@@ -28,7 +28,10 @@ use crate::broker::class_coverage::{ExecutionClassCoverage, StreamCoverageState}
 use crate::broker::core_rows::StatementLog;
 use crate::broker::queue_pauses::list_paused_queues;
 use crate::core::task::ExecutionMode;
-use crate::telemetry::fleet::{ClassKey, DueWork, QueryOutcome, WaitingCount, FLEET_COUNT_LIMIT};
+use crate::telemetry::fleet::{
+    CapUse, CapsRead, ClassKey, ClusterCap, DueWork, FleetReading, QueryOutcome, QueueTasksRead,
+    WaitingCount, FLEET_COUNT_LIMIT,
+};
 use crate::telemetry::labels::{LiveTaskStatus, LiveWorkflowStatus, OpenWaitKind};
 
 /// What one part of the reading gave. A part that fails fails alone; its cause
@@ -62,8 +65,9 @@ pub(crate) struct OldestView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum HeldTaskState {
-    /// It waits for a place of its run limit, or for its start time.
+    /// It waits for its start time.
     NotClaimableYet,
+    WaitsForLimitPlace,
     WaitsForWorkflowRun,
     Claimed,
     Running,
@@ -78,10 +82,52 @@ pub(crate) struct HeldTasksView {
     pub count: u64,
 }
 
+/// The wake-ups of one class.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct WakeUpCountView {
+    pub queue: String,
+    pub execution: ExecutionMode,
+    pub count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct WakeUpsView {
+    /// The due ones that no worker has claimed.
     pub waiting: Vec<WaitingView>,
     pub oldest: Vec<OldestView>,
+    /// The claimed ones.
+    pub held: Vec<WakeUpCountView>,
+    pub waits_for_limit_place: Vec<WakeUpCountView>,
+}
+
+/// A cap on the claimed and running work, and how much of it is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct CapView {
+    pub limit: u64,
+    pub in_use: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct QueueCapView {
+    pub queue: String,
+    pub cap: CapView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct CapsView {
+    /// The queues with a cap.
+    pub queues: Vec<QueueCapView>,
+    /// `None`: the cluster has no cap.
+    pub cluster: Option<CapView>,
+}
+
+/// What runs on the seats of one mode of a worker, from the moment of the queues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct BusySeatsView {
+    pub worker_id: i32,
+    pub execution: ExecutionMode,
+    /// The running attempts and turns.
+    pub busy: u64,
 }
 
 /// The count of a state of the open workflow runs, or of a kind of open wait.
@@ -121,6 +167,9 @@ pub(crate) struct FleetView {
     pub held_tasks: PartView<Vec<HeldTasksView>>,
     pub oldest_tasks: PartView<Vec<OldestView>>,
     pub wake_ups: PartView<WakeUpsView>,
+    pub caps: PartView<CapsView>,
+    /// The workers with running work. A worker that runs nothing is absent.
+    pub busy_seats: PartView<Vec<BusySeatsView>>,
     /// By `WorkflowRunState`; a state with no run is absent.
     pub open_workflow_runs: PartView<Vec<NamedCountView>>,
     /// By the kind of the step that waits.
@@ -187,16 +236,91 @@ const fn held_state(status: LiveTaskStatus) -> HeldTaskState {
     }
 }
 
-fn held_views(counts: &[(ClassKey, LiveTaskStatus, u64)]) -> Vec<HeldTasksView> {
+/// The live entries that no worker can claim now. The reading counts the ones
+/// that wait for a limit place with the waiting ones; here each has its own state.
+fn held_views(tasks: &QueueTasksRead) -> Vec<HeldTasksView> {
+    let view = |class: &ClassKey, state: HeldTaskState, count: u64| HeldTasksView {
+        queue: class.queue.clone(),
+        execution: class.execution,
+        state,
+        count,
+    };
+    let in_line = |class: &ClassKey| {
+        let line = tasks.limit_lines.iter().find(|(of, _)| of == class);
+        line.map_or(0, |(_, count)| *count)
+    };
+    let others = tasks.other.iter().map(|(class, status, count)| {
+        let left = match status {
+            LiveTaskStatus::Waiting => count.saturating_sub(in_line(class)),
+            LiveTaskStatus::WaitsForWorkflowRun
+            | LiveTaskStatus::Claimed
+            | LiveTaskStatus::Running
+            | LiveTaskStatus::Cancelling => *count,
+        };
+        view(class, held_state(*status), left)
+    });
+    let lines = tasks
+        .limit_lines
+        .iter()
+        .map(|(class, count)| view(class, HeldTaskState::WaitsForLimitPlace, *count));
+    others.chain(lines).filter(|held| held.count > 0).collect()
+}
+
+fn wake_up_counts(counts: &[(ClassKey, u64)]) -> Vec<WakeUpCountView> {
     counts
         .iter()
-        .map(|(class, status, count)| HeldTasksView {
+        .map(|(class, count)| WakeUpCountView {
             queue: class.queue.clone(),
             execution: class.execution,
-            state: held_state(*status),
             count: *count,
         })
         .collect()
+}
+
+fn caps_view(caps: &CapsRead) -> CapsView {
+    let view = |cap: &CapUse| CapView {
+        limit: cap.limit,
+        in_use: cap.in_use,
+    };
+    CapsView {
+        queues: caps
+            .queues
+            .iter()
+            .map(|(queue, cap)| QueueCapView {
+                queue: queue.clone(),
+                cap: view(cap),
+            })
+            .collect(),
+        cluster: match &caps.cluster {
+            ClusterCap::NoCap => None,
+            ClusterCap::Capped(cap) => Some(view(cap)),
+        },
+    }
+}
+
+/// The attempts and the turns on the seats of each worker. It fails when one of
+/// the two reads failed: a part of the busy seats is no count of them.
+fn busy_seats(reading: &FleetReading) -> PartView<Vec<BusySeatsView>> {
+    let (QueryOutcome::Answered { value: tasks, .. }, QueryOutcome::Answered { value: turns, .. }) =
+        (&reading.queue_tasks, &reading.wake_up_backlog)
+    else {
+        return PartView::Failed;
+    };
+    let mut busy: Vec<BusySeatsView> = Vec::new();
+    for work in tasks.seated.iter().chain(&turns.seated) {
+        let same = |view: &&mut BusySeatsView| {
+            view.worker_id == work.worker_id && view.execution == work.execution
+        };
+        match busy.iter_mut().find(same) {
+            Some(view) => view.busy += work.count,
+            None => busy.push(BusySeatsView {
+                worker_id: work.worker_id,
+                execution: work.execution,
+                busy: work.count,
+            }),
+        }
+    }
+    PartView::Read { value: busy }
 }
 
 fn named<T: Copy>(counts: &[(T, u64)], name: fn(T) -> &'static str) -> Vec<NamedCountView> {
@@ -241,12 +365,16 @@ impl FleetView {
             later_tasks: part(&reading.queue_tasks, |tasks| {
                 waiting_views(tasks.later.iter().map(|(class, count)| (class, *count)))
             }),
-            held_tasks: part(&reading.queue_tasks, |tasks| held_views(&tasks.other)),
+            held_tasks: part(&reading.queue_tasks, held_views),
             oldest_tasks: part(&reading.queue_tasks, |tasks| oldest_views(&tasks.due)),
             wake_ups: part(&reading.wake_up_backlog, |backlog| WakeUpsView {
                 waiting: due_views(&backlog.due),
                 oldest: oldest_views(&backlog.due),
+                held: wake_up_counts(&backlog.held),
+                waits_for_limit_place: wake_up_counts(&backlog.limit_lines),
             }),
+            caps: part(&reading.queue_tasks, |tasks| caps_view(&tasks.caps)),
+            busy_seats: busy_seats(reading),
             open_workflow_runs: part(&reading.workflows, |counts| {
                 named(counts, LiveWorkflowStatus::as_str)
             }),
