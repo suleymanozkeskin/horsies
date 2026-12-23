@@ -1046,6 +1046,8 @@ function horsies_feed_make_leaf(p_leaf_positions bigint, p_leaves_ahead integer)
 function horsies_feed_sequence(p_batch integer) -> integer
 function horsies_feed_workflow_event_data(p_data bytea, p_step_seq integer, p_state_after smallint) -> bytea
 function horsies_give_back_unbegun_wake_up(p_workflow_run_id uuid, p_worker_id integer, p_claim_generation bigint, p_due_after interval) -> text
+function horsies_hold_claim_of_attempt(p_task_run_id uuid, p_worker_id integer, p_claim_generation bigint, p_attempt smallint, p_waits boolean) -> void
+function horsies_hold_claim_of_inline_step(p_workflow_run_id uuid, p_worker_id integer, p_claim_generation bigint, p_step_task_run_id uuid, p_waits boolean) -> void
 function horsies_hold_leaf(p_leaf text) -> boolean
 function horsies_id_range_admit(p_range_ids integer[]) -> integer[]
 function horsies_insert_version_move_refused_at_ending(p_event_leaf text, p_workflow_run_id uuid, p_retention_class_id smallint, p_from_version_id integer, p_pending_version_id integer, p_now timestamp with time zone, p_xact_id bigint) -> void
