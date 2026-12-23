@@ -451,7 +451,7 @@ pub fn definitions() -> DeclaredDefinitions {
                 },
             ),
         ],
-        code_schedules: Vec::new(),
+        code_schedules: horsies_core::check::DeclaredCodeSchedules::NoSet,
         cluster_settings: app_cluster_settings(),
         site: horsies_core::check::DefinitionSite::NotCaptured,
     }

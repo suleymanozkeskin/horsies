@@ -425,8 +425,8 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.now();
-        runtime.run("CallsNow::send", calls.send(call))
+        let mut twin = transaction.now();
+        runtime.run("CallsNow::send", twin.send(call))
     }
     /// 1 to 1,000 unkeyed sends.
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -434,8 +434,8 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.now();
-        runtime.run("CallsNow::send_batch", calls.send_batch(calls))
+        let mut twin = transaction.now();
+        runtime.run("CallsNow::send_batch", twin.send_batch(calls))
     }
     pub fn rerun<R: RunRef>(
         &mut self,
@@ -443,8 +443,8 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
         reason: &str,
     ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.now();
-        runtime.run("CallsNow::rerun", calls.rerun(source, reason))
+        let mut twin = transaction.now();
+        runtime.run("CallsNow::rerun", twin.rerun(source, reason))
     }
 }
 
@@ -458,8 +458,8 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         TransactionKeyedSendReason,
     > {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run("CallsAfterCommit::send_keyed", calls.send_keyed(call, key))
+        let mut twin = transaction.after_commit();
+        runtime.run("CallsAfterCommit::send_keyed", twin.send_keyed(call, key))
     }
     /// 1 to 1,000 keyed sends.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -470,10 +470,10 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         TransactionKeyedBatchSendReason,
     > {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "CallsAfterCommit::send_batch_keyed",
-            calls.send_batch_keyed(items),
+            twin.send_batch_keyed(items),
         )
     }
     pub fn start<S: StartCall>(
@@ -481,8 +481,8 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         call: S,
     ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run("CallsAfterCommit::start", calls.start(call))
+        let mut twin = transaction.after_commit();
+        runtime.run("CallsAfterCommit::start", twin.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
@@ -490,19 +490,16 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run(
-            "CallsAfterCommit::start_keyed",
-            calls.start_keyed(call, key),
-        )
+        let mut twin = transaction.after_commit();
+        runtime.run("CallsAfterCommit::start_keyed", twin.start_keyed(call, key))
     }
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run("CallsAfterCommit::start_batch", calls.start_batch(calls))
+        let mut twin = transaction.after_commit();
+        runtime.run("CallsAfterCommit::start_batch", twin.start_batch(calls))
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
@@ -510,10 +507,10 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
     {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "CallsAfterCommit::start_batch_keyed",
-            calls.start_batch_keyed(items),
+            twin.start_batch_keyed(items),
         )
     }
     /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -524,8 +521,8 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, TransactionSignalReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run("CallsAfterCommit::signal", calls.signal(run, signal))
+        let mut twin = transaction.after_commit();
+        runtime.run("CallsAfterCommit::signal", twin.signal(run, signal))
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
     /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
@@ -536,10 +533,10 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "CallsAfterCommit::signal_or_start",
-            calls.signal_or_start(call, key, signal),
+            twin.signal_or_start(call, key, signal),
         )
     }
     pub fn rerun_keyed<R: RunRef>(
@@ -549,10 +546,10 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "CallsAfterCommit::rerun_keyed",
-            calls.rerun_keyed(source, key, reason),
+            twin.rerun_keyed(source, key, reason),
         )
     }
 }
@@ -581,8 +578,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run("OutboxCallsAfterCommit::send", calls.send(call))
+        let mut twin = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::send", twin.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -593,10 +590,10 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         OutboxCallReason,
     > {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "OutboxCallsAfterCommit::send_keyed",
-            calls.send_keyed(call, key),
+            twin.send_keyed(call, key),
         )
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -604,11 +601,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, OutboxBatchReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run(
-            "OutboxCallsAfterCommit::send_batch",
-            calls.send_batch(calls),
-        )
+        let mut twin = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::send_batch", twin.send_batch(calls))
     }
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -618,16 +612,16 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         OutboxBatchReason,
     > {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "OutboxCallsAfterCommit::send_batch_keyed",
-            calls.send_batch_keyed(items),
+            twin.send_batch_keyed(items),
         )
     }
     pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run("OutboxCallsAfterCommit::start", calls.start(call))
+        let mut twin = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::start", twin.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
@@ -635,10 +629,10 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "OutboxCallsAfterCommit::start_keyed",
-            calls.start_keyed(call, key),
+            twin.start_keyed(call, key),
         )
     }
     pub fn start_batch<S: StartCall>(
@@ -646,10 +640,10 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, OutboxBatchReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "OutboxCallsAfterCommit::start_batch",
-            calls.start_batch(calls),
+            twin.start_batch(calls),
         )
     }
     pub fn start_batch_keyed<S: StartCall>(
@@ -657,10 +651,10 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "OutboxCallsAfterCommit::start_batch_keyed",
-            calls.start_batch_keyed(items),
+            twin.start_batch_keyed(items),
         )
     }
     pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
@@ -669,8 +663,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run("OutboxCallsAfterCommit::signal", calls.signal(run, signal))
+        let mut twin = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::signal", twin.signal(run, signal))
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
     /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
@@ -681,10 +675,10 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "OutboxCallsAfterCommit::signal_or_start",
-            calls.signal_or_start(call, key, signal),
+            twin.signal_or_start(call, key, signal),
         )
     }
     pub fn rerun<R: RunRef>(
@@ -693,8 +687,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         reason: &str,
     ) -> Result<RerunHeld<R>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
-        runtime.run("OutboxCallsAfterCommit::rerun", calls.rerun(source, reason))
+        let mut twin = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::rerun", twin.rerun(source, reason))
     }
     pub fn rerun_keyed<R: RunRef>(
         &mut self,
@@ -703,10 +697,10 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
-        let mut calls = transaction.after_commit();
+        let mut twin = transaction.after_commit();
         runtime.run(
             "OutboxCallsAfterCommit::rerun_keyed",
-            calls.rerun_keyed(source, key, reason),
+            twin.rerun_keyed(source, key, reason),
         )
     }
 }
