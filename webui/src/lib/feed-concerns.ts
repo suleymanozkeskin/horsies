@@ -20,6 +20,7 @@ export type QueryTopic =
   | 'schedules'
   | 'task'
   | 'tasks'
+  | 'worker-configuration'
   | 'worker-history'
   | 'workers'
   | 'workflow'
@@ -90,6 +91,8 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
     // One reading for all viewers, which the server keeps for some seconds: each
     // event would read the same answer again.
     case 'fleet':
+    // A worker writes it once, at its start.
+    case 'worker-configuration':
     // The stream itself writes the events that it received.
     case 'feed-events':
     // A name is registered when a worker starts with it, which is no event.

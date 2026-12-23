@@ -13,6 +13,7 @@ import { CommandButton, Effect } from '@/components/views/command-button';
 import { NoRows, ReadPart } from '@/components/views/read-states';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
 import { Chip, Key, StateChip } from '@/components/views/shared';
+import { StartedWith } from '@/components/views/started-with';
 import { WorkerLoadPanel } from '@/components/views/worker-load';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { useMeta } from '@/hooks/use-meta';
@@ -193,6 +194,7 @@ export function WorkerView(): ReactNode {
           <div className="grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             <div className="flex min-w-0 flex-col gap-6">
               <Snapshot worker={worker} />
+              <StartedWith workerId={worker.worker_id} served={worker.snapshot?.queues ?? null} />
               <RunsOnIt workerId={worker.worker_id} onOpen={open} />
             </div>
             <WorkerLoadPanel workerId={worker.worker_id} startedAt={worker.started_at} />

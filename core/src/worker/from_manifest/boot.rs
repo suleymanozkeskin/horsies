@@ -32,6 +32,7 @@ use super::services::{
     check_app_database_installations, start_app_outbox_relays, RelayStart, RouterStart,
     SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
+use super::started_configuration::started_configuration_of;
 use super::stop_grace::log_stop_grace;
 use super::worker_telemetry::{telemetry_parts_of, HandlerChildNeed, WorkerTelemetryParts};
 use super::workflows::{
@@ -50,8 +51,8 @@ use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
-    register_worker_with_codec, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind,
-    WorkerIdentity,
+    register_worker_with_codec, ExecutionMode, RegisteredIds, RegistrationRequest,
+    StartedConfiguration, TaskKind, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::PoolProfile;
@@ -344,6 +345,7 @@ pub(super) fn registration_of(
             death_span: plan.timing.death_span(),
             settle_span: plan.timing.settle_span(),
             claim_lease: plan.claim_lease,
+            configuration: StartedConfiguration::OfProfile(started_configuration_of(plan)),
         },
         prefetch_buffer: plan.prefetch_buffer,
         retention_classes: definitions.retention_classes.clone(),
