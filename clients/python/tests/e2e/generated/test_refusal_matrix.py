@@ -712,7 +712,7 @@ async def test_a_stored_data_schedule_input_of_a_changed_target_type_is_refused_
             await conn.execute('SET session_replication_role = replica')
             await conn.execute(
                 'UPDATE horsies.horsies_schedule_definitions d '
-                'SET owner = 2, command_id = gen_random_uuid() '
+                'SET owner = 2, schedule_set = NULL, command_id = gen_random_uuid() '
                 'FROM horsies.horsies_schedule_names n '
                 "WHERE n.schedule_name_id = d.schedule_name_id AND n.name = 'rm_sched_deploy_value'"
             )

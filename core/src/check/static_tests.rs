@@ -1294,7 +1294,7 @@ rule_case!(
     a_schedule_declared_twice_is_schedule_name_repeated,
     ScheduleNameRepeated,
     |f| {
-        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![
             schedule("s", Vec::new()),
             schedule("s", Vec::new()),
         ]);
@@ -1303,6 +1303,78 @@ rule_case!(
         };
     }
 );
+
+/// The check interval in seconds of the scheduler of the worker of `fixture`;
+/// none when the worker runs no scheduler.
+fn scheduler_interval_of(fixture: Fixture) -> Option<u32> {
+    use crate::worker_manifest::SchedulerChoice;
+    let checked = fixture
+        .checked()
+        .unwrap_or_else(|invalid| panic!("the fixture passes: {:?}", invalid.problems));
+    let crate::client::config::CheckedWorker::Worker(manifest) = checked.config().worker() else {
+        panic!("the fixture has a worker");
+    };
+    match manifest.scheduler {
+        SchedulerChoice::RunScheduler {
+            check_interval_seconds,
+        } => Some(check_interval_seconds.0.get()),
+        SchedulerChoice::NoScheduler => None,
+    }
+}
+
+/// A worker runs the scheduler with the default interval when its definitions
+/// list a schedule. The option sets another interval, and turns the scheduler
+/// on for an app that has only schedules in the database.
+#[test]
+fn a_worker_whose_definitions_have_a_schedule_runs_the_scheduler_with_no_option() {
+    let option = SchedulerSettings::RunScheduler {
+        check_interval: std::time::Duration::from_secs(5),
+    };
+    let one = || crate::CodeSchedules::test_set(vec![schedule("s", b"{}".to_vec())]);
+    let empty = || crate::CodeSchedules::test_set(Vec::new());
+    let cases = [
+        (one(), SchedulerSettings::NotDeclared, Some(1)),
+        (one(), option, Some(5)),
+        (empty(), SchedulerSettings::NotDeclared, None),
+        (
+            crate::CodeSchedules::NoSet,
+            SchedulerSettings::NotDeclared,
+            None,
+        ),
+        (crate::CodeSchedules::NoSet, option, Some(5)),
+    ];
+    for (code_schedules, scheduler, expected) in cases {
+        let mut fixture = Fixture::clean();
+        fixture.defs.code_schedules = code_schedules.clone();
+        fixture.scheduler = scheduler;
+        assert_eq!(
+            scheduler_interval_of(fixture),
+            expected,
+            "{code_schedules:?} {scheduler:?}"
+        );
+    }
+}
+
+#[test]
+fn a_schedule_set_name_outside_its_bound_is_one_name_invalid() {
+    for (name, expected) in [
+        ("s".repeat(255), Vec::new()),
+        ("s".repeat(256), vec![CheckProblemCode::NameInvalid]),
+        (String::new(), vec![CheckProblemCode::NameInvalid]),
+    ] {
+        let mut fixture = Fixture::clean();
+        fixture.defs.code_schedules = crate::CodeSchedules::Set(crate::ScheduleSetDeclaration {
+            name: name.clone(),
+            schedules: Vec::new(),
+        });
+        assert_eq!(
+            fixture.problems(),
+            expected,
+            "a name of {} bytes",
+            name.len()
+        );
+    }
+}
 
 /// The texts that are no IANA time zone name: an unknown name, an offset, a
 /// name of the wrong case, and the empty text.
@@ -1314,7 +1386,7 @@ fn a_schedule_time_zone_that_is_no_iana_name_is_time_zone_unknown() {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
         declared.time_zone = time_zone.to_owned();
-        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1334,7 +1406,7 @@ fn a_schedule_interval_with_a_part_below_a_second_is_duration_not_whole_seconds(
         crate::core::config::SchedulePattern::Interval(crate::core::config::IntervalSchedule {
             every: std::time::Duration::from_millis(1500),
         });
-    f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
+    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
@@ -1384,8 +1456,7 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
 /// The problems of definitions with one schedule of the pattern `text`.
 fn problems_of_a_pattern(text: String) -> Vec<CheckProblemCode> {
     let mut f = Fixture::clean();
-    f.defs.code_schedules =
-        crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", Vec::new())]);
+    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", Vec::new())]);
     f.declared_edits.push(Box::new(move |declared| {
         for schedule in declared.code_schedules.listed_mut() {
             schedule.pattern_text = text.clone();
@@ -1430,7 +1501,7 @@ fn a_schedule_time_zone_that_is_an_iana_name_passes_the_check() {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
         declared.time_zone = time_zone.to_owned();
-        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1448,7 +1519,7 @@ rule_case!(
             version: 30_000,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1460,7 +1531,7 @@ rule_case!(
     ScheduleInputTooLarge,
     |f| {
         f.defs.code_schedules =
-            crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", vec![0; 2_000_000])]);
+            crate::CodeSchedules::test_set(vec![schedule("s", vec![0; 2_000_000])]);
     }
 );
 
@@ -1479,8 +1550,7 @@ fn fixture_with_keyed_schedule(input: &[u8]) -> Fixture {
             });
         }
     }
-    f.defs.code_schedules =
-        crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", input.to_vec())]);
+    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", input.to_vec())]);
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
@@ -2264,7 +2334,7 @@ fn a_stored_value_limit_outside_its_bound_makes_no_size_problem() {
     let mut fixture = Fixture::clean();
     fixture.defs.cluster_settings.stored_value_limit = 1;
     fixture.defs.code_schedules =
-        crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", vec![0; 2_000])]);
+        crate::CodeSchedules::test_set(vec![schedule("s", vec![0; 2_000])]);
     let found = fixture.problems();
     assert!(found.contains(&CheckProblemCode::ValueOutOfBound));
     assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
@@ -2427,7 +2497,7 @@ rule_case!(
             deadline_after: None,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -2455,7 +2525,7 @@ rule_case!(
             deadline_after: None,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -3335,8 +3405,7 @@ fn codes_of(fixture: Fixture) -> Vec<CheckProblemCode> {
 /// A fixture with one schedule `s` of the task `t.b` and a scheduler.
 fn with_one_schedule() -> Fixture {
     let mut fixture = Fixture::clean();
-    fixture.defs.code_schedules =
-        crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", Vec::new())]);
+    fixture.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", Vec::new())]);
     fixture.scheduler = SchedulerSettings::RunScheduler {
         check_interval: Duration::from_secs(5),
     };

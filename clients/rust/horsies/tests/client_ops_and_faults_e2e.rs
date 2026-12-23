@@ -12,7 +12,7 @@ use chrono_tz::Tz;
 use horsies::{
     Attempt, AttemptStop, CallName, CancelScope, Config, CrashPoint, Database, Definitions,
     DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, HorsiesDefect,
-    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, RerunOutcome,
+    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, ReasonCode, RerunOutcome,
     Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule, ScheduleSet,
     SchedulePattern, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime, TestRuntimeReason,
     TestSettings, WaitAnswer, WhenFull, WorkflowContext,
@@ -154,6 +154,57 @@ async fn a_cron_expression_whose_stored_form_is_longer_than_255_bytes_fires() {
     )
     .await;
     scope.expect("the test runtime opens and closes");
+}
+
+/// Registers `definitions` on the database at `url` and gives which of `names` are registered then.
+async fn schedules_after(
+    url: &str,
+    definitions: Definitions,
+    names: &[&'static str],
+) -> Result<Vec<&'static str>, TestRuntimeReason> {
+    let mut found = Vec::new();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(definitions, TestSettings::new(url.to_owned()), async |rt| {
+            for name in names {
+                if rt.app().schedules().state(name).await.is_ok() {
+                    found.push(*name);
+                }
+            }
+            Ok(())
+        })
+        .await;
+    scope.map(|()| found)
+}
+
+/// A registration changes only the schedules of its own set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_schedule_sets_on_one_database_keep_the_schedules_of_each_other() {
+    let database = TestDatabase::create().await;
+    let url = database.url();
+    let names = ["invoices", "weekly"];
+    let of_set = |set: &str, listed: &[&str]| {
+        let empty = ScheduleSet::new(set);
+        let set = listed.iter().fold(empty, |set, name| {
+            set.schedule(Schedule::new(
+                *name,
+                DoubleTask::call(10),
+                SchedulePattern::daily(3, 0),
+                Tz::UTC,
+                1,
+            ))
+        });
+        defs().schedules(set)
+    };
+    let first = schedules_after(url, of_set("billing", &["invoices"]), &names).await;
+    assert_eq!(first.expect("the first set registers"), ["invoices"]);
+    let second = schedules_after(url, of_set("reports", &["weekly"]), &names).await;
+    assert_eq!(second.expect("the second set registers"), names);
+    let refused = schedules_after(url, of_set("reports", &["invoices"]), &names)
+        .await
+        .expect_err("the name belongs to the set billing");
+    assert_eq!(refused.code(), ReasonCode::ScheduleNameOwnedByOtherSet);
+    let emptied = schedules_after(url, of_set("billing", &[]), &names).await;
+    assert_eq!(emptied.expect("the empty set registers"), ["weekly"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
