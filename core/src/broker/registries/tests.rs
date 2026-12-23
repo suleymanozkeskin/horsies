@@ -16,6 +16,7 @@ fn default_worker(name: &str) -> WorkerIdentity {
         death_span: TEST_DEATH_SPAN,
         settle_span: TEST_SETTLE_SPAN,
         claim_lease: TEST_CLAIM_LEASE,
+        configuration: crate::broker::registries::StartedConfiguration::NoProfile,
     }
 }
 

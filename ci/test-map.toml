@@ -102,8 +102,18 @@ runner = "cargo"
 timeout_seconds = 900
 
 # Core crate modules.
+# The schema suites count the objects of the baseline and check the plans and the
+# HOT updates of the statements on it: a new index can break one of them.
 [[rules]]
-paths = ["core/baseline/**", "core/src/sql_tests/state_events.rs", "core/src/sql_tests/state_events/**"]
+paths = ["core/baseline/**"]
+groups = ["core-schema", "core-state-events"]
+
+[[rules]]
+paths = ["core/src/sql_tests/v57.rs", "core/src/sql_tests/cases/v57/**"]
+groups = ["core-schema"]
+
+[[rules]]
+paths = ["core/src/sql_tests/state_events.rs", "core/src/sql_tests/state_events/**"]
 groups = ["core-state-events"]
 
 [[rules]]
@@ -585,6 +595,13 @@ targets = ["broker::claims::tests"]
 
 # Every pair of a state and an event of a task run and of a workflow run. The
 # walks are independent: each one has a database of its own.
+[groups.core-schema]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib sql_tests::v57::v57_ -- --test-threads 8"
+timeout_seconds = 900
+runner = "cargo"
+lane = "live"
+targets = ["sql_tests::v57::v57_"]
+
 [groups.core-state-events]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib sql_tests::state_events:: -- --test-threads 14"
 timeout_seconds = 600

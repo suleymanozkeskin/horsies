@@ -28,6 +28,7 @@ import type {
   StepTiming,
   TaskDetail,
   TaskEntry,
+  WorkerConfiguration,
   WorkerFactsRead,
   WorkerLoad,
   WorkflowDetail,
@@ -2189,6 +2190,50 @@ export const workerLoad = {
     }
   ]
 } satisfies WorkerLoad;
+
+export const workerConfiguration = {
+  "worker_id": 7,
+  "death_span_ms": 185000,
+  "claim_lease_ms": 60000,
+  "profile": {
+    "beat_interval_ms": 30000,
+    "self_stop_after_ms": 120000,
+    "drain_timeout_ms": 300000,
+    "claims_past_seats": 0,
+    "connections": 10,
+    "isolated": {
+      "children": 2,
+      "seats_per_child": 1,
+      "connections_per_child": 2,
+      "replaced_after_tasks": 100,
+      "replaced_above_bytes": null
+    },
+    "shared_async": {
+      "children": 2,
+      "seats_per_child": 20,
+      "connections_per_child": 20,
+      "replaced_after_tasks": null,
+      "replaced_above_bytes": 536870912
+    },
+    "shared_thread": null,
+    "turns": {
+      "linger_ms": 2000,
+      "time_slice_ms": 10000,
+      "time_limit_ms": 60000,
+      "crash_limit": 3
+    }
+  },
+  "queues": [
+    {
+      "queue": "reports",
+      "priority": 10
+    },
+    {
+      "queue": "default",
+      "priority": 50
+    }
+  ]
+} satisfies WorkerConfiguration;
 
 export const pausedQueues = [
   {

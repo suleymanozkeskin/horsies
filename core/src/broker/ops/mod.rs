@@ -18,6 +18,7 @@ pub mod limits;
 pub mod list_runs;
 pub mod registered;
 pub(crate) mod step_times;
+pub(crate) mod worker_configuration;
 pub mod worker_facts;
 pub(crate) mod worker_load;
 pub(crate) mod workflow_view;
@@ -37,6 +38,8 @@ mod health_tests;
 mod limits_tests;
 #[cfg(test)]
 mod registered_tests;
+#[cfg(test)]
+mod worker_configuration_tests;
 #[cfg(test)]
 mod worker_load_tests;
 #[cfg(test)]

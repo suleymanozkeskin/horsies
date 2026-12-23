@@ -899,6 +899,43 @@ export interface WorkerLoad {
   points: LoadPoint[];
 }
 
+/** The child processes of one execution mode. */
+export interface ChildrenConfiguration {
+  children: number;
+  seats_per_child: number;
+  connections_per_child: number;
+  /** `null`: no number of tasks replaces a child. */
+  replaced_after_tasks: number | null;
+  /** `null`: no size of its memory replaces a child. */
+  replaced_above_bytes: number | null;
+}
+
+/** The settings of the profile of a worker. A mode is `null` when the profile
+ *  starts no child of it. */
+export interface ProfileSettings {
+  beat_interval_ms: number;
+  self_stop_after_ms: number;
+  drain_timeout_ms: number;
+  claims_past_seats: number;
+  connections: number;
+  isolated: ChildrenConfiguration | null;
+  shared_async: ChildrenConfiguration | null;
+  shared_thread: ChildrenConfiguration | null;
+  /** `null`: the app of the worker has no workflow. */
+  turns: { linger_ms: number; time_slice_ms: number; time_limit_ms: number; crash_limit: number } | null;
+}
+
+/** What a worker started with. It never changes. */
+export interface WorkerConfiguration {
+  worker_id: number;
+  death_span_ms: number;
+  claim_lease_ms: number;
+  /** `null`: a test runtime registered this worker, with no profile. */
+  profile: ProfileSettings | null;
+  /** Every queue of the cluster, the first one claimed first. */
+  queues: { queue: string; priority: number }[];
+}
+
 /** The body of every refusal of the web routes. */
 export interface ErrorBody {
   code: string;

@@ -689,6 +689,31 @@ CREATE TABLE horsies_workers (
                                           -- greatest(horsies_now, alive_at), in one statement that matches only while the
                                           -- worker holds no claimed or begun entry; a stopped worker is not live, and the
                                           -- reaper never declares it dead
+    -- What the worker started with, as it resolved its settings: written once, by the registration, for the operator.
+    -- No rule reads it. All NULL for the owner of the runs of a test runtime, which has no profile.
+    beat_interval interval NULL,
+    self_stop_after interval NULL,        -- the worker stops itself after this time without a beat that arrived
+    drain_timeout interval NULL,          -- how long a stopping worker waits for its running work
+    turn_linger interval NULL,            -- the limits of one workflow turn; NULL for an app with no workflow
+    turn_time_slice interval NULL,
+    turn_time_limit interval NULL,
+    turn_crash_limit smallint NULL,
+    claims_past_seats integer NULL,       -- the tasks that the worker claims past its free seats
+    connections integer NULL,             -- the most database connections of the worker process
+    isolated_children integer NULL,       -- the isolated children; NULL when the profile starts none
+    isolated_connections integer NULL,    -- the most database connections of one child
+    isolated_replaced_after_tasks integer NULL, -- the tasks after which a child is replaced; NULL for no limit
+    isolated_replaced_above_bytes bigint NULL, -- the memory at which a child is replaced; NULL for no limit
+    shared_async_children integer NULL,   -- the shared async children; NULL when the profile starts none
+    shared_async_seats integer NULL,      -- the seats of one child
+    shared_async_connections integer NULL, -- the most database connections of one child
+    shared_async_replaced_after_tasks integer NULL, -- the tasks after which a child is replaced; NULL for no limit
+    shared_async_replaced_above_bytes bigint NULL, -- the memory at which a child is replaced; NULL for no limit
+    shared_thread_children integer NULL,  -- the shared thread children; NULL when the profile starts none
+    shared_thread_seats integer NULL,     -- the seats of one child
+    shared_thread_connections integer NULL, -- the most database connections of one child
+    shared_thread_replaced_after_tasks integer NULL, -- the tasks after which a child is replaced; NULL for no limit
+    shared_thread_replaced_above_bytes bigint NULL, -- the memory at which a child is replaced; NULL for no limit
     CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
     CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
     CONSTRAINT horsies_workers_death_span_positive CHECK (death_span > interval '0'),
@@ -700,7 +725,44 @@ CREATE TABLE horsies_workers (
     CONSTRAINT horsies_workers_reaped_after_dead CHECK (
         reaped_at IS NULL OR (dead_at IS NOT NULL AND reaped_at >= dead_at)
     ),
-    CONSTRAINT horsies_workers_drain_pair CHECK ((drain_requested_at IS NULL) = (drain_command_id IS NULL))
+    CONSTRAINT horsies_workers_drain_pair CHECK ((drain_requested_at IS NULL) = (drain_command_id IS NULL)),
+    CONSTRAINT horsies_workers_configuration_whole CHECK (
+        num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) IN (0, 5)
+    ),
+    CONSTRAINT horsies_workers_configuration_positive CHECK (
+        least(beat_interval, self_stop_after, drain_timeout) > interval '0' AND claims_past_seats >= 0 AND connections >= 1
+    ),
+    CONSTRAINT horsies_workers_turns_whole CHECK (
+        num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) IN (0, 4)
+        AND (turn_crash_limit IS NULL OR beat_interval IS NOT NULL)
+    ),
+    CONSTRAINT horsies_workers_turns_positive CHECK (
+        turn_linger >= interval '0' AND least(turn_time_slice, turn_time_limit) > interval '0' AND turn_crash_limit >= 1
+    ),
+    CONSTRAINT horsies_workers_isolated_whole CHECK (
+        num_nulls(isolated_children, isolated_connections) IN (0, 2)
+        AND (isolated_children IS NOT NULL OR num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0)
+        AND (isolated_children IS NULL OR beat_interval IS NOT NULL)
+    ),
+    CONSTRAINT horsies_workers_isolated_positive CHECK (
+        least(isolated_children, isolated_connections, isolated_replaced_after_tasks) >= 1 AND isolated_replaced_above_bytes >= 1
+    ),
+    CONSTRAINT horsies_workers_shared_async_whole CHECK (
+        num_nulls(shared_async_children, shared_async_connections, shared_async_seats) IN (0, 3)
+        AND (shared_async_children IS NOT NULL OR num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0)
+        AND (shared_async_children IS NULL OR beat_interval IS NOT NULL)
+    ),
+    CONSTRAINT horsies_workers_shared_async_positive CHECK (
+        least(shared_async_children, shared_async_connections, shared_async_seats, shared_async_replaced_after_tasks) >= 1 AND shared_async_replaced_above_bytes >= 1
+    ),
+    CONSTRAINT horsies_workers_shared_thread_whole CHECK (
+        num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) IN (0, 3)
+        AND (shared_thread_children IS NOT NULL OR num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0)
+        AND (shared_thread_children IS NULL OR beat_interval IS NOT NULL)
+    ),
+    CONSTRAINT horsies_workers_shared_thread_positive CHECK (
+        least(shared_thread_children, shared_thread_connections, shared_thread_seats, shared_thread_replaced_after_tasks) >= 1 AND shared_thread_replaced_above_bytes >= 1
+    )
 ) WITH (fillfactor = 50);
 -- The reaper reads the live workers: neither dead nor stopped. A beat changes no key and no predicate column, so it
 -- stays HOT; a stop request changes no indexed column either.
@@ -938,9 +1000,10 @@ CREATE INDEX horsies_attempt_queue_arrival_due ON horsies_attempt_queue (arrives
     WHERE arrives_at IS NOT NULL;
 CREATE INDEX horsies_attempt_queue_arrival_by_key ON horsies_attempt_queue
     (run_limit_id, limit_key_digest, arrives_at, task_run_id) WHERE arrives_at IS NOT NULL AND run_limit_id IS NOT NULL;
--- The parked, limit-waiting and arriving attempts by route and state: the fleet metrics count them. A park writes one
--- entry here; an unpark, a claim and an end write none.
-CREATE INDEX horsies_attempt_queue_parked ON horsies_attempt_queue (route_id, state)
+-- The parked, limit-waiting and arriving attempts by route: the fleet metrics count them. A park writes one entry here.
+-- The state is not in it: a begin changes the state of its entry, and it stays a HOT update only while no index of the
+-- table names a column that it changes, also an index whose predicate leaves the entry out.
+CREATE INDEX horsies_attempt_queue_parked ON horsies_attempt_queue (route_id)
     WHERE parked_at IS NOT NULL;
 -- no index serves the run list LiveTaskRuns(task). The list reads the live attempts by a bounded scan; a cheaper path
 -- is work of.

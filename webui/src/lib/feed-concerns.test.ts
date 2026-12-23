@@ -31,6 +31,7 @@ function topicsOf(kind: FeedEventKind): QueryTopic[] {
     'runs',
     'schedules',
     'tasks',
+    'worker-configuration',
     'worker-history',
     'workers',
     'workflows',

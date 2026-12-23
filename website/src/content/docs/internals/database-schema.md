@@ -637,7 +637,7 @@ Foreign keys: `FOREIGN KEY (pool_id) REFERENCES horsies.horsies_queue_permit_poo
 
 One worker process. Rows are kept, because fact rows name `worker_id`. The reaper judges a worker by its beat counter and its death span, not by `alive_at`.
 
-Fillfactor: 50. CHECK constraints: 8.
+Fillfactor: 50. CHECK constraints: 18.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -658,6 +658,29 @@ Fillfactor: 50. CHECK constraints: 8.
 | `capabilities` | `bytea` | no | registered task names, workflow versions, execution modes |
 | `schema_version` | `bigint` | no | the schema version (the newest migration version) of the build that registered the worker; an installer refuses a migration whose min_compatible_version is above this value while the worker is live |
 | `stopped_at` | `timestamp with time zone` | yes | written once, by the worker itself at the end of a clean drain, as greatest(horsies_now, alive_at), in one statement that matches only while the worker holds no claimed or begun entry; a stopped worker is not live, and the reaper never declares it dead |
+| `beat_interval` | `interval` | yes | the settings that the worker started with: this column to `shared_thread_replaced_above_bytes`, written once by the registration, for the operator; no rule reads them; all NULL for the owner of the runs of a test runtime, which has no profile |
+| `self_stop_after` | `interval` | yes | the worker stops itself after this time without a beat that arrived |
+| `drain_timeout` | `interval` | yes | how long a stopping worker waits for its running work |
+| `turn_linger` | `interval` | yes | with the next three: the limits of one workflow turn; NULL for an app with no workflow |
+| `turn_time_slice` | `interval` | yes |  |
+| `turn_time_limit` | `interval` | yes |  |
+| `turn_crash_limit` | `smallint` | yes |  |
+| `claims_past_seats` | `integer` | yes | the tasks that the worker claims past its free seats |
+| `connections` | `integer` | yes | the most database connections of the worker process |
+| `isolated_children` | `integer` | yes | the isolated children; NULL when the profile starts none |
+| `isolated_connections` | `integer` | yes | the most database connections of one child |
+| `isolated_replaced_after_tasks` | `integer` | yes | the tasks after which a child is replaced; NULL for no limit |
+| `isolated_replaced_above_bytes` | `bigint` | yes | the memory at which a child is replaced; NULL for no limit |
+| `shared_async_children` | `integer` | yes | the shared async children; NULL when the profile starts none |
+| `shared_async_seats` | `integer` | yes | the seats of one child |
+| `shared_async_connections` | `integer` | yes | the most database connections of one child |
+| `shared_async_replaced_after_tasks` | `integer` | yes | the tasks after which a child is replaced; NULL for no limit |
+| `shared_async_replaced_above_bytes` | `bigint` | yes | the memory at which a child is replaced; NULL for no limit |
+| `shared_thread_children` | `integer` | yes | the shared thread children; NULL when the profile starts none |
+| `shared_thread_seats` | `integer` | yes | the seats of one child |
+| `shared_thread_connections` | `integer` | yes | the most database connections of one child |
+| `shared_thread_replaced_after_tasks` | `integer` | yes | the tasks after which a child is replaced; NULL for no limit |
+| `shared_thread_replaced_above_bytes` | `bigint` | yes | the memory at which a child is replaced; NULL for no limit |
 
 Indexes:
 
@@ -791,7 +814,7 @@ Indexes:
 - `horsies_attempt_queue_claim`: `(route_id, priority, due_at, task_run_id)` where `((claimed_at IS NULL) AND (parked_at IS NULL))`
 - `horsies_attempt_queue_deadline`: `(deadline)` where `((deadline IS NOT NULL) AND (claimed_at IS NULL))`
 - `horsies_attempt_queue_lease`: `(lease_until, task_run_id)` where `(claimed_at IS NOT NULL)`
-- `horsies_attempt_queue_parked`: `(route_id, state)` where `(parked_at IS NOT NULL)`
+- `horsies_attempt_queue_parked`: `(route_id)` where `(parked_at IS NOT NULL)`
 
 #### `horsies_wake_up_queue`
 

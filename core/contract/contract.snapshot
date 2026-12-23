@@ -409,20 +409,43 @@ column horsies_worker_workflow_versions.worker_id integer NOT NULL NO DEFAULT
 column horsies_worker_workflow_versions.workflow_version_id integer NOT NULL NO DEFAULT
 column horsies_workers.alive_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_workers.beat_count bigint NOT NULL NO DEFAULT
+column horsies_workers.beat_interval interval NULL NO DEFAULT
 column horsies_workers.booted_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_workers.capabilities bytea NOT NULL NO DEFAULT
 column horsies_workers.claim_lease interval NOT NULL NO DEFAULT
+column horsies_workers.claims_past_seats integer NULL NO DEFAULT
+column horsies_workers.connections integer NULL NO DEFAULT
 column horsies_workers.dead_at timestamp with time zone NULL NO DEFAULT
 column horsies_workers.death_span interval NOT NULL NO DEFAULT
 column horsies_workers.drain_command_id uuid NULL NO DEFAULT
 column horsies_workers.drain_requested_at timestamp with time zone NULL NO DEFAULT
+column horsies_workers.drain_timeout interval NULL NO DEFAULT
 column horsies_workers.hostname text NOT NULL NO DEFAULT
+column horsies_workers.isolated_children integer NULL NO DEFAULT
+column horsies_workers.isolated_connections integer NULL NO DEFAULT
+column horsies_workers.isolated_replaced_above_bytes bigint NULL NO DEFAULT
+column horsies_workers.isolated_replaced_after_tasks integer NULL NO DEFAULT
 column horsies_workers.pid integer NOT NULL NO DEFAULT
 column horsies_workers.process_name text NOT NULL NO DEFAULT
 column horsies_workers.reaped_at timestamp with time zone NULL NO DEFAULT
 column horsies_workers.schema_version bigint NOT NULL NO DEFAULT
+column horsies_workers.self_stop_after interval NULL NO DEFAULT
 column horsies_workers.settle_span interval NOT NULL NO DEFAULT
+column horsies_workers.shared_async_children integer NULL NO DEFAULT
+column horsies_workers.shared_async_connections integer NULL NO DEFAULT
+column horsies_workers.shared_async_replaced_above_bytes bigint NULL NO DEFAULT
+column horsies_workers.shared_async_replaced_after_tasks integer NULL NO DEFAULT
+column horsies_workers.shared_async_seats integer NULL NO DEFAULT
+column horsies_workers.shared_thread_children integer NULL NO DEFAULT
+column horsies_workers.shared_thread_connections integer NULL NO DEFAULT
+column horsies_workers.shared_thread_replaced_above_bytes bigint NULL NO DEFAULT
+column horsies_workers.shared_thread_replaced_after_tasks integer NULL NO DEFAULT
+column horsies_workers.shared_thread_seats integer NULL NO DEFAULT
 column horsies_workers.stopped_at timestamp with time zone NULL NO DEFAULT
+column horsies_workers.turn_crash_limit smallint NULL NO DEFAULT
+column horsies_workers.turn_linger interval NULL NO DEFAULT
+column horsies_workers.turn_time_limit interval NULL NO DEFAULT
+column horsies_workers.turn_time_slice interval NULL NO DEFAULT
 column horsies_workers.worker_id integer NOT NULL NO DEFAULT
 column horsies_workflow_run_events.at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_workflow_run_events.code smallint NULL NO DEFAULT
@@ -897,14 +920,24 @@ constraint horsies_worker_workflow_versions.horsies_worker_workflow_versions_ver
 constraint horsies_worker_workflow_versions.horsies_worker_workflow_versions_worker_fkey FOREIGN KEY (worker_id) REFERENCES horsies_workers(worker_id)
 constraint horsies_workers.horsies_workers_beat_count_nonnegative CHECK ((beat_count >= 0))
 constraint horsies_workers.horsies_workers_claim_lease_positive CHECK ((claim_lease > '00:00:00'::interval))
+constraint horsies_workers.horsies_workers_configuration_positive CHECK (((LEAST(beat_interval, self_stop_after, drain_timeout) > '00:00:00'::interval) AND (claims_past_seats >= 0) AND (connections >= 1)))
+constraint horsies_workers.horsies_workers_configuration_whole CHECK ((num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) = ANY (ARRAY[0, 5])))
 constraint horsies_workers.horsies_workers_dead_after_alive CHECK (((dead_at IS NULL) OR (dead_at >= alive_at)))
 constraint horsies_workers.horsies_workers_death_span_positive CHECK ((death_span > '00:00:00'::interval))
 constraint horsies_workers.horsies_workers_drain_pair CHECK (((drain_requested_at IS NULL) = (drain_command_id IS NULL)))
+constraint horsies_workers.horsies_workers_isolated_positive CHECK (((LEAST(isolated_children, isolated_connections, isolated_replaced_after_tasks) >= 1) AND (isolated_replaced_above_bytes >= 1)))
+constraint horsies_workers.horsies_workers_isolated_whole CHECK (((num_nulls(isolated_children, isolated_connections) = ANY (ARRAY[0, 2])) AND ((isolated_children IS NOT NULL) OR (num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0)) AND ((isolated_children IS NULL) OR (beat_interval IS NOT NULL))))
 constraint horsies_workers.horsies_workers_not_stopped_and_dead CHECK (((stopped_at IS NULL) OR (dead_at IS NULL)))
 constraint horsies_workers.horsies_workers_pkey PRIMARY KEY (worker_id)
 constraint horsies_workers.horsies_workers_reaped_after_dead CHECK (((reaped_at IS NULL) OR ((dead_at IS NOT NULL) AND (reaped_at >= dead_at))))
 constraint horsies_workers.horsies_workers_settle_span_positive CHECK ((settle_span > '00:00:00'::interval))
+constraint horsies_workers.horsies_workers_shared_async_positive CHECK (((LEAST(shared_async_children, shared_async_connections, shared_async_seats, shared_async_replaced_after_tasks) >= 1) AND (shared_async_replaced_above_bytes >= 1)))
+constraint horsies_workers.horsies_workers_shared_async_whole CHECK (((num_nulls(shared_async_children, shared_async_connections, shared_async_seats) = ANY (ARRAY[0, 3])) AND ((shared_async_children IS NOT NULL) OR (num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0)) AND ((shared_async_children IS NULL) OR (beat_interval IS NOT NULL))))
+constraint horsies_workers.horsies_workers_shared_thread_positive CHECK (((LEAST(shared_thread_children, shared_thread_connections, shared_thread_seats, shared_thread_replaced_after_tasks) >= 1) AND (shared_thread_replaced_above_bytes >= 1)))
+constraint horsies_workers.horsies_workers_shared_thread_whole CHECK (((num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) = ANY (ARRAY[0, 3])) AND ((shared_thread_children IS NOT NULL) OR (num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0)) AND ((shared_thread_children IS NULL) OR (beat_interval IS NOT NULL))))
 constraint horsies_workers.horsies_workers_stopped_after_alive CHECK (((stopped_at IS NULL) OR (stopped_at >= alive_at)))
+constraint horsies_workers.horsies_workers_turns_positive CHECK (((turn_linger >= '00:00:00'::interval) AND (LEAST(turn_time_slice, turn_time_limit) > '00:00:00'::interval) AND (turn_crash_limit >= 1)))
+constraint horsies_workers.horsies_workers_turns_whole CHECK (((num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) = ANY (ARRAY[0, 4])) AND ((turn_crash_limit IS NULL) OR (beat_interval IS NOT NULL))))
 constraint horsies_workflow_run_events.horsies_workflow_run_events_code_by_kind CHECK ((((kind <> 1) OR ((code IS NOT NULL) AND ((code >= 1) AND (code <= 25)))) AND ((kind <> 2) OR ((code IS NOT NULL) AND ((code >= 1) AND (code <= 19)))) AND ((kind <> 10) OR ((code IS NOT NULL) AND (code = ANY ('{1,2,3}'::smallint[])))) AND ((kind <> 11) OR ((code IS NULL) AND (step_seq IS NOT NULL)))))
 constraint horsies_workflow_run_events.horsies_workflow_run_events_data_length CHECK ((octet_length(data) <= 1018))
 constraint horsies_workflow_run_events.horsies_workflow_run_events_kind_known CHECK (((kind >= 1) AND (kind <= 11)))
