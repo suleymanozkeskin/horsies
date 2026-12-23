@@ -159,7 +159,7 @@ async def test_a_stored_input_that_does_not_read_stops_the_run_before_the_body_a
     ended = await _run_with_stored_input(db_url, task_call(_count, _Count(1)), f'{{"n":"{_MARKER}"}}')
     failure = system_failure_text(ended)
     assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
-    assert failure.detail == 'the stored input does not read as the input type: expected int, got str'
+    assert failure.detail == 'the stored input does not read as the input type: n: expected int, got str'
     assert _BODY_RUNS == []
     # The same task reads an input that is valid.
     ok = await _run_with_stored_input(db_url, task_call(_count, _Count(1)), '{"n":4}')

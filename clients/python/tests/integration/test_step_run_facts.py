@@ -6,8 +6,9 @@ The pure part decodes step rows of the core's wire form. The database part reads
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 import pytest
 
@@ -31,7 +32,7 @@ def _row(
     child_workflow_run_id: uuid.UUID | None = None,
     target_workflow_run_id: uuid.UUID | None = None,
     end: str | None = None,
-    ended_at: datetime | None = None,
+    ended_at: datetime | Literal['BY_THE_STATE'] | None = 'BY_THE_STATE',
 ) -> wo.ReadStepsAnsItemsItem:
     ended = state in ('SUCCEEDED', 'FAILED', 'CANCELLED')
     return wo.ReadStepsAnsItemsItem(
@@ -42,7 +43,7 @@ def _row(
         task_run_id=task_run_id,
         child_workflow_run_id=child_workflow_run_id,
         target_workflow_run_id=target_workflow_run_id,
-        ended_at=ended_at if ended_at is not None else (_NOW if ended else None),
+        ended_at=(_NOW if ended else None) if ended_at == 'BY_THE_STATE' else ended_at,
         recorded_at=_NOW,
         end=end,  # pyright: ignore[reportArgumentType]  # SAFETY: every caller passes None or a member of the wire end set
     )
@@ -106,7 +107,7 @@ def test_an_ended_step_fact_carries_its_end_time_apart_from_recorded_at() -> Non
 
 
 def test_an_ended_step_without_an_end_time_is_a_defect_that_names_the_step() -> None:
-    row = replace(_row('TASK', 'SUCCEEDED', task_run_id=_RUN_UUID, end='COMPLETED'), ended_at=None)
+    row = _row('TASK', 'SUCCEEDED', task_run_id=_RUN_UUID, end='COMPLETED', ended_at=None)
     with pytest.raises(horsies.HorsiesDefect, match='step 3 in state SUCCEEDED has no end time'):
         _step_facts_from_wire(row)
 

@@ -19,7 +19,7 @@ use horsies_core::operations::wire::context::{
 use horsies_core::operations::wire::shape::{WireShape, WireType};
 
 use crate::python_text::{pascal_case, string_literal, GENERATED_HEADER};
-use crate::wire_shape::{decode_expr, encode_expr, Direction, ShapeEmitter};
+use crate::wire_shape::{Direction, ShapeEmitter};
 
 /// The file name of the generated context wire module inside `_catalog/`.
 pub const WIRE_CONTEXT_MODULE_FILE: &str = "wire_context.py";
@@ -60,6 +60,8 @@ pub fn render_wire_context_module() -> String {
     text.push_str(&render_imports());
     text.push_str(&render_all(&emitter.exports, &extra_exports));
     text.push_str(&emitter.types);
+    text.push_str("\n\n");
+    text.push_str(&emitter.aliases);
     text.push_str(&emitter.helpers);
     text.push_str(&public_fns);
     text
@@ -72,19 +74,19 @@ fn emit_context_call(
     public_fns: &mut String,
     exports: &mut Vec<String>,
 ) {
-    let call_pascal = pascal_case(schema.name);
-    let req_root = format!("Ctx{call_pascal}Req");
-    let ans_root = format!("Ctx{call_pascal}Ans");
+    let owner = format!("Ctx{}", pascal_case(schema.name));
+    let req_root = format!("{owner}Req");
+    let ans_root = format!("{owner}Ans");
     let req_shape = WireType::Record(schema.members);
-    let (req_ty, _) = emitter.emit_type(&req_root, &req_shape, Direction::Encode);
-    let (ans_ty, _) = emitter.emit_type(&ans_root, &schema.answer, Direction::Decode);
+    let req_ty = emitter.emit_type(&owner, "Req", &req_shape, Direction::Encode);
+    let ans_ty = emitter.emit_type(&owner, "Ans", &schema.answer, Direction::Decode);
 
     let enc_fn = format!("encode_ctx_{}", schema.name);
     let dec_fn = format!("decode_ctx_{}_answer", schema.name);
     exports.push(enc_fn.clone());
     exports.push(dec_fn.clone());
 
-    let members_expr = encode_expr("request", &req_root, &req_shape, 0);
+    let members_expr = emitter.encode_expr("request", &req_root, &req_shape, 0);
     let tag_stmt = match include_call_tag {
         true => format!(
             "    meta_obj[{}] = {}\n",
@@ -102,11 +104,11 @@ fn emit_context_call(
     ));
 
     let path_lit = string_literal(&format!("ctx.{}.answer", schema.name));
-    let dec_call = decode_expr("raw_answer", &ans_root, &schema.answer, &path_lit, 0);
+    let dec_call = emitter.decode_expr("raw_answer", &ans_root, &schema.answer, &path_lit, 0);
     public_fns.push_str(&format!(
         "\n\ndef {dec_fn}(meta: bytes, values: bytes) -> {ans_ty}:\n\
          \x20   raw_answer = decode_answer_envelope(meta)\n\
-         \x20   dec = WireDecoder(values)\n\
+         \x20   dec = WireDecoder(values, {path_lit})\n\
          \x20   return {dec_call}\n",
     ));
 }
@@ -117,17 +119,17 @@ fn emit_unanswered_decoder(
     exports: &mut Vec<String>,
 ) {
     let shape = <UnansweredReply as WireShape>::SHAPE;
-    let (reply_ty, _) = emitter.emit_type("CtxUnansweredReply", &shape, Direction::Decode);
+    let reply_ty = emitter.emit_type("Ctx", "UnansweredReply", &shape, Direction::Decode);
     exports.push("decode_ctx_unanswered".to_owned());
     let path_lit = string_literal("ctx.unanswered");
-    let dec_call = decode_expr("parsed", "CtxUnansweredReply", &shape, &path_lit, 0);
+    let dec_call = emitter.decode_expr("parsed", "CtxUnansweredReply", &shape, &path_lit, 0);
     public_fns.push_str(&format!(
         "\n\ndef decode_ctx_unanswered(meta: bytes) -> {reply_ty}:\n\
          \x20   try:\n\
          \x20       parsed: object = json.loads(meta)\n\
          \x20   except (UnicodeDecodeError, json.JSONDecodeError) as err:\n\
          \x20       raise WireDecodeError(f'context reply metadata is not valid JSON: {{err}}') from err\n\
-         \x20   dec = WireDecoder(b'')\n\
+         \x20   dec = WireDecoder(b'', {path_lit})\n\
          \x20   return {dec_call}\n",
     ));
 }
@@ -137,7 +139,6 @@ fn render_imports() -> String {
     text.push_str("import json\n");
     text.push_str("import uuid\n");
     text.push_str("from collections.abc import Sequence\n");
-    text.push_str("from dataclasses import dataclass\n");
     text.push_str("from datetime import datetime, timedelta\n");
     text.push_str("from typing import Literal, cast\n\n");
     text.push_str(
@@ -146,6 +147,7 @@ fn render_imports() -> String {
          \x20   WireDecoder,\n\
          \x20   WireEncodeError,\n\
          \x20   WireEncoder,\n\
+         \x20   WireRecord,\n\
          \x20   decode_answer_envelope,\n\
          )\n\n",
     );
