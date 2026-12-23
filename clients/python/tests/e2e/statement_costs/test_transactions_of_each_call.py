@@ -104,7 +104,10 @@ CLAIM_POLL_SECONDS: Final = 5.0
 """The interval at which the claim loop runs every claim turn (`CLAIM_POLL_INTERVAL` of the core)."""
 CLAIMS_OF_A_FULL_ROUND: Final = 4
 """The attempts and the wake-ups, for each of the two seat budgets of the measured worker."""
-READ_GAP: Final = 'the inbox and the registry facts of the task are read in transactions of their own at each call'
+READ_GAP: Final = (
+    'a read has a transaction of its own: the look for a stop before a call that runs code of the app first, or the look '
+    'before a wake-up lingers'
+)
 
 CASES: Final = (
     Case('tasks', Kind.CLAIM_ROUND, 1, 'one task becomes due once'),
@@ -131,7 +134,7 @@ CASES: Final = (
     Case('sends', Kind.STOP_CHECK, 0, 'the recorded send checks the run under its lock'),
     Case('one_run', Kind.CLAIM_ROUND, 1, 'a new run becomes due once'),
     Case('one_run', Kind.WAKE_UP_BEGIN, 1, 'a run that waits for nothing has one wake-up'),
-    Case('one_run', Kind.SINGLE_READ, 0, 'the begin of the wake-up can give what the engine needs', READ_GAP),
+    Case('one_run', Kind.SINGLE_READ, 0, 'the first transaction of the wake-up reads what the engine needs'),
     Case('children', Kind.CLAIM_ROUND, 1, 'the child becomes due once, and its parent keeps its claim'),
     Case('children', Kind.WAKE_UP_BEGIN, 1, 'the wake-up of the parent goes on when its child ends in the linger time'),
     Case('children', Kind.STOP_CHECK, 0, 'the start of a child checks the run under its lock'),
