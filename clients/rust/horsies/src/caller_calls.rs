@@ -171,7 +171,7 @@ pub(crate) async fn send_written<
             Ok(task_ref_of_id(call.task_name(), sent_id(&outcome)))
         }
         Ok(other) => crate::link::defect(
-            "transaction.send".to_owned(),
+            "tx.now().send".to_owned(),
             format!("an unkeyed horsies-database send returned a held answer: {other:?}"),
         ),
         Err(refusal) => Err(refusal_of(refusal)),
@@ -203,7 +203,7 @@ pub(crate) async fn send_held<
         Ok(CallerSendAnswer::Horsies(CallerSendOutcome::Deferred { call: record, .. }))
         | Ok(CallerSendAnswer::Horsies(CallerSendOutcome::Written { call: record, .. }))
         | Ok(CallerSendAnswer::Queued { call: record }) => Ok((
-            task_ref_of_id(call.task_name(), one_run("transaction.send", &record)),
+            task_ref_of_id(call.task_name(), one_run("tx.after_commit().send", &record)),
             deferred_text(&record),
         )),
         Err(refusal) => Err(refusal_of(refusal)),
@@ -239,7 +239,7 @@ pub(crate) async fn send_batch_written<
             .map(|item| task_ref_of_id(name, sent_id(item)))
             .collect()),
         Ok(other) => crate::link::defect(
-            "transaction.send_batch".to_owned(),
+            "tx.now().send_batch".to_owned(),
             format!("an unkeyed horsies-database batch returned a held answer: {other:?}"),
         ),
         Err(refusal) => Err(refusal_of(refusal)),
@@ -305,7 +305,7 @@ pub(crate) async fn start_held<C: CallerConnection, S: StartCall, N: FromAnyRefu
     {
         Ok(HeldCallAnswer::SameDatabase { call: record, .. })
         | Ok(HeldCallAnswer::AppOutbox { call: record }) => {
-            let run = call.run_of(workflow_run_of(one_run("transaction.start", &record)));
+            let run = call.run_of(workflow_run_of(one_run("tx.after_commit().start", &record)));
             Ok((run, deferred_text(&record)))
         }
         Err(refusal) => Err(refusal_of(refusal)),
@@ -326,7 +326,7 @@ pub(crate) async fn start_batch_held<C: CallerConnection, S: StartCall, N: FromA
     let first = match calls.first() {
         Some((first, _)) => *first,
         None => crate::link::defect(
-            "transaction.start_batch".to_owned(),
+            "tx.after_commit().start_batch".to_owned(),
             "a batch request was built from no item".to_owned(),
         ),
     };
@@ -407,7 +407,7 @@ pub(crate) async fn signal_or_start_held<
         Ok(HeldCallAnswer::SameDatabase { call: record, .. })
         | Ok(HeldCallAnswer::AppOutbox { call: record }) => {
             let run = call.run_of(workflow_run_of(one_run(
-                "transaction.signal_or_start",
+                "tx.after_commit().signal_or_start",
                 &record,
             )));
             Ok((run, deferred_text(&record)))
@@ -441,7 +441,7 @@ pub(crate) async fn rerun_written<C: CallerConnection, R: RunRef, N: FromAnyRefu
                     Ok(source.with_run(&RunId::Task(task_run_of(sent_id(&outcome)))))
                 }
                 Ok(other) => crate::link::defect(
-                    "transaction.rerun".to_owned(),
+                    "tx.now().rerun".to_owned(),
                     format!(
                         "an unkeyed horsies-database task rerun returned a non-inline answer: {other:?}"
                     ),
@@ -469,7 +469,7 @@ pub(crate) async fn rerun_written<C: CallerConnection, R: RunRef, N: FromAnyRefu
                     workflow_run_id, ..
                 }) => Ok(source.with_run(&RunId::Workflow(workflow_run_of(workflow_run_id)))),
                 Ok(other) => crate::link::defect(
-                    "transaction.rerun".to_owned(),
+                    "tx.now().rerun".to_owned(),
                     format!(
                         "an unkeyed horsies-database workflow rerun returned a non-inline answer: {other:?}"
                     ),
@@ -503,14 +503,14 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
                 | Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Written { call, .. }))
                 | Ok(CallerRerunAnswer::Queued { call, .. }) => {
                     let run = source.with_run(&RunId::Task(task_run_of(one_run(
-                        "transaction.rerun",
+                        "tx.after_commit().rerun",
                         &call,
                     ))));
                     Ok((run, deferred_text(&call)))
                 }
                 Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Refused(refused))) => {
                     crate::link::defect(
-                        "transaction.rerun".to_owned(),
+                        "tx.after_commit().rerun".to_owned(),
                         format!(
                             "a task rerun in a caller transaction returned Refused inside an Ok answer: {refused:?}"
                         ),
@@ -539,7 +539,7 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
                 | Ok(CallerWorkflowRerunOutcome::Deferred { call })
                 | Ok(CallerWorkflowRerunOutcome::Written { call, .. }) => {
                     let run = source.with_run(&RunId::Workflow(workflow_run_of(one_run(
-                        "transaction.rerun",
+                        "tx.after_commit().rerun",
                         &call,
                     ))));
                     Ok((run, deferred_text(&call)))

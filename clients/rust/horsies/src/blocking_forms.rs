@@ -139,21 +139,48 @@ impl CallerConnection for StepConnection {
     }
 }
 
-/// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
-/// [`crate::CallerTransaction`]; no `Drop`.
+/// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
+/// in the transaction, `after_commit()` holds it. No `Drop`.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
     connection: ConnectionAdapter<'c, C>,
     route: crate::client::TransactionRoute,
     runtime: BlockingRuntime,
 }
 
-impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
+/// `tx.now()` (blocking): the calls that are written in the transaction, as [`crate::CallsNow`].
+pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
+    connection: ConnectionAdapter<'t, C>,
+    route: crate::client::TransactionRoute,
+    runtime: BlockingRuntime,
+}
+
+impl<'t, C: CallerConnection> CallsNow<'t, C> {
     /// The runtime and the async transaction of the next call.
     fn next_call(
         &mut self,
     ) -> (
         &BlockingRuntime,
-        crate::CallerTransaction<'_, ConnectionAdapter<'c, C>>,
+        crate::CallerTransaction<'_, ConnectionAdapter<'t, C>>,
+    ) {
+        let inner = crate::CallerTransaction::over(&mut self.connection, self.route.clone());
+        (&self.runtime, inner)
+    }
+}
+
+/// `tx.after_commit()` (blocking): the held calls, as [`crate::CallsAfterCommit`].
+pub struct CallsAfterCommit<'t, C: CallerConnection = StepConnection> {
+    connection: ConnectionAdapter<'t, C>,
+    route: crate::client::TransactionRoute,
+    runtime: BlockingRuntime,
+}
+
+impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
+    /// The runtime and the async transaction of the next call.
+    fn next_call(
+        &mut self,
+    ) -> (
+        &BlockingRuntime,
+        crate::CallerTransaction<'_, ConnectionAdapter<'t, C>>,
     ) {
         let inner = crate::CallerTransaction::over(&mut self.connection, self.route.clone());
         (&self.runtime, inner)
@@ -186,7 +213,8 @@ impl<'c> CallerTransaction<'c, StepConnection> {
     }
 }
 
-/// The caller's own transaction on a separate app database (blocking). Every call is held.
+/// The caller's own transaction on a separate app database (blocking), as [`crate::OutboxTransaction`]: it has only
+/// `after_commit()`.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: ConnectionAdapter<'c, C>,
     shared: Arc<crate::client::ClientShared>,
@@ -194,13 +222,21 @@ pub struct OutboxTransaction<'c, C: CallerConnection> {
     runtime: BlockingRuntime,
 }
 
-impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
+/// `tx.after_commit()` of a transaction on an app database (blocking), as [`crate::OutboxCallsAfterCommit`].
+pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
+    connection: ConnectionAdapter<'t, C>,
+    shared: Arc<crate::client::ClientShared>,
+    app_database: String,
+    runtime: BlockingRuntime,
+}
+
+impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     /// The runtime and the async transaction of the next call.
     fn next_call(
         &mut self,
     ) -> (
         &BlockingRuntime,
-        crate::OutboxTransaction<'_, ConnectionAdapter<'c, C>>,
+        crate::OutboxTransaction<'_, ConnectionAdapter<'t, C>>,
     ) {
         let inner = crate::OutboxTransaction::over(
             &mut self.connection,
@@ -361,13 +397,58 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection.connection
     }
+    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    pub fn now(&mut self) -> CallsNow<'_, C> {
+        CallsNow {
+            connection: ConnectionAdapter {
+                connection: &mut *self.connection.connection,
+            },
+            route: self.route.clone(),
+            runtime: self.runtime.clone(),
+        }
+    }
+    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
+        CallsAfterCommit {
+            connection: ConnectionAdapter {
+                connection: &mut *self.connection.connection,
+            },
+            route: self.route.clone(),
+            runtime: self.runtime.clone(),
+        }
+    }
+}
+
+impl<'t, C: CallerConnection> CallsNow<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("CallerTransaction::send", inner.send(call))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.now();
+        runtime.run("CallsNow::send", calls.send(call))
     }
+    /// 1 to 1,000 unkeyed sends.
+    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.now();
+        runtime.run("CallsNow::send_batch", calls.send_batch(calls))
+    }
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.now();
+        runtime.run("CallsNow::rerun", calls.rerun(source, reason))
+    }
+}
+
+impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -376,18 +457,11 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedSendReason,
     > {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("CallerTransaction::send_keyed", inner.send_keyed(call, key))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run("CallsAfterCommit::send_keyed", calls.send_keyed(call, key))
     }
-    /// 1 to 1,000 unkeyed sends, written in the transaction.
-    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
-        &mut self,
-        calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("CallerTransaction::send_batch", inner.send_batch(calls))
-    }
-    /// 1 to 1,000 keyed sends, held.
+    /// 1 to 1,000 keyed sends.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
@@ -395,57 +469,63 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedBatchSendReason,
     > {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "CallerTransaction::send_batch_keyed",
-            inner.send_batch_keyed(items),
+            "CallsAfterCommit::send_batch_keyed",
+            calls.send_batch_keyed(items),
         )
     }
     pub fn start<S: StartCall>(
         &mut self,
         call: S,
     ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("CallerTransaction::start", inner.start(call))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run("CallsAfterCommit::start", calls.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "CallerTransaction::start_keyed",
-            inner.start_keyed(call, key),
+            "CallsAfterCommit::start_keyed",
+            calls.start_keyed(call, key),
         )
     }
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("CallerTransaction::start_batch", inner.start_batch(calls))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run("CallsAfterCommit::start_batch", calls.start_batch(calls))
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
     {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "CallerTransaction::start_batch_keyed",
-            inner.start_batch_keyed(items),
+            "CallsAfterCommit::start_batch_keyed",
+            calls.start_batch_keyed(items),
         )
     }
-    /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
+    /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
     pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, TransactionSignalReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("CallerTransaction::signal", inner.signal(run, signal))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run("CallsAfterCommit::signal", calls.signal(run, signal))
     }
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -453,32 +533,24 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "CallerTransaction::signal_or_start",
-            inner.signal_or_start(call, key, signal),
+            "CallsAfterCommit::signal_or_start",
+            calls.signal_or_start(call, key, signal),
         )
     }
-    /// An unkeyed rerun, written in the transaction.
-    pub fn rerun<R: RunRef>(
-        &mut self,
-        source: &R,
-        reason: &str,
-    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("CallerTransaction::rerun", inner.rerun(source, reason))
-    }
-    /// A keyed rerun, held.
     pub fn rerun_keyed<R: RunRef>(
         &mut self,
         source: &R,
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "CallerTransaction::rerun_keyed",
-            inner.rerun_keyed(source, key, reason),
+            "CallsAfterCommit::rerun_keyed",
+            calls.rerun_keyed(source, key, reason),
         )
     }
 }
@@ -488,12 +560,27 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection.connection
     }
+    /// The calls that horsies applies after this transaction commits.
+    pub fn after_commit(&mut self) -> OutboxCallsAfterCommit<'_, C> {
+        OutboxCallsAfterCommit {
+            connection: ConnectionAdapter {
+                connection: &mut *self.connection.connection,
+            },
+            shared: Arc::clone(&self.shared),
+            app_database: self.app_database.clone(),
+            runtime: self.runtime.clone(),
+        }
+    }
+}
+
+impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>>, OutboxCallReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("OutboxTransaction::send", inner.send(call))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::send", calls.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -503,15 +590,23 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
         OutboxCallReason,
     > {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("OutboxTransaction::send_keyed", inner.send_keyed(call, key))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run(
+            "OutboxCallsAfterCommit::send_keyed",
+            calls.send_keyed(call, key),
+        )
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, OutboxBatchReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("OutboxTransaction::send_batch", inner.send_batch(calls))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run(
+            "OutboxCallsAfterCommit::send_batch",
+            calls.send_batch(calls),
+        )
     }
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -520,42 +615,50 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "OutboxTransaction::send_batch_keyed",
-            inner.send_batch_keyed(items),
+            "OutboxCallsAfterCommit::send_batch_keyed",
+            calls.send_batch_keyed(items),
         )
     }
     pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("OutboxTransaction::start", inner.start(call))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::start", calls.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "OutboxTransaction::start_keyed",
-            inner.start_keyed(call, key),
+            "OutboxCallsAfterCommit::start_keyed",
+            calls.start_keyed(call, key),
         )
     }
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, OutboxBatchReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("OutboxTransaction::start_batch", inner.start_batch(calls))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run(
+            "OutboxCallsAfterCommit::start_batch",
+            calls.start_batch(calls),
+        )
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "OutboxTransaction::start_batch_keyed",
-            inner.start_batch_keyed(items),
+            "OutboxCallsAfterCommit::start_batch_keyed",
+            calls.start_batch_keyed(items),
         )
     }
     pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -563,8 +666,9 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, OutboxCallReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("OutboxTransaction::signal", inner.signal(run, signal))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::signal", calls.signal(run, signal))
     }
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -572,10 +676,11 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "OutboxTransaction::signal_or_start",
-            inner.signal_or_start(call, key, signal),
+            "OutboxCallsAfterCommit::signal_or_start",
+            calls.signal_or_start(call, key, signal),
         )
     }
     pub fn rerun<R: RunRef>(
@@ -583,8 +688,9 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         source: &R,
         reason: &str,
     ) -> Result<RerunHeld<R>, OutboxCallReason> {
-        let (runtime, mut inner) = self.next_call();
-        runtime.run("OutboxTransaction::rerun", inner.rerun(source, reason))
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
+        runtime.run("OutboxCallsAfterCommit::rerun", calls.rerun(source, reason))
     }
     pub fn rerun_keyed<R: RunRef>(
         &mut self,
@@ -592,10 +698,11 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
-        let (runtime, mut inner) = self.next_call();
+        let (runtime, mut transaction) = self.next_call();
+        let mut calls = transaction.after_commit();
         runtime.run(
-            "OutboxTransaction::rerun_keyed",
-            inner.rerun_keyed(source, key, reason),
+            "OutboxCallsAfterCommit::rerun_keyed",
+            calls.rerun_keyed(source, key, reason),
         )
     }
 }
