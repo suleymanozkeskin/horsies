@@ -7,6 +7,11 @@ Written by tools/gen_init.py from the public names of the spec stubs. Do not edi
 from __future__ import annotations
 
 import horsies._core as _core
+import horsies._build_check
+import horsies._build_text
+
+horsies._build_check.refuse_another_build(_core, horsies._build_text.BUILD_TEXT)
+
 import horsies._outcomes
 from horsies._app import (
     AppDatabase as AppDatabase,
