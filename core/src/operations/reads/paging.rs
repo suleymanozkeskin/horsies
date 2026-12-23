@@ -195,6 +195,19 @@ pub(super) struct PageWindow {
     after: Option<i64>,
 }
 
+impl PageWindow {
+    /// The position that the items of the page must pass; `None` for the first page.
+    pub(super) const fn after(self) -> Option<i64> {
+        self.after
+    }
+
+    /// The items that a read needs for the page: its size, and one more that tells
+    /// whether items remain past it.
+    pub(super) const fn items_to_read(self) -> usize {
+        self.size.saturating_add(1)
+    }
+}
+
 /// The window that `asked` names in the list `kind`.
 ///
 /// Errors: `InvalidCall` for a cursor that does not read as a cursor of
@@ -211,7 +224,8 @@ pub(super) fn window_of(kind: ListKind, asked: &PageAsked) -> Result<PageWindow,
 }
 
 /// The page of `all` (in ascending position order) that `window` names. The
-/// page has a cursor when items remain past it.
+/// page has a cursor when items remain past it. `all` can be the whole list, or the
+/// first [`PageWindow::items_to_read`] items after the position of the window.
 pub(super) fn page_within<T>(
     kind: ListKind,
     all: Vec<T>,
