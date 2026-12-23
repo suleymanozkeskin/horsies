@@ -187,7 +187,6 @@ def _is_absent(reason: object) -> bool:
             horsies.RunNotFound,
             horsies.RunDroppedByRetention,
             horsies.RunNotFoundMayStillCommit,
-            horsies.RunOfAnotherDefinition,
         ),
     )
 
@@ -273,11 +272,9 @@ def _task_ref(task_id: object) -> TaskRunRef[Any, Any, Any]:
     return cast('TaskRunRef[Any, Any, Any]', TaskRunRef.of_id(parsed_id))
 
 
-def _workflow_ref(workflow_id: object) -> horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any]:
-    if isinstance(workflow_id, (horsies.DurableRunRef, horsies.GraphRunRef)):
-        return workflow_id
+def _workflow_run_id(workflow_id: object) -> WorkflowRunId:
     if isinstance(workflow_id, WorkflowRunId):
-        return cast('horsies.DurableRunRef[Any, Any, Any]', horsies.DurableRunRef.of_id(workflow_id))
+        return workflow_id
     text = str(workflow_id)
     parsed_id = _workflow_id_from_text(text)
     if parsed_id is None:
@@ -285,7 +282,21 @@ def _workflow_ref(workflow_id: object) -> horsies.DurableRunRef[Any, Any, Any] |
             MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
             f'workflow id {text!r} is not a WorkflowRunId text or a UUID',
         )
-    return cast('horsies.DurableRunRef[Any, Any, Any]', horsies.DurableRunRef.of_id(parsed_id))
+    return parsed_id
+
+
+async def _workflow_ref(
+    app: AsyncHorsies, workflow_id: object
+) -> horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any] | None:
+    """The ref of the run in the form that the run has (a graph or a durable function), or None when there is no run."""
+    if isinstance(workflow_id, (horsies.DurableRunRef, horsies.GraphRunRef)):
+        return workflow_id
+    found = await app.workflow_run(_workflow_run_id(workflow_id))
+    if isinstance(found, Found):
+        return found.value
+    if _is_absent(found.reason):
+        return None
+    raise _read_error(f'workflow_run({workflow_id})', found)
 
 
 def _task_status_text(status: object) -> str:
@@ -674,7 +685,9 @@ def _workflow_detail_of(
 
 async def read_workflow_detail(app: AsyncHorsies, workflow_id: object) -> WorkflowRunDetail | None:
     """Read workflow-run state and graph steps through the redesigned public API."""
-    ref = _workflow_ref(workflow_id)
+    ref = await _workflow_ref(app, workflow_id)
+    if ref is None:
+        return None
     result = await app.state(ref)
     if isinstance(result, Found):
         nodes = await _read_workflow_nodes(app, ref)

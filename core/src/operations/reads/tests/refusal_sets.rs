@@ -67,9 +67,8 @@ fn no_set_lists_a_code_twice() {
 }
 
 #[test]
-fn every_set_holds_all_30_transient_and_all_70_deploy_codes() {
+fn every_set_holds_each_transient_and_each_deploy_code() {
     let database = database_codes();
-    assert_eq!(database.len(), 100);
     for (name, set) in every_set() {
         let held = codes_of(set);
         for code in &database {

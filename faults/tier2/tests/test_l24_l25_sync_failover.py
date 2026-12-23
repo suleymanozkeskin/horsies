@@ -138,6 +138,7 @@ from faults.tier2.harness.replication import (
     wait_async_standby_ready,
 )
 from faults.tier2.harness.verdicts import (
+    L24_REAPER_PROBES_MINIMUM,
     L24_TOLERANCE_MARGIN_S,
     AsyncControlObservation,
     L24DeadlineBelowRttObservation,
@@ -1205,7 +1206,7 @@ async def _run_single_kind_sync_probe(
     """Prove one commit kind waits >= D under sync replication and survives a fenced SIGKILL inside [0, D).
 
     Because every Horsies write kind invokes ``pg_notify`` inside its committing transaction,
-    PostgreSQL 16's ``PreCommit_Notify`` holds ``LockSharedObject(DatabaseRelationId, 0, AccessExclusiveLock)``
+    PostgreSQL's ``PreCommit_Notify`` holds ``LockSharedObject(DatabaseRelationId, 0, AccessExclusiveLock)``
     across ``SyncRepWaitForLSN`` and strictly serializes concurrent notifying commits by ``D`` each.
     Giving each kind its own latency-``D`` commit followed immediately by fenced ``SIGKILL`` proves
     ``0 <= before_kill_s < D`` independently for every claimed kind.
@@ -1949,7 +1950,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                             calls_during_cut = max(calls_during_cut, calls_now)
 
                     if now_mono >= nominal_restore_target:
-                        if not window.tolerance_separable or (calls_during_cut - calls_before) >= 1:
+                        if not window.tolerance_separable or (calls_during_cut - calls_before) >= L24_REAPER_PROBES_MINIMUM:
                             break
                         if now_mono >= max_restore_target:
                             break
@@ -2272,7 +2273,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
 
     duration_s = round(time.monotonic() - started, 2)
     precondition_label = (
-        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}, '
         f'track_functions=pl); profile={timing.name} '
         f'(O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s, '
@@ -2402,8 +2403,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         else (
             f'timeline={pre_primary_timeline}->{post_standby_timeline} '
             f'outage={actual_outage_s}s(O={window.regain_overhead_s:g}s,T={window.outage_tolerance_s:g}s,sep={window.tolerance_separable}) '
-            f'reaper_probe={reaper_probe_window_s}s(>={window.reaper_min_probe_window_s:g}s) '
-            f'unheld_owners_delta={reaper_unheld_owners_calls_delta} owner_gone={held_tasks_owner_gone_count} '
+            f'reaper_probe={reaper_probe_window_s}s '
+            f'unheld_owners_delta={reaper_unheld_owners_calls_delta}(>={L24_REAPER_PROBES_MINIMUM}) owner_gone={held_tasks_owner_gone_count} '
             f'worker_gen={pre_worker_generation}->{post_worker_generation} '
             f'[reason={dec_owner_gone.reason}]{cleanup_suffix}'
         )
@@ -3328,7 +3329,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
     duration_s = round(time.monotonic() - started, 2)
     precondition_label = (
-        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'profile={timing.name} (RB={window.regain_bound_s:g}s, '
         f'owner_gone_span={window.owner_gone_span_s:g}s, '
@@ -3872,7 +3873,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
 
     duration_s = round(time.monotonic() - started, 2)
     precondition_label = (
-        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'profile={timing.name} (end_write_deadline={bounds.end_write_deadline_ms}ms < '
         f'repl_D={bounds.repl_latency_ms}ms, observe={bounds.observe_after_syncrep_s:g}s)'

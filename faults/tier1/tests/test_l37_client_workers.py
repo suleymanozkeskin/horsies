@@ -120,9 +120,6 @@ from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
     BURST_POLL_S as L3_BURST_POLL_S,
 )
 from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
-    BURST_WINDOW_S as L3_BURST_WINDOW_S,
-)
-from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
     IDLE_POOL_SETTLE_S as L3_IDLE_POOL_SETTLE_S,
 )
 from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
@@ -136,9 +133,6 @@ from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
 )
 from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
     RECLAIM_TOLERANCE_S as L3_RECLAIM_TOLERANCE_S,
-)
-from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
-    RESET_PEER_TOXICITY as L3_CLAIM_RESET_TOXICITY,
 )
 from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
     TASK_COUNT as L3_TASK_COUNT,
@@ -197,7 +191,13 @@ CTL_GATED_READY_TIMEOUT_S: Final = 30.0
 CTL_BATCH_CHUNK: Final = 50
 
 # L3 client toxic names and lost-start-reply bounds.
-L3_CLAIM_RESET_TOXIC_NAME: Final = 'l37_l3_claim_rst'
+L3_CLAIM_DELAY_TOXIC_NAME: Final = 'l37_l3_claim_delay'
+# The time that a reply of the server waits in the proxy. The claim is committed at the server while its reply waits, and the
+# link is cut in that time. It is longer than one read of the task states through the client image.
+L3_CLAIM_REPLY_DELAY_MS: Final = 2_000
+# The wait for the claim and for the orphans: the notice and up to three replies of one claim pass, each with the delay, and a
+# margin. It stays below the 25 s after which a worker of the fast profile without a beat stops itself.
+L3_CLAIM_WINDOW_S: Final = 10.0
 L3_START_RESET_TOXIC_NAME: Final = 'l37_l3_start_rst'
 L3_START_RESET_TOXICITY: Final = 0.5
 L3_START_WARMUP_COUNT: Final = WORKER_ISOLATED_COUNT
@@ -798,12 +798,16 @@ async def _execute_client_l2_row(env: FaultEnv, client: L37Client, *, row_id: st
 # --------------------------------------------------------------------------- #
 
 
+def _is_claimed_and_not_started(detail: object) -> bool:
+    return isinstance(detail, dict) and detail.get('status') == 'CLAIMED' and detail.get('started_at') is None
+
+
 async def _execute_client_l3_claim_row(env: FaultEnv, client: L37Client, *, row_id: str) -> None:
     started = time.monotonic()
     spec = _build_client_spec(env, client)
     fault_label = (
-        f'{spec.display_name} worker downstream reset_peer '
-        f'(toxicity={L3_CLAIM_RESET_TOXICITY}) on claim_pass reply during {L3_TASK_COUNT}-task burst'
+        f'{spec.display_name} worker link cut while the claim_pass reply waits in the proxy '
+        f'({L3_CLAIM_REPLY_DELAY_MS} ms) during a {L3_TASK_COUNT}-task burst'
     )
     invariant_label = (
         f'{spec.display_name} orphaned CLAIMED rows reclaimed within lease+renew bound; '
@@ -890,26 +894,21 @@ async def _execute_client_l3_claim_row(env: FaultEnv, client: L37Client, *, row_
                     ready_name,
                     timeout_s=CTL_GATED_READY_TIMEOUT_S,
                 )
-                env.toxiproxy.add_reset_peer(
+                env.toxiproxy.add_toxic(
                     'worker-pg',
-                    timeout_ms=0,
+                    name=L3_CLAIM_DELAY_TOXIC_NAME,
+                    toxic_type='latency',
                     stream='downstream',
-                    name=L3_CLAIM_RESET_TOXIC_NAME,
-                    toxicity=L3_CLAIM_RESET_TOXICITY,
+                    attributes={'latency': L3_CLAIM_REPLY_DELAY_MS, 'jitter': 0},
                 )
-                if _verify_reset_toxic_active(env, toxic_name=L3_CLAIM_RESET_TOXIC_NAME):
-                    reset_toxic_proven = True
-                env.mark_fault_injected(
-                    f'{row_id} reset_peer during {L3_TASK_COUNT}-task claim burst '
-                    f'(attempt {inject_attempts})',
-                )
+                link_cut = False
                 env.write_gate(run_id, gate_name)
                 sent = await send_task
                 batch_ids = [str(tid) for tid in sent['task_ids']]
                 all_task_ids.extend(batch_ids)
                 expected_task_ids.extend(batch_ids)
 
-                burst_deadline = time.monotonic() + L3_BURST_WINDOW_S
+                burst_deadline = time.monotonic() + L3_CLAIM_WINDOW_S
                 polled_once = False
                 while not polled_once or time.monotonic() < burst_deadline:
                     polled_once = True
@@ -921,12 +920,20 @@ async def _execute_client_l3_claim_row(env: FaultEnv, client: L37Client, *, row_
                     )
                     dropped_backend_pids.update(pre_pids - cur_pids)
                     details = await _ctl_json(env, spec, ['task-details', *batch_ids])
+                    if not link_cut:
+                        if any(_is_claimed_and_not_started(detail) for detail in details):
+                            env.toxiproxy.set_enabled('worker-pg', False)
+                            link_cut = True
+                            reset_toxic_proven = env.toxiproxy.get_proxy('worker-pg').get('enabled') is False
+                            env.mark_fault_injected(
+                                f'{row_id} link cut during {L3_TASK_COUNT}-task claim burst '
+                                f'(attempt {inject_attempts})',
+                            )
+                        else:
+                            await asyncio.sleep(L3_BURST_POLL_S)
+                        continue
                     for tid, detail in zip(batch_ids, details, strict=True):
-                        if (
-                            isinstance(detail, dict)
-                            and detail.get('status') == 'CLAIMED'
-                            and detail.get('started_at') is None
-                        ):
+                        if _is_claimed_and_not_started(detail):
                             batch_orphans.add(tid)
                             orphaned_claimed_ids.add(tid)
                             attempts = detail.get('attempts') or []
@@ -958,6 +965,7 @@ async def _execute_client_l3_claim_row(env: FaultEnv, client: L37Client, *, row_
                 dropped_backend_pids.update(pre_pids - post_pids)
                 t_clear = time.monotonic()
                 env.toxiproxy.clear_toxics('worker-pg')
+                env.toxiproxy.set_enabled('worker-pg', True)
 
             batch_terminal = await _ctl_json(
                 env,

@@ -595,7 +595,7 @@ async def test_l42_db_clock_backward(tier2_env: Tier2FaultEnv) -> None:
         fault='libfaketime DB clock backward jump',
         invariant='claim_generation monotonic and distinct, no schedule slot double-fires, monotonic worker liveness unaffected',
         clients='Python',
-        precondition='Linux Docker host; PostgreSQL 16 with libfaketime and the L19 scheduler',
+        precondition='Linux Docker host; PostgreSQL with libfaketime and the L19 scheduler',
         verdict=dec.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=f'{dec.verdict.value} ({dec.reason}): {dec.fault_proof or setup_error or post_fault_error or ""}',
