@@ -1214,7 +1214,7 @@ describe("check(definitions) static verification", () => {
   });
 
   it("reports a graph node id with a lone surrogate as TEXT_NOT_UTF8 naming the surrogate", () => {
-    const { def: taskDef, impl: taskImpl } = makeBaseTask("graph_surrogate_step");
+    const { def, impl: taskImpl } = makeBaseTask("graph_surrogate_step");
 
     const graph = defineGraph({
       name: "surrogate_node_graph",
@@ -1234,7 +1234,7 @@ describe("check(definitions) static verification", () => {
           implement(graph, {
             checkInputs: [{ id: "ok" }],
             build(g, input) {
-              const node = g.task("a\ud800", taskDef, input);
+              const node = g.task("a\ud800", def, input);
 
               return g.end({ output: node, completesWhen: AllOf([node]) });
             },

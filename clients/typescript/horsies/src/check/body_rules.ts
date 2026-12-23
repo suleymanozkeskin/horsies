@@ -143,6 +143,22 @@ export const SEND_METHODS: Readonly<Record<SendMethod, "TASK" | "WORKFLOW">> = {
   signalOrStart: "WORKFLOW",
 };
 
+/** The builder methods that make a node with a target. The second argument names it: the first is the node id. */
+export type NodeMethod = "task" | "child";
+
+/** For each of these methods, what its second argument names. */
+export const NODE_METHODS: Readonly<Record<NodeMethod, "TASK" | "WORKFLOW">> = { task: "TASK", child: "WORKFLOW" };
+
+/** Whether the builder method `name` makes a node with a target. Pure. */
+export function isNodeMethod(name: string): name is NodeMethod {
+  return Object.hasOwn(NODE_METHODS, name);
+}
+
+/** What the target argument of a step, child or node call names. Pure. */
+export function targetKindOf(method: TargetMethod | NodeMethod): "TASK" | "WORKFLOW" {
+  return isNodeMethod(method) ? NODE_METHODS[method] : TARGET_METHODS[method].target;
+}
+
 /** Whether the context method `name` sends or starts a run outside the body. Pure. */
 export function isSendMethod(name: string): name is SendMethod {
   return Object.hasOwn(SEND_METHODS, name);

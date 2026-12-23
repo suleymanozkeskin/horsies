@@ -223,6 +223,41 @@ describe("check reports the builder mistakes and the nesting", () => {
     assert.equal(result.error.problems.some((p) => p.code === "CHILD_NESTING_CANNOT_END"), true);
   });
 
+  it("check refuses a cleanup node behind a node that the end needs, and accepts one behind a node that may fail", () => {
+    const graph = graphDefinition("k5_cleanup_graph");
+
+    const codesOf = (body: GraphBody<{ readonly id: string }, number>): readonly string[] => {
+      const result = check(Definitions({ tasks: [stepImpl], workflows: [implement(graph, body)] }));
+
+      return result.kind === "OK" ? [] : result.error.problems.map((problem) => problem.code);
+    };
+
+    const neverCleansUp = codesOf({
+      checkInputs: [{ id: "x" }],
+      build(g) {
+        const work = g.task("work", stepTask, { id: "work", upstream: undefined });
+        const report = g.task("report", stepTask, { id: "report", upstream: undefined }, { waitsFor: AllOf([work]) });
+        const cleanup = g.task("cleanup", stepTask, { id: "cleanup", upstream: undefined }, { waitsFor: AllOf([work.ended()]) });
+
+        return g.end({ output: report, completesWhen: AllOf([report, cleanup]) });
+      },
+    });
+
+    const cleansUp = codesOf({
+      checkInputs: [{ id: "x" }],
+      build(g) {
+        const work = g.task("work", stepTask, { id: "work", upstream: undefined });
+        const report = g.task("report", stepTask, { id: "report", upstream: undefined }, { waitsFor: AllOf([work]) });
+        const cleanup = g.task("cleanup", stepTask, { id: "cleanup", upstream: undefined }, { waitsFor: AllOf([work.ended()]) });
+
+        return g.end({ output: cleanup, completesWhen: AllOf([cleanup, report.ended()]) });
+      },
+    });
+
+    assert.deepEqual(neverCleansUp, ["ENDED_NODE_REQUIRED_BY_END_JOIN"]);
+    assert.deepEqual(cleansUp, []);
+  });
+
   it("check names no nesting problem for a child that has an end", () => {
     const parent = graphDefinition("k5_parent_graph");
     const leaf = graphDefinition("k5_leaf_graph");

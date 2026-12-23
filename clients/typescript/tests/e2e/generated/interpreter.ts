@@ -1045,7 +1045,7 @@ function checkInputs(): RunInput[] {
     path: "check2",
     nodes: [
       { t: "TaskNode", id: "n0", work: checkWork("check2.n0"), waits_for: null, bind: [] },
-      { t: "SleepNode", id: "n1", units: 1, waits_for: { t: "AllOf", refs: [{ t: "Ref", node: "n0", ended: true }] } },
+      { t: "SleepNode", id: "n1", units: 1, waits_for: { t: "AllOf", refs: [{ t: "Ref", node: "n0", ended: false }] } },
       { t: "JoinNode", id: "n2", join: { t: "AnyOf", refs: [{ t: "Ref", node: "n0", ended: false }, { t: "Ref", node: "n1", ended: false }] } },
       {
         t: "TaskNode",
