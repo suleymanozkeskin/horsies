@@ -83,7 +83,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
      ), \
      parts AS ( \
          SELECT 1::int2 AS part, r.run_limit_id, r.limit_key_digest AS key_digest, r.id, \
-                1::int2 AS subject_kind, r.is_drawn, r.due_at, q.state AS live_state, \
+                false AS is_workflow, r.is_drawn, r.due_at, q.state AS live_state, \
                 p.taken_from, coalesce(q.claimed_at, e.claimed_at) AS claimed_at, e.ended_at, \
                 NULL::int8 AS in_line, NULL::bytea AS change \
            FROM recent r \
@@ -97,7 +97,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
                                  AND x.retention_class_id = r.retention_class_id LIMIT 1) e ON true \
           WHERE r.run_limit_id IS NOT NULL \
          UNION ALL \
-         (SELECT 2::int2, h.run_limit_id, h.key_digest, h.holder_id, h.holder_kind, false, \
+         (SELECT 2::int2, h.run_limit_id, h.key_digest, h.holder_id, h.holder_kind = 2, false, \
                  CASE WHEN h.holder_kind = 1 THEN w.read_since \
                       ELSE least(h.taken_from, horsies.horsies_now()) END, \
                  NULL::int2, h.taken_from, NULL::timestamptz, NULL::timestamptz, NULL::int8, \
@@ -108,12 +108,12 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
              AND NOT EXISTS (SELECT 1 FROM workflows r WHERE r.id = h.holder_id) \
            LIMIT $3) \
          UNION ALL \
-         (SELECT 3::int2, k.run_limit_id, k.key_digest, NULL::uuid, NULL::int2, false, \
+         (SELECT 3::int2, k.run_limit_id, k.key_digest, NULL::uuid, false, false, \
                  NULL::timestamptz, NULL::int2, NULL::timestamptz, NULL::timestamptz, \
                  NULL::timestamptz, k.waiters::int8, NULL::bytea \
             FROM horsies.horsies_run_limit_keys k WHERE k.waiters > 0 LIMIT $3) \
          UNION ALL \
-         (SELECT 4::int2, c.run_limit_id, c.key_digest, NULL::uuid, NULL::int2, false, \
+         (SELECT 4::int2, c.run_limit_id, c.key_digest, NULL::uuid, false, false, \
                  coalesce(c.taken_from, c.reuse_from) - m.place_reuse_after, \
                  NULL::int2, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, \
                  NULL::int8, NULL::bytea \
@@ -123,7 +123,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
              AND coalesce(c.taken_from, c.reuse_from) > horsies.horsies_now() \
            LIMIT $3) \
          UNION ALL \
-         SELECT 5::int2, r.run_limit_id, r.limit_key_digest, r.id, 2::int2, false, r.due_at, \
+         SELECT 5::int2, r.run_limit_id, r.limit_key_digest, r.id, true, false, r.due_at, \
                 q.state, p.taken_from, r.limit_place_taken_at, r.ended_at, NULL::int8, \
                 NULL::bytea \
            FROM workflows r \
@@ -133,7 +133,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
            LEFT JOIN LATERAL (SELECT x.taken_from FROM horsies.horsies_run_limit_places x \
                                WHERE r.ended_at IS NULL AND x.holder_id = r.id LIMIT 1) p ON true \
          UNION ALL \
-         (SELECT 6::int2, o.subject_number, NULL::uuid, NULL::uuid, NULL::int2, false, \
+         (SELECT 6::int2, o.subject_number, NULL::uuid, NULL::uuid, false, false, \
                  o.applied_at, NULL::int2, NULL::timestamptz, NULL::timestamptz, \
                  NULL::timestamptz, NULL::int8, o.answer_detail \
             FROM read_window w \
@@ -144,7 +144,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
      SELECT w.runs, w.oldest_sent_at, horsies.horsies_now() AS as_of, \
             l.name AS limit_name, l.max_open, \
             round(extract(epoch FROM l.place_reuse_after) * 1000000)::int8 AS reuse_micros, \
-            s.part, s.key_digest, s.subject_kind, s.is_drawn, s.due_at, s.live_state, s.taken_from, \
+            s.part, s.key_digest, s.is_workflow, s.is_drawn, s.due_at, s.live_state, s.taken_from, \
             s.claimed_at, s.ended_at, s.in_line, s.change \
        FROM read_window w \
        LEFT JOIN (parts s JOIN horsies.horsies_run_limits l \
@@ -351,23 +351,15 @@ fn reuse_of(micros: Option<i64>) -> Result<Duration, BrokerError> {
 /// wake-ups has the same codes as the queue of the attempts.
 const IN_LINE: i16 = AttemptQueueState::WaitsForLimitPlace.to_db_code();
 
-/// The subject kinds of a place and of a queue entry.
-const TASK_RUN: i16 = 1;
-const WORKFLOW_RUN: i16 = 2;
-
 fn run_of(row: &Row) -> Result<SpanRun, RowDecodeError> {
     let stmt = &LIST_LIMITED_RUNS;
-    let subject_kind: Option<i16> = column(row, stmt, "subject_kind")?;
+    let is_workflow: bool = column(row, stmt, "is_workflow")?;
     let is_drawn: bool = column(row, stmt, "is_drawn")?;
-    match (subject_kind, is_drawn) {
-        (Some(TASK_RUN), true) => Ok(SpanRun::DrawnTask),
-        (Some(TASK_RUN), false) => Ok(SpanRun::EarlierTask),
-        (Some(WORKFLOW_RUN), _) => Ok(SpanRun::Workflow),
-        (other, _) => Err(RowDecodeError::Shape {
-            statement: stmt.name(),
-            reason: format!("the subject kind {other:?} is not known"),
-        }),
-    }
+    Ok(match (is_workflow, is_drawn) {
+        (true, _) => SpanRun::Workflow,
+        (false, true) => SpanRun::DrawnTask,
+        (false, false) => SpanRun::EarlierTask,
+    })
 }
 
 fn change_of(row: &Row) -> Result<BoundChange, RowDecodeError> {
