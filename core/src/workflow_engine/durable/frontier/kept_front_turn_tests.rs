@@ -28,7 +28,7 @@ async fn steps_in_a_row(ctx: &mut DurableContext) -> Result<DurableBodyResult, D
     for _ in 0..STEPS {
         let request = DurableTaskRequest::new("work.echo", b"1".to_vec());
         match ctx.run_task(request).await? {
-            DurableStepOutcome::Succeeded { output } => outputs.extend(output),
+            DurableStepOutcome::Succeeded(output) => outputs.extend(output),
             ended => panic!("the step ended {ended:?}"),
         }
     }
@@ -42,12 +42,13 @@ async fn turn(fx: &DurableFixture, begun: &BegunWakeUp, kept: &KeptFront) -> Dur
         kept_front: kept.clone(),
         ..DurableRunOptions::for_test_url(fx.db.url())
     };
-    let body = |ctx| Box::pin(steps_in_a_row(ctx)) as _;
     let pool = Arc::clone(&fx.pool);
-    run_durable_wake_up(pool, StatementLog::Off, begun, &options, body)
-        .await
-        .expect("the turn runs")
-        .outcome
+    run_durable_wake_up(pool, StatementLog::Off, begun, &options, |ctx| {
+        Box::pin(steps_in_a_row(ctx))
+    })
+    .await
+    .expect("the turn runs")
+    .outcome
 }
 
 /// After each end of a step, the turn that reads only the later steps knows what a
