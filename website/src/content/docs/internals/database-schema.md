@@ -791,7 +791,7 @@ Indexes:
 - `horsies_attempt_queue_claim`: `(route_id, priority, due_at, task_run_id)` where `((claimed_at IS NULL) AND (parked_at IS NULL))`
 - `horsies_attempt_queue_deadline`: `(deadline)` where `((deadline IS NOT NULL) AND (claimed_at IS NULL))`
 - `horsies_attempt_queue_lease`: `(lease_until, task_run_id)` where `(claimed_at IS NOT NULL)`
-- `horsies_attempt_queue_parked`: `(route_id, state)` where `(parked_at IS NOT NULL)`
+- `horsies_attempt_queue_parked`: `(route_id)` where `(parked_at IS NOT NULL)`
 
 #### `horsies_wake_up_queue`
 
