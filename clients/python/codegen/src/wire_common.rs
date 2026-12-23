@@ -21,9 +21,9 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import FrozenInstanceError, dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Final, Literal, cast
+from typing import Final, Literal, Never, cast, dataclass_transform
 
 from horsies._reasons import HorsiesDefect
 
@@ -32,6 +32,7 @@ __all__ = [
     'WireEncodeError',
     'WireEncoder',
     'WireDecoder',
+    'WireRecord',
     'OperationMeta',
     'RefusalRecord',
     'decode_answer_envelope',
@@ -64,6 +65,85 @@ class WireEncodeError(HorsiesDefect):
 
     def __init__(self, cause: str) -> None:
         super().__init__('wire encode', cause)
+
+
+_set_member: Final = object.__setattr__
+
+
+@dataclass_transform(eq_default=True, frozen_default=True, kw_only_default=True)
+class WireRecordType(type):
+    """The type of the generated record classes. The annotated members of a class become its slots, and the defaults that it
+    writes stay beside them. A type checker reads such a class as a frozen dataclass with keyword members."""
+
+    member_defaults: dict[str, object]
+
+    def __new__(cls, name: str, bases: tuple[type, ...], namespace: dict[str, object]) -> WireRecordType:
+        # SAFETY: the compiler writes the annotations of a class body as a dict with the names of the members.
+        members = tuple(cast('dict[str, object]', namespace.pop('__annotations__', {})))
+        defaults = {member: namespace.pop(member) for member in members if member in namespace}
+        record = super().__new__(cls, name, bases, {**namespace, '__slots__': members})
+        record.member_defaults = defaults
+        return record
+
+
+class WireRecord(metaclass=WireRecordType):
+    """The base of the generated records of the wire: frozen, with slots, equal by its members.
+
+    Every record shares these methods. There are hundreds of record classes in every process, and a class with generated
+    methods of its own (`dataclass`) takes several times the memory of its slots and most of the import time."""
+
+    def __init__(self, **members: object) -> None:
+        for name, value in members.items():
+            _set_member(self, name, value)
+        names = _names_of(self)
+        if len(members) == len(names):
+            return
+        for name in names:
+            if name not in members:
+                _set_member(self, name, _default_of(self, name))
+
+    def __setattr__(self, name: str, value: object) -> Never:
+        raise FrozenInstanceError(f'cannot assign to field {name!r}')
+
+    def __delattr__(self, name: str) -> Never:
+        raise FrozenInstanceError(f'cannot delete field {name!r}')
+
+    def __eq__(self, other: object) -> bool:
+        if type(self) is not type(other):
+            return NotImplemented
+        return _values_of(self) == _values_of(other)
+
+    def __hash__(self) -> int:
+        return hash(_values_of(self))
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return _record_of, (type(self), dict(zip(_names_of(self), _values_of(self), strict=True)))
+
+    def __repr__(self) -> str:
+        members = ', '.join(f'{name}={getattr(self, name)!r}' for name in _names_of(self))
+        return f'{type(self).__qualname__}({members})'
+
+
+def _record_of(record: type[WireRecord], members: dict[str, object]) -> WireRecord:
+    """The copy of a record out of its members, for `copy` and `pickle`."""
+    return record(**members)
+
+
+def _names_of(record: object) -> tuple[str, ...]:
+    # SAFETY: `WireRecordType` writes the slots of each record as a tuple of its member names.
+    return cast('tuple[str, ...]', type(record).__dict__['__slots__'])
+
+
+def _values_of(record: object) -> tuple[object, ...]:
+    return tuple(getattr(record, name) for name in _names_of(record))
+
+
+def _default_of(record: WireRecord, name: str) -> object:
+    """Raises `TypeError` for a member with no default, as the constructor of a dataclass does."""
+    defaults = type(record).member_defaults
+    if name not in defaults:
+        raise TypeError(f'{type(record).__qualname__} is made without its member {name!r}')
+    return defaults[name]
 
 
 class WireEncoder:
@@ -100,29 +180,35 @@ class WireEncoder:
 class WireDecoder:
     """Decodes parsed JSON metadata and slices value slots from a value buffer."""
 
-    __slots__ = ('_values',)
+    __slots__ = ('_answer_of', '_values')
 
-    def __init__(self, values: bytes) -> None:
+    def __init__(self, values: bytes, answer_of: str | None = None) -> None:
         self._values = values
+        self._answer_of = answer_of
+
+    def refused(self, cause: str) -> WireDecodeError:
+        """The defect `cause` of this answer. Answers with an equal shape share its decoder, whose texts name the first of
+        them, so the defect names the answer that was read."""
+        return WireDecodeError(cause if self._answer_of is None else f'{self._answer_of}: {cause}')
 
     def expect_dict(self, raw: object, path: str) -> dict[str, object]:
         if not isinstance(raw, dict):
-            raise WireDecodeError(f'{path}: expected object, got {type(raw).__name__}')
+            raise self.refused(f'{path}: expected object, got {type(raw).__name__}')
         return cast('dict[str, object]', raw)
 
     def expect_list(self, raw: object, path: str) -> list[object]:
         if not isinstance(raw, list):
-            raise WireDecodeError(f'{path}: expected list, got {type(raw).__name__}')
+            raise self.refused(f'{path}: expected list, got {type(raw).__name__}')
         return cast('list[object]', raw)
 
     def expect_bool(self, raw: object, path: str) -> bool:
         if not isinstance(raw, bool):
-            raise WireDecodeError(f'{path}: expected bool, got {type(raw).__name__}')
+            raise self.refused(f'{path}: expected bool, got {type(raw).__name__}')
         return raw
 
     def expect_int(self, raw: object, path: str) -> int:
         if isinstance(raw, bool) or not isinstance(raw, int):
-            raise WireDecodeError(f'{path}: expected int, got {type(raw).__name__}')
+            raise self.refused(f'{path}: expected int, got {type(raw).__name__}')
         return raw
 
     def expect_decimal_int(self, raw: object, path: str) -> int:
@@ -130,17 +216,17 @@ class WireDecoder:
         try:
             return int(text)
         except ValueError as err:
-            raise WireDecodeError(f'{path}: invalid decimal integer {text!r}') from err
+            raise self.refused(f'{path}: invalid decimal integer {text!r}') from err
 
     def expect_str(self, raw: object, path: str) -> str:
         if not isinstance(raw, str):
-            raise WireDecodeError(f'{path}: expected str, got {type(raw).__name__}')
+            raise self.refused(f'{path}: expected str, got {type(raw).__name__}')
         return raw
 
     def expect_choice(self, raw: object, allowed: tuple[str, ...], path: str) -> str:
         text = self.expect_str(raw, path)
         if text not in allowed:
-            raise WireDecodeError(f'{path}: unexpected choice {text!r}')
+            raise self.refused(f'{path}: unexpected choice {text!r}')
         return text
 
     def expect_uuid(self, raw: object, path: str) -> uuid.UUID:
@@ -148,7 +234,7 @@ class WireDecoder:
         try:
             return uuid.UUID(text)
         except ValueError as err:
-            raise WireDecodeError(f'{path}: invalid UUID {text!r}') from err
+            raise self.refused(f'{path}: invalid UUID {text!r}') from err
 
     def expect_epoch_micros(self, raw: object, path: str) -> datetime:
         micros = self.expect_int(raw, path)
@@ -164,7 +250,7 @@ class WireDecoder:
         length = self.expect_int(obj.get('length'), f'{path}.length')
         end = offset + length
         if offset < 0 or length < 0 or end > len(self._values):
-            raise WireDecodeError(
+            raise self.refused(
                 f'{path}: slot [{offset}..{end}] outside value buffer of {len(self._values)} bytes'
             )
         return self._values[offset:end]
