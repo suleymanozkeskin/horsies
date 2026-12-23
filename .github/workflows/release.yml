@@ -264,11 +264,11 @@ jobs:
       contents: read
     uses: ./.github/workflows/tests-full.yml
 
-  # The contract check (tools/contract-check) at the release commit: rules
-  # 1 to 3 against the merge base with main, and rule 4: a patch release keeps
-  # the release line of the previous release tag. build-sdist and build-crates
-  # need it, and every wheel, crate and npm publish job needs one of them, so a
-  # failed check stops every registry.
+  # The contract check (tools/contract-check) at the release commit: the
+  # committed snapshot is the one of this build, and a patch release keeps the
+  # contract of the previous release tag. build-sdist and build-crates need it,
+  # and every wheel, crate and npm publish job needs one of them, so a failed
+  # check stops every registry.
   contract-check:
     needs: metadata
     runs-on: ubuntu-latest
@@ -307,9 +307,7 @@ jobs:
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
           HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
-        run: |
-          base="$(git merge-base origin/main HEAD)"
-          .github/scripts/contract-check.sh "$base" "$VERSION" HEAD
+        run: .github/scripts/contract-check.sh "$VERSION" HEAD
 
   # The native addon of every platform, the npm packages and their checks,
   # at the release commit. The called workflow uploads the checked tarballs
