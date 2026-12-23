@@ -45,6 +45,7 @@ use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
 use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::{render_quarantine_detail, QuarantineDetail};
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
+use crate::workflow_engine::quarantine::live_call::{CodeAtStep, LiveCall, LiveCallNames};
 
 use super::common::ApiError;
 use super::run_parts::{EndHookView, OpenWaitView, PublishedValueView, SignalView};
@@ -660,6 +661,9 @@ pub(crate) struct WorkflowRunView {
     /// The step that the quarantine names; `None` for a run that is not
     /// quarantined and for a reason that names no step.
     pub quarantine_step_seq: Option<i32>,
+    /// What the code does now at that step, for a replay that differs from the
+    /// record. `None` for every other reason.
+    pub quarantine_code_now: Option<CodeAtStepView>,
     /// The id of the current quarantine, which an unblock names.
     pub quarantine_id: Option<i64>,
     #[serde(serialize_with = "optional_utc")]
@@ -736,6 +740,7 @@ impl WorkflowRunView {
             quarantine_reason: run.quarantine_reason,
             quarantine_detail: quarantine.map(|held| render_quarantine_detail(&held.detail)),
             quarantine_step_seq: quarantine.and_then(|held| quarantined_step(&held.detail)),
+            quarantine_code_now: quarantine.and_then(|held| CodeAtStepView::of(&held.detail)),
             quarantine_id: quarantine.map(|held| held.id.event_seq()),
             quarantined_at: run.quarantined_at,
             wait_summary: None,
@@ -912,6 +917,64 @@ pub(super) fn quarantined_step(detail: &QuarantineDetail) -> Option<i32> {
         | QuarantineDetail::NewSegmentDropsBufferedSignal { .. }
         | QuarantineDetail::NewSegmentChangesRunLimit { .. }
         | QuarantineDetail::GraphBuildRefused { .. } => None,
+    }
+}
+
+/// What the code of a run does now at the step where its record differs.
+#[derive(Debug, Serialize)]
+#[serde(tag = "does", rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum CodeAtStepView {
+    /// It makes this call. The fields are the ones of a recorded step.
+    MakesCall {
+        kind: String,
+        name: Option<String>,
+        /// The version of a child run that the code asks for.
+        version: Option<i16>,
+        /// The first steps that a stop names.
+        stopped_steps: Vec<i32>,
+        /// How many steps the stop names.
+        stopped_step_count: u32,
+    },
+    /// It returned before the step.
+    Returned,
+    /// Its context call took the step and left no record.
+    LeftNoRecord { call: String },
+}
+
+impl CodeAtStepView {
+    /// The view of what `detail` says of the code. `None`: a reason that is no
+    /// difference of a replay. Pure.
+    fn of(detail: &QuarantineDetail) -> Option<Self> {
+        let (QuarantineDetail::JournalMismatch { code_now, .. }
+        | QuarantineDetail::StepInputChanged { code_now, .. }) = detail
+        else {
+            return None;
+        };
+        Some(match code_now {
+            CodeAtStep::MakesCall { call } => Self::of_call(call),
+            CodeAtStep::Returned => Self::Returned,
+            CodeAtStep::LeftNoRecord { call } => Self::LeftNoRecord {
+                call: call.as_str().to_owned(),
+            },
+        })
+    }
+
+    fn of_call(call: &LiveCall) -> Self {
+        let (name, version, stopped_steps, stopped_step_count) = match &call.names {
+            LiveCallNames::Nothing => (None, None, Vec::new(), 0),
+            LiveCallNames::Name { name } => (Some(name), None, Vec::new(), 0),
+            LiveCallNames::WorkflowVersion { name, version } => {
+                (Some(name), Some(*version), Vec::new(), 0)
+            }
+            LiveCallNames::Steps { count, first } => (None, None, first.clone(), *count),
+        };
+        Self::MakesCall {
+            kind: step_kind_text(call.step_kind.as_read()),
+            name: name.map(|name| name.as_str().to_owned()),
+            version,
+            stopped_steps,
+            stopped_step_count,
+        }
     }
 }
 

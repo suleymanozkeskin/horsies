@@ -64,7 +64,12 @@ impl DurableContext {
         mismatch: ReplayMismatch,
         live: &[u8],
     ) -> ReplayMismatch {
-        let QuarantineDetail::StepInputChanged { step_seq, cause } = &mismatch.detail else {
+        let QuarantineDetail::StepInputChanged {
+            step_seq,
+            cause,
+            code_now,
+        } = &mismatch.detail
+        else {
             return mismatch;
         };
         let change = match self.recorded_input(*step_seq).await {
@@ -86,7 +91,7 @@ impl DurableContext {
         let words = format!("{} {}", cause.as_str(), change.words());
         ReplayMismatch::of(
             *step_seq,
-            QuarantineDetail::step_input_changed(*step_seq, &words),
+            QuarantineDetail::step_input_changed(*step_seq, &words, code_now.clone()),
         )
     }
 

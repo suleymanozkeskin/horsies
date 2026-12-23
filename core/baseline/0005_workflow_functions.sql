@@ -2580,6 +2580,11 @@ BEGIN
              wake_up_began_at = NULL,
              wake_up_worker_id = NULL,
              wake_up_span_id = NULL,
+             -- The place still names its holder: it moves on further down in this transaction.
+             limit_place_taken_at = CASE WHEN run_limit_id IS NOT NULL THEN (
+                 SELECT p.taken_from FROM horsies_run_limit_places p
+                 WHERE p.holder_id = $1 AND p.taken_from <= $4
+             ) END,
              result_or_error = $8
          WHERE id = $1 AND retention_class_id = $2',
         v_run_leaf

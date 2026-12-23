@@ -1005,6 +1005,7 @@ core/src/workflow_engine/quarantine/detail.rs	QUARANTINE_PROBLEM_CODE_MAXIMUM	us
 core/src/workflow_engine/quarantine/detail.rs	QUARANTINE_PROBLEM_TEXT_MAXIMUM	usize	512	no
 core/src/workflow_engine/quarantine/list.rs	QUARANTINED_LIST_CURSOR_LIST_TAG	u8	5	no
 core/src/workflow_engine/quarantine/list.rs	QUARANTINED_LIST_CURSOR_VERSION	u8	1	no
+core/src/workflow_engine/quarantine/live_call.rs	STEP_NUMBER_JSON_BYTES	usize	12	no
 core/src/workflow_engine/signals/apply.rs	NEW_SIGNAL_SEQ	i64	i64::MAX	no
 core/src/workflow_engine/signals/end_request.rs	END_REQUEST_COMMAND_KIND	i16	11	no
 core/src/workflow_engine/signals/end_request.rs	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no
