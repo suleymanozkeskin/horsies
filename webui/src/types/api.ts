@@ -190,6 +190,15 @@ export interface FleetCoverage {
   classes: { queue: string; execution: ExecutionMode; coverage: ClassCoverage }[];
 }
 
+/** The due work of the last minutes, that the web server counts at each
+ *  interval. A young web server has fewer points than its window. */
+export interface DueHistory {
+  window_ms: number;
+  interval_ms: number;
+  /** The oldest first. `due` is `null` for a count that failed. */
+  points: { age_ms: number; due: { waits_for_seat: number; waits_for_cap: number; past_limit: boolean } | null }[];
+}
+
 /** What the whole cluster does now. */
 export interface Fleet {
   /** The age of the reading. The pauses are read with each request. */
@@ -218,6 +227,7 @@ export interface Fleet {
   open_waits: Part<{ name: StepKind; count: number }[]>;
   coverage: Part<FleetCoverage>;
   paused_queues: PausedQueue[];
+  due_history: DueHistory;
 }
 
 /** The registered names of one kind, in name order. */
@@ -857,6 +867,7 @@ export interface Worker {
   started_at: Instant;
   last_beat_at: Instant;
   liveness: WorkerLiveness;
+  start: WorkerStart;
   snapshot: WorkerSnapshot | null;
 }
 
@@ -925,12 +936,16 @@ export interface ProfileSettings {
 }
 
 /** What a worker started with. It never changes. */
-export interface WorkerConfiguration {
-  worker_id: number;
+export interface WorkerStart {
   death_span_ms: number;
   claim_lease_ms: number;
   /** `null`: a test runtime registered this worker, with no profile. */
   profile: ProfileSettings | null;
+}
+
+/** What a worker started with, and the priority of each queue. */
+export interface WorkerConfiguration extends WorkerStart {
+  worker_id: number;
   /** Every queue of the cluster, the first one claimed first. */
   queues: { queue: string; priority: number }[];
 }
