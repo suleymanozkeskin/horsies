@@ -757,7 +757,8 @@ async fn a_declared_error_whose_code_the_error_type_does_not_name_is_an_unknown_
     );
 }
 
-/// The core stores the code of a declared error, and no data when the data is over the stored value limit (8 MiB).
+/// Data of a declared error over the stored value limit (8 MiB) ends the run with a built-in code, and the detail names the
+/// error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_declared_error_whose_data_was_over_the_stored_limit_is_a_reason_of_the_wait() {
     let database = TestDatabase::create().await;
@@ -778,8 +779,8 @@ async fn a_declared_error_whose_data_was_over_the_stored_limit_is_a_reason_of_th
     .await;
     let read = answer.expect("scope");
     assert!(
-        read.contains("RunValueUnreadable") && read.contains("OUT_OF_STOCK"),
-        "the reason names the stored code: {read}"
+        read.contains("ResultTooLarge") && read.contains("OUT_OF_STOCK"),
+        "the reason names the limit and the error: {read}"
     );
 }
 
