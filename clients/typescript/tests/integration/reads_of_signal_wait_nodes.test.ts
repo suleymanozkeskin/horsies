@@ -80,7 +80,7 @@ describe("a signal wait node", () => {
 
         assert.equal(waiting.outcome, undefined);
 
-        assertOk(await rt.app.signal(run, Payment, { cents: 458 }));
+        assertDone(await rt.app.signal(run, Payment, { cents: 458 }));
         await runIdle();
         assertDone(await rt.clock.advance(Duration.hours(2)));
         await runIdle();
