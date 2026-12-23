@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import pathlib
 import signal
+import subprocess
 import time
 from typing import Never
 
@@ -37,7 +38,12 @@ async def test_a_worker_that_stops_itself_by_liveness_writes_the_reason_to_stder
             await asyncio.sleep(FROZEN_SECONDS)
         finally:
             worker.send_signal(signal.SIGCONT)
-        code = await asyncio.to_thread(worker.wait, 30)
+        try:
+            code = await asyncio.to_thread(worker.wait, 30)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            _, stderr = await asyncio.to_thread(worker.communicate, timeout=10)
+            pytest.fail(f'the worker did not end; its stderr: {stderr}')
         _, stderr = await asyncio.to_thread(worker.communicate, timeout=10)
     assert code == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.SELF_STOPPED_BY_LIVENESS], (code, stderr)
     assert 'self-stopping' in stderr, stderr
