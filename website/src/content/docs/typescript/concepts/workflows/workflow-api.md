@@ -370,11 +370,13 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 
 ## End Hooks
 
-An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
+An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
 
 - `EndHook.task(task, { deadline })` starts a task run. `deadline` is more than 0, or absent for none.
 - `EndHook.workflow(definition)` starts a run of a durable function or a graph.
 - The input of the target is `RunEndHookInput` for a run (`run`, `input`, `end`, `endKind`) or `StepEndHookInput` for a step or a node (`run`, `step`, `input`, `end`, `endKind`). Declare the input of the target with `h.runEndHookInput(definition)` or `h.stepEndHookInput(definition)`.
+- A graph that an end hook starts takes a sample of this input in its `checkInputs`, as a plain object with these members.
+- A durable function that an end hook starts can go on in a new segment with the input that it got: `ctx.newSegment(definition, input)`. A copy that the body builds itself is refused.
 - A hook whose target meets the depth limit or a full `REFUSE` run limit starts no run. The event `END_HOOK_NOT_STARTED_EVENT` records the cause.
 - `app.endHooks(run)` lists the runs that the end hooks of a run started. `app.endHooks(run, { step })` and `app.endHooks(run, { node })` do the same for one step of a durable function or one node of a graph.
 
@@ -420,7 +422,7 @@ A node that ends with a declared error, a failure, a cancel or a deadline does n
 
 ## Reading a Run
 
-`app.steps(run, { pageSize })` lists the nodes of a graph run with their states: `ENDED`, `SKIPPED`, an open state, or `RELEASED`. The `gate` example prints it for the run with two failing checks. `app.step(run, "node_id", task)` reads one node by its id, typed by its definition. A read before the first wake-up built the graph gives `NOT_READ` with `GRAPH_NOT_BUILT_YET`.
+`app.steps(run, { pageSize })` lists the nodes of a graph run with their states: `ENDED`, `SKIPPED`, an open state, or `RELEASED`. The `gate` example prints it for the run with two failing checks. `app.step(run, "node_id", task)` reads one node by its id, typed by its definition. `app.step(run, "node_id", signal)` reads a signal wait node: its outcome is `COMPLETED` with the payload, or `NOT_COMPLETED` with `SYSTEM_FAILURE` (`SIGNAL_WAIT_TIMED_OUT`), `CANCELLED` when the run ended first, or `NODE_SKIPPED`. A node of another definition, or of none (a sleep, a join), gives `NOT_READ` with the code `STEP_OF_ANOTHER_DEFINITION`. A read before the first wake-up built the graph gives `NOT_READ` with `GRAPH_NOT_BUILT_YET`.
 
 ## Next Steps
 

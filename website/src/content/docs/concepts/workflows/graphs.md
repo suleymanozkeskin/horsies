@@ -411,6 +411,8 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
 
+`end_hooks` start a task or a workflow at each end of the node. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too. A node that is skipped starts no hook.
+
 ## Joins
 
 A join is a rule over nodes. It is the value of `waits_for` and of `completes_when`.
@@ -453,7 +455,7 @@ A node that ends with a declared error, a failure, a cancel or a deadline does n
 
 ## Reading a Run
 
-`app.steps(run, page_size=)` lists the nodes of a graph run with their states: `StepEnded(node, end)`, `StepSkipped(node)`, `StepOpen`, `StepReleased`. `app.step(run, "node_id", task)` reads one node by its id. A read before the first wake-up built the graph gives `NotRead(GraphNotBuiltYet)`.
+`app.steps(run, page_size=)` lists the nodes of a graph run with their states: `StepEnded(node, end)`, `StepSkipped(node)`, `StepOpen`, `StepReleased`. `app.step(run, "node_id", task)` reads one node by its id. `app.step(run, "node_id", SignalClass)` reads a signal wait node: its outcome is `Completed(payload)`, `NotCompleted(SystemFailure)` with `SIGNAL_WAIT_TIMED_OUT`, `NotCompleted(Cancelled)` when the run ended first, or `NotCompleted(NodeSkipped)`. A node of another definition, or of none (a sleep, a join), gives `NotRead(InvalidCall)` with the code `STEP_OF_ANOTHER_DEFINITION`. A read before the first wake-up built the graph gives `NotRead(GraphNotBuiltYet)`.
 
 ## Next Steps
 

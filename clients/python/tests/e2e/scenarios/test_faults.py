@@ -49,7 +49,13 @@ class Effect:
     """Starts of the database step body beyond one per order: the step that died before its commit runs again."""
 
 
-EFFECT_OF_POINT: Final[dict[str, Effect]] = {
+@dataclass(frozen=True)
+class NotReached:
+    """The program never does the work of the point. A test that arms it gets the defect of an armed fault that never
+    happened, so the sweep leaves it out."""
+
+
+EFFECT_OF_POINT: Final[dict[str, Effect | NotReached]] = {
     # The start of the batch commits; the engine dies before the caller reads the reply.
     'AFTER_SEND_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0, start_reply_lost=True),
     # A claim is released and made again; nothing ran.
@@ -76,8 +82,10 @@ EFFECT_OF_POINT: Final[dict[str, Effect]] = {
     # The database step dies before its commit, inside a wake-up: that wake-up is lost, the step runs again, and its row
     # is committed once.
     'BEFORE_DATABASE_STEP_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=1, extra_database_steps=1),
-    # The program never quarantines a run: the point is never reached and the armed crash stays armed.
-    'AFTER_QUARANTINE_COMMIT': Effect(worker_replaced=False, lost_attempts=0, lost_wake_ups=0),
+    # No run of the program is quarantined, calls another run, or starts a new segment.
+    'AFTER_QUARANTINE_COMMIT': NotReached(),
+    'AFTER_RECORDED_CALL_COMMIT': NotReached(),
+    'AFTER_SEGMENT_COMMIT': NotReached(),
     # The end of a run is written; the engine dies before it tells anyone: the end stands.
     'AFTER_RUN_END_BEFORE_NOTICE': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0),
 }
@@ -221,8 +229,12 @@ def db_rows(url: str) -> dict[str, int]:
 
 
 def point_params() -> list[pytest.ParameterSet]:
-    """One test per crash point."""
-    return [pytest.param(point, id=point.name) for point in horsies.CrashPoint]
+    """One test per crash point that the program reaches, with what the crash leaves."""
+    return [
+        pytest.param(horsies.CrashPoint[name], effect, id=name)
+        for name, effect in EFFECT_OF_POINT.items()
+        if isinstance(effect, Effect)
+    ]
 
 
 async def live_worker_ids(app: horsies.AsyncHorsies) -> set[horsies.WorkerId]:
@@ -253,12 +265,11 @@ def test_flt_07_the_specification_names_every_crash_point() -> None:
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('point', point_params())
+@pytest.mark.parametrize(('point', 'effect'), point_params())
 async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same(
-    scenario: Scenario, point: horsies.CrashPoint, monkeypatch: pytest.MonkeyPatch
+    scenario: Scenario, point: horsies.CrashPoint, effect: Effect, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     prog = program()
-    effect = EFFECT_OF_POINT[point.name]
     monkeypatch.setenv('DATABASE_URL', scenario.url)
     with psycopg.connect(scenario.url, autocommit=True) as connection:
         connection.execute(DB_ROWS_SCHEMA)

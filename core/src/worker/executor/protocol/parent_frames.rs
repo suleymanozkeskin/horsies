@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -41,6 +42,9 @@ use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
+};
+use crate::worker::served_app::{
+    DefinitionField, DefinitionFields, DefinitionName, FieldDigest, ServedApp, ServedDefinitions,
 };
 use crate::worker_manifest::WorkerEndedSpans;
 
@@ -285,6 +289,9 @@ pub struct InitFrame {
     /// handler child builds its span maker from it; a task child ignores it
     /// and gets [`WorkerEndedSpans::NoSpans`].
     pub ended_spans: WorkerEndedSpans,
+    /// The app that the worker serves. A child whose program serves another
+    /// one reports it and takes no work.
+    pub served_app: ServedApp,
 }
 
 /// Whether a child runs the app's start hook before it takes work.
@@ -742,6 +749,40 @@ struct DatabaseInitWire<'a> {
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+enum ServedAppWire<'a> {
+    OfClient {
+        definitions: Vec<ServedDefinitionWire<'a>>,
+    },
+    NoClient,
+}
+
+/// The digest of each field of one definition, by the name of the field.
+type FieldDigestsWire = BTreeMap<&'static str, String>;
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ServedDefinitionWire<'a> {
+    Task {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
+    Workflow {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
+    WorkflowVersion {
+        name: &'a str,
+        version: i16,
+        fields: FieldDigestsWire,
+    },
+    Schedule {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum ParentWire<'a> {
     Init {
         protocol: u32,
@@ -755,6 +796,7 @@ enum ParentWire<'a> {
         sends_and_starts: &'static str,
         notice_forwarding: &'static str,
         ended_spans: EndedSpansWire<'a>,
+        served_app: ServedAppWire<'a>,
     },
     Run {
         task_id: Uuid,
@@ -1191,6 +1233,40 @@ fn ended_spans_wire(spans: &WorkerEndedSpans) -> EndedSpansWire<'_> {
     }
 }
 
+fn served_app_wire(app: &ServedApp) -> ServedAppWire<'_> {
+    match app {
+        ServedApp::OfClient(served) => ServedAppWire::OfClient {
+            definitions: served
+                .iter()
+                .map(|(name, fields)| served_definition_wire(name, fields))
+                .collect(),
+        },
+        ServedApp::NoClient => ServedAppWire::NoClient,
+    }
+}
+
+fn served_definition_wire<'a>(
+    name: &'a DefinitionName,
+    fields: &DefinitionFields,
+) -> ServedDefinitionWire<'a> {
+    let fields: FieldDigestsWire = fields
+        .iter()
+        .map(|(field, digest)| (field.as_str(), digest.to_hex()))
+        .collect();
+    match name {
+        DefinitionName::Task(name) => ServedDefinitionWire::Task { name, fields },
+        DefinitionName::Workflow(name) => ServedDefinitionWire::Workflow { name, fields },
+        DefinitionName::WorkflowVersion { workflow, version } => {
+            ServedDefinitionWire::WorkflowVersion {
+                name: workflow,
+                version: *version,
+                fields,
+            }
+        }
+        DefinitionName::Schedule(name) => ServedDefinitionWire::Schedule { name, fields },
+    }
+}
+
 fn start_hook_wire(limit: StartHookLimit) -> StartHookWire {
     match limit {
         StartHookLimit::Within(max) => StartHookWire::Within {
@@ -1303,6 +1379,7 @@ pub fn encode_waited_parent_frame(
                 sends_and_starts: sends_and_starts_text(init.sends_and_starts),
                 notice_forwarding: init.notice_forwarding.as_str(),
                 ended_spans: ended_spans_wire(&init.ended_spans),
+                served_app: served_app_wire(&init.served_app),
             },
             NO_BODY,
         ),
@@ -1709,6 +1786,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         "sends_and_starts",
         "notice_forwarding",
         "ended_spans",
+        "served_app",
     ])?;
     let database = match fields.optional_object("database")? {
         Some(db_fields) => Some(decode_database_init(&db_fields)?),
@@ -1725,6 +1803,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         sends_and_starts: decode_sends_and_starts(fields)?,
         notice_forwarding: decode_notice_forwarding(fields)?,
         ended_spans: decode_ended_spans(&fields.object("ended_spans")?)?,
+        served_app: decode_served_app(&fields.object("served_app")?)?,
     })
 }
 
@@ -1763,6 +1842,64 @@ fn decode_ended_spans(spans: &Fields<'_>) -> Result<WorkerEndedSpans, MalformedF
         }
         other => Err(spans.unknown_kind(other)),
     }
+}
+
+fn decode_served_app(app: &Fields<'_>) -> Result<ServedApp, MalformedFrame> {
+    match app.kind()? {
+        "of_client" => {
+            app.only(&["kind", "definitions"])?;
+            let mut definitions = BTreeMap::new();
+            for definition in app.objects("definitions")? {
+                let (name, fields) = decode_served_definition(&definition)?;
+                if definitions.insert(name, fields).is_some() {
+                    return Err(definition.broken_rule("name", "names a definition twice"));
+                }
+            }
+            Ok(ServedApp::OfClient(Arc::new(ServedDefinitions::of_frame(
+                definitions,
+            ))))
+        }
+        "no_client" => {
+            app.only(&["kind"])?;
+            Ok(ServedApp::NoClient)
+        }
+        other => Err(app.unknown_kind(other)),
+    }
+}
+
+fn decode_served_definition(
+    definition: &Fields<'_>,
+) -> Result<(DefinitionName, DefinitionFields), MalformedFrame> {
+    let name_only = || -> Result<String, MalformedFrame> {
+        definition.only(&["kind", "name", "fields"])?;
+        definition.owned_text("name")
+    };
+    let name = match definition.kind()? {
+        "task" => DefinitionName::Task(name_only()?),
+        "workflow" => DefinitionName::Workflow(name_only()?),
+        "schedule" => DefinitionName::Schedule(name_only()?),
+        "workflow_version" => {
+            definition.only(&["kind", "name", "version", "fields"])?;
+            DefinitionName::WorkflowVersion {
+                workflow: definition.owned_text("name")?,
+                version: i16::try_from(definition.whole("version")?)
+                    .map_err(|_| definition.out_of_bounds("version"))?,
+            }
+        }
+        other => return Err(definition.unknown_kind(other)),
+    };
+    let digests = definition.object("fields")?;
+    let fields = digests
+        .keys()
+        .map(|key| {
+            let field = DefinitionField::of_text(key)
+                .ok_or_else(|| digests.broken_rule(key, "is no field of a definition"))?;
+            let digest = FieldDigest::of_hex(digests.text(key)?)
+                .ok_or_else(|| digests.broken_rule(key, "is not 16 hexadecimal digits"))?;
+            Ok((field, digest))
+        })
+        .collect::<Result<DefinitionFields, MalformedFrame>>()?;
+    Ok((name, fields))
 }
 
 fn decode_sends_and_starts(fields: &Fields<'_>) -> Result<SendsAndStarts, MalformedFrame> {

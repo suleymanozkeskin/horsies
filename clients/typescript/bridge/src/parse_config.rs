@@ -9,11 +9,10 @@ use std::time::Duration;
 use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings, LogFormat,
-    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
-    PreloadSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
-    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
-    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
-    WorkflowPolicySettings,
+    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
+    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -120,7 +119,6 @@ pub struct WorkflowPolicyDto {
 #[derive(Debug, Deserialize)]
 pub struct ChildLaunchDto {
     pub command: ChildCommandDto,
-    pub preload: Option<PreloadDto>,
     pub log_level: String,
 }
 
@@ -128,12 +126,6 @@ pub struct ChildLaunchDto {
 pub struct ChildCommandDto {
     pub program: String,
     pub args: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct PreloadDto {
-    pub imports: String,
-    pub command: ChildCommandDto,
 }
 
 #[derive(Debug, Deserialize)]
@@ -334,20 +326,6 @@ fn convert_recycle(after_count: Option<u32>, above_memory_bytes: Option<u64>) ->
 
 fn convert_child_launch(dto: ChildLaunchDto) -> Result<ChildLaunchSettings, String> {
     let command = convert_command(dto.command);
-    let preload = match dto.preload {
-        None => PreloadSettings::NoPreload,
-        Some(p) => {
-            let imports = match p.imports.as_str() {
-                "LIBRARY" => PreloadImports::Library,
-                "APP" => PreloadImports::App,
-                other => return Err(format!("unknown preload imports {other:?}")),
-            };
-            PreloadSettings::Preload {
-                imports,
-                command: convert_command(p.command),
-            }
-        }
-    };
     let log_level = match dto.log_level.as_str() {
         "DEBUG" => WorkerLogLevel::Debug,
         "INFO" => WorkerLogLevel::Info,
@@ -359,7 +337,6 @@ fn convert_child_launch(dto: ChildLaunchDto) -> Result<ChildLaunchSettings, Stri
     Ok(ChildLaunchSettings {
         command,
         program: ChildProgram::Host,
-        preload,
         log_level,
     })
 }

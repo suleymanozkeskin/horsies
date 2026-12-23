@@ -31,6 +31,7 @@ use crate::broker::claims::{ClaimAttemptsRequest, SkippedTaskNameIds};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{ExecutionMode, HookTargetSpec, RegistrationError, WorkflowForm};
 use crate::catalog::QuarantineReason;
+use crate::core::value_codec::ValueCodec;
 use crate::worker::claim_pass::{
     run_claim_and_begin_pass, BeginRoom, ClaimPassScope, PreparedBegunAttempt, RegisteredTaskBodies,
 };
@@ -43,11 +44,14 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 
-type Inputs = Arc<Mutex<Vec<Vec<u8>>>>;
+pub(super) type Inputs = Arc<Mutex<Vec<Vec<u8>>>>;
 
 /// Claims and begins the due attempts of `t.hook` through the worker's claim
-/// pass, which builds each attempt's input.
-async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> {
+/// pass, which builds each attempt's input with `codec`.
+pub(super) async fn begin_hook_attempts(
+    h: &GraphTestHarness,
+    codec: Option<&dyn ValueCodec>,
+) -> Vec<PreparedBegunAttempt> {
     let request = ClaimAttemptsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_attempt_routes(),
@@ -64,7 +68,7 @@ async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> 
         &request,
         ClaimPassScope {
             registered_bodies: &bodies,
-            codec: None,
+            codec,
             begin_room: BeginRoom::unbounded(),
             held_claims: &crate::worker::held_claims::HeldClaims::default(),
         },
@@ -76,7 +80,7 @@ async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> 
     .ready_to_dispatch
 }
 
-fn parsed(text: &[u8]) -> serde_json::Value {
+pub(super) fn parsed(text: &[u8]) -> serde_json::Value {
     serde_json::from_slice(text).expect("the input is one JSON text")
 }
 
@@ -123,7 +127,7 @@ async fn the_begin_of_a_run_hook_task_run_gives_its_host_the_run_end_as_the_end_
     )
     .await
     .expect("wake-up");
-    let begun_attempts = begin_hook_attempts(&h).await;
+    let begun_attempts = begin_hook_attempts(&h, None).await;
     assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
     assert_eq!(begun_attempts[0].origin, 6);
     let text = parsed(
@@ -166,7 +170,7 @@ async fn the_begin_of_a_step_hook_task_run_gives_its_host_the_step_end_as_the_en
     h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"5".to_vec()), None)
         .await;
     let _ended = h.pump_one_wake_up(None).await.expect("step end wake-up");
-    let begun_attempts = begin_hook_attempts(&h).await;
+    let begun_attempts = begin_hook_attempts(&h, None).await;
     assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
     assert_eq!(begun_attempts[0].origin, 5);
     let step_task = running.claimed.task_run_id;
@@ -480,7 +484,11 @@ fn completes_recording(
 
 /// Runs the next due wake-up with a code that records its input and
 /// completes with `result`: the run's id.
-async fn complete_recording(h: &GraphTestHarness, sink: &Inputs, result: &'static [u8]) -> Uuid {
+pub(super) async fn complete_recording(
+    h: &GraphTestHarness,
+    sink: &Inputs,
+    result: &'static [u8],
+) -> Uuid {
     let begun = begin_durable(h).await;
     let body = completes_recording(Arc::clone(sink), result);
     let report = run_durable_wake_up(
@@ -554,7 +562,7 @@ async fn a_new_segment_of_a_hook_workflow_run_gives_its_carry_to_the_body_and_to
         "the body of the second segment gets the carry"
     );
 
-    let begun_attempts = begin_hook_attempts(&h).await;
+    let begun_attempts = begin_hook_attempts(&h, None).await;
     assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
     let task_text = parsed(
         begun_attempts[0]
@@ -592,7 +600,7 @@ async fn a_run_hook_of_a_hook_run_gives_its_task_and_workflow_targets_the_hook_r
     assert_eq!(middle_input["run_id"], first.to_string());
     assert_eq!(middle_input["input"], serde_json::json!({"n": 1}));
 
-    let begun_attempts = begin_hook_attempts(&h).await;
+    let begun_attempts = begin_hook_attempts(&h, None).await;
     assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
     let task_text = parsed(
         begun_attempts[0]

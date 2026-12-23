@@ -748,7 +748,7 @@ fn a_host_loop_frame_names_the_run_in_flight_of_the_held_task() {
         task_id: Uuid::from_u128(5),
     };
     let _polls = watch.register(run);
-    let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit) {
+    let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit, None) {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.blocked_micros, 5_000_000);
             assert_eq!(
@@ -768,6 +768,11 @@ fn a_host_loop_frame_names_the_run_in_flight_of_the_held_task() {
         LoopCulprit::Unknown
     );
     assert_eq!(culprit_of(HostCulprit::Unknown), LoopCulprit::Unknown);
+    let line = "app/tasks.py:12 in fetch";
+    match watch.host_loop_frame(5_000, HostCulprit::Unknown, Some(line)) {
+        ChildFrame::LoopBlocked(blocked) => assert_eq!(blocked.location.as_str(), line),
+        other => panic!("expected a loop report, got {other:?}"),
+    }
 }
 
 /// The frame of a blocked host loop names the held wake-up, with its dispatch
@@ -779,7 +784,7 @@ fn a_host_loop_frame_names_the_wake_up_in_flight_of_the_held_workflow_run() {
     let watch = PollWatch::without_thread(Instant::now());
     let dispatch = DispatchNumber::new(6).unwrap();
     let workflow_run_id = Uuid::from_u128(6);
-    let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit) {
+    let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit, None) {
         ChildFrame::LoopBlocked(blocked) => blocked.culprit,
         other => panic!("expected a loop report, got {other:?}"),
     };

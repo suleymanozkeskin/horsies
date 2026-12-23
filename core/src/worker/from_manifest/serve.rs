@@ -31,9 +31,8 @@
 //!   a lingering wake-up never holds the seat that its own step or its child
 //!   run needs. A
 //!   lost doorbell costs at most the linger time.
-//! - The recovery turn, every `check_interval_micros`, and between two of them
-//!   the death watch (the death declaration and the reap only) at each beat
-//!   interval when that is shorter ([`RecoveryCadence`]): the reaper pass of the
+//! - The recovery turn, at the shortest of the check interval, the claim lease
+//!   and the beat interval ([`super::boot::recovery_turn_interval`]): the reaper pass of the
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
 //!   change-waiter passes and the relay of the held commands of the horsies
 //!   database. A failed turn is logged; the next turn runs.
@@ -81,10 +80,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
-use super::boot::{
-    BootedWorker, HandlerParts, RecoveryCadence, RecoveryTurn, ServingParts, StartedBeats,
-    SPAWNER_STOP_BOUND,
-};
+use super::boot::{BootedWorker, HandlerParts, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::claimed_ahead::ClaimedAhead;
@@ -365,7 +361,7 @@ async fn run_services(
         )),
         Box::pin(recovery_and_purge_loops(
             &parts.coordinator,
-            parts.recovery,
+            parts.recovery_turn_every,
             &supervision
         )),
         Box::pin(supervision.run(
@@ -1797,14 +1793,14 @@ async fn wait_for_work(
 /// that the serve holds.
 async fn recovery_and_purge_loops(
     coordinator: &Arc<WorkerCoordinator>,
-    cadence: RecoveryCadence,
+    recovery_every: Duration,
     supervision: &Supervision<'_>,
 ) {
     let stop = supervision.serve_stop;
     let (_recovery, _purge) = tokio::join!(
         supervision.run(
             ServiceLoop::RecoveryTurns,
-            Box::pin(recovery_loop(coordinator, cadence, stop)),
+            Box::pin(recovery_loop(coordinator, recovery_every, stop)),
         ),
         supervision.run(
             ServiceLoop::PurgeTurns,
@@ -1816,41 +1812,28 @@ async fn recovery_and_purge_loops(
     );
 }
 
-/// Wakes every tick of `cadence` until `stop` is cancelled and runs the
-/// turn that the cadence names for the wake: a full recovery turn, or the
-/// death watch only. A full turn also ends the begun attempts that this
-/// worker lost sight of ([`end_unsettled_attempts`]). Each turn runs on a task
-/// of its own ([`on_own_task`]): the relay step of a full turn applies held
-/// commands, the deepest work of a worker.
+/// Runs a recovery turn every `turn_every` until `stop` is cancelled. A turn
+/// also ends the begun attempts that this worker lost sight of
+/// ([`end_unsettled_attempts`]). Each turn runs on a task of its own
+/// ([`on_own_task`]): its relay step applies held commands, the deepest work
+/// of a worker.
 async fn recovery_loop(
     coordinator: &Arc<WorkerCoordinator>,
-    cadence: RecoveryCadence,
+    turn_every: Duration,
     stop: &CancellationToken,
 ) {
-    let mut wake_number: u64 = 0;
     loop {
         tokio::select! {
             () = stop.cancelled() => return,
-            () = tokio::time::sleep(cadence.tick) => {}
+            () = tokio::time::sleep(turn_every) => {}
         }
-        wake_number = wake_number.saturating_add(1);
-        let turn = cadence.turn_at(wake_number);
         let turn_coordinator = Arc::clone(coordinator);
         let turn_stop = stop.clone();
         let _report = on_own_task(async move {
             #[cfg(test)]
             super::loop_tasks::unit_runs(ServiceLoop::RecoveryTurns);
-            match turn {
-                RecoveryTurn::Full => {
-                    end_unsettled_attempts(&turn_coordinator).await;
-                    Box::pin(turn_coordinator.run_recovery_turn(Instant::now(), &turn_stop)).await
-                }
-                RecoveryTurn::DeathWatch => {
-                    turn_coordinator
-                        .run_death_watch_turn(Instant::now(), &turn_stop)
-                        .await
-                }
-            }
+            end_unsettled_attempts(&turn_coordinator).await;
+            Box::pin(turn_coordinator.run_recovery_turn(Instant::now(), &turn_stop)).await
         })
         .await;
     }
@@ -1858,7 +1841,7 @@ async fn recovery_loop(
 
 /// Ends the begun attempts that this worker lost sight of
 /// ([`WorkerCoordinator::end_unsettled_attempts`]). A failed turn is logged;
-/// the next full recovery turn ends them.
+/// the next recovery turn ends them.
 async fn end_unsettled_attempts(coordinator: &WorkerCoordinator) {
     match coordinator.end_unsettled_attempts(Instant::now()).await {
         Ok(0) => {}

@@ -88,7 +88,7 @@ async fn call(
                 .await?;
         }
         Stored::Published => {
-            let _ = ctx.publish("status", &input).await?;
+            ctx.publish("status", &input).await?;
         }
     }
     Ok(())

@@ -117,7 +117,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
             what: "the run of the score step",
           });
 
-          const notifyRef = await helpersH.childRun(app, root, 1, prog.notifyAnalyst, {
+          const notifyRef = await helpersH.sentRun(app, root, 1, prog.notifyAnalyst, {
             what: "the run of the notify step",
           });
 
@@ -169,7 +169,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
             const holdKilled = helpersH.must(prog.holdKilled, "isolated program lacks hold_killed");
             const holdLeft = helpersH.must(prog.holdLeft, "isolated program lacks hold_left");
 
-            killedRef = await helpersH.childRun(app, root, 2, holdKilled, {
+            killedRef = await helpersH.sentRun(app, root, 2, holdKilled, {
               what: "the run of hold_killed",
             });
 
@@ -199,7 +199,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
             await checkOneCancelledAttempt(app, killedRef, "hold_killed");
             await ledger.openGate(url, `hold_left:${CASE}`);
 
-            leftRef = await helpersH.childRun(app, root, 3, holdLeft, {
+            leftRef = await helpersH.sentRun(app, root, 3, holdLeft, {
               what: "the run of hold_left",
             });
 
@@ -331,11 +331,11 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         const holdKilled = helpersH.must(prog.holdKilled, "isolated program lacks hold_killed");
         const holdLeft = helpersH.must(prog.holdLeft, "isolated program lacks hold_left");
 
-        const killedRef = await helpersH.childRun(app, root, 2, holdKilled, {
+        const killedRef = await helpersH.sentRun(app, root, 2, holdKilled, {
           what: "the run of hold_killed",
         });
 
-        const leftRef = await helpersH.childRun(app, root, 3, holdLeft, {
+        const leftRef = await helpersH.sentRun(app, root, 3, holdLeft, {
           what: "the run of hold_left",
         });
 

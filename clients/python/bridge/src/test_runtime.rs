@@ -480,6 +480,14 @@ impl CoreTestRuntime {
         })
     }
 
+    /// The text of the faults that the test armed and that did not happen;
+    /// `None` when each one happened, and for a runtime that is closed.
+    fn faults_not_met(&self) -> Option<String> {
+        let guard = self.slot.try_read().ok()?;
+        let faults = guard.as_ref()?.faults_not_met()?;
+        Some(faults.to_string())
+    }
+
     fn close_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let core = core_for_call(py).map_err(refusal_error)?;
         let slot = Arc::clone(&self.slot);

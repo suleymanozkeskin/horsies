@@ -23,12 +23,12 @@ use crate::host::step_statements::{
     STEP_STATEMENT_ROWS_MAXIMUM,
 };
 use crate::operations::wire::context::members::{
-    name_text_of, AbsenceWire, KnownRunLocationWire, KnownSentSignalWire, LongText, MessageText,
-    NameText, RunEndKindWire, SignalDeliveryWire, StepOutcomeWire,
+    name_text_of, AbsenceWire, KnownRunLocationWire, KnownSentSignalWire, LongText, NameText,
+    RunEndKindWire, SignalDeliveryWire, StepOutcomeWire,
 };
 use crate::operations::wire::context::request_members::StepDatumWire;
 use crate::operations::wire::context::scalars::{
-    Count, EpochMicros, Int32, SlotNumber, Unsigned32,
+    Count, EpochMicros, Int32, MessageText, SlotNumber, Unsigned32,
 };
 use crate::operations::wire::context::{
     POSTGRES_NAME_BYTES_MAXIMUM, SQLSTATE_TEXT_BYTES, STEP_ROW_COLUMNS_MAXIMUM,
@@ -36,7 +36,7 @@ use crate::operations::wire::context::{
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::scalars::{Decimal, Items, Text};
 use crate::workflow_engine::durable::recorded_calls::{
-    KeptUntil, RecordedLimit, RecordedReply, RecordedRunRefusal, RecordedSend, RecordedSignal,
+    KeptUntil, RecordedLimit, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
     ReplayedRunState,
 };
@@ -77,13 +77,13 @@ impl From<StepStatementFailure> for StatementFailureWire {
         match failure {
             StepStatementFailure::ServerRefused { sqlstate, message } => Self::ServerRefused {
                 sqlstate: Text(sqlstate),
-                message: Text(message),
+                message: MessageText(message),
             },
             StepStatementFailure::NotSent { message } => Self::NotSent {
-                message: Text(message),
+                message: MessageText(message),
             },
             StepStatementFailure::OutcomeUnknown { message } => Self::OutcomeUnknown {
-                message: Text(message),
+                message: MessageText(message),
             },
         }
     }
@@ -579,25 +579,6 @@ impl RecordedSignalOrStartWire {
             },
             RecordedSignalOrStart::Refused(refusal) => Self::Refused {
                 refusal: SignalOrStartRefusalWire::of(refusal),
-            },
-        }
-    }
-}
-
-context_union! {
-    /// The recorded answer of a reply.
-    pub enum RecordedReplyWire, tag "kind" {
-        Replied = "replied" {},
-        AlreadyReplied = "already_replied" { replied_at_micros: EpochMicros },
-    }
-}
-
-impl From<RecordedReply> for RecordedReplyWire {
-    fn from(reply: RecordedReply) -> Self {
-        match reply {
-            RecordedReply::Replied => Self::Replied {},
-            RecordedReply::AlreadyReplied { replied_at_micros } => Self::AlreadyReplied {
-                replied_at_micros: EpochMicros(replied_at_micros),
             },
         }
     }

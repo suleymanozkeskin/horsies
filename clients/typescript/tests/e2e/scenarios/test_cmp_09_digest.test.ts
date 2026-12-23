@@ -95,7 +95,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           await helpers.waitEffectKeys(url, "cleanup", new Set([DAY]));
           await helpers.waitBodyKeys(url, "mark_sent", new Set([DAY]));
 
-          const rollup = await helpers.childRun(app, root, ROLLUP_STEP, prog.rollup, {
+          const rollup = await helpers.sentRun(app, root, ROLLUP_STEP, prog.rollup, {
             what: "the run of the keyed rollup",
           });
 
@@ -162,10 +162,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           const reads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [[root, end]];
 
           for (const number of SEND_STEPS) {
-            const made = await invariants.stepRunId(app, root, number, prog.sendEmail);
-
-            assert.ok(made !== undefined, `the step of ${JSON.stringify(prog.sendEmail.name)} made no run`);
-            const email = prog.sendEmail.ref(made as never);
+            const email = await helpers.sentRun(app, root, number, prog.sendEmail, { what: `the run of email ${String(number)}` });
 
             emails.set(number, email);
             const done = await invariants.waitWorkflow(app, email, H.Duration.microseconds(0));
@@ -455,10 +452,7 @@ describe("CMP-09 a sent run is untouched when the sender returns", () => {
           assert.deepEqual(end, { kind: "COMPLETED", value: { day } });
           await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
 
-          const made = await invariants.stepRunId(app, root, EMAILS, prog.sendEmail);
-
-          assert.ok(made !== undefined, "the send step made no run");
-          const email = prog.sendEmail.ref(made as H.TaskRunId);
+          const email = await helpers.sentRun(app, root, EMAILS, prog.sendEmail, { what: "the run of the last email" });
           const state = await app.state(email);
 
           // guarantee: D16p

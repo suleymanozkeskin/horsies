@@ -29,8 +29,8 @@ use crate::workflow_engine::change_waiters::{
 };
 use crate::workflow_engine::durable::journal_state::StoredObservedFact;
 use crate::workflow_engine::durable::{
-    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext,
-    DurablePublishOutcome, DurableRunOptions, DurableTurnOutcome, DurableWakeUpReport,
+    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
+    DurableTurnOutcome, DurableWakeUpReport,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
@@ -70,12 +70,7 @@ async fn publishes_then_yields(
 }
 
 async fn publish(ctx: &mut DurableContext, value: u8) -> Result<(), DurableBodyError> {
-    let published = ctx.publish(PROGRESS, value.to_string().as_bytes()).await?;
-    assert!(
-        matches!(published, DurablePublishOutcome::Published { .. }),
-        "got {published:?}"
-    );
-    Ok(())
+    ctx.publish(PROGRESS, value.to_string().as_bytes()).await
 }
 
 /// The code of [`PUBLISHER`]: `replayed` publishes that an earlier wake-up

@@ -13,15 +13,18 @@ use std::sync::Arc;
 
 use super::support::{connect_app, refusal_of, run, ErasableCodec, NO_RUN};
 use super::workflow_world::{durable_turn, name_of, named, publishes_one, run_id, world, yields};
+use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_history::{HistoryPosition, HistorySource};
 use crate::broker::workflow_reads::StepSelector;
-use crate::catalog::{InvalidCallCode, WorkflowRunState};
+use crate::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
 use crate::operations::reads::paging::{cursor_at, history_cursor_at, ListKind};
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::{PageSize, StepAddress, StepDefinition};
-use crate::refusal::{CallField, NameKind, NamedTarget, RefusalKind};
+use crate::refusal::{CallField, NameKind, RefusalKind};
 
 fn invalid(code: InvalidCallCode, field: CallField) -> RefusalKind {
     RefusalKind::InvalidCall { code, field }
@@ -66,6 +69,66 @@ async fn a_state_read_of_an_unknown_run_is_run_not_found_and_of_a_fresh_id_may_s
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
     };
+    assert_eq!(
+        refusal_of(&on, read(NO_RUN)).await,
+        RefusalKind::RunNotFound
+    );
+    let fresh = mint_workflow_id().expect("an id");
+    assert_eq!(
+        refusal_of(&on, read(fresh)).await,
+        RefusalKind::RunNotFoundMayStillCommit
+    );
+    h.teardown().await;
+}
+
+/// The read of the definition of a run decodes no value. The state holds the
+/// output of the run, so the state needs the codec.
+#[tokio::test]
+async fn a_client_with_no_codec_reads_which_workflow_a_run_is_a_run_of_and_not_its_state() {
+    let (h, no_codec) = world().await;
+    let codec = ErasableCodec::new();
+    let id = h
+        .start_graph_with_codec("dur.w", 1, b"{}", Some(codec.as_ref()))
+        .await;
+    let context = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(id));
+    let output = encode_stored_bytes(Some(codec.as_ref()), b"1", &context, None)
+        .expect("the codec encodes the output");
+    let _ = crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT write_status \
+             FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+            &[&id, &h.workflow_class_id, &output],
+        )
+        .await
+        .expect("end the run with its output");
+    let found = run(&no_codec, ReadWorkflowDefinition { run: run_id(id) })
+        .await
+        .expect("the definition of the run");
+    assert_eq!(
+        found,
+        WorkflowRunDefinition {
+            workflow_name: "dur.w".to_owned(),
+            version: 1,
+            form: WorkflowForm::DurableFunction,
+        }
+    );
+    let state = ReadWorkflowState {
+        run: run_id(id),
+        expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
+    };
+    assert_eq!(
+        refusal_of(&no_codec, state).await,
+        RefusalKind::Deploy(DeployCode::ValueCodecRefused)
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn the_definition_of_an_unknown_run_is_not_found_and_of_a_fresh_id_may_still_commit() {
+    let (h, on) = world().await;
+    let read = |id| ReadWorkflowDefinition { run: run_id(id) };
     assert_eq!(
         refusal_of(&on, read(NO_RUN)).await,
         RefusalKind::RunNotFound
@@ -157,10 +220,7 @@ async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
         step: StepAddress(StepSelector::BySeq(seq)),
-        definition: StepDefinition(NamedTarget {
-            kind: NameKind::Task,
-            name: name_of("t.a"),
-        }),
+        definition: StepDefinition::Task(name_of("t.a")),
     };
     let first = run(&on, by_seq(1)).await.expect("step 1");
     assert_eq!(first.step_seq, 1);
@@ -178,10 +238,7 @@ async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
                 expected: ExpectedDefinition::Any,
                 form: ExpectedForm::Any,
                 step: StepAddress(StepSelector::BySeq(0)),
-                definition: StepDefinition(NamedTarget {
-                    kind: NameKind::Task,
-                    name: name_of("t.a"),
-                }),
+                definition: StepDefinition::Task(name_of("t.a")),
             }
         )
         .await,
@@ -224,32 +281,88 @@ async fn a_step_read_answers_a_node_and_refuses_an_unknown_node_and_another_defi
     let (h, on) = world().await;
     let id = h.start_graph("wf.main", 1, b"{}").await;
     h.drive_until_quiescent(None, 20).await;
-    let step = |node: &str, kind: NameKind, definition: &str| ReadStep {
+    let step = |node: &str, definition: StepDefinition| ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
         step: StepAddress(StepSelector::ByNodeId(node.to_owned())),
-        definition: StepDefinition(NamedTarget {
-            kind,
-            name: name_of(definition),
-        }),
+        definition,
     };
-    let record = run(&on, step("a", NameKind::Task, "t.a"))
+    let record = run(&on, step("a", StepDefinition::Task(name_of("t.a"))))
         .await
         .expect("the step");
     assert_eq!(record.node_id.as_deref(), Some("a"));
     assert_eq!(
-        refusal_of(&on, step("zzz", NameKind::Task, "t.a")).await,
+        refusal_of(&on, step("zzz", StepDefinition::Task(name_of("t.a")))).await,
         RefusalKind::StepNotInGraph
     );
     assert_eq!(
-        refusal_of(&on, step("a", NameKind::Task, "t.b")).await,
+        refusal_of(&on, step("a", StepDefinition::Task(name_of("t.b")))).await,
         invalid(InvalidCallCode::StepOfAnotherDefinition, CallField::Step)
     );
     assert_eq!(
-        refusal_of(&on, step("a", NameKind::Workflow, "wf.main")).await,
+        refusal_of(&on, step("a", StepDefinition::Workflow(name_of("wf.main")))).await,
         invalid(InvalidCallCode::StepOfAnotherDefinition, CallField::Step)
     );
+    h.teardown().await;
+}
+
+/// The node of a graph names its definition before it runs, so a read by
+/// another definition is refused then too.
+#[tokio::test]
+async fn a_node_that_did_not_run_yet_is_a_step_of_its_own_definition_only() {
+    let (h, on) = world().await;
+    let id = h.start_graph("wf.main", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let last_node = |definition: StepDefinition| ReadStep {
+        run: run_id(id),
+        expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
+        step: StepAddress(StepSelector::ByNodeId("c".to_owned())),
+        definition,
+    };
+    let own = run(&on, last_node(StepDefinition::Task(name_of("t.c"))))
+        .await
+        .expect("the step");
+    assert_eq!((own.node_id.as_deref(), own.task_run_id), (Some("c"), None));
+    for other in [
+        last_node(StepDefinition::Task(name_of("t.a"))),
+        last_node(StepDefinition::Workflow(name_of("wf.main"))),
+    ] {
+        assert_eq!(
+            refusal_of(&on, other).await,
+            invalid(InvalidCallCode::StepOfAnotherDefinition, CallField::Step)
+        );
+    }
+    h.teardown().await;
+}
+
+/// A step that runs no task and no workflow is a step of no definition. A read
+/// that gave its value would give it as the output of the definition that the
+/// call names.
+#[tokio::test]
+async fn a_step_that_runs_no_definition_is_no_step_of_the_definition_that_the_call_names() {
+    let (h, on) = world().await;
+    let id = h.start_graph("dur.w", 1, b"{}").await;
+    durable_turn(&h, publishes_one).await;
+    for definition in [
+        StepDefinition::Task(name_of("t.a")),
+        StepDefinition::Workflow(name_of("dur.w")),
+        StepDefinition::Signal(name_of("ask")),
+    ] {
+        let published = ReadStep {
+            run: run_id(id),
+            expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
+            step: StepAddress(StepSelector::BySeq(1)),
+            definition: definition.clone(),
+        };
+        assert_eq!(
+            refusal_of(&on, published).await,
+            invalid(InvalidCallCode::StepOfAnotherDefinition, CallField::Step),
+            "{definition:?}"
+        );
+    }
     h.teardown().await;
 }
 
@@ -262,10 +375,7 @@ async fn a_step_read_before_the_graph_is_built_is_graph_not_built_yet() {
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
         step: StepAddress(StepSelector::ByNodeId("a".to_owned())),
-        definition: StepDefinition(NamedTarget {
-            kind: NameKind::Task,
-            name: name_of("t.a"),
-        }),
+        definition: StepDefinition::Task(name_of("t.a")),
     };
     assert_eq!(refusal_of(&on, read).await, RefusalKind::GraphNotBuiltYet);
     h.teardown().await;
@@ -280,10 +390,7 @@ async fn a_step_read_of_a_durable_function_run_takes_a_number_and_refuses_a_node
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
         step: StepAddress(selector),
-        definition: StepDefinition(NamedTarget {
-            kind: NameKind::Task,
-            name: name_of("t.a"),
-        }),
+        definition: StepDefinition::Task(name_of("t.a")),
     };
     assert_eq!(
         refusal_of(&on, step(StepSelector::ByNodeId("a".to_owned()))).await,

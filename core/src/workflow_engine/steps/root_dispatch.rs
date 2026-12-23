@@ -54,7 +54,7 @@ use crate::core::history::identity::key_text::{canonical_key_text, CanonicalKeyT
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError,
+    ValueCodecError, ValueCodecRefusalClass,
 };
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{
@@ -70,6 +70,7 @@ use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
     GraphNodeKind, GraphTaskNodeSpec, ShapeNodeMeta,
 };
+use crate::workflow_engine::hooks::refused_step::RefusedStepInput;
 use crate::workflow_engine::limit_keying::{LimitKeying, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     DetailProblem, QuarantineDetail, StepCallKind, UnreadableRecord,
@@ -570,6 +571,7 @@ impl RootStartContext<'_> {
 
 /// Identifies a root step whose input is being assembled from static input and
 /// upstream bindings.
+#[derive(Clone, Copy)]
 struct RootInputSpec<'a> {
     step_seq: i32,
     bindings: &'a [NodeInputBinding],
@@ -764,6 +766,24 @@ async fn assemble_root_input_in(
     .map_err(|cause| RootInputRefusal::of(&cause, spec.what, spec.step_seq)))
 }
 
+/// Holds `input` for the end hooks of the step `step_seq`, whose start the caller
+/// refuses. A step with no end hook needs no input after its refusal.
+fn hold_for_its_hooks(
+    ctx: &RootStartContext<'_>,
+    outcomes: &mut StepOutcomes,
+    step_seq: i32,
+    input: RefusedStepInput,
+) {
+    if has_end_hooks(ctx, step_seq) {
+        outcomes.hold_refused_input(step_seq, input);
+    }
+}
+
+fn has_end_hooks(ctx: &RootStartContext<'_>, step_seq: i32) -> bool {
+    let node = ctx.shape.node(step_seq);
+    node.is_some_and(|node| !node.hook_target_ids.is_empty())
+}
+
 /// The input of a root, or the answer of its start when it cannot start with
 /// it: the step failed with `STEP_INPUT_REFUSED` for an input above the stored
 /// value limit, a quarantine for an input that does not read.
@@ -787,6 +807,7 @@ async fn root_input_in(
             Ok(Err(DispatchStepResult::Quarantine(detail)))
         }
         Err(RootInputRefusal::TooLarge { actual, limit }) => {
+            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::NotStored);
             let code = BuiltInCode::StepInputRefused;
             let message =
                 format!("the step input of {actual} bytes is above the limit of {limit} bytes");
@@ -797,7 +818,8 @@ async fn root_input_in(
     }
 }
 
-/// The output of a run whose output node waited for the signal `signal_seq`:
+/// The output of a run whose output node, the step `output_step_seq`, waited
+/// for the signal `signal_seq`:
 /// the payload of the signal, encoded for the `Output` role, under which every
 /// reader of a result decodes it. `None` when the row of the signal is gone.
 ///
@@ -807,6 +829,7 @@ async fn root_input_in(
 pub(super) async fn signal_output_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
+    output_step_seq: i32,
     signal_seq: i64,
 ) -> Result<Result<Option<Vec<u8>>, QuarantineDetail>, BrokerError> {
     let payload = load_signal_payload_in(
@@ -823,7 +846,7 @@ pub(super) async fn signal_output_in(
         return Ok(Ok(None));
     };
     let tree_root = CodecRoot::workflow_run(ctx.root_workflow_run_id);
-    Ok(output_of_payload(ctx.codec, &payload, tree_root).map(Some))
+    Ok(output_of_payload(ctx.codec, output_step_seq, &payload, tree_root).map(Some))
 }
 
 /// The stored signal payload `payload` of the tree `tree_root` as a stored
@@ -837,6 +860,7 @@ pub(super) async fn signal_output_in(
 /// that the codec does not encode for storage. Pure but for the codec.
 fn output_of_payload(
     codec: Option<&dyn ValueCodec>,
+    output_step_seq: i32,
     payload: &[u8],
     tree_root: CodecRoot,
 ) -> Result<Vec<u8>, QuarantineDetail> {
@@ -860,10 +884,21 @@ fn output_of_payload(
     };
     let as_output = CodecContext::new(CodecRole::Output, tree_root);
     encode_stored_bytes(codec, &plain, &as_output, None).map_err(|cause| {
-        QuarantineDetail::record_unreadable(
-            UnreadableRecord::ValueToStore,
-            &format!("the signal payload as the output of the run: {cause}"),
-        )
+        match cause.refusal_class() {
+            ValueCodecRefusalClass::Deploy(DeployCode::ValueCodecRefused) => {
+                QuarantineDetail::value_refused_by_codec(
+                    output_step_seq,
+                    StepCallKind::GraphNode,
+                    &cause,
+                )
+            }
+            ValueCodecRefusalClass::Deploy(_)
+            | ValueCodecRefusalClass::Erased
+            | ValueCodecRefusalClass::BoundExceeded => QuarantineDetail::record_unreadable(
+                UnreadableRecord::ValueToStore,
+                &format!("the signal payload as the output of the run: {cause}"),
+            ),
+        }
     })
 }
 
@@ -1426,6 +1461,7 @@ pub(super) async fn prepare_task_root_in(
             Err(answer) => return Ok(answer),
         };
     let Ok(initial_deadline) = resolve_step_deadline(spec.deadline, ctx.db_now) else {
+        hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
         let message = "task step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
@@ -1439,6 +1475,7 @@ pub(super) async fn prepare_task_root_in(
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
         Arrival::Refused => {
+            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
             let (code, message) = (BuiltInCode::RunLimitFull, "run limit is full (REFUSE)");
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
         }
@@ -1478,18 +1515,38 @@ pub(super) async fn prepare_task_root_in(
 }
 
 /// Fails child step `step_seq` at once with `CHILD_DEPTH_LIMIT_REACHED` when
-/// its child would nest deeper than the tree maximum; answers whether it did.
+/// its child would nest deeper than the tree maximum; answers whether it did. The
+/// input of a step with end hooks is assembled first: they get it.
 async fn refuse_deep_child_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     run: &mut WorkflowRunLeafRow,
     steps: &mut BTreeMap<i32, StepRow>,
     outcomes: &mut StepOutcomes,
-    step_seq: i32,
+    spec: RootInputSpec<'_>,
 ) -> Result<Option<DispatchStepResult>, BrokerError> {
+    let step_seq = spec.step_seq;
     let child_depth = run.depth.saturating_add(1);
     if u16::try_from(child_depth).unwrap_or(u16::MAX) <= WORKFLOW_TREE_DEPTH_MAXIMUM {
         return Ok(None);
+    }
+    if has_end_hooks(ctx, step_seq) {
+        let rank_bound = run.next_ended_rank;
+        let assembled = assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, spec).await?;
+        let input = match assembled {
+            Ok((input, _plain)) => RefusedStepInput::Stored(input),
+            Err(refusal) => {
+                tracing::warn!(
+                    workflow_run_id = %run.id,
+                    step_seq,
+                    ?refusal,
+                    "a child step past the tree depth has an input that does not store: the \
+                     code of its end hooks does not run"
+                );
+                RefusedStepInput::NotStored
+            }
+        };
+        outcomes.hold_refused_input(step_seq, input);
     }
     record_immediate_step_failure_in(
         tx,
@@ -1578,7 +1635,8 @@ pub(super) async fn prepare_child_root_in(
     step_seq: i32,
     spec: &GraphChildNodeSpec,
 ) -> Result<DispatchStepResult, BrokerError> {
-    if let Some(failed) = refuse_deep_child_in(tx, ctx, run, steps, outcomes, step_seq).await? {
+    let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "child step");
+    if let Some(failed) = refuse_deep_child_in(tx, ctx, run, steps, outcomes, input_spec).await? {
         return Ok(failed);
     }
     let Some(meta) = ctx
@@ -1589,7 +1647,6 @@ pub(super) async fn prepare_child_root_in(
         return Ok(deployment_problem(step_seq, not_registered));
     };
     let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
-    let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "child step");
     let (input, plain_input) =
         match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
             Ok(assembled) => assembled,
@@ -1597,6 +1654,7 @@ pub(super) async fn prepare_child_root_in(
         };
     let Ok(initial_deadline) = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now)
     else {
+        hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
         let message = "child workflow step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
@@ -1610,6 +1668,7 @@ pub(super) async fn prepare_child_root_in(
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
         Arrival::Refused => {
+            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
             let code = BuiltInCode::RunLimitFull;
             let message = "child workflow run limit is full (REFUSE)";
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
@@ -2024,7 +2083,7 @@ mod tests {
 
     fn output_of(payload: &[u8]) -> Result<Vec<u8>, QuarantineDetail> {
         let tree_root = CodecRoot::workflow_run(Uuid::from_u128(7));
-        output_of_payload(Some(&RoleCodec), payload, tree_root)
+        output_of_payload(Some(&RoleCodec), 2, payload, tree_root)
     }
 
     #[test]
@@ -2037,22 +2096,27 @@ mod tests {
         assert_eq!(output_of(&erased), Ok(erased.clone()));
         let tree_root = CodecRoot::workflow_run(Uuid::from_u128(7));
         assert_eq!(
-            output_of_payload(None, b"\x001", tree_root),
+            output_of_payload(None, 2, b"\x001", tree_root),
             Ok(b"\x001".to_vec()),
             "with no codec the bytes are the same"
         );
     }
 
     #[test]
-    fn a_payload_that_does_not_read_and_an_output_that_does_not_encode_are_their_own_records() {
-        let record_of = |payload: &str| match output_of(&stored(payload)) {
-            Err(QuarantineDetail::RecordUnreadable { record, .. }) => record,
+    fn a_payload_that_does_not_read_and_an_output_that_the_codec_refuses_are_two_reasons() {
+        match output_of(&stored("OUTPUT:1")) {
+            Err(QuarantineDetail::RecordUnreadable { record, .. }) => {
+                assert_eq!(record, UnreadableRecord::StepOutcome);
+            }
             other => panic!("expected an unreadable record, got {other:?}"),
-        };
-        assert_eq!(record_of("OUTPUT:1"), UnreadableRecord::StepOutcome);
+        }
         assert_eq!(
-            record_of("SIGNAL_PAYLOAD:\"refused\""),
-            UnreadableRecord::ValueToStore
+            output_of(&stored("SIGNAL_PAYLOAD:\"refused\"")),
+            Err(QuarantineDetail::StepStartDeploymentProblem {
+                step_seq: 2,
+                call: StepCallKind::GraphNode,
+                deploy_code: DeployCode::ValueCodecRefused,
+            })
         );
     }
 }

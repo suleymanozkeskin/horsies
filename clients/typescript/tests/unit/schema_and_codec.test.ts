@@ -18,6 +18,7 @@ import {
   decodeEncodedValue,
   decodeSchemaBytes as decodeSchemaBytesResult,
   encodeSchemaBytes as encodeSchemaBytesResult,
+  encodeSegmentInput,
   fromWireJsonValue as fromWireJsonValueResult,
   toWireJsonValue as toWireJsonValueResult,
 } from "../../horsies/src/engine/schema.ts";
@@ -445,6 +446,36 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     );
   });
 
+  it("carries the input of an end hook into the next segment as it was stored", () => {
+    const text = JSON.stringify({
+      end_hook_input: 2,
+      subject: "RUN_END",
+      run_id: SAMPLE_WF_UUID,
+      workflow_name: "order_wf",
+      workflow_version: 1,
+      form: "DURABLE_FUNCTION",
+      input: { orderId: "ord-99" },
+      end_kind: "COMPLETED",
+      end_cause: { kind: "NONE" },
+      outcome: { kind: "VALUE", value: { receiptId: "rcpt-99" } },
+      ended_at: "2026-06-15T10:05:00.123456Z",
+    });
+
+    const schema = h.runEndHookInput(orderWf);
+    const read = decodeSchemaBytesResult(schema, new TextEncoder().encode(text));
+
+    assert.ok(read.ok);
+
+    const carried = encodeSegmentInput(schema, read.value);
+
+    assert.ok(carried.ok);
+    assert.equal(new TextDecoder().decode(carried.value), text);
+    // A schema of another version that the stored form does not fit, and a value that the program built itself.
+    assert.ok(!encodeSegmentInput<unknown>(h.stepEndHookInput(orderWf), read.value).ok);
+    assert.ok(!encodeSegmentInput(schema, { ...read.value }).ok);
+    assert.deepEqual(encodeSegmentInput(h.string(), "next"), encodeSchemaBytesResult(h.string(), "next"));
+  });
+
   it("decodes h.runEndHookInput and h.stepEndHookInput from the end hook input text of format version 2", () => {
     const runHookSchema = h.runEndHookInput(orderWf);
     const endedAt = "2026-06-15T10:05:00.123456Z";
@@ -569,6 +600,45 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       assert.equal(hook.end.kind === "NOT_COMPLETED" ? hook.end.reason.kind : undefined, reason);
     });
   }
+
+  // The start of the step was refused: it has no task run and no child run.
+  const REFUSED_STARTS: readonly (readonly [code: string, endCause: Record<string, unknown>, endKind: string])[] = [
+    ["RUN_LIMIT_FULL", STORED_ERROR, "FAILED"],
+    ["CHILD_DEPTH_LIMIT_REACHED", STORED_ERROR, "FAILED"],
+    ["DEADLINE_PASSED_BEFORE_ATTEMPT", { kind: "DEADLINE", code: "DEADLINE_PASSED_BEFORE_ATTEMPT" }, "DEADLINE_PASSED"],
+  ];
+
+  const refusedStart = (code: string, endCause: Record<string, unknown>): Record<string, unknown> => ({
+    end_hook_input: 2,
+    subject: "STEP_END",
+    run_id: SAMPLE_WF_UUID,
+    step_seq: 4,
+    step_state: "FAILED",
+    end_cause: endCause,
+    work: { kind: "NO_RUN" },
+    outcome: { kind: "ERROR", code, message: "refused" },
+    ended_at: "2026-06-15T11:00:00.000000Z",
+  });
+
+  for (const [code, endCause, endKind] of REFUSED_STARTS) {
+    it(`gives the hook of a step whose start was refused by ${code} the input and the end of the step`, () => {
+      const hook = fromWireJsonValue(h.stepEndHookInput(orderWf), {
+        ...refusedStart(code, endCause),
+        input: { orderId: "ord-103" },
+      });
+
+      assert.deepEqual(hook.input, { orderId: "ord-103" });
+      assert.equal(hook.endKind, endKind);
+      assert.equal(hook.end.kind === "NOT_COMPLETED" ? hook.end.reason.code : undefined, code);
+    });
+  }
+
+  it("refuses the hook input of a refused start whose input no row could hold", () => {
+    assert.throws(
+      () => fromWireJsonValue(h.stepEndHookInput(orderWf), refusedStart("STEP_INPUT_REFUSED", STORED_ERROR)),
+      /no member input/,
+    );
+  });
 
   it("writes an outcome of a node that a caller passes on so that it reads back the same, for each way to end", () => {
     const schema = h.nodeOutcome(chargeTask);

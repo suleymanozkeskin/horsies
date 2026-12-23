@@ -24,6 +24,8 @@ use crate::catalog::{
     TransientCode,
 };
 use crate::check::CheckProblemCode;
+use crate::core::task::{SendOnce, SendOnceError};
+use crate::operations::commands::types::OperatorReason;
 use crate::operations::{CallName, LostCallRecord, LostCallText};
 use crate::refusal::expected_lists::{
     EXPECTED_CALL_NAMES, EXPECTED_CHECK_PROBLEM_CODES, EXPECTED_DEPLOY_CODES,
@@ -566,6 +568,36 @@ fn a_key_text_is_one_to_255_bytes() {
     );
 }
 
+/// A name, a key and a reason refuse a NUL character with its own code, and
+/// the length keeps the code of each.
+#[test]
+fn a_nul_character_has_its_own_code_apart_from_the_length() {
+    let nul = TextHasNul { offset: 1 };
+    let key = KeyText::new("a\0b".to_owned()).expect_err("a key");
+    assert_eq!(key, KeyTextRefused::HasNul(nul));
+    assert_eq!(key.invalid_call(), InvalidCallCode::TextHasNul);
+    assert_eq!(
+        KeyTextRefused::Empty.invalid_call(),
+        InvalidCallCode::TextSizeOutOfRange
+    );
+    let name = RegisteredName::new("a\0b".to_owned()).expect_err("a name");
+    assert_eq!(name, RegisteredNameRefused::HasNul(nul));
+    assert_eq!(name.invalid_call(), InvalidCallCode::TextHasNul);
+    assert_eq!(
+        RegisteredNameRefused::Empty.invalid_call(),
+        InvalidCallCode::NameInvalid
+    );
+    let reason = OperatorReason::new("a\0b".to_owned()).expect_err("a reason");
+    assert_eq!(
+        reason.invalid_call(),
+        (InvalidCallCode::TextHasNul, CallField::Reason)
+    );
+    assert_eq!(
+        SendOnce::forever("a\0b"),
+        Err(SendOnceError::KeyHasNul(nul))
+    );
+}
+
 #[test]
 fn a_registered_name_is_one_to_255_bytes() {
     assert_eq!(
@@ -644,6 +676,15 @@ fn one_of_each_cause() -> Vec<DefectCause> {
         },
         DefectCause::CallerTransactionNotAborted {
             cause: AbortNotConfirmed::StatementSucceeded,
+        },
+        DefectCause::WorkerStartRefused {
+            refusal: BoundedText::new("the profile is not given"),
+        },
+        DefectCause::CallerDriverFailed {
+            message: BoundedText::new("cannot encode a set"),
+        },
+        DefectCause::TestRuntimeStepFailed {
+            message: BoundedText::new("the begun task `pay` has no body"),
         },
     ]
 }

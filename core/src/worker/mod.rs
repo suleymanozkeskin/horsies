@@ -42,6 +42,7 @@ pub mod retry;
 pub mod run_end;
 pub mod runner_beats;
 pub mod scheduler;
+pub mod served_app;
 #[cfg(test)]
 pub(crate) mod task_path_fault_tests;
 mod thread_dispatch;

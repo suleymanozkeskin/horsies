@@ -48,6 +48,28 @@ async fn a_workflow_state_crosses_its_form_its_state_and_its_allowed_commands() 
 }
 
 #[tokio::test]
+async fn the_definition_of_a_run_crosses_its_workflow_its_version_and_its_form() {
+    let world = WorkflowWorld::new().await;
+    // The graph run first: its helper runs each wake-up that waits, and it has no body for a durable function.
+    let graph = world.ended_graph_run().await;
+    let durable = world.h.start_graph("dur.w", 1, b"{}").await;
+    for (run, name, form) in [
+        (durable, "dur.w", "DURABLE_FUNCTION"),
+        (graph, "wf.main", "GRAPH"),
+    ] {
+        let reply = world
+            .call("read_workflow_definition", json!({"run": id_text(run)}))
+            .await;
+        let (answer, _values) = answered(reply);
+        assert_eq!(
+            answer,
+            json!({"workflow_name": name, "version": 1, "form": form})
+        );
+    }
+    world.teardown().await;
+}
+
+#[tokio::test]
 async fn a_workflow_input_crosses_in_a_value_slot() {
     let world = WorkflowWorld::new().await;
     let id = world.h.start_graph("dur.w", 1, b"{\"n\":3}").await;
@@ -259,7 +281,7 @@ async fn step_address_refusal(op: &str, step: Value) -> (String, String) {
 }
 
 #[tokio::test]
-async fn a_node_id_above_255_bytes_and_a_step_number_above_32_bits_are_invalid_calls_on_each_step_read(
+async fn a_node_id_above_255_bytes_and_a_step_number_outside_1_to_32_bits_are_invalid_calls_on_each_step_read(
 ) {
     for op in ["read_step", "read_step_end_hooks"] {
         let long_node = json!({"kind": "node", "node": "n".repeat(256)});
@@ -268,13 +290,33 @@ async fn a_node_id_above_255_bytes_and_a_step_number_above_32_bits_are_invalid_c
             ("TEXT_SIZE_OUT_OF_RANGE".to_owned(), "step".to_owned()),
             "{op}"
         );
-        let big_number = json!({"kind": "number", "number": 2_147_483_648_i64});
-        assert_eq!(
-            step_address_refusal(op, big_number).await,
-            ("COUNT_OUT_OF_RANGE".to_owned(), "step".to_owned()),
-            "{op}"
-        );
+        for number in [0, 2_147_483_648_i64] {
+            let address = json!({"kind": "number", "number": number});
+            assert_eq!(
+                step_address_refusal(op, address).await,
+                ("COUNT_OUT_OF_RANGE".to_owned(), "step".to_owned()),
+                "{op} {number}"
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn a_step_read_with_a_signal_is_refused_for_a_node_that_runs_a_task() {
+    let world = WorkflowWorld::new().await;
+    let id = world.ended_graph_run().await;
+    let read = json!({
+        "run": id_text(id),
+        "expected": "wf.main", "form": "GRAPH",
+        "step": {"kind": "node", "node": "a"},
+        "definition": {"kind": "signal", "name": "t.a"},
+    });
+    let refusal = invalid_call_of(&refused(world.call("read_step", read).await));
+    assert_eq!(
+        refusal,
+        ("STEP_OF_ANOTHER_DEFINITION".to_owned(), "step".to_owned())
+    );
+    world.teardown().await;
 }
 
 /// The arguments of each read and wait of the workflow run `run`, by a ref

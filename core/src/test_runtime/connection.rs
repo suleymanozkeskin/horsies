@@ -27,6 +27,10 @@ pub enum ConnectionRefused {
     /// tried.
     #[error("the test database connection settings failed at {step}: {cause}")]
     SettingsUnreadable { step: &'static str, cause: String },
+    /// A libpq variable is set that the core does not apply: no connection was
+    /// tried. The cause names the variable and what to do.
+    #[error("the test database connection does not open: {cause}")]
+    VariableRefused { cause: String },
     /// The server did not accept the connection.
     #[error("the test database connection failed: {cause}")]
     ConnectFailed { cause: String },
@@ -45,9 +49,13 @@ pub(crate) fn plan_of(url: &str) -> Result<ConnectPlan, ConnectionRefused> {
         }
     })?;
     let settings = parse_connection_url(url, &environment).map_err(|error| {
-        ConnectionRefused::SettingsUnreadable {
-            step: "read the database URL",
-            cause: error.to_string(),
+        let cause = error.to_string();
+        match error.names_a_variable() {
+            true => ConnectionRefused::VariableRefused { cause },
+            false => ConnectionRefused::SettingsUnreadable {
+                step: "read the database URL",
+                cause,
+            },
         }
     })?;
     ConnectPlan::load(

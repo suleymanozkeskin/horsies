@@ -10,7 +10,8 @@
 //!
 //! Telemetry never changes a send: a carrier that breaks a bound is not
 //! stored, the row gets no carrier, the send goes on, and the process logs
-//! one warning that names the bound ([`StoredTrace::of_send`]).
+//! one warning that names the bound ([`StoredTrace::of_send`]). The readers of
+//! a trace on the wire keep the same rule for the length of the text.
 
 use std::collections::BTreeMap;
 
@@ -448,6 +449,16 @@ fn stored_propagated(propagated: &PropagatedTrace, log: &CarrierRefusalLog) -> S
     }
 }
 
+/// Logs that a carrier text of `bytes` bytes is above
+/// [`MAX_TRACE_CARRIER_BYTES`] and is not stored: one warning for the first
+/// refused carrier of the process, nothing for a later one.
+pub(crate) fn log_carrier_above_bound(bytes: usize) {
+    log_refusal(
+        CarrierRefusal::TextLength { bytes },
+        PROCESS_CARRIER_REFUSALS.turn(),
+    );
+}
+
 /// Logs `refusal` at WARNING on the first turn of the process; logs nothing
 /// on a later turn.
 fn log_refusal(refusal: CarrierRefusal, turn: RefusalTurn) {
@@ -455,8 +466,9 @@ fn log_refusal(refusal: CarrierRefusal, turn: RefusalTurn) {
         RefusalTurn::First => {
             tracing::warn!(
                 bound = ?refusal,
-                "trace carrier not stored: {refusal}. The task is sent with no carrier, so its \
-                 attempts start a new trace. Later carriers that break a bound are not logged.",
+                "trace carrier not stored: {refusal}. The call goes on with no trace, so the run \
+                 that it makes starts a new trace. Later carriers that break a bound are not \
+                 logged.",
             );
         }
         RefusalTurn::Repeated => {}

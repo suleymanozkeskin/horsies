@@ -2505,7 +2505,7 @@ SELECT ddl_case('J', 'step: a recorded read left started (kind 22, state 3)', 'R
     ddl_step53_sql(11, 3));
 SELECT ddl_case('J', 'step: a recorded read in a graph (no segment)', 'REFUSE horsies_workflow_run_steps_durable_wait_kinds',
     ddl_step53_sql(11, 4, p_segment => 'NULL'));
-SELECT ddl_case('J', 'step: a reply, written ended (kind 23, completed)', 'ACCEPT', ddl_step53_sql(10, 4));
+SELECT ddl_case('J', 'step: a reply, written ended (kind 10, completed)', 'ACCEPT', ddl_step53_sql(10, 4));
 SELECT ddl_case('J', 'change waiter: a durable run waits for the end of a task run', 'ACCEPT',
     $q$INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_publish_count,
         waiter_retention_class_id, target_kind, fact_kind) VALUES ('00000000-0000-7000-8000-00000000a001', uuidv7(), 4, 0, NULL, 3, 1, 1)$q$);

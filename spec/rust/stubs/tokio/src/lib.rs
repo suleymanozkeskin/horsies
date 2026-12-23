@@ -42,3 +42,29 @@ pub mod runtime {
         }
     }
 }
+
+pub mod task {
+    use std::future::Future;
+    use std::marker::PhantomData;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// Why a task gave no output.
+    #[derive(Debug)]
+    pub struct JoinError {
+        _private: (),
+    }
+
+    /// The handle of a started task; it gives the output of the task.
+    #[derive(Debug)]
+    pub struct JoinHandle<T> {
+        output: PhantomData<fn() -> T>,
+    }
+
+    impl<T> Future for JoinHandle<T> {
+        type Output = Result<T, JoinError>;
+        fn poll(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Self::Output> {
+            unimplemented!("stand-in: only cargo check runs")
+        }
+    }
+}

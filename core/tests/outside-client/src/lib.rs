@@ -28,7 +28,7 @@ use horsies_core::check::{
 };
 use horsies_core::client::{
     ChildLaunchSettings, ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
-    MetricsPort, OtlpEndpoint, PreloadSettings, RecycleSettings, SchedulerSettings, SendsAndStarts,
+    MetricsPort, OtlpEndpoint, RecycleSettings, SchedulerSettings, SendsAndStarts,
     TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{ExecutionMode, RetentionFamily, WaitTarget, WorkflowForm};
@@ -40,7 +40,7 @@ use horsies_core::host::{
     DurableStepOutcome, DurableTaskRequest, EventHandlerSet, EventLoopWatch, GraphBlueprint,
     GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec, HandlerChildApp, HandlerSpanSource, HostCoreWatch, RawTaskResult,
-    RegisteredTask, ResultBlocks, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    RegisteredTask, ResultBlocks, ServedApp, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
     WorkflowCode, WorkflowCodeKey, WorkflowDefinitionError, WorkflowVersionNumber,
 };
 use horsies_core::manifest::core_database_url;
@@ -443,7 +443,13 @@ pub fn definitions() -> DeclaredDefinitions {
         workflow_versions: vec![
             version_declaration(ECHO_FLOW, ECHO_TASK, durable_body()),
             version_declaration(DB_SEND_FLOW, DB_SEND_STEP, durable_body()),
-            version_declaration(ECHO_GRAPH, ECHO_TASK, DeclaredVersionBody::Graph),
+            version_declaration(
+                ECHO_GRAPH,
+                ECHO_TASK,
+                DeclaredVersionBody::Graph {
+                    check_input_count: 1,
+                },
+            ),
         ],
         code_schedules: Vec::new(),
         cluster_settings: app_cluster_settings(),
@@ -464,7 +470,6 @@ pub fn worker_settings(child: &ChildCommand) -> WorkerSettings {
     let launch = ChildLaunchSettings {
         command: child.clone(),
         program: ChildProgram::Host,
-        preload: PreloadSettings::NoPreload,
         log_level: WorkerLogLevel::Info,
     };
     WorkerSettings {
@@ -500,10 +505,11 @@ pub fn client_config(url: &str, worker: WorkerChoice) -> ClientConfigData {
 
 /// The app of the child program: the code of the app, and the facts of a
 /// Rust binary (no log setup, the body spans of the worker's setting, no handler, the Rust runtime's
-/// loop only, the standard exit, no host core).
+/// loop only, the standard exit, no host core). `served_app` is the app that the client of this program
+/// serves: the child compares it with the app of its worker.
 ///
 /// Errors: the refusal of a registration.
-pub fn child_app() -> Result<ChildApp, OutsideAppRefused> {
+pub fn child_app(served_app: ServedApp) -> Result<ChildApp, OutsideAppRefused> {
     Ok(ChildApp {
         code: AppCode::new(app_code_parts()?),
         host: ChildHostFacts {
@@ -518,6 +524,7 @@ pub fn child_app() -> Result<ChildApp, OutsideAppRefused> {
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
+            served_app,
         },
     })
 }

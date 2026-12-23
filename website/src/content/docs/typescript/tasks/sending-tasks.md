@@ -259,7 +259,7 @@ A batch commits every item or none. These reasons of a refused batch name the it
 
 ## Keys
 
-`Once(key, { keep })` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes.
+`Once(key, { keep })` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`).
 
 A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. Another input or another option under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. Give the delay and the deadline as a `Duration`: a `Date` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `SENT` with `alreadySent: false`. `Once.forever(key)` never frees the key.
 
@@ -275,7 +275,7 @@ A database call can lose its reply: the write may have committed. The call then 
 
 - With a key, `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
 - Without a key, `reason.retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
-- `maybe.toText()` stores the outcome, and `task.parseLostSend(text)` reads it back. The text holds the input: treat it as private data.
+- `maybe.toText()` gives the text of a lost reply to store, and `task.parseLostSend(text)` reads it back. The text holds the input: treat it as private data.
 - While the database does not answer, `app.repeat` gives `MAYBE_SENT` again: the first call may still have written the run. Call `app.repeat` again later.
 - `app.repeat` can give `MAYBE_SENT` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
 

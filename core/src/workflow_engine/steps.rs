@@ -1288,10 +1288,7 @@ pub async fn run_graph_wake_up(
             Ok(encoded) => encoded,
             Err(not_encoded) => {
                 drop(conn);
-                let detail = QuarantineDetail::record_unreadable(
-                    UnreadableRecord::ValueToStore,
-                    &not_encoded.to_string(),
-                );
+                let detail = not_encoded.quarantine();
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
         };
@@ -1659,9 +1656,9 @@ async fn unpark_step_tasks_in(
     Ok(!routes.is_empty())
 }
 
-/// The steps that can end with work: the task steps and the child steps that
-/// have not ended.
-fn steps_that_can_end_with_work(steps: &BTreeMap<i32, StepRow>) -> BTreeSet<i32> {
+/// The steps whose end starts their end hooks: the task steps and the child
+/// steps that have not ended.
+fn steps_that_can_end(steps: &BTreeMap<i32, StepRow>) -> BTreeSet<i32> {
     steps
         .values()
         .filter(|step| matches!(step.kind, 1 | 4) && step.state < 4)
@@ -1669,17 +1666,20 @@ fn steps_that_can_end_with_work(steps: &BTreeMap<i32, StepRow>) -> BTreeSet<i32>
         .collect()
 }
 
-/// The steps of `not_ended` whose state is now an end with work: succeeded (4),
-/// failed (5), cancelled (7) or released (8), with a task run or a child run. A
-/// step that failed before its start has neither.
+/// The steps of `not_ended` that ended and whose end hooks start: a failed step
+/// (5), also when its start was refused (a full run limit, a passed deadline, a
+/// refused input) and it has no run; and a step that succeeded (4), was cancelled
+/// (7) or was released (8) with a task run or a child run. A step that was
+/// skipped, or that the end of its run cancelled before its start, had no start
+/// to refuse.
 fn steps_ended_since(not_ended: &BTreeSet<i32>, steps: &BTreeMap<i32, StepRow>) -> Vec<i32> {
     not_ended
         .iter()
         .copied()
         .filter(|seq| {
             steps.get(seq).is_some_and(|step| {
-                matches!(step.state, 4 | 5 | 7 | 8)
-                    && (step.task_run_id.is_some() || step.child_workflow_run_id.is_some())
+                let has_a_run = step.task_run_id.is_some() || step.child_workflow_run_id.is_some();
+                step.state == 5 || (matches!(step.state, 4 | 7 | 8) && has_a_run)
             })
         })
         .collect()
@@ -2667,10 +2667,10 @@ async fn build_input_on(
         schedule_name: run.schedule_name.as_deref(),
     };
     match owner.input_form()? {
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let stored = StoredHookInput {
                 hook_run: HookRun::Workflow(run.id),
-                reference: &run.input,
+                stored: &run.input,
             };
             let mut tx = conn.begin(IsolationLevel::RepeatableRead, deadline).await?;
             let text = resolve_end_hook_input_text_in(&mut tx, log, stored, codec, deadline).await;

@@ -46,8 +46,16 @@ impl Effect {
     }
 }
 
-fn effect_of_point(point: CrashPoint) -> Effect {
-    match point {
+/// What a crash at a point leaves in the history of the program.
+enum PointInProgram {
+    Reached(Effect),
+    /// The program never does the work of the point. A test that arms it gets the defect of an armed fault that never
+    /// happened, so the sweep leaves it out.
+    NotReached,
+}
+
+fn point_in_program(point: CrashPoint) -> PointInProgram {
+    PointInProgram::Reached(match point {
         CrashPoint::AfterSendCommit => Effect {
             start_reply_lost: true,
             ..Effect::new(true, 0, 0)
@@ -67,9 +75,12 @@ fn effect_of_point(point: CrashPoint) -> Effect {
             extra_database_steps: 1,
             ..Effect::new(true, 0, 1)
         },
-        CrashPoint::AfterQuarantineCommit => Effect::new(false, 0, 0),
         CrashPoint::AfterRunEndBeforeNotice => Effect::new(true, 0, 0),
-    }
+        // No run of the program is quarantined, calls another run, or starts a new segment.
+        CrashPoint::AfterQuarantineCommit
+        | CrashPoint::AfterRecordedCallCommit
+        | CrashPoint::AfterSegmentCommit => return PointInProgram::NotReached,
+    })
 }
 
 fn point_name(point: CrashPoint) -> &'static str {
@@ -86,13 +97,15 @@ fn point_name(point: CrashPoint) -> &'static str {
         CrashPoint::BeforeWakeUpSliceCommit => "BeforeWakeUpSliceCommit",
         CrashPoint::AfterWakeUpSliceCommit => "AfterWakeUpSliceCommit",
         CrashPoint::AfterFrontierCommit => "AfterFrontierCommit",
+        CrashPoint::AfterRecordedCallCommit => "AfterRecordedCallCommit",
         CrashPoint::BeforeDatabaseStepCommit => "BeforeDatabaseStepCommit",
+        CrashPoint::AfterSegmentCommit => "AfterSegmentCommit",
         CrashPoint::AfterQuarantineCommit => "AfterQuarantineCommit",
         CrashPoint::AfterRunEndBeforeNotice => "AfterRunEndBeforeNotice",
     }
 }
 
-const ALL_POINTS: [CrashPoint; 15] = [
+const ALL_POINTS: [CrashPoint; 17] = [
     CrashPoint::AfterSendCommit,
     CrashPoint::AfterClaimCommit,
     CrashPoint::AfterBeginCommit,
@@ -105,7 +118,9 @@ const ALL_POINTS: [CrashPoint; 15] = [
     CrashPoint::BeforeWakeUpSliceCommit,
     CrashPoint::AfterWakeUpSliceCommit,
     CrashPoint::AfterFrontierCommit,
+    CrashPoint::AfterRecordedCallCommit,
     CrashPoint::BeforeDatabaseStepCommit,
+    CrashPoint::AfterSegmentCommit,
     CrashPoint::AfterQuarantineCommit,
     CrashPoint::AfterRunEndBeforeNotice,
 ];
@@ -116,7 +131,7 @@ fn flt_07_the_specification_names_every_crash_point() {
     // guarantee: P8-11
     assert_eq!(names.len(), ALL_POINTS.len(), "duplicate point names");
     for point in ALL_POINTS {
-        let _effect = effect_of_point(point);
+        let _in_program = point_in_program(point);
     }
 }
 
@@ -599,7 +614,9 @@ async fn run_point(point: CrashPoint) {
             .expect("the db rows schema");
     }
     set_database_url(&url);
-    let effect = effect_of_point(point);
+    let PointInProgram::Reached(effect) = point_in_program(point) else {
+        panic!("the program does not reach {}", point_name(point));
+    };
     let point_text = point_name(point);
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         program::definitions(),
@@ -936,10 +953,6 @@ point_test!(
 point_test!(
     flt_07_before_database_step_commit,
     CrashPoint::BeforeDatabaseStepCommit
-);
-point_test!(
-    flt_07_after_quarantine_commit,
-    CrashPoint::AfterQuarantineCommit
 );
 point_test!(
     flt_07_after_run_end_before_notice,

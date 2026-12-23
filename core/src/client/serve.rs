@@ -187,6 +187,7 @@ impl ClientCore {
             codec: config.codec.clone(),
             self_stop: Arc::new(ProcessExitSelfStopHook(config.process_exit.clone())),
             app: self.attempt_app(),
+            served_app: self.served_app(),
             #[cfg(test)]
             loop_fault: Default::default(),
         };

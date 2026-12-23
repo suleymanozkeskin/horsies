@@ -74,7 +74,7 @@ async fn text_of(h: &GraphTestHarness, stored: &[u8]) -> Value {
     // The text does not depend on the hook run: only a refusal names it.
     let stored = StoredHookInput {
         hook_run: HookRun::Task(Uuid::nil()),
-        reference: stored,
+        stored,
     };
     let text = resolve_end_hook_input_text(&h.pool, StatementLog::Off, stored, None)
         .await

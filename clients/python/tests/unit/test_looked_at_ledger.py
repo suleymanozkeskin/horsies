@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import pickle
+from collections.abc import Callable
 from contextvars import Token
 from datetime import datetime, timezone
+from typing import Final, cast
 
 import pytest
 
@@ -21,6 +24,15 @@ from horsies._outcome_support import (
     BodyEndClean,
     FailedOutcomeReturned,
     LookedAtLedger,
+    UnhandledMaybeOutcome,
+)
+
+
+_REASON: Final[horsies.SystemFailure] = horsies.SystemFailure(
+    code=horsies.BuiltInCode.TASK_TIMEOUT,
+    ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    subject=horsies.ReasonSubject(call=horsies.CallName.WAIT, target=None),
+    detail='planned',
 )
 
 
@@ -71,6 +83,116 @@ def test_the_check_without_marking_leaves_the_outcome_open() -> None:
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
     finally:
         end_ledger(token)
+
+
+def _end_of_a_step() -> horsies.Completed[int] | horsies.NotCompleted:
+    return track_failed_outcome(horsies.NotCompleted(_REASON), 'WAIT')
+
+
+def test_a_read_of_the_reason_marks_the_outcome_as_looked_at() -> None:
+    """A body asks for the good case first and then uses the reason of the rest: it has handled the failure."""
+    ledger, token = begin_ledger()
+    try:
+        end = _end_of_a_step()
+        if isinstance(end, horsies.Completed):
+            pytest.fail('the step did not complete')
+        assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
+        assert end.reason is _REASON
+        assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+    finally:
+        end_ledger(token)
+
+
+def test_a_read_of_the_run_of_a_maybe_outcome_marks_it_as_looked_at() -> None:
+    ledger, token = begin_ledger()
+    try:
+        # SAFETY: the reason is no lost reply on purpose: only the read of `run` counts here.
+        maybe = track_failed_outcome(horsies.MaybeSent(cast('horsies.MaybeReason', _REASON), 'the run'), 'SEND')
+        assert isinstance(judge_body_end(None, ledger), UnhandledMaybeOutcome)
+        assert maybe.run == 'the run'
+        assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+    finally:
+        end_ledger(token)
+
+
+def test_a_read_of_the_data_of_a_declared_error_marks_it_as_looked_at() -> None:
+    (ledger, token), error = _tracked_declared_error()
+    try:
+        assert error.reason == 'no funds'
+        assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+    finally:
+        end_ledger(token)
+
+
+def _line_of_a_log(outcome: horsies.NotCompleted) -> str:
+    return f'the step ended: {outcome}'
+
+
+def _equals(outcome: horsies.NotCompleted) -> bool:
+    return outcome == horsies.NotCompleted(_REASON)
+
+
+def _equals_on_the_right(outcome: horsies.NotCompleted) -> bool:
+    return horsies.NotCompleted(_REASON) == outcome
+
+
+@pytest.mark.parametrize(
+    'use',
+    [
+        pytest.param(repr, id='repr'),
+        pytest.param(str, id='str'),
+        pytest.param(_line_of_a_log, id='log_line'),
+        pytest.param(_equals, id='equality'),
+        pytest.param(_equals_on_the_right, id='equality_on_the_right'),
+        pytest.param(hash, id='hash'),
+        pytest.param(pickle.dumps, id='pickle'),
+        pytest.param(copy.copy, id='copy'),
+    ],
+)
+def test_a_text_a_comparison_and_a_copy_are_no_look(use: Callable[[horsies.NotCompleted], object]) -> None:
+    ledger, token = begin_ledger()
+    try:
+        outcome = track_failed_outcome(horsies.NotCompleted(_REASON), 'WAIT')
+        _ = use(outcome)
+        assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
+    finally:
+        end_ledger(token)
+
+
+class _Described(horsies.Error, code='LEDGER_DESCRIBED'):
+    amount: int
+    note: str = 'none'
+
+    def __repr__(self) -> str:
+        return f'<{self.amount}>'
+
+    def __str__(self) -> str:
+        return f'{self.amount} ({self.note})'
+
+    def is_large(self) -> bool:
+        return self.amount > 100
+
+
+def test_the_own_text_of_a_declared_error_is_no_look_and_its_own_method_is_one() -> None:
+    ledger, token = begin_ledger()
+    try:
+        error = track_failed_outcome(_Described(amount=7), 'RUN_STEP')
+        assert (repr(error), str(error)) == ('<7>', '7 (none)')
+        assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
+        assert not error.is_large()
+        assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+    finally:
+        end_ledger(token)
+
+
+def test_a_failed_outcome_stays_frozen_and_keeps_its_text() -> None:
+    outcome, error = horsies.NotCompleted(_REASON), _Described(amount=7)
+    assert repr(outcome) == f'NotCompleted(reason={_REASON!r})'
+    assert dataclasses.asdict(error) == {'amount': 7, 'note': 'none'}
+    assert dataclasses.replace(error, note='late').note == 'late'
+    for frozen, name in ((outcome, 'reason'), (error, 'amount')):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            frozen.__setattr__(name, None)
 
 
 def test_the_outcome_keeps_its_public_class_name_and_equality() -> None:

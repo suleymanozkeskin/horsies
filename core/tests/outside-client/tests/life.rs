@@ -39,14 +39,13 @@ mod test_server;
 use std::process::ExitCode;
 
 use horsies_core::host::{child_mode, run_child_host, ChildMode};
-use horsies_outside_client::child_app;
 
 /// The exit code of a child program whose app or arguments are refused.
 const CHILD_REFUSED_EXIT_CODE: u8 = 2;
 
 fn main() -> ExitCode {
     match child_mode(std::env::args_os()) {
-        ChildMode::Child(args) => match child_app() {
+        ChildMode::Child(args) => match life_steps::app_of_child() {
             Ok(app) => std::process::exit(run_child_host(app, args).exit_code()),
             Err(refused) => {
                 eprintln!("the app of the child program is refused: {refused}");

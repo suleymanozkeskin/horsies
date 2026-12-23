@@ -103,6 +103,13 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
             // Bounds and retention-class membership are checked in `parse.rs`.
             retention: _,
         } => {
+            stop_request_choice_problem(
+                found,
+                &owner,
+                &task.site,
+                *execution_mode,
+                *on_stop_request,
+            );
             let resolved_queue = queue_name
                 .clone()
                 .unwrap_or_else(|| DEFAULT_QUEUE_NAME.to_owned());
@@ -149,12 +156,39 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
         name: task.name.clone(),
         placement,
         options,
-        published_value_names: task
-            .published_values
-            .iter()
-            .map(|value| value.name.clone())
-            .collect(),
+        published_value_names: published_value_names_of(task),
     })
+}
+
+/// The names of the values that an attempt of `task` can publish. Pure.
+fn published_value_names_of(task: &DeclaredTask) -> Vec<String> {
+    let values = task.published_values.iter();
+    values.map(|value| value.name.clone()).collect()
+}
+
+/// `ON_STOP_REQUEST_ON_SHARED_TASK` for a shared task that names a choice for
+/// its stop request. The choice says whether the child process of the task is
+/// killed after the cancel grace, and a shared child process holds other runs.
+fn stop_request_choice_problem(
+    found: &mut Found,
+    owner: &str,
+    site: &DefinitionSite,
+    mode: ExecutionMode,
+    on_stop_request: DeclaredOnStopRequest,
+) {
+    match (mode, on_stop_request) {
+        (ExecutionMode::Isolated, _) | (_, DeclaredOnStopRequest::NotSet) => {}
+        (
+            ExecutionMode::SharedAsync | ExecutionMode::SharedThread,
+            DeclaredOnStopRequest::KillAfterGrace | DeclaredOnStopRequest::LeaveToBody,
+        ) => found.add(
+            CheckProblemCode::OnStopRequestOnSharedTask,
+            owner,
+            "`on_stop_request` is set on a shared task; only an isolated task has the choice, \
+             because a shared child process holds other runs",
+            site.location(),
+        ),
+    }
 }
 
 /// The cancel grace of a queued task of `mode`: `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`

@@ -695,6 +695,12 @@ impl DurableFunction for InlineFlow {
     }
 }
 
+/// Sends the task that the definitions do not list. The scan of a body does not follow a helper, so the check does not
+/// find the target, and the send quarantines the run.
+async fn send_missing_task(ctx: &WorkflowContext, value: Label) -> bool {
+    ctx.send(MissingTask::call(value)).await.is_ok()
+}
+
 pub struct MissingSendFlow;
 
 #[horsies::workflow]
@@ -710,9 +716,9 @@ impl DurableFunction for MissingSendFlow {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-        match ctx.send(MissingTask::call(value.clone())).await {
-            Ok(_sent) => Ok(done(value.label)),
-            Err(_refused) => Ok(done("refused")),
+        match send_missing_task(&ctx, value.clone()).await {
+            true => Ok(done(value.label)),
+            false => Ok(done("refused")),
         }
     }
 }

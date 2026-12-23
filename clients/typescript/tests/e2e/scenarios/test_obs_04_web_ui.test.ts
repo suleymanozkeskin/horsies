@@ -172,15 +172,7 @@ test("obs_04_published_values_read_with_no_worker_through_app_sql_and_the_task_r
       const sendSteps = steps.filter((step) => step.kind === "SEND");
 
       assert.equal(sendSteps.length, 1, JSON.stringify(sendSteps));
-      const sendStep = await app.step(run, helpersH.must(sendSteps[0], "missing send step").number, prog.quoteFeed);
-
-      assert.equal(sendStep.kind, "FOUND", JSON.stringify(sendStep));
-
-      if (sendStep.kind !== "FOUND") {
-        return;
-      }
-
-      const feed = prog.quoteFeed.ref(invariants.taskRunIdOfStep(sendStep.value.facts));
+      const feed = prog.quoteFeed.ref(invariants.taskRunIdOfStep(helpersH.must(sendSteps[0], "missing send step")));
       const feedEnd = await app.wait(feed, { maxWait: H.Duration.seconds(10) });
 
       assert.deepEqual(feedEnd, { kind: "COMPLETED", value: { sku: SKU } } satisfies { kind: string; value: QuotesDone }, JSON.stringify(feedEnd));

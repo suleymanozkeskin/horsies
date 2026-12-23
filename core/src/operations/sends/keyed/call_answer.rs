@@ -180,7 +180,6 @@ const BATCH_REFUSALS: &[RefusalCode] = &[
 ];
 
 const BATCH_KEYED_REFUSALS: &[RefusalCode] = &[
-    RefusalCode::BatchItemRefused,
     RefusalCode::BatchItemKeyConflict,
     RefusalCode::BatchItemRunLimitFull,
     RefusalCode::IdRangeClosed,
@@ -205,7 +204,6 @@ const RERUN_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
-    RefusalCode::RunNotFoundMayStillCommit,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::IdRangeClosed,
     RefusalCode::ApplyRefused,
@@ -220,7 +218,6 @@ const RERUN_KEYED_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
-    RefusalCode::RunNotFoundMayStillCommit,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::IdRangeClosed,
     RefusalCode::ValueErased,
@@ -639,7 +636,6 @@ impl CoreOperation for CallAnswer {
             RefusalCode::KeyRunEnding,
             RefusalCode::KeyRunEndedInsideWindow,
             RefusalCode::KeyRunEndedKeyKeptForever,
-            RefusalCode::BatchItemRefused,
             RefusalCode::BatchItemKeyConflict,
             RefusalCode::BatchItemRunLimitFull,
             RefusalCode::RerunRefusedSourceCompleted,

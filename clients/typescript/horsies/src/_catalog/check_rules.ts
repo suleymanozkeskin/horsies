@@ -62,12 +62,6 @@ export const CHECK_RULES: readonly CheckRule[] = [
     floors: { kind: "NO_FLOOR_LIST" },
   },
   {
-    code: CheckProblemCode.TYPE_CANNOT_CROSS_WIRE,
-    text: "A declared type does not round-trip through the codec of this client.",
-    replacement: { kind: "REPLACE_WITH", text: "declare a type that the codec of this client can round-trip" },
-    floors: { kind: "NO_FLOOR_LIST" },
-  },
-  {
     code: CheckProblemCode.RUN_LIMIT_KEY_OF_ANOTHER_INPUT,
     text: "The key of a run limit reads another input than the input of the task or workflow.",
     replacement: { kind: "REPLACE_WITH", text: "key the run limit on a field of the input of the same definition" },
@@ -77,12 +71,6 @@ export const CHECK_RULES: readonly CheckRule[] = [
     code: CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT,
     text: "The stored input of a code schedule does not decode as the input of its target.",
     replacement: { kind: "REPLACE_WITH", text: "give the schedule an input that the input type of its target accepts" },
-    floors: { kind: "NO_FLOOR_LIST" },
-  },
-  {
-    code: CheckProblemCode.END_HOOK_INPUT_TYPE_MISMATCH,
-    text: "The input of an end hook target is not the end hook input of its subject.",
-    replacement: { kind: "REPLACE_WITH", text: "take the end hook input of the subject as the input of the target" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
   {
@@ -128,22 +116,10 @@ export const CHECK_RULES: readonly CheckRule[] = [
     floors: { kind: "BODY_SCAN", floors: { python: { kind: "REFUSES", entries: [{ kind: "PATH", text: "open" }, { kind: "PATH", text: "os.listdir" }, { kind: "PATH", text: "os.scandir" }, { kind: "PATH", text: "os.remove" }, { kind: "PATH", text: "os.unlink" }, { kind: "PATH", text: "os.mkdir" }, { kind: "PATH", text: "os.makedirs" }, { kind: "FORM", text: "a read or write method on a `pathlib.Path(..)` written in place" }] }, typescript: { kind: "REFUSES", entries: [{ kind: "PATH", text: "fs.*" }, { kind: "PATH", text: "fsPromises.*" }, { kind: "PATH", text: "Bun.file" }, { kind: "PATH", text: "Bun.write" }] }, rust: { kind: "REFUSES", entries: [{ kind: "PATH", text: "std::fs::*" }, { kind: "PATH", text: "tokio::fs::*" }, { kind: "PATH", text: "File::open" }, { kind: "PATH", text: "File::create" }, { kind: "PATH", text: "OpenOptions::new" }] } } },
   },
   {
-    code: CheckProblemCode.DURABLE_BODY_UNORDERED_ITERATION,
-    text: "The body of a durable function iterates an unordered collection; the order changes between processes.",
-    replacement: { kind: "REPLACE_WITH", text: "iterate a sorted list" },
-    floors: { kind: "BODY_SCAN", floors: { python: { kind: "REFUSES", entries: [{ kind: "FORM", text: "a `for` or a comprehension `for` over a set display, a set comprehension, `set(..)` or `frozenset(..)`" }] }, typescript: { kind: "NOT_A_MISTAKE" }, rust: { kind: "REFUSES", entries: [{ kind: "FORM", text: "a `for` over `HashSet::from(..)`, `HashMap::from(..)` or `.collect::<HashSet<_>>()`; a value whose type is a `HashMap`, a `HashSet`, their iterators or a std adapter over them, where the type is known exactly" }] } } },
-  },
-  {
     code: CheckProblemCode.DURABLE_BODY_CONCURRENCY_PRIMITIVE,
     text: "The body of a durable function runs calls at once or starts tasks or threads; the context allows one call at a time.",
     replacement: { kind: "REPLACE_WITH", text: "wait for all of the steps with one call, or run steps one after the other" },
-    floors: { kind: "BODY_SCAN", floors: { python: { kind: "REFUSES", entries: [{ kind: "PATH", text: "asyncio.create_task" }, { kind: "PATH", text: "asyncio.gather" }, { kind: "PATH", text: "asyncio.wait" }, { kind: "PATH", text: "asyncio.wait_for" }, { kind: "PATH", text: "asyncio.sleep" }, { kind: "PATH", text: "asyncio.ensure_future" }, { kind: "PATH", text: "asyncio.TaskGroup" }, { kind: "PATH", text: "threading.Thread" }, { kind: "PATH", text: "concurrent.futures.ThreadPoolExecutor" }, { kind: "PATH", text: "concurrent.futures.ProcessPoolExecutor" }] }, typescript: { kind: "REFUSES", entries: [{ kind: "PATH", text: "Promise.all" }, { kind: "PATH", text: "Promise.allSettled" }, { kind: "PATH", text: "Promise.race" }, { kind: "PATH", text: "Promise.any" }, { kind: "PATH", text: "setTimeout" }, { kind: "PATH", text: "setInterval" }, { kind: "PATH", text: "setImmediate" }, { kind: "PATH", text: "queueMicrotask" }, { kind: "FORM", text: "`new Worker()`" }] }, rust: { kind: "REFUSES", entries: [{ kind: "PATH", text: "tokio::spawn" }, { kind: "PATH", text: "spawn_blocking" }, { kind: "PATH", text: "thread::spawn" }, { kind: "PATH", text: "thread::scope" }, { kind: "PATH", text: "join!" }, { kind: "PATH", text: "try_join!" }, { kind: "PATH", text: "select!" }, { kind: "PATH", text: "join_all" }, { kind: "PATH", text: "tokio::time::sleep" }, { kind: "PATH", text: "rayon::*" }] } } },
-  },
-  {
-    code: CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND,
-    text: "The body of a durable function catches the private signal that suspends it.",
-    replacement: { kind: "REPLACE_WITH", text: "catch a narrower error" },
-    floors: { kind: "BODY_SCAN", floors: { python: { kind: "REFUSES", entries: [{ kind: "FORM", text: "`except:`" }, { kind: "FORM", text: "`except BaseException`, also in a tuple and in `except*`" }, { kind: "PATH", text: "contextlib.suppress(BaseException)" }] }, typescript: { kind: "NOT_A_MISTAKE" }, rust: { kind: "REFUSES", entries: [{ kind: "PATH", text: "catch_unwind" }] } } },
+    floors: { kind: "BODY_SCAN", floors: { python: { kind: "REFUSES", entries: [{ kind: "PATH", text: "asyncio.create_task" }, { kind: "PATH", text: "asyncio.gather" }, { kind: "PATH", text: "asyncio.wait" }, { kind: "PATH", text: "asyncio.wait_for" }, { kind: "PATH", text: "asyncio.sleep" }, { kind: "PATH", text: "asyncio.ensure_future" }, { kind: "PATH", text: "asyncio.TaskGroup" }, { kind: "PATH", text: "asyncio.timeout" }, { kind: "PATH", text: "asyncio.timeout_at" }, { kind: "PATH", text: "asyncio.shield" }, { kind: "PATH", text: "asyncio.as_completed" }, { kind: "PATH", text: "asyncio.to_thread" }, { kind: "PATH", text: "threading.Thread" }, { kind: "PATH", text: "concurrent.futures.ThreadPoolExecutor" }, { kind: "PATH", text: "concurrent.futures.ProcessPoolExecutor" }] }, typescript: { kind: "REFUSES", entries: [{ kind: "PATH", text: "Promise.all" }, { kind: "PATH", text: "Promise.allSettled" }, { kind: "PATH", text: "Promise.race" }, { kind: "PATH", text: "Promise.any" }, { kind: "PATH", text: "setTimeout" }, { kind: "PATH", text: "setInterval" }, { kind: "PATH", text: "setImmediate" }, { kind: "PATH", text: "queueMicrotask" }, { kind: "FORM", text: "`new Worker()`" }] }, rust: { kind: "REFUSES", entries: [{ kind: "PATH", text: "tokio::spawn" }, { kind: "PATH", text: "spawn_blocking" }, { kind: "PATH", text: "thread::spawn" }, { kind: "PATH", text: "thread::scope" }, { kind: "PATH", text: "join!" }, { kind: "PATH", text: "try_join!" }, { kind: "PATH", text: "select!" }, { kind: "PATH", text: "join_all" }, { kind: "PATH", text: "tokio::time::sleep" }, { kind: "PATH", text: "rayon::*" }] } } },
   },
   {
     code: CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE,
@@ -203,6 +179,12 @@ export const CHECK_RULES: readonly CheckRule[] = [
     code: CheckProblemCode.WAIT_TARGETS_NOT_DECLARED,
     text: "A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in waits_on.",
     replacement: { kind: "REPLACE_WITH", text: "name every step or child target directly at the call site, or declare the possible targets in waits_on" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
+    code: CheckProblemCode.ERROR_DATA_MEMBER_RESERVED,
+    text: "The data of a declared error has a member `kind`. The error is one flat object whose `kind` is its code, so the member would replace the code.",
+    replacement: { kind: "REPLACE_WITH", text: "rename the member: `kind` holds the code of the error" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
 ];

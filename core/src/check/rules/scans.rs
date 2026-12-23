@@ -137,7 +137,7 @@ fn target_text(target: &WaitTarget) -> String {
 fn missing_calls(
     found: &mut Found,
     code: CheckProblemCode,
-    (owner, list_name): (&str, &str),
+    owner: &str,
     (calls, listed): (&[ScannedCall], &[WaitTarget]),
 ) {
     for call in calls.iter().filter(|call| !listed.contains(&call.target)) {
@@ -145,7 +145,7 @@ fn missing_calls(
             code,
             owner,
             &format!(
-                "the body calls {}, and `{list_name}` of the version does not list it",
+                "the body calls {}, and the definitions do not list it",
                 target_text(&call.target)
             ),
             call.site.location(),
@@ -164,19 +164,19 @@ fn call_problems(
     missing_calls(
         found,
         CheckProblemCode::StepCallNotInDefinitions,
-        (owner, "step_definitions"),
+        owner,
         (&steps, &version.step_definitions),
     );
     missing_calls(
         found,
         CheckProblemCode::ObservedRunNotInDefinitions,
-        (owner, "observed_definitions"),
+        owner,
         (&scan.observed_calls, version.observed_definitions()),
     );
     missing_calls(
         found,
         CheckProblemCode::SentRunNotInDefinitions,
-        (owner, "sent_definitions"),
+        owner,
         (&scan.sent_calls, version.sent_definitions()),
     );
 }

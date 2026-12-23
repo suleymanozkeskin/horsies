@@ -20,6 +20,8 @@ HOUR = timedelta(hours=1)
 SHORT = timedelta(seconds=5)
 STAGE = horsies.PublishedValue('stage', int)
 NOTE = horsies.PublishedValue('note', int)
+UNKNOWN = horsies.PublishedValue('unknown', int)
+"""A value that no definition of these tests registers."""
 BAD_KEY = horsies.Once('bad \ud800 key', keep=HOUR)
 """A key that the client refuses: it is the cheapest failed outcome of a durable call."""
 
@@ -218,7 +220,7 @@ async def change_watcher(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) 
     if watch.fact == 'state':
         change = await ctx.wait_first(horsies.ChangeOf.state(run, after=watch.after), until=timedelta(minutes=1))
     else:
-        value = NOTE if watch.fact == 'note' else STAGE
+        value = {'note': NOTE, 'unknown': UNKNOWN}.get(watch.fact, STAGE)
         change = await ctx.wait_first(
             horsies.ChangeOf.published(run, value, after=watch.after), until=timedelta(minutes=1)
         )
@@ -319,11 +321,6 @@ async def test_a_durable_wait_answers_a_token_of_another_run_or_of_the_other_fac
     assert report == Report(token=None, skipped=0, refusal='TOKEN_OF_ANOTHER_RUN')
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='the wait tells the core the count of its token, and not its run and its value: a token of another run is sent '
-    'as no token and a token of another value as a token of this one, so no answer comes before the next value',
-)
 @pytest.mark.parametrize('of', ['another_run', 'another_value'])
 async def test_a_durable_wait_answers_a_token_of_another_run_or_value_when_no_new_value_is_there(
     db_url: str, of: str
@@ -335,6 +332,16 @@ async def test_a_durable_wait_answers_a_token_of_another_run_or_value_when_no_ne
         watched = await _start_publisher(runtime, count=0) if of == 'another_run' else run
         report = await _report(runtime, WatchChange(run=watched.id, fact='published', after=foreign.token))
     assert report == Report(token=None, skipped=0, refusal='TOKEN_OF_ANOTHER_RUN')
+
+
+async def test_a_durable_wait_on_a_value_that_the_definition_does_not_register_answers_so_and_the_run_goes_on(
+    db_url: str,
+) -> None:
+    runtime = await open_runtime(TOKENS, db_url)
+    async with runtime:
+        run = await _start_publisher(runtime)
+        report = await _report(runtime, WatchChange(run=run.id, fact='unknown'))
+    assert report == Report(token=None, skipped=0, refusal='PUBLISHED_VALUE_NOT_DECLARED')
 
 
 # --- the longest bound
@@ -430,21 +437,8 @@ async def reader_by_id(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) ->
 
 
 BY_ID = horsies.Definitions(tasks=FLOW_TASKS, workflows=(publisher, reader_by_id))
-NO_NAME = pytest.mark.xfail(
-    strict=True,
-    reason='the call names the definition that the ref holds, and a ref of an id alone holds none',
-)
 
-
-@pytest.mark.parametrize(
-    'fact',
-    [
-        pytest.param('state', marks=NO_NAME),
-        pytest.param('published', marks=NO_NAME),
-        'state_change',
-        pytest.param('published_change', marks=NO_NAME),
-    ],
-)
+@pytest.mark.parametrize('fact', ['state', 'published', 'state_change', 'published_change'])
 async def test_a_durable_body_reads_a_run_by_its_id_alone_as_it_reads_a_run_of_a_known_definition(
     db_url: str, fact: str
 ) -> None:
@@ -501,14 +495,7 @@ async def mixes_up(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> hor
             return horsies.Ok(repr(answer))
 
 
-NOT_CHECKED = pytest.mark.xfail(
-    strict=True, reason='a wait on another run does not name the definition of its ref, so nothing compares it with the run'
-)
-
-
-@pytest.mark.parametrize(
-    'fact', ['read', pytest.param('state', marks=NOT_CHECKED), pytest.param('end', marks=NOT_CHECKED)]
-)
+@pytest.mark.parametrize('fact', ['read', 'state', 'end'])
 async def test_a_durable_body_that_observes_a_run_through_a_ref_of_another_definition_is_told_so(
     db_url: str, fact: str
 ) -> None:
@@ -524,6 +511,49 @@ async def test_a_durable_body_that_observes_a_run_through_a_ref_of_another_defin
         by_body = await runtime.app.wait(started.run, max_wait=SHORT)
     assert isinstance(by_app, horsies.NotRead) and isinstance(by_app.reason, horsies.RunOfAnotherDefinition), by_app
     assert by_body == horsies.Completed('a run of changes_ends')
+
+
+@horsies.durable_function(
+    'changes_commands_the_wrong_run',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=HOUR,
+    retention=WEEK,
+)
+async def commands_the_wrong_run(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> horsies.WorkflowResult[str]:
+    """Commands a run of `publisher` through a ref of `twin`."""
+    run = twin.ref(watch.run)
+    match watch.fact:
+        case 'pause':
+            answer: horsies.AnyOutcome = await ctx.pause(run, reason='wrong run')
+        case 'cancel':
+            answer = await ctx.cancel(
+                run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='wrong run'
+            )
+        case _:
+            answer = await ctx.request_end(run, window=HOUR, reason='wrong run')
+    match answer:
+        case horsies.NotApplied(horsies.RunOfAnotherDefinition(found=found)):
+            return horsies.Ok(f'a run of {found.name}')
+        case _:
+            horsies.ignore(answer)
+            return horsies.Ok(repr(answer))
+
+
+@pytest.mark.parametrize('command', ['pause', 'cancel', 'request_end'])
+async def test_a_command_of_a_durable_body_through_a_ref_of_another_definition_changes_nothing(
+    db_url: str, command: str
+) -> None:
+    definitions = horsies.Definitions(tasks=FLOW_TASKS, workflows=(publisher, twin, commands_the_wrong_run))
+    runtime = await open_runtime(definitions, db_url)
+    async with runtime:
+        run = await _start_publisher(runtime)
+        started = await runtime.app.start(commands_the_wrong_run, WatchChange(run=run.id, fact=command))
+        assert isinstance(started, horsies.Started), started
+        await run_idle(runtime)
+        assert await runtime.app.wait(started.run, max_wait=SHORT) == horsies.Completed('a run of changes_publisher')
+        state = await run_state_of(runtime, run)
+    assert isinstance(state, horsies.WorkflowRunOpen), state
 
 
 # --- a recorded answer that the deployed code cannot read

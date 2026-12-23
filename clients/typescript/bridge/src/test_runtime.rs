@@ -431,6 +431,19 @@ impl CoreTestRuntime {
         })
     }
 
+    /// The text of the faults that the test armed and that did not happen;
+    /// none when each one happened, and for a runtime that is closed.
+    #[napi(ts_return_type = "NativeEnvelope<string | null>")]
+    pub fn faults_not_met(&self) -> Envelope<Option<String>> {
+        sync_call("CoreTestRuntime.faults_not_met", || {
+            let Ok(guard) = self.slot.try_read() else {
+                return Envelope::Value(None);
+            };
+            let faults = guard.as_ref().and_then(TestRuntime::faults_not_met);
+            Envelope::Value(faults.map(|faults| faults.to_string()))
+        })
+    }
+
     #[napi(ts_return_type = "Promise<NativeEnvelope<undefined>>")]
     pub fn close<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         let slot = Arc::clone(&self.slot);

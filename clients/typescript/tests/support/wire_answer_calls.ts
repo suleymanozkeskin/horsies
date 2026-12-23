@@ -354,8 +354,8 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
   read_workflow_state: {
     "app.state.workflow": (app) => app.state(FLOW_RUN),
     "app.state.workflow (graph)": (app) => app.state(GRAPH_RUN),
-    "app.workflow_run": (app) => app.workflowRun(WORKFLOW_ID),
   },
+  read_workflow_definition: { "app.workflow_run": (app) => app.workflowRun(WORKFLOW_ID) },
   read_task_input: { "app.input": (app) => app.input(TASK_RUN) },
   read_workflow_input: { "app.input": (app) => app.input(FLOW_RUN) },
   read_task_published: { "app.published": (app) => app.published(TASK_RUN, PRICE) },

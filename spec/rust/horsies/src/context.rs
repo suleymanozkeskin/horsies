@@ -262,6 +262,49 @@ impl Attempt {
     }
 }
 
+// The blocking attempt has no `spawn`: the work of a thread belongs to no attempt.
+impl Attempt {
+    /// Starts `future` as work of this attempt, named `name` in the reports of the attempt, and gives its handle.
+    ///
+    /// The attempt ends only when its body returned and this work ended. After the return of the body the work has the
+    /// cancel grace of the task; then it is dropped at its next `await`. A cancel and a timeout stop it with the body.
+    /// Work that does not stop is reported by its name, and the child process is replaced. No later attempt, and no
+    /// successor of the run, starts beside it.
+    ///
+    /// Work of plain `tokio::spawn` belongs to no attempt: horsies does not wait for it and does not stop it. The test
+    /// runtime drops this work when the body returns.
+    ///
+    /// Refuses: [`SpawnRefused`]; nothing is started then.
+    pub fn spawn<F>(
+        &self,
+        name: &str,
+        future: F,
+    ) -> Result<tokio::task::JoinHandle<F::Output>, SpawnRefused>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        unimplemented!("API design crate")
+    }
+}
+
+/// Why [`Attempt::spawn`] started no work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnRefused {
+    /// The attempt has ended, and the work that its body left is being stopped.
+    AttemptEnded,
+    /// The attempt has `bound` pieces of work alive already. Wait for one of them.
+    TooMuchWork { bound: usize },
+    /// No run holds the attempt: the body is the stand-in of a queued task in the test runtime.
+    NoRun,
+}
+impl std::fmt::Display for SpawnRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+impl std::error::Error for SpawnRefused {}
+
 /// The answer of `attempt.stop_request()`.
 #[derive(Debug, Clone)]
 #[must_use = "a stop request answer says whether a stop request came"]
@@ -1305,6 +1348,14 @@ pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
 }
 
 impl<In, T, E> RunEndHookInput<In, T, E> {
+    /// A sample for the check input of a graph that a run end hook starts: a run with the input `input` that ended with
+    /// `end`. `run` has an id of zeros, the name `sample_of_a_check` and version 1.
+    pub fn for_check(
+        input: In,
+        end: Result<T, StepError<E, DurableRunEndReason>>,
+    ) -> RunEndHookInput<In, T, E> {
+        unimplemented!("API design crate")
+    }
     /// How the run ended: a declared error and a system failure are `Failed`.
     pub fn end_kind(&self) -> RunEndKind {
         unimplemented!("API design crate")
@@ -1312,6 +1363,13 @@ impl<In, T, E> RunEndHookInput<In, T, E> {
 }
 
 impl<In, T> GraphRunEndHookInput<In, T> {
+    /// A sample for the check input of a graph that the run end hook of a graph starts, as [`RunEndHookInput::for_check`].
+    pub fn for_check(
+        input: In,
+        end: Result<T, StepError<NoError, GraphRunEndReason>>,
+    ) -> GraphRunEndHookInput<In, T> {
+        unimplemented!("API design crate")
+    }
     /// How the graph run ended: a system failure and an end join that was not met are `Failed`.
     pub fn end_kind(&self) -> RunEndKind {
         unimplemented!("API design crate")
@@ -1319,6 +1377,11 @@ impl<In, T> GraphRunEndHookInput<In, T> {
 }
 
 impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
+    /// A sample for the check input of a graph that a step end hook starts: step 1 of a run with an id of zeros, with the
+    /// input `input`, that ended with `end`.
+    pub fn for_check(input: In, end: StepEnd<T, E, N>) -> StepEndHookInput<In, T, E, N> {
+        unimplemented!("API design crate")
+    }
     /// How the step ended. A step end hook starts after the step ended or was released, so a skipped node is a defect.
     pub fn end_kind(&self) -> StepEndKind {
         unimplemented!("API design crate")

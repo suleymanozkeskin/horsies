@@ -20,7 +20,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
-from tests.e2e.scenarios.helpers_f import STEP_BOUND, child_ref, start_workflow, wait_body_started, wait_end
+from tests.e2e.scenarios.helpers_f import STEP_BOUND, child_ref, sent_ref, start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Done, Label
 from tests.e2e.scenarios.programs.reviews import ARCHIVE_QUEUE_NAME, KILL_GRACE, Reviewed, program
@@ -98,7 +98,7 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         for stage in stages:
             await wait_body_started(url, stage, {CASE}, what=f'{stage} standing at its gate')
         score_ref = await child_ref(app, root, prog.score_step, prog.score)
-        notify_ref = await child_ref(app, root, 1, prog.notify_analyst)
+        notify_ref = await sent_ref(app, root, 1, prog.notify_analyst)
 
         # 1. A step of a run cannot be cancelled as a task run; nothing changes.
         refused_step = await app.cancel(score_ref, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='step')
@@ -124,7 +124,7 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         extra_reads: list[tuple[Any, object]] = []
         extra_task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         if isolated and prog.hold_killed is not None and prog.hold_left is not None:
-            killed_ref = await child_ref(app, root, 2, prog.hold_killed)
+            killed_ref = await sent_ref(app, root, 2, prog.hold_killed)
             killed_pid = ledger.body_starts(url, 'hold_killed')[0].pid
             requested_at = time.monotonic()
             applied = await app.cancel(killed_ref, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop')
@@ -136,7 +136,7 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
             ledger.open_gate(url, f'hold_killed:{CASE}')
             await check_one_cancelled_attempt(app, killed_ref, subject='hold_killed')
             ledger.open_gate(url, f'hold_left:{CASE}')
-            left_ref = await child_ref(app, root, 3, prog.hold_left)
+            left_ref = await sent_ref(app, root, 3, prog.hold_left)
             left_end = await wait_end(app, left_ref)
             assert left_end == horsies.Completed(Done(stage='hold_left', label=CASE)), left_end
             extra_reads.append((left_ref, left_end))
@@ -252,8 +252,8 @@ async def test_ctl_04_bug_a_leave_to_body_task_is_not_killed_after_its_grace(sce
         root = await start_workflow(app, prog.review_case, Label(label=CASE))
         for stage in ('score', 'notify', 'hold_killed', 'hold_left'):
             await wait_body_started(url, stage, {CASE}, what=f'{stage} standing at its gate')
-        killed_ref = await child_ref(app, root, 2, prog.hold_killed)
-        left_ref = await child_ref(app, root, 3, prog.hold_left)
+        killed_ref = await sent_ref(app, root, 2, prog.hold_killed)
+        left_ref = await sent_ref(app, root, 3, prog.hold_left)
         left_pid = ledger.body_starts(url, 'hold_left')[0].pid
         for ref in (killed_ref, left_ref):
             applied = await app.cancel(ref, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop')

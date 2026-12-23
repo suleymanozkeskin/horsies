@@ -160,7 +160,7 @@ describe("DUR-01 waits for events outside the run return at their until bound", 
           const stand = (await invariants.steps(app, desks.END_REQUEST)).find((step) => step.number === 1);
 
           assert.ok(stand !== undefined && isStepOpen(stand), JSON.stringify(stand));
-          const courier = await helpers.childRun(app, desks.PUBLISHED_VALUE, 1, prog.courier, { what: "the courier run" });
+          const courier = await helpers.sentRun(app, desks.PUBLISHED_VALUE, 1, prog.courier, { what: "the courier run" });
 
           assert.deepEqual(await app.published(courier, POSITION), { kind: "NOT_PUBLISHED_YET" });
 

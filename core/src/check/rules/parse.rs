@@ -662,7 +662,7 @@ fn checked_body(
     body: &DeclaredVersionBody,
 ) -> Option<WorkflowVersionBody> {
     match body {
-        DeclaredVersionBody::Graph => Some(WorkflowVersionBody::Graph),
+        DeclaredVersionBody::Graph { .. } => Some(WorkflowVersionBody::Graph),
         DeclaredVersionBody::DurableFunction {
             segment_limit,
             observed_definitions,

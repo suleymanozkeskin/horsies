@@ -22,11 +22,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    profile_error, profile_path, ChildPreload, DatabaseStepConnectionCount, DrainTimeout,
-    DrainTimeoutRefused, ExecutorThreadCount, IsolatedChildCount, MemoryBytes, ParentCpu,
-    PoolConnectionCount, PoolMinSize, PoolSizeKind, SharedAsyncChildCount, SharedAsyncSeats,
-    SharedThreadChildCount, SharedThreadSeats, TaskCount, DEFAULT_DRAIN_TIMEOUT,
-    DEFAULT_RECYCLE_AFTER_TASKS, MAX_DRAIN_TIMEOUT,
+    profile_error, profile_path, DatabaseStepConnectionCount, DrainTimeout, DrainTimeoutRefused,
+    ExecutorThreadCount, IsolatedChildCount, MemoryBytes, ParentCpu, PoolConnectionCount,
+    PoolMinSize, PoolSizeKind, SharedAsyncChildCount, SharedAsyncSeats, SharedThreadChildCount,
+    SharedThreadSeats, TaskCount, DEFAULT_DRAIN_TIMEOUT, DEFAULT_RECYCLE_AFTER_TASKS,
+    MAX_DRAIN_TIMEOUT,
 };
 use crate::core::config::bounded::{BoundedU32, BoundedU64, OutOfBounds, OutOfBoundsU64};
 use crate::core::config::child_sizing::{
@@ -385,7 +385,6 @@ impl Default for ParentPool {
 /// - `drain_timeout`: how long a stopping worker waits for running tasks:
 ///   above 0 and at most [`MAX_DRAIN_TIMEOUT`]. The JSON form is the serde
 ///   form of `std::time::Duration`: `{"secs": 300, "nanos": 0}`.
-/// - `preload`: what a Linux worker imports once before it forks children.
 /// - `parent_cpu`: where the worker process runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -403,8 +402,6 @@ pub struct WorkerProfile {
     #[serde(default = "default_drain_timeout")]
     pub drain_timeout: Duration,
     #[serde(default)]
-    pub preload: ChildPreload,
-    #[serde(default)]
     pub parent_cpu: ParentCpu,
 }
 
@@ -417,7 +414,6 @@ impl Default for WorkerProfile {
             pool: ParentPool::default(),
             claim: ClaimLimits::default(),
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
-            preload: ChildPreload::default(),
             parent_cpu: ParentCpu::default(),
         }
     }
@@ -663,7 +659,6 @@ impl WorkerProfile {
                 claimed_per_worker,
             },
             drain_timeout,
-            preload: self.preload,
             parent_cpu: self.parent_cpu,
         })
     }
@@ -1179,7 +1174,6 @@ impl From<super::WorkerProfile> for WorkerProfile {
                 claimed_per_worker: profile.claim.claimed_per_worker.into(),
             },
             drain_timeout: profile.drain_timeout.get(),
-            preload: profile.preload,
             parent_cpu: profile.parent_cpu,
         }
     }

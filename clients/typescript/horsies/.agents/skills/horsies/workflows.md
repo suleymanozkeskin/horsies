@@ -366,8 +366,8 @@ const wrappedOrderBody = implement(wrappedOrder, {
 A row of a run list names the form of a child run and its id. `definition.ref(id)` makes the typed ref of that definition (a signal or a command takes it).
 A child outcome adds `END_JOIN_NOT_MET` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
-The check names the target of a step or child call from the variable at the call site. Name that variable after the definition: `checkStock` for `"check_stock"` (case and `_` are ignored).
-Another variable name, a helper, an unreadable body, or a `ctx` passed on needs `waitsOn: [...]` that lists every possible target. `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waitsOn`.
+The check names the target of a step or child call by the variable, or the member of an object, that holds the definition: it reads the source line of the `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction` or `defineGraph` call. The definition can have any name.
+An import with another name (`import { sendEmail as mail }`), a definition that a function of the program makes, a variable of the body, a helper, an unreadable body, or a `ctx` passed on needs `waitsOn: [...]` that lists every possible target. When a source file cannot be read, the check compares the name of the definition: `checkStock` names `"check_stock"`. `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waitsOn`.
 
 ## Start, command and wait
 

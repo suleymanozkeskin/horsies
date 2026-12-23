@@ -252,8 +252,10 @@ async fn a_trace_carrier_is_read_from_its_raw_slot_and_stored_with_the_run() {
     assert_eq!(stored.as_bytes(), carrier);
 }
 
+/// A trace never refuses a send: the caller sees the same answer as with no
+/// span, and the row has neither the carrier nor the trace id.
 #[tokio::test]
-async fn a_trace_carrier_above_its_bound_is_refused_on_the_input() {
+async fn a_send_with_a_trace_carrier_above_its_bound_is_stored_with_no_trace() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let input = b"{}";
@@ -264,8 +266,16 @@ async fn a_trace_carrier_above_its_bound_is_refused_on_the_input() {
         "trace_id": Uuid::from_u128(7).to_string(),
         "carrier": slot(input.len(), TRACE_CARRIER_MAXIMUM + 1),
     });
-    let record = refused(call(&client, "send_task", args, &values).await);
-    assert_refused(&record, "InvalidCall", "TEXT_SIZE_OUT_OF_RANGE", "input");
+    let (answer, _) = answered(call(&client, "send_task", args, &values).await);
+    assert_eq!(answer["item"]["kind"], "sent");
+    let stored: (Option<String>, Option<Uuid>) = sql::query_as(
+        "SELECT trace_carrier, trace_id FROM horsies.horsies_task_runs WHERE id = $1",
+    )
+    .bind(run_of(&answer["item"]))
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the trace of the row");
+    assert_eq!(stored, (None, None));
 }
 
 #[tokio::test]
@@ -644,10 +654,13 @@ async fn a_send_of_a_task_or_a_queue_that_is_not_registered_is_a_deploy_error() 
     let unknown_task = json!({ "task": task("no_such_task"), "item": task_item(whole(input)) });
     let record = refused(call(&client, "send_task", unknown_task, input).await);
     assert_eq!(record["code"], "TASK_NOT_REGISTERED", "{record}");
-    let mut item = task_item(whole(input));
-    item["queue"] = json!("no_such_queue");
-    let record = refused(call(&client, "send_task", send_args(item), input).await);
-    assert_eq!(record["code"], "QUEUE_NOT_REGISTERED", "{record}");
+    // No deployment registers a queue name above 255 bytes.
+    for queue in ["no_such_queue".to_owned(), "q".repeat(256)] {
+        let mut item = task_item(whole(input));
+        item["queue"] = json!(queue);
+        let record = refused(call(&client, "send_task", send_args(item), input).await);
+        assert_eq!(record["code"], "QUEUE_NOT_REGISTERED", "{record}");
+    }
 }
 
 /// A typed build that fails on a missing task names the task as its target,

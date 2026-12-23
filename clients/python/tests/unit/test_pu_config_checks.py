@@ -541,6 +541,27 @@ def test_a_queue_name_outside_1_to_255_bytes_is_refused_naming_the_byte_count(na
     assert f'a name is 1 to 255 bytes; the name `{name}` has {size} bytes' in problems[0][2]
 
 
+def _worker_named(name: str) -> horsies.Worker:
+    return horsies.Worker(name, shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=SECONDS))
+
+
+@pytest.mark.parametrize(
+    ('name', 'code'),
+    [
+        pytest.param('', horsies.CheckProblemCode.NAME_INVALID, id='empty'),
+        pytest.param('w' * 65, horsies.CheckProblemCode.NAME_INVALID, id='65-bytes'),
+        pytest.param('my worker', horsies.CheckProblemCode.NAME_TEXT_INVALID, id='a-space'),
+        pytest.param('-orders', horsies.CheckProblemCode.NAME_TEXT_INVALID, id='a-first-hyphen'),
+    ],
+)
+def test_a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters(
+    name: str, code: horsies.CheckProblemCode
+) -> None:
+    found, subject, detail = _only_problem(_create(worker=_worker_named(name)))
+    assert (found, subject) == (code, 'worker')
+    assert 'a worker name is 1 to 64 ASCII letters' in detail
+
+
 def test_a_queue_name_with_a_lone_surrogate_is_refused_as_text_not_utf8() -> None:
     created = _create_with_queue('\ud800')
     code, subject, detail = _only_problem(created)

@@ -52,7 +52,7 @@ pub use site::{
 };
 
 #[cfg(test)]
-mod code_set_pins;
+pub(crate) mod code_set_pins;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]

@@ -14,7 +14,7 @@ import {
 } from "../../horsies/src/native/call/callback.ts";
 import type { CallbackSettlement, SettleAddon } from "../../horsies/src/native/call/callback.ts";
 import type { NativeEnvelope } from "../../horsies/src/native/call/envelope.ts";
-import { thrownFacts } from "../../horsies/src/native/call/thrown-facts.ts";
+import { thrownFacts } from "../../horsies/src/thrown-facts.ts";
 import type { CoreDefect } from "../../horsies/src/thrown-errors.ts";
 
 /** A settlement that records each settle call. */

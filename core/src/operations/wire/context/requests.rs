@@ -32,9 +32,10 @@ use crate::operations::wire::context::members::{
     RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
-    CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros, HookTargetWire, OnceWire,
-    PlainTextSlot, ReadTargetWire, ReadWhatWire, RetryWire, SignalArrivalWire, SignalNameText,
-    StartDeadlineWire, StepDatumWire, TaskDeadlineWire, TraceWire, WaitMemberWire, WaitUntilWire,
+    CallerTrace, ChildDeadlineWire, CommandActionWire, ComputedWire, DedupWire, DueWire,
+    DurationMicros, ExpectedWorkflowWire, HookTargetWire, OnceWire, PlainTextSlot, ReadTargetWire,
+    ReadWhatWire, RefDefinitionWire, RetryWire, SignalArrivalWire, SignalNameText,
+    StartDeadlineWire, StepDatumWire, TaskDeadlineWire, WaitMemberWire, WaitUntilWire,
 };
 use crate::operations::wire::context::scalars::{
     Count, EngineList, SlotNumber, Small, StepPriority,
@@ -48,7 +49,7 @@ use crate::workflow_engine::durable::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, InlineStepConfig,
 };
 use crate::workflow_engine::signals::SignalSendRequest;
-use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartItem};
+use crate::workflow_engine::start::{ChildRunDeadline, WorkflowStartItem};
 
 /// The name of a queue.
 pub type QueueText = Text<QUEUE_NAME_MAX_BYTES>;
@@ -220,7 +221,7 @@ context_record! {
         /// an input field, as a send carries it; `null` for another limit.
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
-        deadline: Option<StartDeadlineWire> => Deadline,
+        deadline: Option<ChildDeadlineWire> => Deadline,
     }
 }
 
@@ -236,7 +237,7 @@ impl From<ChildCall> for DurableChildRequest {
             end_hooks: hook_specs(call.end_hooks),
             deadline: call
                 .deadline
-                .map_or(WorkflowStartDeadline::OfVersion, Into::into),
+                .map_or(ChildRunDeadline::OfVersion, Into::into),
         }
     }
 }
@@ -308,7 +309,7 @@ context_record! {
         /// form of a send: the core makes its key, with the recording run as
         /// the creating run.
         run_limit: Option<RunLimitWire>,
-        trace: Option<TraceWire>,
+        trace: CallerTrace,
         sent_at: Option<DateTime<Utc>>,
     }
 }
@@ -336,7 +337,7 @@ impl SendCall {
             declared_run_limit: self
                 .run_limit
                 .map(|limit| limit.declared(Some(recording_run))),
-            trace: self.trace.map(Into::into),
+            trace: self.trace.0.map(Into::into),
             sent_at: self.sent_at,
         }
     }
@@ -358,7 +359,7 @@ context_record! {
         /// form of a send: the core makes its key, with the recording run as
         /// the creating run.
         run_limit: Option<RunLimitWire>,
-        trace: Option<TraceWire>,
+        trace: CallerTrace,
         started_at: Option<DateTime<Utc>>,
     }
 }
@@ -382,7 +383,7 @@ impl StartCall {
             declared_run_limit: self
                 .run_limit
                 .map(|limit| limit.declared(Some(recording_run))),
-            trace: self.trace.map(Into::into),
+            trace: self.trace.0.map(Into::into),
             started_at: self.started_at,
         }
     }
@@ -479,6 +480,7 @@ context_record! {
     /// The end request of another workflow run (`request_end`).
     pub struct RequestEndCall {
         target: RunLocationWire => Run,
+        expected: ExpectedWorkflowWire => Run,
         window: DurationMicros => Window,
         reason: OperatorReason => Reason,
     }
@@ -488,6 +490,7 @@ context_record! {
     /// A recorded command on another workflow run (`command_workflow_run`).
     pub struct CommandCall {
         target: RunLocationWire => Run,
+        expected: ExpectedWorkflowWire => Run,
         action: CommandActionWire,
         reason: OperatorReason => Reason,
     }
@@ -497,6 +500,7 @@ context_record! {
     /// A recorded cancel of a task run (`cancel_task_run`).
     pub struct CancelTaskCall {
         target: TaskLocationWire => Run,
+        expected: RefDefinitionWire => Run,
         scope: CancelScopeWire => Scope,
         reason: OperatorReason => Reason,
     }

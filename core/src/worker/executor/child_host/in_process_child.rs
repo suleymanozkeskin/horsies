@@ -367,6 +367,7 @@ fn context_of(code: Arc<AppCode>, writer: FrameWriter, relay: ChildRelay) -> Hos
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
+            served_app: crate::worker::served_app::ServedApp::NoClient,
         }),
         body_scope: BodyScope::NoScope,
         writer,

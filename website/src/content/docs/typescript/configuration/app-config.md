@@ -145,25 +145,25 @@ if (created.kind === "ERR") {
 ```
 
 ```text
-[PROBLEM] NAME_INVALID worker: a worker name is 1 to 255 bytes with no character U+0000; the name is ""
+[PROBLEM] NAME_TEXT_INVALID worker: a worker name is 1 to 255 bytes with no character U+0000; the name is ""
 [PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
-The check runs with no I/O, and one answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
+The check reads the source files that declare the definitions, and no database. One answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
 
 ## Database
 
 | Field | Meaning |
 |-------|---------|
 | `url` | The PostgreSQL URL. Required. horsies never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
-| `poolSize` | The size of the connection pool for the calls of your own code. The default is 5. The pool opens at most `poolSize` + 10 connections. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
+| `poolSize` | The most connections of the pool for the calls of your own code: 1 or more. The default is 15. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
 | `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. It does not limit the statements of the call: they have at least 30 s. |
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
 | `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. The worker process and a process that only sends do not write INFO records to stderr: see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
 
-horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
+horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 
@@ -244,7 +244,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Value Codec
 
-A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree.
+A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree. When a codec throws, the call answers `VALUE_CODEC_REFUSED` with the name of the error. The message of the error can hold a part of the value, so it is only on stderr of the process.
 
 - Every process of an app declares the same codec.
 - `decode` returns `undefined` for a destroyed key. A typed read then gives `VALUE_ERASED`.

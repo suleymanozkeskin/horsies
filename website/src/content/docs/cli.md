@@ -63,6 +63,7 @@ The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
 | 5 | `SELF_STOPPED_BY_LIVENESS` | Self-stop triggered by the worker liveness watchdog. | Error line on stderr. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
 | 64 | `USAGE_INVALID` | The arguments are wrong. | The reason on stderr. |
+| 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that stopped. The same command again can succeed. | The traceback, then `WORKER_DEFECT: <type>: <text>` on stderr. |
 
 A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
@@ -74,7 +75,7 @@ worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` co
 
 After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED` and the other child process causes) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps.
 
-Run `horsies worker` under a supervisor that starts it again after the exit codes 4 and 5. See [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor).
+Run `horsies worker` under a supervisor that starts it again after the exit codes 4, 5 and 70. See [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
 ### Exit Codes of a Child Process
 
@@ -87,7 +88,6 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 73 | The child arguments cannot be used. |
 | 74 | After a stop frame, executor threads were still running when the child left. No child of this version gives it. |
 | 75 | The child start failed, after a report that names the cause. |
-| 76 | A child that the preload process forked did not reparent to the worker. No worker of this version starts a preload process: each child is a new process that imports the app, so no child gives this code. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped. |
 | 81 | A shared thread child exceeded its memory limit and exited itself. |
@@ -171,6 +171,7 @@ The exit status comes from the closed `CheckExitCode` set of the core:
 | 3 | A transient cause stopped the live check. |
 | 5 | The import of the app failed. |
 | 64 | The arguments are wrong, the object of the locator is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
+| 70 | The check did not come to its end: an exception stopped it. The traceback and `CHECK_CRASHED: <type>: <text>` are on stderr. A CI job that accepts findings (1) does not accept this code. |
 
 Problems and findings share one closed set of codes, `CheckProblemCode`. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`. [Errors Reference](/horsies/tasks/errors/) lists them.
 

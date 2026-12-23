@@ -192,6 +192,33 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
     assert.match(missingModule.stderr, /Usage:/);
   });
 
+  it("exits 70 (WORKER_DEFECT, EX_SOFTWARE of sysexits.h) when serve throws, and writes the defect", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-defect-"));
+
+    try {
+      const module = path.join(tmpDir, "app.ts");
+
+      writeFileSync(
+        module,
+        [
+          `import { Definitions, Horsies } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `const created = Horsies.create(Definitions({}), { database: { url: "postgresql://nobody@127.0.0.1:1/none" } });`,
+          `if (created.kind !== "OK") { throw new Error("create"); }`,
+          `export const app = created.value;`,
+          `Object.defineProperty(app, "serve", { value: async () => { throw new Error("planned end of a service loop"); } });`,
+        ].join("\n"),
+        "utf8",
+      );
+
+      const ended = runCli(["worker", module]);
+
+      assert.equal(ended.status, 70, ended.stderr);
+      assert.match(ended.stderr, /planned end of a service loop/u);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("exits 64 on a second module path and on an unknown command, and imports no module", () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-words-"));
 
@@ -300,6 +327,35 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
 
       assert.equal(noAppRes.status, 2, noAppRes.stderr);
       assert.match(noAppRes.stderr, /no Horsies 'app' export found/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("exits 70 when an error stops a check or a worker: no status of a check that ran, and none of a refused worker", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-crash-"));
+
+    try {
+      const modulePath = path.join(tmpDir, "crash.ts");
+
+      // The command knows an app by its list of tasks: this one has a task that no check can read, and a worker that breaks.
+      writeFileSync(
+        modulePath,
+        'export const app = { _definitions: { _tasks: [null], _workflows: [] }, serve: async () => { throw new Error("planned"); } };\n',
+        "utf8",
+      );
+
+      const check = runCli(["check", modulePath]);
+
+      assert.equal(check.status, 70, check.stderr);
+      assert.match(check.stderr, /^CHECK_CRASHED: TypeError: /mu);
+
+      const worker = runCli(["worker", modulePath]);
+
+      assert.equal(worker.status, 70, worker.stderr);
+      assert.match(worker.stderr, /crash\.ts/u);
+      assert.match(worker.stderr, /^WORKER_DEFECT: Error: planned$/mu);
+      assert.equal(unwrapSync("checkExitCodeNamed", () => getAddon().checkExitCodeNamed("CHECK_CRASHED")), 70);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

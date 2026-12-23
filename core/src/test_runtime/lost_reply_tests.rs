@@ -484,6 +484,7 @@ async fn args_of_reads(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         "read_workflow_state" | "read_workflow_input" | "read_run_end_hooks" => {
             with(of_any_form(read_args(fx.done_flow().await)))
         }
+        "read_workflow_definition" => with(json!({"run": fx.done_flow().await.to_string()})),
         "read_task_published" => {
             let mut args = read_args(fx.done_task().await);
             args["value"] = json!(PUBLISHED_VALUE);

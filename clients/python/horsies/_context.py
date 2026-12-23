@@ -56,8 +56,10 @@ from horsies._runs import (
     StepEndKind,
     TaskRunRef,
     WorkflowRunId,
+    workflow_form_of,
 )
 from horsies.core.codec import NodeBindingPlaceholder
+from horsies.core.end_kind import step_end_kind_of
 from horsies.core.graph import GraphBuildState
 from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 
@@ -134,7 +136,7 @@ class _ChangeMember[A](WaitAllMember[A]):
         '_is_workflow',
         '_run_uuid',
         '_def_name',
-        '_def_version',
+        '_form',
         '_value_type',
         '_error_map',
         '_return_encoded',
@@ -145,8 +147,8 @@ class _ChangeMember[A](WaitAllMember[A]):
     _kind: Literal['END', 'STATE', 'PUBLISHED', 'REPLY']
     _is_workflow: bool
     _run_uuid: UUID
-    _def_name: str
-    _def_version: int
+    _def_name: str | None
+    _form: Literal['GRAPH', 'DURABLE_FUNCTION']
     _value_type: object
     _error_map: Mapping[str, type]
     _return_encoded: bool
@@ -160,8 +162,8 @@ class _ChangeMember[A](WaitAllMember[A]):
         kind: Literal['END', 'STATE', 'PUBLISHED', 'REPLY'],
         is_workflow: bool,
         run_uuid: UUID,
-        def_name: str = '',
-        def_version: int = 1,
+        def_name: str | None = None,
+        form: Literal['GRAPH', 'DURABLE_FUNCTION'] = 'DURABLE_FUNCTION',
         # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         value_type: object = object,
         error_map: Mapping[str, type] | None = None,
@@ -173,8 +175,10 @@ class _ChangeMember[A](WaitAllMember[A]):
         self._kind = kind
         self._is_workflow = is_workflow
         self._run_uuid = run_uuid
+        # The definition that the ref of the member names; `None` for a ref that was made from an id alone.
         self._def_name = def_name
-        self._def_version = def_version
+        # The form that the type of a workflow run ref names; a member on a task run does not read it.
+        self._form = form
         self._value_type = value_type
         self._error_map = error_map if error_map is not None else {}
         self._return_encoded = return_encoded
@@ -317,13 +321,14 @@ class Pending[A](WaitAllMember[A]):
     """A started step that is not waited for yet; pass it to `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`.
     """
 
-    __slots__ = ('_step_seq', '_kind', '_task_run_id', '_child_workflow_run_id', '_ok_type', '_error_map')
+    __slots__ = ('_step_seq', '_kind', '_task_run_id', '_child_workflow_run_id', '_ok_type', '_error_map', '_refused_start')
     _step_seq: int
     _kind: str
     _task_run_id: UUID | None
     _child_workflow_run_id: UUID | None
     _ok_type: object
     _error_map: Mapping[str, type]
+    _refused_start: object | None
 
     def __init__(
         self,
@@ -335,6 +340,8 @@ class Pending[A](WaitAllMember[A]):
         # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         ok_type: object,
         error_map: Mapping[str, type],
+        # The failure of a child that was refused at its start, as the list of the failed outcomes holds it.
+        refused_start: object | None = None,
     ) -> None:
         self._step_seq = step_seq
         self._kind = kind
@@ -342,6 +349,7 @@ class Pending[A](WaitAllMember[A]):
         self._child_workflow_run_id = child_workflow_run_id
         self._ok_type = ok_type
         self._error_map = error_map
+        self._refused_start = refused_start
 
 
 @final
@@ -364,6 +372,7 @@ class ChildPending[A, R](Pending[A]):
         # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         ok_type: object,
         error_map: Mapping[str, type],
+        refused_start: object | None = None,
     ) -> None:
         super().__init__(
             step_seq=step_seq,
@@ -372,6 +381,7 @@ class ChildPending[A, R](Pending[A]):
             child_workflow_run_id=child_workflow_run_id,
             ok_type=ok_type,
             error_map=error_map,
+            refused_start=refused_start,
         )
         self._run = run
 
@@ -403,7 +413,7 @@ class ChangeOf:
                 kind='END',
                 is_workflow=False,
                 run_uuid=run.id._uuid,
-                def_name=run._task_name or '',
+                def_name=run._task_name,
                 value_type=ok_tp,
                 error_map=err_map,
                 return_encoded=defn is None,
@@ -412,8 +422,8 @@ class ChangeOf:
             kind='END',
             is_workflow=True,
             run_uuid=run.id._uuid,
-            def_name=run._workflow_name or '',
-            def_version=run._workflow_version or 0,
+            def_name=run._workflow_name,
+            form=workflow_form_of(run),
             value_type=ok_tp,
             error_map=err_map,
             return_encoded=defn is None,
@@ -427,8 +437,8 @@ class ChangeOf:
             kind='STATE',
             is_workflow=True,
             run_uuid=run.id._uuid,
-            def_name=run._workflow_name or '',
-            def_version=run._workflow_version or 0,
+            def_name=run._workflow_name,
+            form=workflow_form_of(run),
             after=after,
         )
 
@@ -441,8 +451,7 @@ class ChangeOf:
                 kind='PUBLISHED',
                 is_workflow=False,
                 run_uuid=run.id._uuid,
-                def_name=run._task_name or '',
-                def_version=1,
+                def_name=run._task_name,
                 value_type=published._value_type,
                 after=after,
                 published_name=published.name,
@@ -451,8 +460,8 @@ class ChangeOf:
             kind='PUBLISHED',
             is_workflow=True,
             run_uuid=run.id._uuid,
-            def_name=run._workflow_name or '',
-            def_version=run._workflow_version or 0,
+            def_name=run._workflow_name,
+            form=workflow_form_of(run),
             value_type=published._value_type,
             after=after,
             published_name=published.name,
@@ -797,11 +806,12 @@ class GraphBuilder:
 class RunEndHookInput[In, T, E]:
     """The input of a workflow-run end hook: the run, its input, and how it ended."""
 
-    __slots__ = ('_run', '_input', '_end', '_end_kind')
+    __slots__ = ('_run', '_input', '_end', '_end_kind', '_stored_text')
     _run: DurableRunRef[In, T, E] | GraphRunRef[In, T]
     _input: In
     _end: ChildOutcome[T, E] | NotCompleted[EndJoinNotMet]
     _end_kind: RunEndKind
+    _stored_text: bytes | None
 
     def __init__(
         self,
@@ -815,6 +825,17 @@ class RunEndHookInput[In, T, E]:
         self._input = input
         self._end = end
         self._end_kind = end_kind
+        self._stored_text = None
+
+    @classmethod
+    def for_check(cls, *, input: In, end: ChildOutcome[T, E] | NotCompleted[EndJoinNotMet]) -> RunEndHookInput[In, T, E]:
+        """A sample for the `check_inputs` of a graph that a run end hook starts, for example
+        `RunEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`. `run` is a ref with an id of zeros and no
+        workflow name. A sample is no input of a call.
+        """
+        ended_as = RunEndKind(step_end_kind_of(end, 'RunEndHookInput.for_check').value)
+        run = DurableRunRef[In, T, E](WorkflowRunId(UUID(int=0)), None, None, None)
+        return RunEndHookInput(run=run, input=input, end=end, end_kind=ended_as)
 
     @property
     def run(self) -> DurableRunRef[In, T, E] | GraphRunRef[In, T]:
@@ -839,12 +860,13 @@ class StepEndHookInput[In, T, E]:
     (`NotCompleted(ChildStepReleased)` when the parent ended and released the child run of the step).
     """
 
-    __slots__ = ('_run', '_step', '_input', '_end', '_end_kind')
+    __slots__ = ('_run', '_step', '_input', '_end', '_end_kind', '_stored_text')
     _run: WorkflowRunId
     _step: int
     _input: In
     _end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
     _end_kind: StepEndKind
+    _stored_text: bytes | None
 
     def __init__(
         self,
@@ -860,6 +882,18 @@ class StepEndHookInput[In, T, E]:
         self._input = input
         self._end = end
         self._end_kind = end_kind
+        self._stored_text = None
+
+    @classmethod
+    def for_check(
+        cls, *, input: In, end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
+    ) -> StepEndHookInput[In, T, E]:
+        """A sample for the `check_inputs` of a graph that a step end hook starts, for example
+        `StepEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: step 1 of a run with an id of zeros.
+        A sample is no input of a call.
+        """
+        ended_as = step_end_kind_of(end, 'StepEndHookInput.for_check')
+        return StepEndHookInput(run=WorkflowRunId(UUID(int=0)), step=1, input=input, end=end, end_kind=ended_as)
 
     @property
     def run(self) -> WorkflowRunId:

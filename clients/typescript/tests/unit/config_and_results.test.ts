@@ -202,6 +202,25 @@ describe("Horsies.create pure configuration validation", () => {
     assert.ok(res.error.problems.some((p) => p.code === "POOLER_SESSION_URL_EQUALS_DATABASE_URL"));
   });
 
+  it("a refused worker name has the code of its length or of its characters", () => {
+    const refused = [
+      ["", "NAME_INVALID"],
+      ["w".repeat(65), "NAME_INVALID"],
+      ["my worker", "NAME_TEXT_INVALID"],
+      ["-orders", "NAME_TEXT_INVALID"],
+    ] as const;
+
+    for (const [name, code] of refused) {
+      const created = Horsies.create(taskOnlyDefs, {
+        database: { url: VALID_DB_URL },
+        worker: { name, sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(15) } },
+      });
+
+      assert.equal(created.kind, "ERR", name);
+      assert.deepEqual(created.error.problems.map((problem) => [problem.code, problem.subject.text]), [[code, "worker"]], name);
+    }
+  });
+
   it("rejects out-of-range database tcpUserTimeout and worker sharedAsync.count", () => {
     const hugeTcpTimeout = Horsies.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL, tcpUserTimeout: Duration.days(60) },
@@ -884,6 +903,13 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
   const wfRef = sampleWorkflow.ref(parsedWfId.value);
   const untypedTaskRef = TaskRunRef.ofId(parsedTaskId.value);
   const untypedWfRef = DurableRunRef.ofId(parsedWfId.value);
+
+  it("takes a state or an end of a run list, and refuses the two together", () => {
+    // @ts-expect-error -- SAFETY: a run is in a state, or it ended: the options exclude each other.
+    assert.throws(() => RunFilter.workflowRuns({ state: "ACTIVE", end: "FAILED" }), /RunFilter\.workflowRuns.*state and end/u);
+    // @ts-expect-error -- SAFETY: a run is in a state, or it ended: the options exclude each other.
+    assert.throws(() => RunFilter.taskRuns({ state: "RUNNING", end: "FAILED" }), /RunFilter\.taskRuns.*state and end/u);
+  });
 
   it("constructs all 9 RunFilter builders cleanly", () => {
     const before = new Date("2026-07-01T00:00:00.000Z");

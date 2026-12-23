@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{connect_process, ConnectingProcess};
+use crate::broker::registries::{TaskOptionsSpec, TaskPlacement};
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::worker_profile::{
     IsolatedChildren, IsolatedSetting, ParentPool, PoolSizeSetting, WorkerProfile,
@@ -61,6 +62,83 @@ async fn usable_slots(database: &TestDatabase) -> u32 {
         .expect("read the usable slots of the test server")
         .get(0);
     u32::try_from(usable).expect("the test server has usable slots")
+}
+
+const ONE_CODE_RETRY: [&str; 5] = [
+    "TASK_STUCK",
+    "TASK_BLOCKED_EVENT_LOOP",
+    "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
+    "TASK_TIMEOUT",
+    "ATTEMPT_LOST_WITH_WORKER",
+];
+
+/// A queued task `name` on `queue` whose policy retries `code`.
+fn retried_task(name: &str, queue: &str, mode: ExecutionMode, code: &str) -> TaskDeclaration {
+    let options = format!(
+        r#"{{"retry_policy":{{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["{code}"]}},"good_until":null,"timeout_micros":1000000,"execution":"SHARED_ASYNC","cancel_grace_micros":1000000}}"#
+    );
+    TaskDeclaration {
+        name: name.to_owned(),
+        placement: TaskPlacement::Queued {
+            queue_name: queue.to_owned(),
+            execution_mode: mode,
+            run_limit: None,
+            retention: None,
+        },
+        options: TaskOptionsSpec::from_encoded(options.into_bytes()),
+        published_value_names: Vec::new(),
+    }
+}
+
+/// The profile `default` with one shared async child and no isolated one.
+fn shared_only() -> SelectedProfile {
+    SelectedProfile {
+        name: "default".to_owned(),
+        profile: WorkerProfile::default(),
+    }
+}
+
+/// A retry that runs in an isolated child only, in a worker that starts
+/// none, is named at boot with its tasks. Another retry is not, and neither
+/// is an isolated task or a task of another worker.
+#[test]
+fn a_worker_with_no_isolated_child_warns_of_the_tasks_whose_retry_needs_one() {
+    let served = ServedQueues::of_manifest(&crate::worker_manifest::Queues::Default)
+        .expect("the default queue is served");
+    let shared = ExecutionMode::SharedAsync;
+    let tasks: Vec<TaskDeclaration> = ONE_CODE_RETRY
+        .iter()
+        .map(|code| retried_task(&format!("on.{code}"), "default", shared, code))
+        .chain([
+            retried_task("isolated", "default", ExecutionMode::Isolated, "TASK_STUCK"),
+            retried_task("elsewhere", "other", shared, "TASK_STUCK"),
+            retried_task(
+                "thread",
+                "default",
+                ExecutionMode::SharedThread,
+                "TASK_STUCK",
+            ),
+        ])
+        .collect();
+    let line = log_isolated_retries_at_boot(&shared_only(), &served, &tasks).expect("a warning");
+    assert!(line.starts_with(PROFILE_RECORD), "{line}");
+    assert!(
+        line.ends_with(
+            "Tasks with such a retry: on.TASK_STUCK, on.TASK_BLOCKED_EVENT_LOOP, \
+             on.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS and 1 more"
+        ),
+        "{line}"
+    );
+    assert_eq!(
+        log_isolated_retries_at_boot(&selected(1, 4), &served, &tasks),
+        None,
+        "an isolated child runs the retry"
+    );
+    assert_eq!(
+        log_isolated_retries_at_boot(&shared_only(), &served, &tasks[3..6]),
+        None,
+        "no other task needs an isolated child"
+    );
 }
 
 /// A profile with no per-child memory limit has no sum to compare: the

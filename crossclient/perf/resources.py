@@ -29,7 +29,7 @@ import psutil
 
 MAX_WORKER_PROCESSES: Final = 256
 """The most processes below one worker that a read counts. A drain worker has
-its task children, its preload process and its handler child."""
+its task children and its handler child."""
 
 MAX_CPU_STAT_BYTES: Final = 64 * 1024
 """The most bytes of a ``cpu.stat`` file that a read takes. The file of

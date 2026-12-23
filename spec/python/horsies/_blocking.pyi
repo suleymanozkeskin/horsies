@@ -65,8 +65,8 @@ from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
-    SignalAwaitingReply, SignalSent, StepState, TaskRunId, TaskRunRef, TaskRunState, TaskRunStateCode, WorkerId,
-    WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
+    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TaskRunRef, TaskRunState,
+    TaskRunStateCode, WorkerId, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
 )
 
 class DbConnection(Protocol):
@@ -584,8 +584,8 @@ class Horsies(NoWaitApp):
         scheduler: Scheduler | None = None, app_databases: tuple[AppDatabase, ...] = (), telemetry: Telemetry = ...,
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[Horsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
-        the bodies (the settings are parsed).
+        """Checks the configuration and the definitions. It reads the source files that declare the
+        definitions, and no database (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""
@@ -792,6 +792,11 @@ class Horsies(NoWaitApp):
         self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]
     ) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
     @overload
+    def step[S: Signal[Never]](
+        self, run: GraphRunRef[object, object], step: str, definition: type[S]
+    ) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+        """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
+    @overload
     def end_hooks(self, run: AnyWorkflowRunRef, *, step: None = None) -> EndHooksReadOutcome:
         """The runs that the end hooks of `run` started."""
     @overload
@@ -843,7 +848,8 @@ class Horsies(NoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
         `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
         interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
+        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancelled `serve` stops the
+        worker as a stop signal does, waits for its end, and then raises the cancel."""
 
 @final
 class OutputWriter:
@@ -1035,50 +1041,83 @@ class WorkflowContext:
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
     @overload
+    def wait_all[A](
+        self, a: Pending[A], /,
+    ) -> tuple[A]:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal."""
+    @overload
     def wait_all[A, S = Never](
         self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
-    ) -> tuple[A] | S | TimeReached:
-        """Waits for 1 to 8 `Pending` or `ChangeOf` members; wakes early on `on_signal` or `until` (`until` is needed
-        with `on_signal` or a `ChangeOf` member). `TimeReached` comes only with `until`."""
+        until: timedelta | datetime,
+    ) -> tuple[A] | S | TimeReached: ...
+    @overload
+    def wait_all[A, B](
+        self, a: Pending[A], b: Pending[B], /,
+    ) -> tuple[A, B]: ...
     @overload
     def wait_all[A, B, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B] | S | TimeReached: ...
+    @overload
+    def wait_all[A, B, C](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], /,
+    ) -> tuple[A, B, C]: ...
     @overload
     def wait_all[A, B, C, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C] | S | TimeReached: ...
+    @overload
+    def wait_all[A, B, C, D](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /,
+    ) -> tuple[A, B, C, D]: ...
     @overload
     def wait_all[A, B, C, D, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D] | S | TimeReached: ...
+    @overload
+    def wait_all[A, B, C, D, E](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /,
+    ) -> tuple[A, B, C, D, E]: ...
     @overload
     def wait_all[A, B, C, D, E, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E] | S | TimeReached: ...
+    @overload
+    def wait_all[A, B, C, D, E, F](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /,
+    ) -> tuple[A, B, C, D, E, F]: ...
     @overload
     def wait_all[A, B, C, D, E, F, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
+    @overload
+    def wait_all[A, B, C, D, E, F, G](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], /,
+    ) -> tuple[A, B, C, D, E, F, G]: ...
     @overload
     def wait_all[A, B, C, D, E, F, G, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
+    @overload
+    def wait_all[A, B, C, D, E, F, G, H](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], h: Pending[H], /,
+    ) -> tuple[A, B, C, D, E, F, G, H]: ...
     @overload
     def wait_all[A, B, C, D, E, F, G, H, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
     @overload
     def wait_all_list[A, S = Never](

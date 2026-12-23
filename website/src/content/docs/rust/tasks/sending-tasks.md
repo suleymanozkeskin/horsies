@@ -82,7 +82,7 @@ pub fn receipt_call(order_id: String) -> TaskCall<String, (), horsies::NoError> 
 
 ## Keyed Send: One Run per Key
 
-A key names one request of one task or workflow. The same key text of two definitions names two requests. A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue.
+A key names one request of one task or workflow. It has 1 to 255 bytes and no NUL character (`TextHasNul`). The same key text of two definitions names two requests. A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue.
 
 While a keyed run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`. Another input or another option under the same key gives `KeyConflict`. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a keyed call: a `HashMap` or a `HashSet` writes its entries in another order in each process, and that is another input. Give the delay and the deadline as a `Duration`: an instant that the code computes from its clock is another request at each call. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
 

@@ -158,6 +158,9 @@ run:
   See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#steps-children-and-waits).
 - A task hook input is `RunEndHookInput<In, T, E>` or `GraphRunEndHookInput<In, T>`, with `.run`, `.input`, `.end`
   and `.end_kind()`. A step hook input is `StepEndHookInput`, whose fields carry the step call, its input and its end.
+- A graph that an end hook starts takes a sample of the hook input as its check input:
+  `RunEndHookInput::for_check(input, Ok(value))`, `GraphRunEndHookInput::for_check(input, Ok(value))` or
+  `StepEndHookInput::for_check(input, StepEnd::Ended(Ok(value)))`.
 - `WorkflowContext` is not part of a graph node input. A graph node gets the input type declared by its call.
 
 Each task's input and output are its associated types; a workflow's are its `Input` and `Output`. A task call is made

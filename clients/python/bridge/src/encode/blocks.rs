@@ -2,8 +2,8 @@
 //! each, with a bound on the total.
 //!
 //! A block never grows past its bound and a full block never moves, so the
-//! output has no copy by doubling and no join: the bytes written stay where
-//! they were written, and the frame writer writes the blocks in order.
+//! output has no copy by doubling: the bytes written stay where they were
+//! written until one join of their exact size.
 
 /// The bytes of one full block. A block is allocated at the size that it
 /// needs, up to this bound.
@@ -33,11 +33,6 @@ impl OutputBlocks {
         }
     }
 
-    /// The bytes written.
-    pub(super) fn len(&self) -> usize {
-        self.written
-    }
-
     /// Append `bytes`. Returns `OverBound`, with nothing written, when the
     /// total would pass the bound.
     pub(super) fn push(&mut self, bytes: &[u8]) -> Result<(), OverBound> {
@@ -60,11 +55,6 @@ impl OutputBlocks {
         Ok(())
     }
 
-    /// Append one byte.
-    pub(super) fn push_byte(&mut self, byte: u8) -> Result<(), OverBound> {
-        self.push(&[byte])
-    }
-
     /// Make room in the current block for `extra` more bytes: its capacity
     /// grows to the next power of two, and never past `BLOCK_BYTES`.
     fn reserve_for(&mut self, extra: usize) {
@@ -73,16 +63,6 @@ impl OutputBlocks {
             let target = needed.next_power_of_two().min(BLOCK_BYTES);
             self.current.reserve_exact(target - self.current.len());
         }
-    }
-
-    /// The blocks, in order, with no empty block. Their bytes in order are the
-    /// bytes written.
-    pub(super) fn into_blocks(self) -> Vec<Vec<u8>> {
-        let mut blocks = self.full;
-        if !self.current.is_empty() {
-            blocks.push(self.current);
-        }
-        blocks
     }
 
     /// The bytes as one buffer of their exact size.
@@ -109,7 +89,7 @@ mod tests {
         blocks.push(&chunk[5..]).expect("under the bound");
         blocks.push(&chunk).expect("under the bound");
 
-        assert_eq!(blocks.len(), 2 * chunk.len());
+        assert_eq!(blocks.written, 2 * chunk.len());
         let joined = blocks.into_bytes();
         assert_eq!(&joined[..chunk.len()], chunk.as_slice());
         assert_eq!(&joined[chunk.len()..], chunk.as_slice());
@@ -122,23 +102,9 @@ mod tests {
 
         assert_eq!(blocks.push(b"78901"), Err(OverBound));
 
-        assert_eq!(blocks.len(), 6);
+        assert_eq!(blocks.written, 6);
         blocks.push(b"7890").expect("at the bound");
         assert_eq!(blocks.into_bytes(), b"1234567890");
-    }
-
-    #[test]
-    fn the_blocks_hold_the_bytes_in_order_with_none_empty() {
-        let mut blocks = OutputBlocks::new(usize::MAX);
-        let chunk: Vec<u8> = (0..=255u8).cycle().take(BLOCK_BYTES + 7).collect();
-        blocks.push(&chunk).expect("under the bound");
-
-        let held = blocks.into_blocks();
-
-        assert_eq!(held.len(), 2);
-        assert!(held.iter().all(|block| !block.is_empty()));
-        assert_eq!(held.concat(), chunk);
-        assert!(OutputBlocks::new(1).into_blocks().is_empty());
     }
 
     #[test]

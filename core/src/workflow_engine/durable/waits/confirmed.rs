@@ -244,11 +244,32 @@ fn replying_runs(stored: &StoredMembers) -> BTreeSet<Uuid> {
         .collect()
 }
 
+/// The runs of the members of `stored` that have a refusal as their answer. Pure.
+fn refused_runs(stored: &StoredMembers) -> BTreeSet<Uuid> {
+    stored
+        .members
+        .iter()
+        .filter_map(|member| match member {
+            StoredMember::AbsentChange { target_id, .. } => Some(*target_id),
+            StoredMember::Observe { .. }
+            | StoredMember::Reply(_)
+            | StoredMember::Step { .. }
+            | StoredMember::Signal { .. } => None,
+        })
+        .collect()
+}
+
 /// The facts of the members that `asks` for, by the position of the member and
-/// its target. A target whose reply a member waits for is left out: its run row
-/// does not show the reply. Pure.
+/// its target. Two kinds of targets are left out:
+/// - a target whose reply a member waits for: its run row does not show the reply;
+/// - a target of a member that was refused at the call, as for the token of another
+///   value: phase 1 must read the item of the run to record that refusal, also
+///   when another member waits on the same run.
+///
+/// Pure.
 fn facts_to_confirm(stored: &StoredMembers, asks: impl Fn(usize, Uuid) -> bool) -> Vec<WaitedFact> {
-    let replying = replying_runs(stored);
+    let mut left_out = replying_runs(stored);
+    left_out.extend(refused_runs(stored));
     stored
         .members
         .iter()
@@ -268,7 +289,7 @@ fn facts_to_confirm(stored: &StoredMembers, asks: impl Fn(usize, Uuid) -> bool) 
         })
         .filter(|(index, fact)| {
             let target = fact.watched.target_id();
-            asks(*index, target) && !replying.contains(&target)
+            asks(*index, target) && !left_out.contains(&target)
         })
         .map(|(_, fact)| fact)
         .collect()
@@ -276,7 +297,7 @@ fn facts_to_confirm(stored: &StoredMembers, asks: impl Fn(usize, Uuid) -> bool) 
 
 /// What the time of the wait asks of phase 1, from the runs that are
 /// `unchanged` after it. The runs to read are those of the members with no
-/// stored answer that are not among the `unchanged` ones. An absent run has its
+/// stored answer that are not among the `unchanged` ones. A refused member has its
 /// item, or its answer.
 ///
 /// First come the runs whose facts the look can confirm: a read settles each of
@@ -328,7 +349,9 @@ fn look_at_its_time(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow_engine::change_waiters::{SeenToken, WatchedFact, WorkflowRunFact};
+    use crate::workflow_engine::change_waiters::{
+        ChangeMemberRefusal, SeenToken, WatchedFact, WorkflowRunFact,
+    };
     use crate::workflow_engine::signals::SentSignalRef;
 
     fn run(id: u128) -> WorkflowRunLocation {
@@ -367,6 +390,26 @@ mod tests {
         let facts = facts_to_confirm(&stored, |_, target| with_an_item.contains(&target));
         let targets: Vec<Uuid> = facts.iter().map(|fact| fact.watched.target_id()).collect();
         assert_eq!(targets, vec![Uuid::from_u128(1)]);
+    }
+
+    /// Two members name one run, and the call refused one of them. An unchanged run
+    /// does not settle the item of the refused member.
+    #[test]
+    fn a_target_is_not_confirmed_while_a_member_of_the_same_run_has_a_refusal() {
+        let refused = StoredMember::AbsentChange {
+            target_id: Uuid::from_u128(1),
+            fact_code: 1,
+            value_name_id: 0,
+            reason: ChangeMemberRefusal::RunNotFound,
+        };
+        let stored = StoredMembers {
+            kind: StoredWaitKind::All,
+            members: vec![end_of(1), refused, end_of(2)],
+            main_members: 3,
+        };
+        let facts = facts_to_confirm(&stored, |_, _| true);
+        let targets: Vec<Uuid> = facts.iter().map(|fact| fact.watched.target_id()).collect();
+        assert_eq!(targets, vec![Uuid::from_u128(2)]);
     }
 
     fn published_by(id: u128) -> StoredMember {

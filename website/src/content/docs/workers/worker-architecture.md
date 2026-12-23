@@ -24,7 +24,7 @@ The worker has the same parts in each client. Only the way to write them differs
 | Read the state of the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
 | Ask a worker to drain | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
 
-The name of a worker is a free text of 1 to 255 bytes. The app refuses another name when it is created (`NAME_INVALID`).
+The name of a worker is a free text of 1 to 255 bytes. The app refuses another length (`NAME_INVALID`) or another character (`NAME_TEXT_INVALID`) when it is created.
 
 A process runs one worker at a time. A second `serve` while the first one runs is a defect (`HorsiesDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
 
@@ -47,10 +47,23 @@ At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
 
 ### The Files of a Running Worker
 
-A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code, and the worker goes on with the definitions that it registered at its start:
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code.
 
-- A task whose body changed runs the new body.
-- A run of a task that has another name in the new files, or that is gone from them, ends with `WORKER_RESOLUTION_ERROR` (`task '<name>' is not registered in this binary`).
+The worker gives each child a list of its definitions. The child compares it with the definitions that its own program serves:
+
+| Definition | What is compared |
+|---|---|
+| Task | The name, the queue, the execution kind, the timeout, the cancel grace, the retry policy, the run limit, the retention, the names of its published values |
+| Workflow | The name, the form, the signals, the names of its published values |
+| Workflow version | The number, the queue, the priority, the execution kind, the deadline, the run limit, the retention, the steps, the wait targets, the end hooks, the signals, the steps of one segment |
+| Schedule | The name and the target |
+
+Nothing else is compared. The name of the worker, the database settings, the counts of processes and seats, the log settings, and the times and the input of a schedule can differ in each process. So a worker name can hold the process id.
+
+- When they are the same, the child serves. A changed body with the same definition runs in each later child, because the comparison covers the definitions and not the code of the bodies.
+- When they differ, the child takes no run. The worker logs `the program of the child serves another app than the worker`, with the definitions that differ, for example `the task "send_report" differs in its timeout`. After 3 such starts, the worker stops and `serve` gives the `DeployError` `CHILD_BOOT_ATTEMPTS_EXHAUSTED` with the same cause. A process supervisor that starts the worker again starts it with the new files.
+
+A program gets the same refusal when it serves one app and then another one: each child runs the program from its start and reaches the first `serve`. Serve one app in one program. The definitions must be the same each time that the program starts. Do not make a value of a definition from the time, a random value or the process id: the refusal names the definition and the field.
 
 Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/horsies/operations/deploying-code-changes/).
 
@@ -93,7 +106,7 @@ One worker opens at most these connections to the horsies database:
 
 Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.
 
-- `Database(pool_size=)` is the pool for the calls of your own code. The pool opens at most `pool_size` + 10 connections. It does not change the pools of the worker.
+- `Database(pool_size=)` is the most connections of the pool for the calls of your own code (15 by default). It does not change the pools of the worker.
 - `horsies check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.
 - With `pooler_session_url`, the worker opens a second pool of the same size as its own pool on that URL. The live check does not compare the connections of such a worker, because a pooled connection is not a connection of the server.
 
@@ -157,7 +170,7 @@ When the end of an inline step of a wake-up with a failed database call was not 
 
 ## Run the Worker under a Supervisor
 
-- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`) and 5 (`SELF_STOPPED_BY_LIVENESS`). After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. See [CLI Reference](/horsies/cli/).
+- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. See [CLI Reference](/horsies/cli/).
 - Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
 
 ### Out-of-Memory Kills on Linux

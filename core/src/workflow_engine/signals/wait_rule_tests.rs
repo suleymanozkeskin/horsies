@@ -26,7 +26,7 @@ use super::{
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::change_waiters::{SeenToken, WatchedFact, WorkflowRunFact};
-use crate::workflow_engine::durable::recorded_calls::{RecordedReply, RecordedSignal};
+use crate::workflow_engine::durable::recorded_calls::RecordedSignal;
 use crate::workflow_engine::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember,
     WaitUntil,
@@ -147,8 +147,7 @@ async fn replies_once(ctx: &mut DurableContext) -> Result<DurableBodyResult, Dur
     let WaitFirstAnswer::SignalReceived { signal, .. } = answer else {
         panic!("expected an ask, got {answer:?}")
     };
-    let replied = ctx.reply(&signal, b"\"pong\"").await?;
-    assert_eq!(replied, RecordedReply::Replied);
+    ctx.reply(&signal, b"\"pong\"").await?;
     ctx.wait_first(&[ask_arrival()], until_hour()).await?;
     Ok(DurableBodyResult::Completed(b"null".to_vec()))
 }

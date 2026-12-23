@@ -22,7 +22,7 @@ use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM};
 use crate::core::history::identity::uuid7::{
     is_client_uuid7, mint_task_id, mint_task_id_at, Uuid7Error,
 };
-use crate::refusal::CallField;
+use crate::refusal::{CallField, TextHasNul};
 
 /// Why a text is not an operator reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -33,17 +33,19 @@ pub enum OperatorReasonRefused {
     /// The reason is longer than the bound.
     #[error("an operator reason is at most {OPERATOR_REASON_MAXIMUM} bytes; the text has {given}")]
     AboveMaximum { given: usize },
-    /// The reason holds the character U+0000, which no PostgreSQL text holds.
-    #[error("an operator reason holds no character U+0000; the text has one at byte {at}")]
-    HoldsNul { at: usize },
+    /// The reason has a NUL character.
+    #[error(transparent)]
+    HasNul(TextHasNul),
 }
 
 impl OperatorReasonRefused {
-    /// The `InvalidCall` code and argument that name this refusal. Pure.
+    /// The `InvalidCall` code and argument that name this refusal:
+    /// `TEXT_SIZE_OUT_OF_RANGE` for the length, `TEXT_HAS_NUL` for a NUL
+    /// character. Pure.
     pub const fn invalid_call(&self) -> (InvalidCallCode, CallField) {
         let code = match self {
             Self::Empty | Self::AboveMaximum { .. } => InvalidCallCode::TextSizeOutOfRange,
-            Self::HoldsNul { .. } => InvalidCallCode::TextFormMalformed,
+            Self::HasNul(refused) => refused.invalid_call(),
         };
         (code, CallField::Reason)
     }
@@ -58,16 +60,16 @@ impl OperatorReason {
     /// The reason `text`.
     ///
     /// Errors: [`OperatorReasonRefused`] for an empty text, a text above the
-    /// bound or a text that holds U+0000.
+    /// bound, or a text with a NUL character.
     pub fn new(text: String) -> Result<Self, OperatorReasonRefused> {
         match text.len() {
             0 => Err(OperatorReasonRefused::Empty),
             given if given > OPERATOR_REASON_MAXIMUM => {
                 Err(OperatorReasonRefused::AboveMaximum { given })
             }
-            _ => match text.find('\0') {
-                Some(at) => Err(OperatorReasonRefused::HoldsNul { at }),
-                None => Ok(Self(text)),
+            _ => match TextHasNul::check(&text) {
+                Ok(()) => Ok(Self(text)),
+                Err(refused) => Err(OperatorReasonRefused::HasNul(refused)),
             },
         }
     }

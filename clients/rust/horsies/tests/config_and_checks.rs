@@ -537,6 +537,36 @@ impl Graph for LimitedGraphOk {
     }
 }
 
+/// A graph with one check input more than the 100 that a check runs.
+struct ManyCheckInputsGraph;
+impl Graph for ManyCheckInputsGraph {
+    const NAME: &'static str = "many_check_inputs";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let first = GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ());
+        (0..100).fold(first, |spec, _| spec.check_input(()))
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let n = g.task("work", HighQueueTask::call(()));
+        g.end(&n, AllOf::new().completed(&n))
+    }
+}
+
+#[test]
+fn a_graph_with_more_than_100_check_inputs_is_refused() {
+    let defs = Definitions::new()
+        .task::<HighQueueTask>()
+        .graph::<ManyCheckInputsGraph>();
+    let err = horsies::check(&defs).expect_err("101 check inputs");
+    assert!(
+        has_code(&err, CheckProblemCode::DefinitionListAboveMaximum),
+        "{err:?}"
+    );
+}
+
 struct BadEndHookUnlistedWf;
 impl DurableFunction for BadEndHookUnlistedWf {
     const NAME: &'static str = "bad_end_hook_unlisted";
@@ -1104,6 +1134,25 @@ fn config_refuses_malformed_url_and_equal_session_url() {
         has_code(&err, CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl),
         "{err:?}"
     );
+}
+
+#[test]
+fn a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters() {
+    let too_long = "w".repeat(65);
+    for (name, code) in [
+        ("", CheckProblemCode::NameInvalid),
+        (too_long.as_str(), CheckProblemCode::NameInvalid),
+        ("my worker", CheckProblemCode::NameTextInvalid),
+        ("-orders", CheckProblemCode::NameTextInvalid),
+    ] {
+        let err = Client::create(
+            Definitions::new().task::<HighQueueTask>(),
+            Config::new(Database::new(UNUSED_DB))
+                .worker(Worker::new(name).isolated(IsolatedProcesses::new(1))),
+        )
+        .expect_err("no worker start takes this name");
+        assert!(has_code(&err, code), "{name:?}: {err:?}");
+    }
 }
 
 #[test]
@@ -2898,6 +2947,90 @@ fn a_relay_poll_interval_with_a_part_below_a_microsecond_is_duration_not_whole_m
     );
 }
 
+/// A durable function that runs a task as a step.
+struct RunsHighQueueTask;
+#[horsies::workflow]
+impl DurableFunction for RunsHighQueueTask {
+    const NAME: &'static str = "runs_high_queue_task";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        ctx.run_step(HighQueueTask::call(())).await?;
+        Ok(())
+    }
+}
+
+/// A durable function that sends a task and starts another function.
+struct SendsHighQueueTask;
+#[horsies::workflow]
+impl DurableFunction for SendsHighQueueTask {
+    const NAME: &'static str = "sends_high_queue_task";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        ctx.send(HighQueueTask::call(())).await?;
+        ctx.start(RunsHighQueueTask::call(())).await?;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_send_and_a_start_of_an_unlisted_definition_are_refused_and_of_a_listed_one_are_not() {
+    let err = horsies::check(&Definitions::new().durable_function::<SendsHighQueueTask>())
+        .expect_err("the sent task and the started function are not listed");
+    for name in ["high_queue_task", "runs_high_queue_task"] {
+        assert!(
+            codes_that_name(&err, &format!("`{name}`"))
+                == vec![CheckProblemCode::SentRunNotInDefinitions],
+            "{name}: {err:?}"
+        );
+    }
+    let _passed = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .durable_function::<RunsHighQueueTask>()
+            .durable_function::<SendsHighQueueTask>(),
+    )
+    .expect("each target is listed");
+}
+
+/// The codes of the problems that name `text` in their detail.
+fn codes_that_name(err: &InvalidConfig, text: &str) -> Vec<CheckProblemCode> {
+    err.problems
+        .iter()
+        .filter(|problem| problem.detail.contains(text))
+        .map(|problem| problem.code)
+        .collect()
+}
+
+#[test]
+fn a_step_call_and_a_graph_node_of_an_unlisted_task_have_their_own_codes() {
+    let of_a_call = horsies::check(&Definitions::new().durable_function::<RunsHighQueueTask>())
+        .expect_err("the task of the step is not listed");
+    assert_eq!(
+        codes_that_name(&of_a_call, "high_queue_task"),
+        vec![CheckProblemCode::StepCallNotInDefinitions],
+        "{of_a_call:?}"
+    );
+    let of_a_node = horsies::check(&Definitions::new().graph::<LimitedGraphOk>())
+        .expect_err("the task of the node is not listed");
+    assert_eq!(
+        codes_that_name(&of_a_node, "high_queue_task"),
+        vec![CheckProblemCode::NodeDefinitionNotInDefinitions],
+        "{of_a_node:?}"
+    );
+}
+
 #[test]
 fn a_schedule_of_an_unlisted_target_reports_its_code_and_its_other_problems() {
     let bad_pattern = horsies::check(&Definitions::new().schedule(Schedule::new(
@@ -3056,6 +3189,32 @@ impl Task for IsolatedLeaveToBodyTask {
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
     }
+}
+
+struct SharedLeaveToBodyTask;
+#[horsies::task]
+impl Task for SharedLeaveToBodyTask {
+    const NAME: &'static str = "shared_leave_to_body_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .on_stop_request(OnStopRequest::LeaveToBody)
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_shared_task_that_names_a_stop_request_choice_is_refused() {
+    let err = horsies::check(&Definitions::new().task::<SharedLeaveToBodyTask>())
+        .expect_err("only an isolated task has the choice");
+    assert!(
+        has_code(&err, CheckProblemCode::OnStopRequestOnSharedTask),
+        "{err:?}"
+    );
 }
 
 #[test]

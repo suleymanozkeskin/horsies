@@ -37,6 +37,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
 use crate::broker::repeat::FeedPositionWithin;
+use crate::catalog::InvalidCallCode;
 use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use crate::core::defaults::{
     FEED_DOORBELL_CHANNEL, FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS,
@@ -48,6 +49,7 @@ use crate::db::{
 };
 use crate::feed::packed::{decode_group, PackedDecodeError, PackedEvent};
 use crate::feed::position::{FeedPosition, NegativePosition};
+use crate::refusal::TextHasNul;
 
 /// The most bytes of a reader name (the table CHECK).
 pub(crate) const READER_NAME_MAX_BYTES: usize = 255;
@@ -70,6 +72,19 @@ pub enum FeedReaderNameError {
     Empty,
     #[error("a feed reader name is at most {READER_NAME_MAX_BYTES} bytes, not {bytes}")]
     TooLong { bytes: usize },
+    #[error(transparent)]
+    HasNul(TextHasNul),
+}
+
+impl FeedReaderNameError {
+    /// The `InvalidCall` code of the refusal: `NAME_INVALID` for the length,
+    /// `TEXT_HAS_NUL` for a NUL character. Pure.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::Empty | Self::TooLong { .. } => InvalidCallCode::NameInvalid,
+            Self::HasNul(refused) => refused.invalid_call(),
+        }
+    }
 }
 
 impl FeedReaderName {
@@ -78,7 +93,10 @@ impl FeedReaderName {
         match text.len() {
             0 => Err(FeedReaderNameError::Empty),
             bytes if bytes > READER_NAME_MAX_BYTES => Err(FeedReaderNameError::TooLong { bytes }),
-            _ => Ok(FeedReaderName(text.to_owned())),
+            _ => match TextHasNul::check(text) {
+                Ok(()) => Ok(FeedReaderName(text.to_owned())),
+                Err(refused) => Err(FeedReaderNameError::HasNul(refused)),
+            },
         }
     }
 

@@ -16,8 +16,9 @@ import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstRefusedArgument, refusedReply, type CheckedArguments } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
-import { readThrown } from "../native/call/thrown-facts.ts";
+import { readThrown } from "../thrown-facts.ts";
 import { whileRunning } from "./detached_failures.ts";
+import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
@@ -41,6 +42,7 @@ import {
   decodeReadTaskStateAnswer,
   decodeReadWorkflowInputAnswer,
   decodeReadWorkflowPublishedAnswer,
+  decodeReadWorkflowDefinitionAnswer,
   decodeReadWorkflowStateAnswer,
   decodeRepeatAnswer,
   decodeRequestWorkflowEndAnswer,
@@ -83,6 +85,7 @@ import {
   encodeReadTaskState,
   encodeReadWorkflowInput,
   encodeReadWorkflowPublished,
+  encodeReadWorkflowDefinition,
   encodeReadWorkflowState,
   encodeRepeat,
   encodeRequestWorkflowEnd,
@@ -116,6 +119,7 @@ import type {
   RerunWorkflowRunAnsAnswer,
   ReadAttemptsAnsAttemptsItem,
   ReadStepAnsOutcome,
+  ReadStepReqDefinition,
   ReadTaskPublishedAns,
   ReadTaskStateAns,
   ReadWorkflowPublishedAns,
@@ -129,8 +133,10 @@ import type {
   SignalWorkflowAns,
   StartWorkflowBatchReqItemsItem,
   StartWorkflowReqItemDeadline,
+  TaskRunForKeyAns,
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
+  WorkflowRunForKeyAns,
 } from "../_catalog/wire_ops.ts";
 import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
@@ -196,13 +202,12 @@ import {
   UTF8_ENCODER,
   DurableRunRef as DurableRunRefValue,
   GraphRunRef as GraphRunRefValue,
+  runRefFactsOf,
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type {
   DeferredCallInternal,
   DeferredVerb,
-  TaskRunRefInternal,
-  WorkflowRunRefInternal,
 } from "./ids.ts";
 import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
@@ -239,6 +244,7 @@ import {
 import { schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
+import { readSourceFile } from "./source_text.ts";
 import {
   createFeed,
   createLimits,
@@ -759,7 +765,7 @@ export function problemsBeforeCore(definitions: Definitions): readonly [ConfigPr
   return first === undefined ? undefined : [first, ...rest];
 }
 
-/** Pure synchronous static check of `Definitions` with no I/O. */
+/** Synchronous static check of `Definitions`. It reads the source files that declare them, and no database. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
   const refused = problemsBeforeCore(definitions);
 
@@ -767,7 +773,7 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
   }
 
-  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
+  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn, readSource: readSourceFile });
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
@@ -1080,9 +1086,13 @@ function unreadableRecordAnswer({ record, declaredType, cause }: UnreadableRecor
 /**
  * Runs `body`, a durable body with the encode of what it returns, and gives the answer of its wake-up. A record that did not
  * read ends the wake-up, whatever the body did after it: a `catch` of the body takes the signal of the record, and a
- * fallback value would hide it. It never throws.
+ * fallback value would hide it. What the body threw goes to the log, where `code` names the body. It never throws.
  */
-export async function durableBodyAnswer(ledger: DurableLedger, body: () => Promise<NativeDurableAnswer>): Promise<NativeDurableAnswer> {
+export async function durableBodyAnswer(
+  ledger: DurableLedger,
+  code: () => string,
+  body: () => Promise<NativeDurableAnswer>,
+): Promise<NativeDurableAnswer> {
   try {
     const answer = await body();
 
@@ -1094,7 +1104,13 @@ export async function durableBodyAnswer(ledger: DurableLedger, body: () => Promi
       return unreadableRecordAnswer(unreadable);
     }
 
-    return err instanceof HorsiesSuspendSignal ? { kind: "SUSPENDED" } : { kind: "RAISED", ...raisedFacts(err) };
+    if (err instanceof HorsiesSuspendSignal) {
+      return { kind: "SUSPENDED" };
+    }
+
+    logThrown(code(), err);
+
+    return { kind: "RAISED", ...raisedFacts(err) };
   }
 }
 
@@ -1123,6 +1139,18 @@ function bodyCallerAt({ occupant, runWorkToken }: NativeBodyPlace, loopMarks: Lo
         return loopMarks.heldCall(occupant, sharedAsync, call);
     }
   };
+}
+
+/** Runs one call of the value codec. What it throws goes to the log and then on to the core. The refusal that the caller
+ * gets names only the type of the error, because its message can hold a part of the value. */
+function loggedCodecCall(arg: NativeCodecArg, call: () => NativeCodecAnswer): NativeCodecAnswer {
+  try {
+    return call();
+  } catch (err) {
+    logThrown(`the value codec, in its ${arg.op} of the role ${arg.role} for ${arg.root},`, err);
+
+    throw err;
+  }
 }
 
 /** The task implementations of `definitions`, by task name. */
@@ -1188,6 +1216,8 @@ export async function runTaskBodyAttempt(options: {
       ledger,
     );
   } catch (err) {
+    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
+
     return {
       kind: "UNHANDLED",
       message: thrownEndText(err),
@@ -1316,6 +1346,8 @@ export function createHostCallbacks(
               ledger,
             );
           } catch (err) {
+            logThrown(`the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
+
             return {
               kind: "UNHANDLED",
               message: thrownEndText(err),
@@ -1346,7 +1378,9 @@ export function createHostCallbacks(
           const ledger = ctx.ledger;
           const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
 
-          return durableBodyAnswer(ledger, async () => {
+          const code = (): string => `the body of the durable function ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`;
+
+          return durableBodyAnswer(ledger, code, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
             const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
 
@@ -1398,6 +1432,8 @@ export function createHostCallbacks(
 
             return { kind: "BLUEPRINT", blueprintJson };
           } catch (err) {
+            logThrown(`the builder of the graph ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
+
             return { kind: "RAISED", message: readThrown(err).message };
           }
         })
@@ -1418,7 +1454,7 @@ export function createHostCallbacks(
 
   const valueCodecCb =
     valueCodec !== undefined
-      ? wrapNativeCallback<NativeCodecArg, NativeCodecAnswer>((arg) => {
+      ? wrapNativeCallback<NativeCodecArg, NativeCodecAnswer>((arg) => loggedCodecCall(arg, () => {
           const ctx: CodecContext = {
             role: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ arg.role as CodecRole,
             root: codecRootOfText(arg.root),
@@ -1441,7 +1477,7 @@ export function createHostCallbacks(
           }
 
           throw new HorsiesDefect("ValueCodec", `unknown codec op ${JSON.stringify(arg.op)}`);
-        })
+        }))
       : null;
 
   const typeCheckCb =
@@ -1489,16 +1525,15 @@ function getTaskRefMeta(ref: TaskRunRef<unknown, unknown, unknown>): {
   readonly declaredErrors: readonly AnyErrorDefinition[];
   readonly isUntyped: boolean;
 } {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = ref as unknown as TaskRunRefInternal<unknown, unknown, unknown>;
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const def = internal._definition as TaskDefinitionInternal<unknown, unknown, unknown> | undefined;
+  const { definition, isUntyped } = runRefFactsOf(ref);
+  // SAFETY: the definition of a task run ref is the task definition that made it.
+  const def = definition as TaskDefinitionInternal<unknown, unknown, unknown> | undefined;
 
-  if (internal._isUntyped || def === undefined) {
+  if (isUntyped || def === undefined) {
     const name = knownTaskName(ref) ?? null;
 
     return {
-      expected: internal._isUntyped ? null : name,
+      expected: isUntyped ? null : name,
       declaredErrors: [],
       isUntyped: true,
     };
@@ -1520,20 +1555,19 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
   readonly declaredErrors: readonly AnyErrorDefinition[];
   readonly isUntyped: boolean;
 } {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = ref as unknown as WorkflowRunRefInternal<unknown, unknown, unknown>;
+  const { definition, isUntyped } = runRefFactsOf(ref);
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const def = internal._definition as
+  // SAFETY: the definition of a workflow run ref is the workflow definition that made it.
+  const def = definition as
     | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
     | GraphDefinitionInternal<unknown, unknown>
     | undefined;
 
-  if (internal._isUntyped || def === undefined) {
+  if (isUntyped || def === undefined) {
     const name = knownWorkflowName(ref) ?? null;
 
     return {
-      expected: internal._isUntyped ? null : name,
+      expected: isUntyped ? null : name,
       declaredErrors: [],
       isUntyped: true,
     };
@@ -2233,6 +2267,47 @@ function stepCompleted(decoded: SchemaResult<unknown>): StepOutcomeDecoded {
 }
 
 
+/** What `app.step` names: the definition that the step runs, or the signal that a signal wait node of a graph waits for. */
+type StepReadDefinition =
+  | TaskDefinition<unknown, unknown, unknown>
+  | DatabaseStepTaskDefinition<unknown, unknown, unknown>
+  | WorkflowDefinition<unknown, unknown, unknown>
+  | SignalDefinition<string, unknown, never>;
+
+/** The definition of a step read as the core compares it with the step, and how the value and the declared errors of the
+ * step decode. */
+interface StepRead {
+  readonly definition: ReadStepReqDefinition;
+  readonly output: Schema<unknown>;
+  readonly errors: readonly AnyErrorDefinition[];
+}
+
+function stepReadOf(definition: StepReadDefinition): StepRead {
+  // A signal is the one definition with no `kind`. The value of its wait is its payload, and the wait declares no error.
+  if (!("kind" in definition)) {
+    // SAFETY: `defineSignal` of this package made the signal with its internal metadata.
+    const signal = definition as unknown as SignalDefinitionInternal<string, unknown, never>;
+
+    return { definition: { kind: "signal", name: signal.name }, output: signal._payloadSchema, errors: [] };
+  }
+
+  // SAFETY: the definition was made by this package with its internal metadata.
+  const { _signature: signature } = definition as unknown as
+    | TaskDefinitionInternal<unknown, unknown, unknown>
+    | DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>
+    | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
+    | GraphDefinitionInternal<unknown, unknown>;
+
+  return {
+    definition: {
+      kind: definition.kind === "DURABLE_FUNCTION" || definition.kind === "GRAPH" ? "workflow" : "task",
+      name: definition.name,
+    },
+    output: signature.output,
+    errors: signature.errors ?? [],
+  };
+}
+
 function decodeStepOutcome(
   out: ReadStepAnsOutcome | null,
   stepEndedAt: Date | null,
@@ -2861,7 +2936,6 @@ export function serializeAppConfigForBridge(
       name: w.name,
       launch: {
         command: launchCommandOfProcess(),
-        preload: null,
         log_level: "INFO",
       },
       isolated:
@@ -3162,6 +3236,27 @@ registerNoWaitAppFactory((transport, ledger, context) => {
 
   return createHorsiesApp(client, context.definitions, { valueCodec: context.valueCodec, ledger });
 });
+
+/** The run that holds a key, with a ref of the definition of the caller; `undefined`: no run holds it. */
+function taskRunOfKey(definition: TaskDefinition<unknown, unknown, unknown>, answer: TaskRunForKeyAns) {
+  return answer.kind === "no_key_row"
+    ? undefined
+    : { run: definition.ref(makeTaskRunIdFromUuid(answer.run)), end: answer.end };
+}
+
+/** As `taskRunOfKey`. The ref names the version that the run has, not the version of the definition of the caller. */
+function workflowRunOfKey(definition: WorkflowDefinition<unknown, unknown, unknown>, answer: WorkflowRunForKeyAns) {
+  if (answer.kind === "no_key_row") {
+    return undefined;
+  }
+
+  const run = makeWorkflowRunRef<unknown, unknown, unknown>(makeWorkflowRunIdFromUuid(answer.run), definition, undefined, undefined, {
+    workflowName: definition.name,
+    workflowVersion: answer.version ?? undefined,
+  });
+
+  return { run, end: answer.end };
+}
 
 /** Construct a full `Horsies` client app bound to a `NativeCoreClient`. */
 export function createHorsiesApp(
@@ -4079,24 +4174,20 @@ export function createHorsiesApp(
         return notReadOfRefusal(reply.meta, "app.runForKey", ledger) as never;
       }
 
-      const ans = isTask
-        ? decodeTaskRunForKeyAnswer(reply.meta, reply.values)
-        : decodeWorkflowRunForKeyAnswer(reply.meta, reply.values);
+      const found =
+        definition.kind === "TASK"
+          ? taskRunOfKey(definition, decodeTaskRunForKeyAnswer(reply.meta, reply.values))
+          : workflowRunOfKey(definition, decodeWorkflowRunForKeyAnswer(reply.meta, reply.values));
 
-      if (ans.kind === "no_key_row") {
+      if (found === undefined) {
         // SAFETY: the answer is `NO_RUN_FOR_KEY` of the overload.
         return makeOutcome("NO_RUN_FOR_KEY", {}, ledger, "app.runForKey") as never;
       }
 
-      const run =
-        definition.kind === "TASK"
-          ? definition.ref(makeTaskRunIdFromUuid(ans.run))
-          : definition.ref(makeWorkflowRunIdFromUuid(ans.run));
+      const { run, end } = found;
 
       const keyed: KeyedRun<unknown> =
-        ans.end !== null
-          ? { kind: "ENDED", run, end: ans.end, text: `ENDED ${ans.end}` }
-          : { kind: "OPEN", run, text: "OPEN" };
+        end !== null ? { kind: "ENDED", run, end, text: `ENDED ${end}` } : { kind: "OPEN", run, text: "OPEN" };
 
       // SAFETY: the answer is `FOUND` of the overload.
       return makeOutcome("FOUND", { value: keyed }, undefined, "app.runForKey") as never;
@@ -4500,7 +4591,7 @@ export function createHorsiesApp(
     },
 
     async workflowRun(id: WorkflowRunId): Promise<never> {
-      const call = encodeReadWorkflowState({ run: workflowRunIdToUuid(id), expected: null, form: "ANY" });
+      const call = encodeReadWorkflowDefinition({ run: workflowRunIdToUuid(id) });
       const reply = await unwrapAsync("app.workflowRun", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
@@ -4508,13 +4599,13 @@ export function createHorsiesApp(
         return notReadOfRefusal(reply.meta, "app.workflowRun", ledger) as never;
       }
 
-      const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
+      const found = decodeReadWorkflowDefinitionAnswer(reply.meta, reply.values);
 
       const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(
         id,
-        { name: ans.run.workflowName, version: ans.run.version },
+        { name: found.workflowName, version: found.version },
         true,
-        ans.run.form,
+        found.form,
       );
 
       // SAFETY: the answer is `FOUND` of the call.
@@ -4694,28 +4785,18 @@ export function createHorsiesApp(
       definition:
         | TaskDefinition<I, O, E>
         | DatabaseStepTaskDefinition<I, O, E>
-        | WorkflowDefinition<I, O, E>,
+        | WorkflowDefinition<I, O, E>
+        | SignalDefinition<string, O, never>,
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
-
-      const isWorkflow = definition.kind === "DURABLE_FUNCTION" || definition.kind === "GRAPH";
-
-      // SAFETY: the definition was made by this package with its internal metadata.
-      const defInternal = definition as unknown as
-        | TaskDefinitionInternal<I, O, E>
-        | DatabaseStepTaskDefinitionInternal<I, O, E>
-        | DurableFunctionDefinitionInternal<I, O, E>
-        | GraphDefinitionInternal<I, O>;
+      const read = stepReadOf(definition);
 
       const encode = () => encodeReadStep({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         form: run.form,
         step: typeof stepId === "string" ? { kind: "node", node: stepId } : { kind: "number", number: stepId },
-        definition: {
-          kind: isWorkflow ? "workflow" : "task",
-          name: definition.name,
-        },
+        definition: read.definition,
       });
 
       const reply = await replyTo("app.step", "STEP", { texts: { step: typeof stepId === "string" ? stepId : undefined } }, encode);
@@ -4732,8 +4813,8 @@ export function createHorsiesApp(
         ans.outcome,
         ans.endedAt === null ? null : microsToDate(ans.endedAt),
         ans.stepSeq,
-        defInternal._signature.output,
-        defInternal._signature.errors ?? [],
+        read.output,
+        read.errors,
         "STEP",
       );
 
@@ -5018,6 +5099,7 @@ export function createHorsiesApp(
 
           const code = await serveChildProcess({
             ...childState,
+            client,
             definitions,
             valueCodec: options.valueCodec,
             childProcessStart: options.childProcessStart,
@@ -5094,6 +5176,7 @@ export function createHorsiesApp(
   // Expose internal metadata non-enumerably for CLI / child host inspection if needed.
   Object.defineProperty(app, "_noticeHandlers", { value: noticeHandlers, enumerable: false });
   Object.defineProperty(app, "_definitions", { value: definitions, enumerable: false });
+  Object.defineProperty(app, "_client", { value: client, enumerable: false });
   Object.defineProperty(app, "_valueCodec", { value: options.valueCodec, enumerable: false });
   Object.defineProperty(app, "_childProcessStart", { value: options.childProcessStart, enumerable: false });
   Object.defineProperty(app, "_logs", { value: options.logs, enumerable: false });
@@ -5159,6 +5242,7 @@ export const Horsies: HorsiesApi = Object.freeze({
       cluster: config.worker?.cluster,
       valueCodec: config.valueCodec,
       parseProgram: parseWithAcorn,
+      readSource: readSourceFile,
     });
 
     let codeManifestJson = serialized.codeManifestJson;

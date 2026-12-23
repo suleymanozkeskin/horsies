@@ -80,7 +80,7 @@ fn push_member(path: &mut String, name: &str) {
 }
 
 /// Each profile of the config is its manifest profile: a profile set read
-/// from manifest profiles builds the same manifest profiles. The three
+/// from manifest profiles builds the same manifest profiles. The two
 /// profiles hold each variant of each choice.
 #[test]
 fn each_profile_of_the_config_is_its_manifest_profile() {
@@ -106,12 +106,9 @@ fn each_profile_of_the_config_is_its_manifest_profile() {
         "per_queue_per_pass": {"kind": "NO_LIMIT"},
         "claimed_per_worker": {"kind": "TASKS", "tasks": 30}
     });
-    other["preload"] = json!("APP");
     other["parent_cpu"] = json!("OWN_CORE");
-    let mut library = full_profile();
-    library["preload"] = json!("LIBRARY");
     let manifest = parsed(&manifest(
-        &json!({"batch": full_profile(), "other": other, "library": library}),
+        &json!({"batch": full_profile(), "other": other}),
         &named("batch"),
     ));
     let mut config = config();
