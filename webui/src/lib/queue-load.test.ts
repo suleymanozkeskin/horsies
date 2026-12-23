@@ -1,11 +1,49 @@
 import { describe, expect, it } from 'vitest';
 
-import { queueLoads } from '@/lib/queue-load';
+import { dueOfMode, modesOfQueue, queueLoads } from '@/lib/queue-load';
 import { fleetNow } from '@/test/server-views';
 import type { CapUse, Fleet } from '@/types/api';
 
 const FLEET: Fleet = { ...fleetNow, oldest_tasks: { kind: 'READ', value: [{ queue: 'default', execution: 'ISOLATED', age_ms: 9_000 }] } };
 const loadOf = (fleet: Fleet, name: string) => queueLoads(fleet).find(queue => queue.name === name)!;
+
+describe('the due work of a mode', () => {
+  const task = (queue: string, execution: 'ISOLATED' | 'SHARED_ASYNC', count: number) => ({ queue, execution, count, capped: false });
+  const empty = { waiting: [], oldest: [], held: [], waits_for_limit_place: [] };
+  const fleet = (waiting: ReturnType<typeof task>[], cap: CapUse): Fleet => ({
+    ...FLEET,
+    queues: ['mail', 'paused'],
+    paused_queues: [{ ...FLEET.paused_queues[0]!, queue_name: 'paused' }],
+    waiting_tasks: { kind: 'READ', value: waiting },
+    wake_ups: { kind: 'READ', value: empty },
+    caps: { kind: 'READ', value: { queues: [{ queue: 'mail', cap }], cluster: null } },
+  });
+
+  it('is behind the cap when the cap is full, whatever the mode', () => {
+    const due = fleet([task('mail', 'SHARED_ASYNC', 25)], { limit: 12, in_use: 12 });
+    expect(dueOfMode(due, 'SHARED_ASYNC')).toMatchObject({ seat: { count: 0 }, cap: { count: 25 } });
+    expect(dueOfMode(due, 'SHARED_THREAD')).toMatchObject({ seat: { count: 0 }, cap: { count: 0 } });
+  });
+
+  it('shares the room of a cap between two modes, and loses no work', () => {
+    const due = fleet([task('mail', 'SHARED_ASYNC', 30), task('mail', 'ISOLATED', 10)], { limit: 20, in_use: 12 });
+    expect(dueOfMode(due, 'SHARED_ASYNC')).toMatchObject({ seat: { count: 6 }, cap: { count: 24 } });
+    expect(dueOfMode(due, 'ISOLATED')).toMatchObject({ seat: { count: 2 }, cap: { count: 8 } });
+  });
+
+  it('leaves out a paused queue, and is not known when a part failed', () => {
+    const due = fleet([task('paused', 'ISOLATED', 9)], { limit: 1, in_use: 0 });
+    expect(dueOfMode(due, 'ISOLATED')).toMatchObject({ seat: { count: 0 }, cap: { count: 0 } });
+    expect(dueOfMode({ ...due, waiting_tasks: { kind: 'FAILED' } }, 'ISOLATED').seat.kind).toBe('FAILED');
+  });
+});
+
+describe('the modes of a queue', () => {
+  it('are the ones that its work has', () => {
+    expect([...modesOfQueue(FLEET, 'default')].sort()).toEqual(['ISOLATED', 'SHARED_ASYNC']);
+    expect(modesOfQueue(FLEET, 'no such queue').size).toBe(0);
+  });
+});
 
 describe('the load of a queue', () => {
   it('adds up its tasks and its turns, and keeps what no worker can claim apart', () => {
