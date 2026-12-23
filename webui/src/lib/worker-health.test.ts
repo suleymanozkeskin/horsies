@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { groupMarks, healthMarks, memoryText, stuckOf, wholeSeconds } from '@/lib/worker-health';
+import { groupMarks, healthMarks, isLate, memoryText, stuckOf, wholeSeconds } from '@/lib/worker-health';
 import { workerFacts } from '@/test/server-views';
 import type { ChildFacts, Worker, WorkerLiveness, WorkerSnapshot } from '@/types/api';
 
@@ -10,8 +10,9 @@ const serving: ChildFacts = { pid: 11, mode: 'SHARED_ASYNC', state: 'SERVING', o
 const stuck: ChildFacts = { ...serving, pid: 12, state: 'DRAINING', stuck: 1, drain: { kind: 'running', started_at: '2026-12-23T10:00:00Z', deadline: '2026-12-23T10:01:25Z' } };
 const closing: ChildFacts = { ...serving, pid: 13, mode: 'ISOLATED', state: 'CLOSING' };
 
-const worker = (children: ChildFacts[], changes: { liveness?: WorkerLiveness; snapshot?: Partial<WorkerSnapshot>; down?: number } = {}): Worker => ({
+const worker = (children: ChildFacts[], changes: { beatAt?: string; liveness?: WorkerLiveness; snapshot?: Partial<WorkerSnapshot>; down?: number } = {}): Worker => ({
   ...base,
+  last_beat_at: changes.beatAt ?? '2026-12-23T10:00:55Z',
   liveness: changes.liveness ?? { kind: 'live' },
   snapshot: { ...base.snapshot!, children, ...changes.snapshot, seats: { ...base.snapshot!.seats, down: changes.down ?? 0 } },
 });
@@ -19,19 +20,25 @@ const worker = (children: ChildFacts[], changes: { liveness?: WorkerLiveness; sn
 describe('the marks of a worker', () => {
   it('are none for a worker that serves', () => {
     expect(healthMarks(worker([serving]), NOW)).toEqual([]);
-    expect(healthMarks({ ...base, liveness: { kind: 'live' }, snapshot: null }, NOW)).toEqual([]);
+    expect(healthMarks({ ...worker([]), snapshot: null }, NOW)).toEqual([]);
   });
 
   it('name its drain, its stuck and its closing child, and its seats down', () => {
     const liveness: WorkerLiveness = { kind: 'draining', requested_at: '2026-12-23T10:00:20Z' };
     const marks = healthMarks(worker([serving, stuck, closing], { liveness, down: 20 }), NOW);
     expect(marks.map(({ tone, words }) => [tone, words])).toEqual([
-      ['warning', 'draining for 40s'],
+      ['warning', 'draining for 40s, at most 4m 20s more'],
       ['error', 'async 12: 1 stuck, killed in 25s'],
       ['warning', 'isolated 13: closing'],
       ['warning', '20 seats down'],
     ]);
     expect(new Set(marks.map(({ key }) => key)).size).toBe(marks.length);
+  });
+
+  it('say when a worker with a late beat is declared dead', () => {
+    const late = worker([], { beatAt: '2026-12-23T09:59:48Z' });
+    expect(healthMarks(late, NOW).map(({ tone, words, short }) => [tone, words, short])).toEqual([['error', 'declared dead in 1m 53s', 'dead in 1m 53s']]);
+    expect([worker([], { beatAt: '2026-12-23T10:00:00Z' }), { ...late, liveness: { kind: 'dead' as const, dead_at: '2026-12-23T10:00:59Z' } }].map(each => isLate(each, NOW))).toEqual([false, false]);
   });
 
   it('are counted once for each worker of a group', () => {

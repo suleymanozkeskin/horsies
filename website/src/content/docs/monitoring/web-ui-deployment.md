@@ -14,6 +14,8 @@ The web UI runs inside any process that has an app (Python `AsyncHorsies`, TypeS
 
 Run the UI in a process of its own when a worker host must not serve HTTP. The UI reads the database only. A command writes through the same calls that `app.queues`, `app.schedules`, `app.ops` and the run commands make.
 
+From the first request that reads the database, the UI process counts the due work of the queues every 15 seconds: one statement, also while no page is open. It keeps the counts of the last 15 minutes in memory for the Workers page. The counts stop when the app closes.
+
 ## What the UI Exposes
 
 The UI app does no authentication. The page and its assets are public to the UI app. Every other route is a read or a command route, and a request that reaches it is served.

@@ -25,6 +25,7 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::ops::worker_configuration::{start_of, worker_start_columns, WorkerStart};
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::worker::worker_state::{
     drain_clocks_of, stored_child_mode, ChildDrainClock, ChildState, HandlerChildSnapshotState,
@@ -212,7 +213,10 @@ pub enum WorkerFactsError {
 
 static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
     "ops_read_worker_facts",
-    "SELECT \
+    concat!(
+        "SELECT ",
+        worker_start_columns!(),
+        ", \
          w.worker_id, w.booted_at, w.alive_at, w.dead_at, w.stopped_at, w.drain_requested_at, \
          s.snapshot_at, s.worker_started_at, s.memory_bytes, s.children_memory_bytes, s.pid, \
          s.cpu_millicores, s.children_cpu_millicores, s.attempts_running, s.attempts_claimed, s.wake_ups_running, \
@@ -236,7 +240,8 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
        AND (w.stopped_at IS NULL \
             OR w.stopped_at >= horsies.horsies_now() - make_interval(secs => $2::double precision)) \
      ORDER BY w.worker_id \
-     LIMIT $1",
+     LIMIT $1"
+    ),
     &[ParameterType::Int8, ParameterType::Float8],
 );
 
@@ -247,6 +252,38 @@ pub async fn read_worker_facts(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<WorkerFactsRead, WorkerFactsError> {
+    let rows = listed_rows(pool, log).await?;
+    let workers = rows.iter().map(decode_worker).collect::<Result<_, _>>()?;
+    Ok(WorkerFactsRead { workers })
+}
+
+/// One listed worker, and what it started with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedWorker {
+    pub entry: WorkerEntry,
+    pub start: WorkerStart,
+}
+
+/// Reads the facts of every listed worker as [`read_worker_facts`] does, by the
+/// same statement, with what each one started with.
+///
+/// Errors: [`WorkerFactsError`]. Writes nothing.
+pub async fn read_listed_workers(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<Vec<ListedWorker>, WorkerFactsError> {
+    let rows = listed_rows(pool, log).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ListedWorker {
+                entry: decode_worker(row)?,
+                start: start_of(row, &READ_WORKER_FACTS).map_err(BrokerError::from)?,
+            })
+        })
+        .collect()
+}
+
+async fn listed_rows(pool: &CorePool, log: StatementLog) -> Result<Vec<Row>, WorkerFactsError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_WORKER_FACTS, deadline).await?;
     let limit = i64::try_from(WORKER_FACTS_MAXIMUM + 1)
@@ -264,11 +301,7 @@ pub async fn read_worker_facts(
             limit: WORKER_FACTS_MAXIMUM,
         });
     }
-    let mut workers = Vec::with_capacity(rows.len());
-    for row in &rows {
-        workers.push(decode_worker(row)?);
-    }
-    Ok(WorkerFactsRead { workers })
+    Ok(rows)
 }
 
 /// Decodes one row into its entry.

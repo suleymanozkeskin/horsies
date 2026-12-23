@@ -1988,7 +1988,49 @@ export const fleetNow = {
       "queue_name": "reports",
       "paused_at": "2026-12-23T04:27:40Z"
     }
-  ]
+  ],
+  "due_history": {
+    "window_ms": 900000,
+    "interval_ms": 15000,
+    "points": [
+      {
+        "age_ms": 75900,
+        "due": {
+          "waits_for_seat": 0,
+          "waits_for_cap": 0,
+          "past_limit": false
+        }
+      },
+      {
+        "age_ms": 60900,
+        "due": {
+          "waits_for_seat": 4,
+          "waits_for_cap": 0,
+          "past_limit": false
+        }
+      },
+      {
+        "age_ms": 45900,
+        "due": null
+      },
+      {
+        "age_ms": 30900,
+        "due": {
+          "waits_for_seat": 6,
+          "waits_for_cap": 14,
+          "past_limit": false
+        }
+      },
+      {
+        "age_ms": 15900,
+        "due": {
+          "waits_for_seat": 1,
+          "waits_for_cap": 100001,
+          "past_limit": true
+        }
+      }
+    ]
+  }
 } satisfies Fleet;
 
 export const childExits = {
@@ -2025,6 +2067,38 @@ export const workerFacts = {
       "last_beat_at": "2026-12-23T04:28:38Z",
       "liveness": {
         "kind": "live"
+      },
+      "start": {
+        "death_span_ms": 185000,
+        "claim_lease_ms": 60000,
+        "profile": {
+          "beat_interval_ms": 30000,
+          "self_stop_after_ms": 120000,
+          "drain_timeout_ms": 300000,
+          "claims_past_seats": 0,
+          "connections": 10,
+          "isolated": {
+            "children": 2,
+            "seats_per_child": 1,
+            "connections_per_child": 2,
+            "replaced_after_tasks": 100,
+            "replaced_above_bytes": null
+          },
+          "shared_async": {
+            "children": 2,
+            "seats_per_child": 20,
+            "connections_per_child": 20,
+            "replaced_after_tasks": null,
+            "replaced_above_bytes": 536870912
+          },
+          "shared_thread": null,
+          "turns": {
+            "linger_ms": 2000,
+            "time_slice_ms": 10000,
+            "time_limit_ms": 60000,
+            "crash_limit": 3
+          }
+        }
       },
       "snapshot": {
         "snapshot_at": "2026-12-23T04:28:35Z",
@@ -2108,6 +2182,38 @@ export const workerFacts = {
         "kind": "draining",
         "requested_at": "2026-12-23T04:28:30Z"
       },
+      "start": {
+        "death_span_ms": 185000,
+        "claim_lease_ms": 60000,
+        "profile": {
+          "beat_interval_ms": 30000,
+          "self_stop_after_ms": 120000,
+          "drain_timeout_ms": 300000,
+          "claims_past_seats": 0,
+          "connections": 10,
+          "isolated": {
+            "children": 2,
+            "seats_per_child": 1,
+            "connections_per_child": 2,
+            "replaced_after_tasks": 100,
+            "replaced_above_bytes": null
+          },
+          "shared_async": {
+            "children": 2,
+            "seats_per_child": 20,
+            "connections_per_child": 20,
+            "replaced_after_tasks": null,
+            "replaced_above_bytes": 536870912
+          },
+          "shared_thread": null,
+          "turns": {
+            "linger_ms": 2000,
+            "time_slice_ms": 10000,
+            "time_limit_ms": 60000,
+            "crash_limit": 3
+          }
+        }
+      },
       "snapshot": null
     },
     {
@@ -2118,6 +2224,38 @@ export const workerFacts = {
         "kind": "stopped",
         "stopped_at": "2026-12-23T04:27:40Z"
       },
+      "start": {
+        "death_span_ms": 185000,
+        "claim_lease_ms": 60000,
+        "profile": {
+          "beat_interval_ms": 30000,
+          "self_stop_after_ms": 120000,
+          "drain_timeout_ms": 300000,
+          "claims_past_seats": 0,
+          "connections": 10,
+          "isolated": {
+            "children": 2,
+            "seats_per_child": 1,
+            "connections_per_child": 2,
+            "replaced_after_tasks": 100,
+            "replaced_above_bytes": null
+          },
+          "shared_async": {
+            "children": 2,
+            "seats_per_child": 20,
+            "connections_per_child": 20,
+            "replaced_after_tasks": null,
+            "replaced_above_bytes": 536870912
+          },
+          "shared_thread": null,
+          "turns": {
+            "linger_ms": 2000,
+            "time_slice_ms": 10000,
+            "time_limit_ms": 60000,
+            "crash_limit": 3
+          }
+        }
+      },
       "snapshot": null
     },
     {
@@ -2127,6 +2265,38 @@ export const workerFacts = {
       "liveness": {
         "kind": "dead",
         "dead_at": "2026-12-23T04:27:30Z"
+      },
+      "start": {
+        "death_span_ms": 185000,
+        "claim_lease_ms": 60000,
+        "profile": {
+          "beat_interval_ms": 30000,
+          "self_stop_after_ms": 120000,
+          "drain_timeout_ms": 300000,
+          "claims_past_seats": 0,
+          "connections": 10,
+          "isolated": {
+            "children": 2,
+            "seats_per_child": 1,
+            "connections_per_child": 2,
+            "replaced_after_tasks": 100,
+            "replaced_above_bytes": null
+          },
+          "shared_async": {
+            "children": 2,
+            "seats_per_child": 20,
+            "connections_per_child": 20,
+            "replaced_after_tasks": null,
+            "replaced_above_bytes": 536870912
+          },
+          "shared_thread": null,
+          "turns": {
+            "linger_ms": 2000,
+            "time_slice_ms": 10000,
+            "time_limit_ms": 60000,
+            "crash_limit": 3
+          }
+        }
       },
       "snapshot": null
     }

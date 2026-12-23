@@ -245,7 +245,21 @@ impl WebHandler {
         stream_limits: StreamLimits,
         segment_limits: BTreeMap<(String, i16), u32>,
     ) -> Self {
-        let state = WebState {
+        Self::from_state(Self::state_of(
+            client,
+            config,
+            stream_limits,
+            segment_limits,
+        ))
+    }
+
+    fn state_of(
+        client: Arc<ClientCore>,
+        config: WebHandlerConfig,
+        stream_limits: StreamLimits,
+        segment_limits: BTreeMap<(String, i16), u32>,
+    ) -> WebState {
+        WebState {
             client,
             authorization_policy: Arc::new(GrantedAccess),
             actions: config.actions,
@@ -257,7 +271,15 @@ impl WebHandler {
             segment_limits: Arc::new(segment_limits),
             sequencer_watch: Arc::default(),
             fleet: Arc::default(),
-        };
+            due_history: Arc::default(),
+        }
+    }
+
+    /// This handler with no count of the due work between the requests.
+    #[cfg(test)]
+    pub(crate) fn without_due_counts(client: Arc<ClientCore>, config: WebHandlerConfig) -> Self {
+        let mut state = Self::state_of(client, config, StreamLimits::DESIGN, BTreeMap::new());
+        state.due_history = Arc::new(super::due_history::DueHistory::not_sampled());
         Self::from_state(state)
     }
 

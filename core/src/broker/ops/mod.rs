@@ -9,6 +9,7 @@ pub mod check_live;
 pub mod child_exits;
 pub mod database_time;
 pub mod drain;
+pub(crate) mod due_work;
 pub mod health;
 pub mod health_facts;
 pub(crate) mod limit_keys;
@@ -32,6 +33,8 @@ pub use database_time::read_database_time as database_time;
 pub(crate) mod child_exits_tests;
 #[cfg(test)]
 mod drain_tests;
+#[cfg(test)]
+mod due_work_tests;
 #[cfg(test)]
 mod health_tests;
 #[cfg(test)]
