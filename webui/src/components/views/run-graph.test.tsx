@@ -133,19 +133,22 @@ describe('the drawing', () => {
   it('jumps from one failed node to the next', () => {
     const failedToo = [STEPS[0]!, STEPS[1]!, step(3, { node_id: 'ship', state: 'FAILED' }), STEPS[3]!];
     render(<Selectable graph={GRAPH} steps={failedToo} />);
+    // No failed node is selected, so the count stands alone.
+    expect(screen.queryByRole('button', { name: 'Next failed node' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '2 failed' }));
+    expect([selected(), screen.getByText('1/2').textContent]).toEqual([['load'], '1/2']);
     const next = screen.getByRole('button', { name: 'Next failed node' });
-    const visited = [1, 2, 3].map(() => {
-      fireEvent.click(next);
-      return selected()[0];
-    });
-    expect(visited).toEqual(['load', 'ship', 'load']);
+    fireEvent.click(next);
+    expect([selected(), screen.getByText('2/2').textContent]).toEqual([['ship'], '2/2']);
+    fireEvent.click(next);
+    expect(selected()).toEqual(['load']);
     fireEvent.click(screen.getByRole('button', { name: 'Previous failed node' }));
     expect(selected()).toEqual(['ship']);
   });
 
   it('shows no failure count for a run with no failed node, and fades what a search does not find', () => {
     render(<Selectable graph={[node(1), node(2)]} steps={[step(1), step(2)]} />);
-    expect(screen.queryByRole('button', { name: 'Next failed node' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /failed/ })).toBeNull();
 
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'n2' } });
     expect(card(/^n1: /).style.opacity).toBe('0.35');
