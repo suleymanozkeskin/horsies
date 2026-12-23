@@ -10351,6 +10351,7 @@ export type CancelTaskRunAns =
 export interface CancelWorkflowRunReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly runningSteps: "STOP_RUNNING_STEPS" | "LET_RUNNING_STEPS_FINISH";
   readonly reason: string;
 }
@@ -10372,6 +10373,7 @@ export type CancelWorkflowRunAns =
 export interface PauseWorkflowRunReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly reason: string;
 }
 
@@ -10392,6 +10394,7 @@ export type PauseWorkflowRunAns =
 export interface ResumeWorkflowRunReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly reason: string;
 }
 
@@ -10412,6 +10415,7 @@ export type ResumeWorkflowRunAns =
 export interface UnblockWorkflowRunReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly quarantine: bigint;
   readonly reason: string;
 }
@@ -10433,6 +10437,7 @@ export type UnblockWorkflowRunAns =
 export interface FailWorkflowRunReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly runningSteps: "STOP_RUNNING_STEPS" | "LET_RUNNING_STEPS_FINISH";
   readonly reason: string;
 }
@@ -10454,6 +10459,7 @@ export type FailWorkflowRunAns =
 export interface RequestWorkflowEndReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly window: number;
   readonly reason: string;
 }
@@ -10467,6 +10473,7 @@ export interface RequestWorkflowEndAns {
 export interface MoveWorkflowToVersionReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly version: number;
   readonly reason: string;
 }
@@ -40435,6 +40442,7 @@ function encCancelWorkflowRunReq(val: CancelWorkflowRunReq, _enc: WireEncoder): 
     obj["expected"] = vExpected;
   }
 
+  obj["form"] = val.form;
   obj["running_steps"] = val.runningSteps;
   obj["reason"] = val.reason;
 
@@ -40494,6 +40502,7 @@ function encPauseWorkflowRunReq(val: PauseWorkflowRunReq, _enc: WireEncoder): Re
     obj["expected"] = vExpected;
   }
 
+  obj["form"] = val.form;
   obj["reason"] = val.reason;
 
   return obj;
@@ -40552,6 +40561,7 @@ function encResumeWorkflowRunReq(val: ResumeWorkflowRunReq, _enc: WireEncoder): 
     obj["expected"] = vExpected;
   }
 
+  obj["form"] = val.form;
   obj["reason"] = val.reason;
 
   return obj;
@@ -40610,6 +40620,7 @@ function encUnblockWorkflowRunReq(val: UnblockWorkflowRunReq, _enc: WireEncoder)
     obj["expected"] = vExpected;
   }
 
+  obj["form"] = val.form;
   obj["quarantine"] = val.quarantine.toString();
   obj["reason"] = val.reason;
 
@@ -40669,6 +40680,7 @@ function encFailWorkflowRunReq(val: FailWorkflowRunReq, _enc: WireEncoder): Reco
     obj["expected"] = vExpected;
   }
 
+  obj["form"] = val.form;
   obj["running_steps"] = val.runningSteps;
   obj["reason"] = val.reason;
 
@@ -40728,6 +40740,7 @@ function encRequestWorkflowEndReq(val: RequestWorkflowEndReq, enc: WireEncoder):
     obj["expected"] = vExpected;
   }
 
+  obj["form"] = val.form;
   obj["window"] = enc.micros(val.window);
   obj["reason"] = val.reason;
 
@@ -40774,6 +40787,7 @@ function encMoveWorkflowToVersionReq(val: MoveWorkflowToVersionReq, _enc: WireEn
     obj["expected"] = vExpected;
   }
 
+  obj["form"] = val.form;
   obj["version"] = val.version;
   obj["reason"] = val.reason;
 

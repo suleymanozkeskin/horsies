@@ -690,9 +690,9 @@ async fn every_operation(attempt: AttemptHandle, targets: Targets) -> Replies {
 /// arguments.
 fn calls_on(targets: &Targets) -> [(&'static str, Value); 10] {
     const REASON: &str = "a call of a step";
-    let on = |run: Uuid| json!({ "run": run.to_string(), "reason": REASON });
+    let on = |run: Uuid| json!({ "form": "ANY", "run": run.to_string(), "reason": REASON });
     let ending = |run: Uuid| {
-        json!({
+        json!({ "form": "ANY",
             "run": run.to_string(), "running_steps": "STOP_RUNNING_STEPS", "reason": REASON,
         })
     };

@@ -12793,6 +12793,7 @@ type CancelTaskRunAns = CancelTaskRunAnsApplied | CancelTaskRunAnsAlreadyInTarge
 class CancelWorkflowRunReq:
     run: uuid.UUID
     expected: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     running_steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH']
     reason: str
 
@@ -12815,6 +12816,7 @@ type CancelWorkflowRunAns = CancelWorkflowRunAnsApplied | CancelWorkflowRunAnsAl
 class PauseWorkflowRunReq:
     run: uuid.UUID
     expected: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     reason: str
 
 
@@ -12836,6 +12838,7 @@ type PauseWorkflowRunAns = PauseWorkflowRunAnsApplied | PauseWorkflowRunAnsAlrea
 class ResumeWorkflowRunReq:
     run: uuid.UUID
     expected: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     reason: str
 
 
@@ -12857,6 +12860,7 @@ type ResumeWorkflowRunAns = ResumeWorkflowRunAnsApplied | ResumeWorkflowRunAnsAl
 class UnblockWorkflowRunReq:
     run: uuid.UUID
     expected: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     quarantine: int
     reason: str
 
@@ -12879,6 +12883,7 @@ type UnblockWorkflowRunAns = UnblockWorkflowRunAnsApplied | UnblockWorkflowRunAn
 class FailWorkflowRunReq:
     run: uuid.UUID
     expected: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     running_steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH']
     reason: str
 
@@ -12901,6 +12906,7 @@ type FailWorkflowRunAns = FailWorkflowRunAnsApplied | FailWorkflowRunAnsAlreadyI
 class RequestWorkflowEndReq:
     run: uuid.UUID
     expected: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     window: timedelta
     reason: str
 
@@ -12916,6 +12922,7 @@ class RequestWorkflowEndAns:
 class MoveWorkflowToVersionReq:
     run: uuid.UUID
     expected: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     version: int
     reason: str
 
@@ -36111,6 +36118,7 @@ def _enc_CancelWorkflowRunReq(val: CancelWorkflowRunReq, enc: WireEncoder) -> di
     obj['run'] = str(val.run)
     if (v := val.expected) is not None:
         obj['expected'] = v
+    obj['form'] = val.form
     obj['running_steps'] = val.running_steps
     obj['reason'] = val.reason
     return obj
@@ -36152,6 +36160,7 @@ def _enc_PauseWorkflowRunReq(val: PauseWorkflowRunReq, enc: WireEncoder) -> dict
     obj['run'] = str(val.run)
     if (v := val.expected) is not None:
         obj['expected'] = v
+    obj['form'] = val.form
     obj['reason'] = val.reason
     return obj
 
@@ -36192,6 +36201,7 @@ def _enc_ResumeWorkflowRunReq(val: ResumeWorkflowRunReq, enc: WireEncoder) -> di
     obj['run'] = str(val.run)
     if (v := val.expected) is not None:
         obj['expected'] = v
+    obj['form'] = val.form
     obj['reason'] = val.reason
     return obj
 
@@ -36232,6 +36242,7 @@ def _enc_UnblockWorkflowRunReq(val: UnblockWorkflowRunReq, enc: WireEncoder) -> 
     obj['run'] = str(val.run)
     if (v := val.expected) is not None:
         obj['expected'] = v
+    obj['form'] = val.form
     obj['quarantine'] = str(val.quarantine)
     obj['reason'] = val.reason
     return obj
@@ -36273,6 +36284,7 @@ def _enc_FailWorkflowRunReq(val: FailWorkflowRunReq, enc: WireEncoder) -> dict[s
     obj['run'] = str(val.run)
     if (v := val.expected) is not None:
         obj['expected'] = v
+    obj['form'] = val.form
     obj['running_steps'] = val.running_steps
     obj['reason'] = val.reason
     return obj
@@ -36314,6 +36326,7 @@ def _enc_RequestWorkflowEndReq(val: RequestWorkflowEndReq, enc: WireEncoder) -> 
     obj['run'] = str(val.run)
     if (v := val.expected) is not None:
         obj['expected'] = v
+    obj['form'] = val.form
     obj['window'] = enc.micros(val.window)
     obj['reason'] = val.reason
     return obj
@@ -36345,6 +36358,7 @@ def _enc_MoveWorkflowToVersionReq(val: MoveWorkflowToVersionReq, enc: WireEncode
     obj['run'] = str(val.run)
     if (v := val.expected) is not None:
         obj['expected'] = v
+    obj['form'] = val.form
     obj['version'] = val.version
     obj['reason'] = val.reason
     return obj

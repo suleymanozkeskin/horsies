@@ -325,26 +325,20 @@ pub(crate) async fn check_task_run_target(
 }
 
 /// Checks, before a command on a workflow run writes, that the run is a run
-/// of the definition that the ref of the call names. Reads nothing when the
-/// ref names no definition: a command names no form. Gives the location of the
-/// run when it read one.
+/// of the definition and of the form that the ref of the call names. Reads
+/// nothing when the call names neither. Gives the location of the run when it
+/// read one.
 ///
 /// Errors: as [`check_task_run_target`].
 pub(crate) async fn check_workflow_run_target(
     on: &Connected,
     call: CallName,
     run: WorkflowRunId,
-    expected: &ExpectedDefinition,
+    expected: ExpectedWorkflow<'_>,
 ) -> Result<Option<WorkflowRunLocation>, Failure> {
-    match expected {
-        ExpectedDefinition::Any => Ok(None),
-        ExpectedDefinition::Named(_) => {
-            let ctx = ReadContext::open(on, call)?;
-            let expected = ExpectedWorkflow {
-                definition: expected,
-                form: ExpectedForm::Any,
-            };
-            check_workflow_definition(&ctx, call, run, expected).await
-        }
+    if let (ExpectedDefinition::Any, ExpectedForm::Any) = (expected.definition, expected.form) {
+        return Ok(None);
     }
+    let ctx = ReadContext::open(on, call)?;
+    check_workflow_definition(&ctx, call, run, expected).await
 }
