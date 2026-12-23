@@ -123,6 +123,7 @@ pub fn run_text(summary: &RunSummary) -> String {
 
 - Filters: `RunFilter::task_runs()` (open and non-completed task runs), `workflow_runs()`, `quarantined()`, `not_completed_task_runs()`, `not_completed_workflow_runs()`,
   `live_task_runs()` (claimed, running and cancelling), `children_of(&run)`, `steps_of(&run)`, `reruns_of(&run)`.
+- A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef::of_id(row.run)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run)` for `WorkflowForm::Graph`, `TaskRunRef::of_id(row.run)` for a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
   Narrow a filter with `.definition(Definition::definition())`, `.name("x")`, `.task_state(..)`, `.workflow_state(..)`, `.end(RunEndKind)`, `.reasons(&[..])` and `.before(timestamp)`.
 - `.name("x")` matches every registered version of a definition. `.definition(..)` of a workflow matches one version.
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.

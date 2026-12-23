@@ -354,41 +354,9 @@ type _SignalDeliveryAnswer = (
 def _signal_delivery_from_wire(delivery: _SignalDeliveryAnswer) -> SignalDelivery:
     """An open wait took the signal, or it waits in the buffer of the run. Pure."""
     match delivery:
-        case (
-            wo.SignalOrStartWorkflowAnsStartedWithSignalDeliveryDelivered()
-            | wo.CallAnswerAnsAppliedOutcomeRunStartedWithSignalDeliveryDelivered()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalDeliveryDelivered()
-            | wo.SignalWorkflowAnsAcceptedDeliveryDelivered()
-            | wo.SignalWorkflowAnsAlreadyAppliedDeliveryDelivered()
-            | wo.SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDeliveryDelivered()
-            | wo.SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyAppliedDeliveryDelivered()
-            | wo.CallAnswerAnsAppliedOutcomeSignalSentAnswerAcceptedDeliveryDelivered()
-            | wo.CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyAppliedDeliveryDelivered()
-            | wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAcceptedDeliveryDelivered()
-            | wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyAppliedDeliveryDelivered()
-            | wo.RepeatAnsRepairedSignalWorkflowAnswerAcceptedDeliveryDelivered()
-            | wo.RepeatAnsRepairedSignalWorkflowAnswerAlreadyAppliedDeliveryDelivered()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryDelivered()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyAppliedDeliveryDelivered()
-        ):
+        case wo.SignalOrStartWorkflowAnsStartedWithSignalDeliveryDelivered():
             return SignalDelivery.DELIVERED
-        case (
-            wo.SignalOrStartWorkflowAnsStartedWithSignalDeliveryBuffered()
-            | wo.CallAnswerAnsAppliedOutcomeRunStartedWithSignalDeliveryBuffered()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalDeliveryBuffered()
-            | wo.SignalWorkflowAnsAcceptedDeliveryBuffered()
-            | wo.SignalWorkflowAnsAlreadyAppliedDeliveryBuffered()
-            | wo.SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDeliveryBuffered()
-            | wo.SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyAppliedDeliveryBuffered()
-            | wo.CallAnswerAnsAppliedOutcomeSignalSentAnswerAcceptedDeliveryBuffered()
-            | wo.CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyAppliedDeliveryBuffered()
-            | wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAcceptedDeliveryBuffered()
-            | wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyAppliedDeliveryBuffered()
-            | wo.RepeatAnsRepairedSignalWorkflowAnswerAcceptedDeliveryBuffered()
-            | wo.RepeatAnsRepairedSignalWorkflowAnswerAlreadyAppliedDeliveryBuffered()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryBuffered()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyAppliedDeliveryBuffered()
-        ):
+        case wo.SignalOrStartWorkflowAnsStartedWithSignalDeliveryBuffered():
             return SignalDelivery.BUFFERED
         case _:
             assert_never(delivery)
@@ -434,15 +402,11 @@ def send_replayed(
         case (
             wo.SendTaskAnsItemSent()
             | wo.SendTaskBatchAnsItemsItemSent()
-            | wo.RepeatAnsRepairedSendTaskAnswerItemSent()
-            | wo.RepeatAnsRepairedSendTaskBatchAnswerItemsItemSent()
         ):
             return False
         case (
             wo.SendTaskAnsItemReplayed()
             | wo.SendTaskBatchAnsItemsItemReplayed()
-            | wo.RepeatAnsRepairedSendTaskAnswerItemReplayed()
-            | wo.RepeatAnsRepairedSendTaskBatchAnswerItemsItemReplayed()
         ):
             return True
         case _:
@@ -460,15 +424,11 @@ def start_replayed(
         case (
             wo.StartWorkflowAnsAnswerItemStarted()
             | wo.StartWorkflowBatchAnsAnswerItemsItemStarted()
-            | wo.RepeatAnsRepairedStartWorkflowAnswerAnswerItemStarted()
-            | wo.RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStarted()
         ):
             return False
         case (
             wo.StartWorkflowAnsAnswerItemReplayed()
             | wo.StartWorkflowBatchAnsAnswerItemsItemReplayed()
-            | wo.RepeatAnsRepairedStartWorkflowAnswerAnswerItemReplayed()
-            | wo.RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemReplayed()
         ):
             return True
         case _:
@@ -795,21 +755,12 @@ def _signal_from_wire_ans(
             | wo.SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied()
             | wo.CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted()
             | wo.CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied()
-            | wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAccepted()
-            | wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyApplied()
-            | wo.RepeatAnsRepairedSignalWorkflowAnswerAccepted()
-            | wo.RepeatAnsRepairedSignalWorkflowAnswerAlreadyApplied()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAccepted()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyApplied()
         ):
             delivery, waiting_in_buffer = _signal_delivery_from_wire(ans.delivery), ans.buffered
         case (
             wo.SignalWorkflowAnsDuplicate()
             | wo.SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate()
             | wo.CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate()
-            | wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerDuplicate()
-            | wo.RepeatAnsRepairedSignalWorkflowAnswerDuplicate()
-            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalDuplicate()
         ):
             delivery, waiting_in_buffer = SignalDelivery.DUPLICATE, None
         case _:
@@ -1001,21 +952,18 @@ def rerun_replayed(
             wo.RerunTaskRunAnsEnqueued()
             | wo.RerunWorkflowRunAnsAnswerStarted()
             | wo.RepeatAnsRepairedRerunTaskRunAnswerEnqueued()
-            | wo.RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStarted()
         ):
             return False
         case (
             wo.RerunTaskRunAnsKeyReplayed()
             | wo.RerunWorkflowRunAnsAnswerKeyReplayed()
             | wo.RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed()
-            | wo.RepeatAnsRepairedRerunWorkflowRunAnswerAnswerKeyReplayed()
         ):
             return True
         case (
             wo.RerunTaskRunAnsAlreadyApplied(replayed=replayed)
             | wo.RerunWorkflowRunAnsAnswerAlreadyApplied(replayed=replayed)
             | wo.RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied(replayed=replayed)
-            | wo.RepeatAnsRepairedRerunWorkflowRunAnswerAnswerAlreadyApplied(replayed=replayed)
         ):
             return replayed
         case _:

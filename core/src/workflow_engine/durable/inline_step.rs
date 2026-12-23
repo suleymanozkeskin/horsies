@@ -69,6 +69,7 @@
 //! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
 
+use crate::workflow_engine::durable::context_database::NoPendingEnd;
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::step_definitions::ListedTask;
 use std::collections::BTreeSet;
@@ -446,6 +447,7 @@ pub(crate) async fn execute_inline_step<F, Fut>(
     codec: &dyn ValueCodec,
     req: &InlineStepRequest,
     wake_up: &WakeUpOfInlineStep<'_>,
+    _written: NoPendingEnd,
     mut body: F,
 ) -> Result<InlineStepOutcome, DurableBodyError>
 where

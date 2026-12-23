@@ -474,6 +474,7 @@ impl ClientCore {
                 DefectSubject::Call(call),
                 DefectCause::ClientClosedDuringCall,
             ),
+            Err(NotConnected::Defect(defect)) => defect.raise(),
             Err(NotConnected::AttemptLost) => raise_defect(
                 DefectSubject::Component(CoreComponent::ClientHandle),
                 DefectCause::CorePanicked {

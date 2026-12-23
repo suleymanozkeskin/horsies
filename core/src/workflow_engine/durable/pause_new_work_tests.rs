@@ -72,7 +72,7 @@ pub(super) async fn command(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WorkCall {
+pub(super) enum WorkCall {
     RunStep,
     StartStep,
     Inline,
@@ -103,7 +103,11 @@ impl WorkCall {
         }
     }
 
-    async fn invoke(self, ctx: &mut DurableContext, env: &WorkEnv) -> Result<(), DurableBodyError> {
+    pub(super) async fn invoke(
+        self,
+        ctx: &mut DurableContext,
+        env: &WorkEnv,
+    ) -> Result<(), DurableBodyError> {
         match self {
             Self::RunStep => invoke_run_step(ctx).await,
             Self::StartStep => invoke_start_step(ctx).await,
@@ -118,12 +122,12 @@ impl WorkCall {
 }
 
 #[derive(Clone)]
-struct WorkEnv {
-    pool: Arc<CorePool>,
-    run: Uuid,
-    wf_rc: i16,
-    task_rc: i16,
-    body_runs: Arc<AtomicUsize>,
+pub(super) struct WorkEnv {
+    pub(super) pool: Arc<CorePool>,
+    pub(super) run: Uuid,
+    pub(super) wf_rc: i16,
+    pub(super) task_rc: i16,
+    pub(super) body_runs: Arc<AtomicUsize>,
 }
 
 async fn invoke_run_step(ctx: &mut DurableContext) -> Result<(), DurableBodyError> {
@@ -213,7 +217,10 @@ async fn invoke_start(ctx: &mut DurableContext, env: &WorkEnv) -> Result<(), Dur
     Ok(())
 }
 
-async fn invoke_signal(ctx: &mut DurableContext, env: &WorkEnv) -> Result<(), DurableBodyError> {
+pub(super) async fn invoke_signal(
+    ctx: &mut DurableContext,
+    env: &WorkEnv,
+) -> Result<(), DurableBodyError> {
     let request = SignalSendRequest {
         target: WorkflowRunLocation {
             workflow_run_id: env.run,

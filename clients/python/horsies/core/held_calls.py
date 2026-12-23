@@ -471,15 +471,9 @@ class HeldApply:
         if self.form_ref is None:
             return self.make_ref(run)
         match form:
-            case (
-                wo.CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph()
-                | wo.CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph()
-            ):
+            case wo.CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph():
                 return self.form_ref(run, 'GRAPH')
-            case (
-                wo.CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction()
-                | wo.CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormDurableFunction()
-            ):
+            case wo.CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction():
                 return self.form_ref(run, 'DURABLE_FUNCTION')
             case _:
                 assert_never(form)

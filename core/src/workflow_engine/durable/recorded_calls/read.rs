@@ -321,10 +321,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         let shared: Vec<(Uuid, RunLockMode)> = match &target {
             RecordedReadTargetRequest::WorkflowRun { run, .. } => {
                 vec![(run.workflow_run_id(), RunLockMode::Shared)]

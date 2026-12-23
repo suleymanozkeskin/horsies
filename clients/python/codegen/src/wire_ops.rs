@@ -16,7 +16,7 @@ use horsies_core::operations::wire::schema::{OperationSchema, WireEntry};
 use horsies_core::operations::wire::ReachedFrom;
 
 use crate::python_text::{pascal_case, string_literal, GENERATED_HEADER};
-use crate::wire_shape::{decode_expr, encode_expr, Direction, ShapeEmitter};
+use crate::wire_shape::{Direction, ShapeEmitter};
 
 /// The file name of the generated wire operations module inside `_catalog/`.
 pub const WIRE_OPS_MODULE_FILE: &str = "wire_ops.py";
@@ -37,6 +37,8 @@ pub fn render_wire_ops_module() -> String {
     text.push_str(&render_all(&emitter.exports, &extra_exports));
     text.push_str(&render_operations_table());
     text.push_str(&emitter.types);
+    text.push_str("\n\n");
+    text.push_str(&emitter.aliases);
     text.push_str(&emitter.helpers);
     text.push_str(&public_fns);
     text
@@ -51,15 +53,15 @@ fn emit_operation(
     let op_pascal = pascal_case(schema.name);
     let req_root = format!("{op_pascal}Req");
     let ans_root = format!("{op_pascal}Ans");
-    let (req_ty, _) = emitter.emit_type(&req_root, &schema.request, Direction::Encode);
-    let (ans_ty, _) = emitter.emit_type(&ans_root, &schema.answer, Direction::Decode);
+    let req_ty = emitter.emit_type(&op_pascal, "Req", &schema.request, Direction::Encode);
+    let ans_ty = emitter.emit_type(&op_pascal, "Ans", &schema.answer, Direction::Decode);
 
     let enc_fn = format!("encode_{}", schema.name);
     let dec_fn = format!("decode_{}_answer", schema.name);
     exports.push(enc_fn.clone());
     exports.push(dec_fn.clone());
 
-    let args_expr = encode_expr("request", &req_root, &schema.request, 0);
+    let args_expr = emitter.encode_expr("request", &req_root, &schema.request, 0);
     public_fns.push_str(&format!(
         "\n\ndef {enc_fn}(request: {req_ty}) -> tuple[bytes, bytes]:\n\
          \x20   enc = WireEncoder()\n\
@@ -69,11 +71,11 @@ fn emit_operation(
     ));
 
     let path_lit = string_literal(&format!("{}.answer", schema.name));
-    let dec_call = decode_expr("raw_answer", &ans_root, &schema.answer, &path_lit, 0);
+    let dec_call = emitter.decode_expr("raw_answer", &ans_root, &schema.answer, &path_lit, 0);
     public_fns.push_str(&format!(
         "\n\ndef {dec_fn}(meta: bytes, values: bytes) -> {ans_ty}:\n\
          \x20   raw_answer = decode_answer_envelope(meta)\n\
-         \x20   dec = WireDecoder(values)\n\
+         \x20   dec = WireDecoder(values, {path_lit})\n\
          \x20   return {dec_call}\n",
     ));
 }
@@ -82,7 +84,6 @@ fn render_imports() -> String {
     let mut text = String::from("from __future__ import annotations\n\n");
     text.push_str("import uuid\n");
     text.push_str("from collections.abc import Sequence\n");
-    text.push_str("from dataclasses import dataclass\n");
     text.push_str("from datetime import datetime, timedelta\n");
     text.push_str("from typing import Final, Literal, cast\n\n");
     text.push_str(
@@ -92,6 +93,7 @@ fn render_imports() -> String {
          \x20   WireDecoder,\n\
          \x20   WireEncodeError,\n\
          \x20   WireEncoder,\n\
+         \x20   WireRecord,\n\
          \x20   decode_answer_envelope,\n\
          )\n\n",
     );

@@ -19,7 +19,11 @@
     clippy::unused_result_ok
 )]
 
+use std::any::Any;
+use std::future::{poll_fn, Future};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -36,6 +40,7 @@ use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::process_runtime::spawn_on_process_runtime;
 use crate::refusal::convert::{Failure, RefusalOf};
+use crate::refusal::{defect_of_panic, CoreComponent, DefectSubject, HorsiesDefect};
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
 use crate::worker::liveness::SchemaStop;
 
@@ -85,6 +90,8 @@ pub(crate) enum ConnectResult {
     /// `horsies`, or an empty one). The failure is the one that a call refuses
     /// with; a call whose answer needs no schema answers instead.
     NeverInstalled(Failure),
+    /// The attempt panicked with this defect. Each waiting call raises it.
+    Defect(HorsiesDefect),
     /// `close` ended the attempt.
     StoppedByClose,
 }
@@ -127,8 +134,11 @@ pub(crate) enum NotConnected {
     BoundPassed,
     /// `close` ended the call's wait, or the client was closed already.
     Closed,
-    /// The task of the attempt ended with no result: it panicked. The stage
-    /// is `NotConnected` again, so a later call connects.
+    /// The attempt panicked with this defect. The stage is `NotConnected`
+    /// again, so a later call connects.
+    Defect(HorsiesDefect),
+    /// The task of the attempt ended with no result: its runtime stopped. The
+    /// stage is `NotConnected` again, so a later call connects.
     AttemptLost,
     /// The client connected earlier, and a migration since raised the
     /// minimum of the schema chain above the version of this build. Every
@@ -258,8 +268,25 @@ impl Drop for RunningAttempt {
     }
 }
 
+/// The output of `future`, or the payload of its panic.
+async fn output_or_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
+    let mut future = Box::pin(future);
+    poll_fn(
+        |cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(polled) => polled.map(Ok),
+            Err(payload) => Poll::Ready(Err(payload)),
+        },
+    )
+    .await
+}
+
 /// The task of one attempt: connect, then settle the stage and tell the
 /// waiting calls.
+///
+/// # Panics
+///
+/// When the connect panicked: the panic goes on, after the waiting calls got
+/// its defect.
 async fn run_attempt(
     shared: Arc<ClientShared>,
     call: CallName,
@@ -268,18 +295,27 @@ async fn run_attempt(
 ) -> AttemptEnd {
     // Dropped before `sender`: a call that sees the attempt lost finds the
     // stage `NotConnected`.
-    let _running = RunningAttempt {
+    let running = RunningAttempt {
         stage: Arc::clone(&shared.stage),
         result: sender.subscribe(),
     };
-    let connect = shared.checked.config().connect();
-    let ended = connect_until_stopped(
-        connect,
+    let connect = connect_until_stopped(
+        shared.checked.config().connect(),
         shared.checked.family(),
         ConnectingProcess::App,
         &stop,
-    )
-    .await;
+    );
+    let ended = match output_or_panic(connect).await {
+        Ok(ended) => ended,
+        Err(payload) => {
+            let edge = DefectSubject::Component(CoreComponent::ClientHandle);
+            let defect = defect_of_panic(payload, edge);
+            drop(running);
+            sender.send_replace(ConnectResult::Defect(defect.clone()));
+            // `resume_unwind` runs no panic hook: the hook ran at the panic.
+            resume_unwind(Box::new(defect));
+        }
+    };
     let (result, end) = match ended {
         Ok(ConnectEnd::Connected(connection)) => {
             let connected = Arc::new(Connected::new(
@@ -411,6 +447,7 @@ async fn connected_stage_for(
         Some(ConnectResult::Done(connected)) => Ok(connected),
         Some(ConnectResult::Failed(failure)) => Err(NotConnected::AttemptFailed(failure)),
         Some(ConnectResult::NeverInstalled(failure)) => Err(NotConnected::NeverInstalled(failure)),
+        Some(ConnectResult::Defect(defect)) => Err(NotConnected::Defect(defect)),
         Some(ConnectResult::StoppedByClose) => Err(NotConnected::Closed),
         Some(ConnectResult::Pending) | None => Err(NotConnected::AttemptLost),
     }

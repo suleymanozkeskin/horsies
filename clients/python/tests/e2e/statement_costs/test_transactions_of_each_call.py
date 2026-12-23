@@ -44,7 +44,7 @@ class Kind(Enum):
     ATTEMPT_END = 'the end of an attempt'
     WAKE_UP_BEGIN = 'the begin of a wake-up'
     ENGINE_COMMIT = 'a transaction of the engine that commits'
-    STOP_CHECK = 'a transaction of the engine that rolls back'
+    STOP_CHECK = 'a transaction of the engine that writes nothing and rolls back'
     SIGNAL_READ = 'a read of one received signal'
     SINGLE_READ = 'another read of the engine in a transaction of its own'
     FEED_ORDER = 'a transaction that puts the feed in order'
@@ -118,9 +118,11 @@ CASES: Final = (
     Case('queued_steps', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
     Case(
         'queued_steps', Kind.ENGINE_COMMIT, 1, 'the record of an end and the start of the next step commit together',
-        'the engine records the end of a step and starts the next step in two transactions',
     ),
-    Case('queued_steps', Kind.STOP_CHECK, 0, 'the start of a step checks the run under its lock'),
+    Case(
+        'queued_steps', Kind.STOP_CHECK, 1,
+        'the engine reads the end of the awaited step, and writes it in the transaction that starts the next step',
+    ),
     Case('queued_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
     Case('inline_steps', Kind.ENGINE_COMMIT, 2, 'the begin commits before the body, the end after it'),
     Case('inline_steps', Kind.STOP_CHECK, 0, 'the begin of a step checks the run under its lock'),
@@ -147,7 +149,6 @@ CASES: Final = (
     Case(
         'queued_steps', Kind.STEP_COMMIT, 4,
         'the claim, the begin and the end of the attempt, and the record of the end with the start of the next step',
-        'the engine records the end of a step and starts the next step in two transactions',
     ),
     Case('tasks', Kind.NOTICE_DRAIN, 1, 'the end of the attempt owes the notice of its waiter'),
     Case('queued_steps', Kind.NOTICE_DRAIN, 2, 'the start of the step and the end of its attempt each owe a notice'),
