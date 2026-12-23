@@ -3,6 +3,8 @@
 //! conversion from the decoded feed event, the shared wire vectors, and the
 //! snapshot of the contract version.
 
+mod form_vectors;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -643,18 +645,23 @@ fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
 }
 
 /// The event of each vector of `tests/fixtures/event_wire/vectors.json`, by
-/// the vector's name.
-fn vector_events() -> Vec<(&'static str, AnyEvent)> {
-    let mut events = task_vectors();
-    events.extend(workflow_vectors());
-    events.extend(other_vectors());
+/// the vector's name: the hand-written events, then one event for each form of
+/// the contract that they do not hold.
+fn vector_events() -> Vec<(String, AnyEvent)> {
+    let mut events: Vec<(String, AnyEvent)> = task_vectors()
+        .into_iter()
+        .chain(workflow_vectors())
+        .chain(other_vectors())
+        .map(|(name, event)| (name.to_owned(), event))
+        .collect();
+    events.extend(form_vectors::form_vectors(&events));
     events
 }
 
 fn vector_event(name: &str) -> AnyEvent {
     vector_events()
         .into_iter()
-        .find(|(vector, _)| *vector == name)
+        .find(|(vector, _)| vector == name)
         .map(|(_, event)| event)
         .unwrap_or_else(|| panic!("no vector event {name}"))
 }
@@ -694,7 +701,7 @@ fn the_wire_vectors_are_the_encoding_of_the_vector_events() {
         .iter()
         .map(|vector| vector["name"].as_str().unwrap())
         .collect();
-    let event_names: Vec<&str> = events.iter().map(|(name, _)| *name).collect();
+    let event_names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(file_names, event_names);
     for (vector, (name, event)) in vectors.iter().zip(&events) {
         let wire = &vector["wire"];
