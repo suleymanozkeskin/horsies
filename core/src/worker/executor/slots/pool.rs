@@ -708,6 +708,7 @@ impl PoolShared {
     /// drops.
     pub(super) fn idle_slot(self: &Arc<Self>) -> IdleSlot<'_> {
         lock(&self.queue).idle += 1;
+        self.board.note_place_open();
         IdleSlot {
             shared: self,
             counted: IdleCount::Counted,
