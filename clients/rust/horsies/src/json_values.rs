@@ -32,18 +32,29 @@ pub(crate) fn json_bytes_of<V: Serialize + ?Sized>(value: &V) -> Result<Vec<u8>,
 ///
 /// Errors: the text of why `bytes` do not read as `V`, with no part of the value ([`text_without_the_value`]). Pure.
 pub(crate) fn value_of_json<V: DeserializeOwned>(bytes: &[u8]) -> Result<V, String> {
-    let refused = match serde_json::from_slice::<V>(bytes) {
-        Ok(value) => return Ok(value),
-        Err(refused) => refused,
-    };
+    serde_json::from_slice::<V>(bytes).or_else(|refused| read_again(bytes, &refused))
+}
+
+/// [`value_of_json`] with its value on the heap. A type that holds itself in its input (the input of an end hook of an end
+/// hook) reads one level inside the other: a level that keeps its value on the stack while it reads the next one needs a
+/// stack that grows with the square of the levels.
+#[inline(never)]
+pub(crate) fn boxed_value_of_json<V: DeserializeOwned>(bytes: &[u8]) -> Result<Box<V>, String> {
+    value_of_json(bytes).map(Box::new)
+}
+
+/// The second read of [`value_of_json`], after the first one refused `bytes` with `refused`. A function of its own: the
+/// first read holds no stack for it.
+#[inline(never)]
+fn read_again<V: DeserializeOwned>(bytes: &[u8], refused: &serde_json::Error) -> Result<V, String> {
     let cause = match std::str::from_utf8(bytes).map(JsonText::parse) {
         Ok(Ok(text)) => match text.decode::<V>() {
             Ok(value) => return Ok(value),
-            Err(cause) => cause,
+            Err(cause) => cause.to_string(),
         },
-        Ok(Err(_)) | Err(_) => refused,
+        Ok(Err(_)) | Err(_) => refused.to_string(),
     };
-    Err(text_without_the_value(&cause.to_string()))
+    Err(text_without_the_value(&cause))
 }
 
 /// The kinds of values that serde names in its texts (`serde::de::Unexpected`), and the `null` and the `number` of

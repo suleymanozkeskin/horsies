@@ -19,7 +19,7 @@ use serde_json::value::RawValue;
 
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError};
-use crate::json_values::{json_text_of, present, value_of_json};
+use crate::json_values::{boxed_value_of_json, json_text_of, present, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::reasons::*;
 use crate::runs::WorkflowRunId;
@@ -1232,6 +1232,44 @@ pub(crate) struct RunEndHookParts<In, T, E, N> {
     pub(crate) end: Result<T, StepError<E, N>>,
 }
 
+/// The facts of a run end hook input without its input, which is still a text.
+struct RunEndFacts<T, E, N> {
+    run_id: WorkflowRunId,
+    workflow_name: String,
+    workflow_version: u16,
+    end: Result<T, StepError<E, N>>,
+    input: Box<RawValue>,
+}
+
+/// Reads the facts of `raw`, on the heap: the read of the input that follows can hold a hook input again, and each level
+/// keeps its facts while the next one reads.
+#[inline(never)]
+fn read_run_end_facts<T, E, N, Er>(raw: &RawValue) -> Result<Box<RunEndFacts<T, E, N>>, Er>
+where
+    T: DeserializeOwned,
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    Er: de::Error,
+{
+    let header: RunEndHookWire = serde_json::from_str(raw.get()).map_err(Er::custom)?;
+    check_hook_envelope::<Er>(header.end_hook_input, &header.subject, "RUN_END")?;
+    let run_id = parse_hook_run_id::<Er>(&header.run_id)?;
+    let end = decode_hook_end::<T, E, N, Er>(
+        header.end_kind.as_str(),
+        HookSubject::Run,
+        header.end_cause,
+        header.outcome,
+        header.ended_at,
+    )?;
+    Ok(Box::new(RunEndFacts {
+        run_id,
+        workflow_name: header.workflow_name,
+        workflow_version: header.workflow_version,
+        end,
+        input: header.input,
+    }))
+}
+
 /// Reads the end hook input of a workflow run end.
 pub(crate) fn deserialize_run_end_hook<'de, In, T, E, N, D>(
     deserializer: D,
@@ -1244,22 +1282,21 @@ where
     D: Deserializer<'de>,
 {
     let raw = Box::<RawValue>::deserialize(deserializer)?;
-    let header: RunEndHookWire = serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
-    check_hook_envelope::<D::Error>(header.end_hook_input, &header.subject, "RUN_END")?;
-    let run_id = parse_hook_run_id::<D::Error>(&header.run_id)?;
-    let end = decode_hook_end::<T, E, N, D::Error>(
-        header.end_kind.as_str(),
-        HookSubject::Run,
-        header.end_cause,
-        header.outcome,
-        header.ended_at,
-    )?;
-    let input: In = value_of_json(header.input.get().as_bytes()).map_err(de::Error::custom)?;
+    let facts = read_run_end_facts::<T, E, N, D::Error>(&raw)?;
+    let input =
+        boxed_value_of_json::<In>(facts.input.get().as_bytes()).map_err(de::Error::custom)?;
+    let RunEndFacts {
+        run_id,
+        workflow_name,
+        workflow_version,
+        end,
+        input: _text,
+    } = *facts;
     Ok(RunEndHookParts {
         run_id,
-        workflow_name: header.workflow_name,
-        workflow_version: header.workflow_version,
-        input,
+        workflow_name,
+        workflow_version,
+        input: *input,
         end,
     })
 }
@@ -1479,8 +1516,9 @@ where
             header.ended_at,
         )?)
     };
-    let input: In = value_of_json(header.input.get().as_bytes()).map_err(de::Error::custom)?;
-    Ok((run, step, input, end))
+    let input =
+        boxed_value_of_json::<In>(header.input.get().as_bytes()).map_err(de::Error::custom)?;
+    Ok((run, step, *input, end))
 }
 
 #[cfg(test)]
