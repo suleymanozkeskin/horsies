@@ -59,10 +59,10 @@ def main(argv: list[str]) -> int:
         'from __future__ import annotations',
         '',
         'import horsies._core as _core',
-        'from horsies._build_check import refuse_another_build as _refuse_another_build',
-        'from horsies._build_text import BUILD_TEXT as _BUILD_TEXT',
+        'import horsies._build_check',
+        'import horsies._build_text',
         '',
-        '_refuse_another_build(_core, _BUILD_TEXT)',
+        'horsies._build_check.refuse_another_build(_core, horsies._build_text.BUILD_TEXT)',
         '',
         'import horsies._outcomes',
     ]
