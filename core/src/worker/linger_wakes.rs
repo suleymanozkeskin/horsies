@@ -12,9 +12,13 @@
 //!   in the same wake-up; a running one runs again after its suspend.
 //! - The same channel carries the doorbell of an armed waiting entry: its
 //!   run is held by no seat, and the notice is counted as not held.
-//! - A reconnect of the listener, or an overflow of a payload queue, may
-//!   have lost notices: every held wake-up is woken, and each reads its
-//!   inbox again. A lost notice costs at most the linger time in any case:
+//! - It also carries the doorbells that name no run: a send, a start, a
+//!   queue that was resumed, and the number of the route itself when a place
+//!   on the route is free again.
+//! - A reconnect of the listener, an overflow of a payload queue, or the
+//!   empty notice of the owed notices that the database dropped, may have
+//!   lost notices: every held wake-up is woken, and each reads its inbox
+//!   again. A lost notice costs at most the linger time in any case:
 //!   the suspend at the end of a linger tests the inbox.
 //! - A listener that stopped ends the router; lingering wake-ups then
 //!   suspend at the end of their linger time.
@@ -38,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::process_listener::{
-    default_payload_capacity, ChannelSubscriptionRefused, ProcessListener,
+    ChannelSubscriptionRefused, ProcessListener, default_payload_capacity,
 };
 use crate::db::{PayloadEvent, PayloadSubscription};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpSignalRouting};
@@ -90,12 +94,13 @@ pub struct LingerWakeRoutes {
     /// No seat of this worker held the run (the doorbell of an armed
     /// waiting entry, or a wake-up that ended).
     pub not_held: u64,
-    /// The payload was a doorbell word of the route channel (`send` or
-    /// `start`): it names no run and wakes no seat.
+    /// The payload was a doorbell of the route channel ([`RouteDoorbell`]):
+    /// it names no run and wakes no seat.
     pub doorbells: u64,
-    /// The payload was neither a doorbell word nor a run id.
+    /// The payload was neither a doorbell nor a run id.
     pub unreadable: u64,
-    /// The wakes of every held wake-up after a reconnect or an overflow.
+    /// The wakes of every held wake-up after a reconnect, an overflow or an
+    /// empty notice.
     pub woken_after_gap: u64,
 }
 
@@ -128,10 +133,7 @@ pub(crate) async fn route_linger_wakes(
         };
         match event {
             PayloadEvent::Payload(payload) => route_payload(&payload, &live, &mut routes),
-            PayloadEvent::Gap | PayloadEvent::Overflowed => {
-                let woken = u64::try_from(live.wake_all()).unwrap_or(u64::MAX);
-                routes.woken_after_gap = routes.woken_after_gap.saturating_add(woken);
-            }
+            PayloadEvent::Gap | PayloadEvent::Overflowed => wake_after_gap(&live, &mut routes),
             PayloadEvent::Stopped => {
                 tracing::error!(
                     "the listener of the linger wakes stopped; a lingering wake-up suspends at \
@@ -143,31 +145,48 @@ pub(crate) async fn route_linger_wakes(
     }
 }
 
-/// The words that a notice on a route channel carries to ring the doorbell of
-/// the workers that serve the route, with no run to wake.
+/// The notices on a route channel that ring the doorbell of the workers that
+/// serve the route, with no run to wake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RouteDoorbellWord {
+enum RouteDoorbell {
     /// A task send made work.
     Send,
     /// A workflow start or a step start made work.
     Start,
+    /// The queue of the route was resumed.
+    QueueResumed,
+    /// The number of the route: a place on it is free again, or its entries
+    /// wait again.
+    RouteNumber,
 }
 
-impl RouteDoorbellWord {
-    /// The doorbell word that `payload` is, when it is one. Pure.
+impl RouteDoorbell {
+    /// The doorbell that `payload` is, when it is one. Pure.
     fn from_payload(payload: &str) -> Option<Self> {
         match payload {
             "send" => Some(Self::Send),
             "start" => Some(Self::Start),
-            _ => None,
+            "queue_resumed" => Some(Self::QueueResumed),
+            other => other.parse::<i32>().ok().map(|_route_id| Self::RouteNumber),
         }
     }
 }
 
+/// Wakes every held wake-up, because notices may be lost, and counts them.
+fn wake_after_gap(live: &LiveWakeUps, routes: &mut LingerWakeRoutes) {
+    let woken = u64::try_from(live.wake_all()).unwrap_or(u64::MAX);
+    routes.woken_after_gap = routes.woken_after_gap.saturating_add(woken);
+}
+
 /// Routes the wake of the run that `payload` names, and counts it. A
-/// doorbell word is counted and wakes nobody.
+/// doorbell is counted and wakes nobody. The empty payload stands for the
+/// owed notices of the channel that the database dropped: it is a gap.
 fn route_payload(payload: &str, live: &LiveWakeUps, routes: &mut LingerWakeRoutes) {
-    if let Some(_word) = RouteDoorbellWord::from_payload(payload) {
+    if payload.is_empty() {
+        wake_after_gap(live, routes);
+        return;
+    }
+    if let Some(_doorbell) = RouteDoorbell::from_payload(payload) {
         routes.doorbells = routes.doorbells.saturating_add(1);
         return;
     }
@@ -179,7 +198,7 @@ fn route_payload(payload: &str, live: &LiveWakeUps, routes: &mut LingerWakeRoute
         Err(refused) => {
             tracing::warn!(
                 payload,
-                "a notice on a wake-up route is neither a doorbell word nor a workflow run id \
+                "a notice on a wake-up route is neither a doorbell nor a workflow run id \
                  ({refused}); it is ignored"
             );
             routes.unreadable = routes.unreadable.saturating_add(1);
@@ -245,24 +264,54 @@ mod tests {
         assert_eq!(held.take_signal(), None);
     }
 
-    /// The doorbell words of the route channel are counted as doorbells, and
-    /// a payload that is neither a word nor a run id still counts as unreadable.
+    /// Each doorbell that horsies sends on a route channel is counted as one,
+    /// and a payload that is neither a doorbell nor a run id is unreadable.
     #[test]
-    fn a_doorbell_word_is_counted_and_a_stray_payload_is_still_unreadable() {
+    fn each_doorbell_is_counted_and_a_stray_payload_is_unreadable() {
         let live = LiveWakeUps::default();
         let mut routes = LingerWakeRoutes::default();
         route_payload("send", &live, &mut routes);
         route_payload("start", &live, &mut routes);
+        route_payload("queue_resumed", &live, &mut routes);
+        route_payload("17", &live, &mut routes);
         route_payload("starts", &live, &mut routes);
         assert_eq!(
             routes,
             LingerWakeRoutes {
                 routed: 0,
                 not_held: 0,
-                doorbells: 2,
+                doorbells: 4,
                 unreadable: 1,
                 woken_after_gap: 0,
             }
         );
+    }
+
+    /// The empty notice stands for the notices that the database dropped, so
+    /// every held wake-up reads its inbox again.
+    #[test]
+    fn an_empty_notice_wakes_every_held_wake_up() {
+        let live = LiveWakeUps::default();
+        let held = live
+            .hold(
+                ExecutionMode::Isolated,
+                WakeUpFenceKey::new(Uuid::from_u128(9), 4),
+                CancelBell::default(),
+                None,
+            )
+            .expect("the registry is open");
+        let mut routes = LingerWakeRoutes::default();
+        route_payload("", &live, &mut routes);
+        assert_eq!(
+            routes,
+            LingerWakeRoutes {
+                routed: 0,
+                not_held: 0,
+                doorbells: 0,
+                unreadable: 0,
+                woken_after_gap: 1,
+            }
+        );
+        assert_eq!(held.take_signal(), Some(WakeUpSignal::LingerWake));
     }
 }
