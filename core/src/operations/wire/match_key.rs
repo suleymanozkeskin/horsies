@@ -134,7 +134,7 @@ mod tests {
             ),
         ] {
             assert_eq!(read(&value), Ok(expected.clone()));
-            assert_eq!(expected.write(&mut WireOut::default()), value);
+            assert_eq!(expected.write(&mut WireOut::new()), value);
         }
     }
 
