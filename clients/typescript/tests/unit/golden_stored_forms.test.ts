@@ -25,6 +25,7 @@ import { describe, it } from "node:test";
 
 import { QuarantineReason } from "../../horsies/src/_catalog/catalog.ts";
 import { defineError } from "../../horsies/src/index.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
 import { keysInTextOrder, parseJsonText } from "../../horsies/src/engine/json_text.ts";
 import {
   fromWireJsonValue,
@@ -632,8 +633,9 @@ describe("golden stored forms: feed events", () => {
       const feed = wire[1] as unknown[];
 
       if (feed[0] === "TaskRun" || feed[0] === "WorkflowRun") {
-        const subject = (feed[1] as unknown[])[1] as string;
-        assert.ok(JSON.stringify(event).includes(subject), `${name}: the event does not name the run ${subject}`);
+        const uuid = (feed[1] as unknown[])[1] as string;
+        const subject = (feed[0] === "TaskRun" ? makeTaskRunIdFromUuid(uuid) : makeWorkflowRunIdFromUuid(uuid)).toText();
+        assert.ok(JSON.stringify(event).includes(JSON.stringify(subject)), `${name}: the event does not name the run ${subject}`);
       }
     });
   }
