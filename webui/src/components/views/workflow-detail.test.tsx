@@ -68,12 +68,26 @@ describe('the key and the deadline of a run', () => {
 
 describe('what holds a run', () => {
   // guarantee: E04p
-  it('shows the recorded call and the live call of a journal mismatch', () => {
-    renderDetail(quarantinedDurableRun);
-    const detail = screen.getByLabelText('Quarantine detail').textContent;
-    expect(detail).toBe(quarantinedDurableRun.run.quarantine_detail);
-    expect(detail).toContain('assess_claim');
-    expect(detail).toContain('review_claim');
+  it('shows the recorded call, and under it the call of the code now', () => {
+    const steps = quarantinedDurableRun.steps.map(step => (step.step_seq === 2 ? { ...step, name: 'assess_claim' } : step));
+    renderDetail({ ...quarantinedDurableRun, steps });
+    expect(screen.getByRole('list', { name: 'The record' }).querySelector('[aria-current]')?.textContent).toBe('2stepassess_claim');
+    expect(screen.getByRole('group', { name: 'The code now' }).textContent).toBe('2stepreview_claimstopped here');
+    expect(screen.getByText('stopped here').getAttribute('aria-description')).toBe(quarantinedDurableRun.run.quarantine_detail);
+    expect(screen.queryByLabelText('Quarantine detail')).toBeNull();
+  });
+
+  it('names what changed in the input of a step, beside the two calls', () => {
+    const detail = 'step 2: the field "price" of the input changed';
+    renderDetail(withRun(quarantinedDurableRun, { quarantine_reason: 'STEP_INPUT_CHANGED', quarantine_detail: detail }));
+    expect(screen.getByRole('group', { name: 'The code now' }).textContent).toBe('2step, another inputreview_claimstopped here');
+    expect(screen.getByLabelText('Quarantine detail').textContent).toBe(detail);
+  });
+
+  it('shows the facts of the server for a reason that is no difference', () => {
+    renderDetail(withRun(quarantinedDurableRun, { quarantine_reason: 'WORKFLOW_CODE_RAISED', quarantine_code_now: null, quarantine_detail: 'KeyError: price' }));
+    expect(screen.getByLabelText('Quarantine detail').textContent).toBe('KeyError: price');
+    expect(screen.queryByRole('group', { name: 'The code now' })).toBeNull();
   });
 
   it('marks the step that the quarantine names, between the steps around it', () => {
@@ -193,6 +207,52 @@ describe('the operator actions of a run', () => {
     await waitFor(() => expect(sent()).toBeDefined());
     expect(JSON.parse(String((sent()?.[1] as RequestInit).body))).toEqual({ reason: 'fixed', command_id: expect.any(String), version: 4 });
     expect((await screen.findByRole('status')).textContent).toContain('moved to version 4');
+  });
+
+  /** Fills the dialog of the move for the version 4, with the choice `move`. */
+  async function fillMove(move: string): Promise<void> {
+    renderWithQueries(<WorkflowDetailBody detail={withRun(quarantinedDurableRun, { allowed_commands: ['UNBLOCK', 'MOVE_TO_VERSION'] })} onOpen={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Move to version' }));
+    fireEvent.click(screen.getByRole('radio', { name: move }));
+    fireEvent.change(screen.getByLabelText('version'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('reason'), { target: { value: 'fixed' } });
+  }
+  const effects = (): string | null => screen.getByRole('list', { name: 'What it does' }).textContent;
+  const answers = { '/meta': actingMeta, '/timing': stepTiming, '/commands/move_to_version': commandAnswer };
+  const commandsOf = (server: ReturnType<typeof stubServer>) =>
+    server.mock.calls
+      .filter(([url]) => String(url).includes('/commands/'))
+      .map(([url, init]) => [String(url).split('/commands/')[1], JSON.parse(String((init as RequestInit).body)) as { command_id: string }] as const);
+
+  it('moves a quarantined run, then unblocks it, with an id for each command', async () => {
+    const server = stubServer({ ...answers, '/commands/unblock': commandAnswer });
+    await fillMove('move and unblock');
+    expect(effects()).toContain('the quarantine is lifted');
+    fireEvent.click(screen.getByRole('button', { name: 'move and unblock the run' }));
+
+    expect((await screen.findByRole('status')).textContent).toContain('moved to version 4 and unblocked');
+    const [move, unblock] = commandsOf(server);
+    expect([move?.[0], unblock?.[0]]).toEqual(['move_to_version', 'unblock']);
+    expect(unblock?.[1]).toMatchObject({ reason: 'fixed', quarantine_id: quarantinedDurableRun.run.quarantine_id });
+    expect(unblock?.[1].command_id).not.toBe(move?.[1].command_id);
+  });
+
+  it('only moves a quarantined run, and says that it has no turn until it is unblocked', async () => {
+    const server = stubServer(answers);
+    await fillMove('move only');
+    expect(effects()).toContain('the run has no turn until you unblock it');
+    fireEvent.click(screen.getByRole('button', { name: 'move the run only' }));
+
+    expect((await screen.findByRole('status')).textContent).toMatch(/^moved to version 4(?!,| and)/);
+    expect(commandsOf(server).map(([name]) => name)).toEqual(['move_to_version']);
+  });
+
+  it('says that the run is moved when only the unblock is refused', async () => {
+    // The stub has no answer for the unblock: it refuses it with a 404.
+    stubServer(answers);
+    await fillMove('move and unblock');
+    fireEvent.click(screen.getByRole('button', { name: 'move and unblock the run' }));
+    expect((await screen.findByRole('status')).textContent).toContain('moved to version 4, not unblocked');
   });
 
   // guarantee: E02p
@@ -343,7 +403,7 @@ describe('the timeline of a durable function', () => {
 
   it('shows the error of a read that failed', async () => {
     stubServer({ '/meta': actingMeta });
-    renderWithQueries(<WorkflowDetailBody detail={quarantinedDurableRun} onOpen={() => undefined} />);
+    renderWithQueries(<WorkflowDetailBody detail={withRun(quarantinedDurableRun, { allowed_commands: ['UNBLOCK', 'MOVE_TO_VERSION'] })} onOpen={() => undefined} />);
     expect(await screen.findByRole('button', { name: 'retry' })).toBeTruthy();
     expect(screen.queryByRole('list', { name: 'Timeline' })).toBeNull();
   });

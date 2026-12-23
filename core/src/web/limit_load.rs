@@ -80,8 +80,8 @@ pub(crate) struct LimitLoadView {
     pub points: Vec<LoadPointView>,
 }
 
-/// The load of each limit that the drawn time has a task run of. An ended
-/// workflow run is not in it; a live one is.
+/// The load of each limit that a run waited for, held or cooled down in the drawn
+/// time, task runs and workflow runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum LoadView {
@@ -306,12 +306,13 @@ pub(crate) fn load_view(read: &LimitLoadRead) -> LoadView {
         .iter()
         .filter_map(|limit| {
             let runs = limit.spans.iter().filter(|span| span.is_drawn).count();
-            // A limit with no drawn run has no load over the drawn time.
-            (runs > 0).then(|| LimitLoadView {
+            let points = points_of(limit, &instants, read.as_of);
+            let is_loaded = |point: &LoadPointView| point.held + point.cooling + point.waiting > 0;
+            (runs > 0 || points.iter().any(is_loaded)).then(|| LimitLoadView {
                 name: limit.limit_name.clone(),
                 runs,
                 wait: wait_of(&limit.spans),
-                points: points_of(limit, &instants, read.as_of),
+                points,
             })
         })
         .collect();

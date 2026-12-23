@@ -142,8 +142,8 @@ function LimitDetail({ limit, answer, onOpen }: { limit: RunLimit; answer: Limit
       {lines !== null && window !== null && <LimitLoadChart lines={lines} windowRuns={window.runs} />}
       {window !== null && load === undefined && (
         <p className="text-xs text-muted-foreground">
-          <Hint text="The chart draws the time of task runs. An ended workflow run keeps no time of its place.">
-            no task run of this limit among the newest {window.runs.toLocaleString('en-US')}
+          <Hint text="The chart draws the time of the newest task runs of the database.">
+            no run of this limit in the time of the newest {window.runs.toLocaleString('en-US')} task runs
           </Hint>
         </p>
       )}
