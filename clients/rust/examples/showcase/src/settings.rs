@@ -47,7 +47,7 @@ impl DatabaseSettings {
 fn repository_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|candidate| candidate.join("pyproject.toml").is_file())
+        .find(|candidate| candidate.join(".git").exists())
         .map(Path::to_path_buf)
 }
 

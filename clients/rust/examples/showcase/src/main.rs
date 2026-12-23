@@ -22,6 +22,7 @@ enum Command {
     },
     Rush,
     ProblemChild,
+    DecideReturns,
     BulkImport,
     FlashSale,
     Chaos,
@@ -97,6 +98,7 @@ async fn run() -> ExitCode {
         } => run_scenario(scenarios::steady::run(orders, cover_errors, pace)).await,
         Command::Rush => run_scenario(scenarios::rush::run()).await,
         Command::ProblemChild => run_scenario(scenarios::problem_child::run()).await,
+        Command::DecideReturns => run_scenario(scenarios::decide_returns::run()).await,
         Command::BulkImport => run_scenario(scenarios::bulk_import::run()).await,
         Command::FlashSale => run_scenario(scenarios::flash_sale::run()).await,
         Command::Chaos => run_scenario(scenarios::chaos::run()).await,
@@ -153,6 +155,7 @@ fn parse_command() -> Result<Command, String> {
         "demo" => Ok(Command::Demo),
         "rush" => Ok(Command::Rush),
         "problem-child" => Ok(Command::ProblemChild),
+        "decide-returns" => Ok(Command::DecideReturns),
         "bulk-import" => Ok(Command::BulkImport),
         "flash-sale" => Ok(Command::FlashSale),
         "chaos" => Ok(Command::Chaos),
@@ -160,7 +163,7 @@ fn parse_command() -> Result<Command, String> {
         "simulate" => Ok(Command::Simulate),
         "steady" => parse_steady(arguments),
         other => Err(format!(
-            "unknown command {other:?}: the commands are seed, worker, check, demo, steady, rush, problem-child, bulk-import, flash-sale, chaos, maintenance and simulate"
+            "unknown command {other:?}: the commands are seed, worker, check, demo, steady, rush, problem-child, decide-returns, bulk-import, flash-sale, chaos, maintenance and simulate"
         )),
     }
 }
