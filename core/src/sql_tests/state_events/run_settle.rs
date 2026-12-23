@@ -29,9 +29,9 @@ impl RunWorld {
             (
                 Entry::Absent | Entry::Later,
                 Standing::Active
-                | Standing::Paused
+                | Standing::Paused(_)
                 | Standing::Quarantined
-                | Standing::QuarantinedWhilePaused
+                | Standing::QuarantinedWhilePaused(_)
                 | Standing::QuarantinedWhileEnding(_),
             ) => RunEvent::Command(Command::Cancel(RunningSteps::Stop)),
             (Entry::Absent | Entry::Later, Standing::Ending(_)) => {

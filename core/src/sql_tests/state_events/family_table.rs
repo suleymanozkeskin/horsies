@@ -178,9 +178,9 @@ impl OpenParent {
     const fn with_standing(self, standing: Standing) -> Self {
         let to_pass_on = match standing {
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused => self.to_pass_on,
+            | Standing::QuarantinedWhilePaused(_) => self.to_pass_on,
             Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => ToPassOn::Nothing,
         };
         Self {
@@ -194,9 +194,9 @@ impl OpenParent {
     /// the command that lifts the quarantine.
     const fn woken(self) -> Self {
         let wake_up = match self.standing {
-            Standing::Active | Standing::Paused | Standing::Ending(_) => ParentWakeUp::Due,
+            Standing::Active | Standing::Paused(_) | Standing::Ending(_) => ParentWakeUp::Due,
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_) => self.wake_up,
         };
         Self { wake_up, ..self }
@@ -279,10 +279,10 @@ fn parent_crashes(family: Family) -> Row {
     };
     let standing = match parent.standing {
         Standing::Active => Standing::Quarantined,
-        Standing::Paused => Standing::QuarantinedWhilePaused,
+        Standing::Paused(by) => Standing::QuarantinedWhilePaused(by),
         Standing::Ending(ending) => Standing::QuarantinedWhileEnding(ending),
         stopped @ (Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::QuarantinedWhileEnding(_)) => stopped,
     };
     let parent = OpenParent {
@@ -318,7 +318,7 @@ fn parent_turn(family: Family, code: ParentCode) -> Row {
         (ToPassOn::HowItStands, Standing::Active, ChildStep::Open) => {
             told(family.child, ParentCommand::Resume)
         }
-        (ToPassOn::HowItStands, Standing::Paused, ChildStep::Open) => {
+        (ToPassOn::HowItStands, Standing::Paused(_), ChildStep::Open) => {
             told(family.child, ParentCommand::Pause)
         }
         (ToPassOn::Nothing | ToPassOn::HowItStands, _, ChildStep::Open | ChildStep::HasEnded) => {
@@ -333,11 +333,11 @@ fn parent_turn(family: Family, code: ParentCode) -> Row {
     };
     match parent.standing {
         Standing::Active => code_of_the_parent(parent, child, code),
-        Standing::Paused => gives(RunAnswer::Suspended, parent, child),
+        Standing::Paused(_) => gives(RunAnswer::Suspended, parent, child),
         Standing::Ending(ending) => drain(parent, child, ending),
         // No wake-up of such a parent is due.
         Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::QuarantinedWhileEnding(_) => unchanged(family, RunAnswer::NothingDue),
     }
 }

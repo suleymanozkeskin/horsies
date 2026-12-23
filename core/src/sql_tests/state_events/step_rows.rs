@@ -14,6 +14,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::attempt_worker::revive_the_workers;
+use super::run_rows::paused_by;
 use super::standing::{End, Ending, EndsAs, RunningSteps, Standing};
 use super::step_table::{
     HowStepEnded, Owner, OwnerWakeUp, StepAt, StepPlace, StepState, StepStop, StepTry,
@@ -29,7 +30,7 @@ const QUARANTINE_OF_NO_RUN: i64 = i64::MAX;
 /// The owner `$1` with its wake-up entry, and the task run `$2` of its step with
 /// its entry and its end.
 const READ_STEP: &str = "\
-SELECT r.state AS owner_state, r.intended_end, r.ending_task_policy, \
+SELECT r.state AS owner_state, r.pause_reason, r.intended_end, r.ending_task_policy, \
        w.state AS wake_up_state, w.due_at <= horsies.horsies_now() AS wake_up_is_due, \
        q.state AS entry_state, q.attempt, q.stop_cause, \
        q.due_at <= horsies.horsies_now() AS entry_is_due, \
@@ -199,9 +200,11 @@ fn owner_of(row: &Row) -> Result<Owner, String> {
         WorkflowRunState::from_db_code(code).ok_or_else(|| format!("the run state {code}"))?;
     let standing = match state {
         WorkflowRunState::Active => Standing::Active,
-        WorkflowRunState::Paused => Standing::Paused,
+        WorkflowRunState::Paused => Standing::Paused(paused_by(row)?),
         WorkflowRunState::Quarantined => Standing::Quarantined,
-        WorkflowRunState::QuarantinedWhilePaused => Standing::QuarantinedWhilePaused,
+        WorkflowRunState::QuarantinedWhilePaused => {
+            Standing::QuarantinedWhilePaused(paused_by(row)?)
+        }
         WorkflowRunState::Ending => Standing::Ending(ending_of(row)?),
         WorkflowRunState::QuarantinedWhileEnding => {
             Standing::QuarantinedWhileEnding(ending_of(row)?)

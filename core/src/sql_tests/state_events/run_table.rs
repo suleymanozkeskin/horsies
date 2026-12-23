@@ -19,7 +19,8 @@
 )]
 
 use super::standing::{
-    commanded, Command, Commanded, End, Ending, EndsAs, NothingChanged, RunningSteps, Standing,
+    commanded, Command, Commanded, End, Ending, EndsAs, NothingChanged, PausedBy, RunningSteps,
+    Standing,
 };
 use super::walk::Gives;
 
@@ -428,9 +429,9 @@ impl OpenRun {
     const fn with_standing(self, standing: Standing) -> Self {
         let (timer, told) = match standing {
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused => (self.timer, self.told),
+            | Standing::QuarantinedWhilePaused(_) => (self.timer, self.told),
             Standing::Ending(ending) | Standing::QuarantinedWhileEnding(ending) => {
                 let told = match (self.told, ending.running_steps) {
                     (Told::Cancel, RunningSteps::Finish) => Told::Cancel,
@@ -446,9 +447,9 @@ impl OpenRun {
         let entry = match (self.standing, standing, self.entry) {
             (
                 Standing::Active
-                | Standing::Paused
+                | Standing::Paused(_)
                 | Standing::Quarantined
-                | Standing::QuarantinedWhilePaused,
+                | Standing::QuarantinedWhilePaused(_),
                 Standing::Ending(_),
                 Entry::Begun,
             ) => Entry::BegunBeforeTheEnding,
@@ -466,9 +467,10 @@ impl OpenRun {
     /// The run after a turn applied what its parent told it.
     const fn after_its_parent(self) -> Self {
         let standing = match (self.told, self.standing) {
-            (Told::Pause, Standing::Active) => Standing::Paused,
-            (Told::Resume, Standing::Paused) => Standing::Active,
-            (Told::Cancel, Standing::Active | Standing::Paused) => {
+            (Told::Pause, Standing::Active) => Standing::Paused(PausedBy::Parent),
+            // A pause of the run itself stays until its own resume.
+            (Told::Resume, Standing::Paused(PausedBy::Parent)) => Standing::Active,
+            (Told::Cancel, Standing::Active | Standing::Paused(_)) => {
                 Standing::Ending(CANCELLED_BY_PARENT)
             }
             (Told::Cancel, Standing::Ending(ending)) => Standing::Ending(Ending {
@@ -522,9 +524,9 @@ impl OpenRun {
     const fn woken(self) -> Self {
         match self.standing {
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_) => self,
-            Standing::Active | Standing::Paused => match self.body {
+            Standing::Active | Standing::Paused(_) => match self.body {
                 Body::StartsLater => self,
                 Body::GoesOn
                 | Body::WaitsForSignal
@@ -568,9 +570,9 @@ const fn told_to(run: OpenRun, command: ParentCommand) -> OpenRun {
 const fn told_to_change(run: OpenRun, change: Told) -> OpenRun {
     match run.standing {
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => {
+        | Standing::QuarantinedWhilePaused(_) => {
             let told = match run.told {
                 Told::Cancel => Told::Cancel,
                 Told::Nothing | Told::Pause | Told::Resume => change,
@@ -585,7 +587,7 @@ const fn told_to_cancel(run: OpenRun) -> OpenRun {
     match (run.told, run.standing) {
         (Told::Cancel, _) => run,
         (Told::Nothing | Told::Pause | Told::Resume, standing) => match standing {
-            Standing::Active | Standing::Paused => {
+            Standing::Active | Standing::Paused(_) => {
                 let body = match run.body {
                     Body::StartsLater => Body::GoesOn,
                     body @ (Body::GoesOn
@@ -598,7 +600,7 @@ const fn told_to_cancel(run: OpenRun) -> OpenRun {
                     .with_body(body)
                     .with_a_due_wake_up()
             }
-            Standing::Quarantined | Standing::QuarantinedWhilePaused => run
+            Standing::Quarantined | Standing::QuarantinedWhilePaused(_) => run
                 .with_standing(Standing::Ending(CANCELLED_BY_PARENT))
                 .woken(),
             Standing::Ending(ending) | Standing::QuarantinedWhileEnding(ending) => {
@@ -633,9 +635,9 @@ fn end_requested(run: OpenRun) -> Row {
                 unreachable!("no walk sends an end request to a run with a deadline")
             }
         },
-        Standing::Paused
+        Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::Ending(_)
         | Standing::QuarantinedWhileEnding(_) => gives(
             RunAnswer::CommandRefused(NothingChanged::NotAllowedInState),
@@ -649,9 +651,9 @@ fn end_requested(run: OpenRun) -> Row {
 fn given_signal(run: OpenRun) -> Row {
     match run.standing {
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => match run.body {
+        | Standing::QuarantinedWhilePaused(_) => match run.body {
             Body::WaitsForSignal => gives(
                 RunAnswer::SignalDelivered,
                 run.with_body(Body::GoesOn).woken(),
@@ -677,14 +679,14 @@ fn turn(run: OpenRun, does: Does) -> Row {
     match (run.standing, run.timer) {
         // The window closed while the wake-up was begun: the turn ends the run. A
         // deadline that passed then waits for the next begin.
-        (Standing::Active | Standing::Paused, Timer::Passed(TimedEnd::EndWindow)) => {
+        (Standing::Active | Standing::Paused(_), Timer::Passed(TimedEnd::EndWindow)) => {
             let ending = run.at_its_timer();
             match ending.standing {
                 Standing::Ending(to) => drain(ending, to),
                 Standing::Active
-                | Standing::Paused
+                | Standing::Paused(_)
                 | Standing::Quarantined
-                | Standing::QuarantinedWhilePaused
+                | Standing::QuarantinedWhilePaused(_)
                 | Standing::QuarantinedWhileEnding(_) => {
                     unreachable!("a timer whose time has come moves the run to its ending")
                 }
@@ -693,16 +695,17 @@ fn turn(run: OpenRun, does: Does) -> Row {
         (Standing::Active, Timer::NotSet | Timer::Ahead(_) | Timer::Passed(TimedEnd::Deadline)) => {
             active_turn(run, does)
         }
-        (Standing::Paused, Timer::NotSet | Timer::Ahead(_) | Timer::Passed(TimedEnd::Deadline)) => {
-            paused_turn(run)
-        }
+        (
+            Standing::Paused(_),
+            Timer::NotSet | Timer::Ahead(_) | Timer::Passed(TimedEnd::Deadline),
+        ) => paused_turn(run),
         (Standing::Ending(ending), Timer::NotSet | Timer::Ahead(_) | Timer::Passed(_)) => {
             drain(run, ending)
         }
         // The quarantine took the claim of its wake-up away.
         (
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_),
             Timer::NotSet | Timer::Ahead(_) | Timer::Passed(_),
         ) => gives(RunAnswer::LostClaim, run),
@@ -845,10 +848,10 @@ fn turn_that_meets(run: OpenRun, command: Command, does: Does) -> Row {
     match run.standing {
         Standing::Active => {}
         // The body of such a run does not start, so the command does not come.
-        Standing::Paused
+        Standing::Paused(_)
         | Standing::Ending(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::QuarantinedWhileEnding(_) => return turn(run, does),
     }
     match command {
@@ -898,7 +901,9 @@ fn cancelled_in_the_turn(run: OpenRun, ending: Ending, does: Does) -> Row {
 /// R34p: a call that starts new work stops the turn, and a call that resolves
 /// goes through. The pause itself is looked at by the next wake-up.
 fn paused_in_the_turn(run: OpenRun, does: Does) -> Row {
-    let paused = run.with_standing(Standing::Paused).with_entry(Entry::Due);
+    let paused = run
+        .with_standing(Standing::Paused(PausedBy::Itself))
+        .with_entry(Entry::Due);
     match run.body {
         Body::GoesOn => match does {
             Does::WaitForSignal => {
@@ -913,7 +918,8 @@ fn paused_in_the_turn(run: OpenRun, does: Does) -> Row {
             Does::NewSegment => gives(RunAnswer::PausedAtNewSegment, paused),
             Does::MeetsAnUnreadableRecord => gives(
                 RunAnswer::TurnQuarantined,
-                run.with_standing(Standing::QuarantinedWhilePaused).sleeps(),
+                run.with_standing(Standing::QuarantinedWhilePaused(PausedBy::Itself))
+                    .sleeps(),
             ),
             Does::Return => ends(RunAnswer::ReturnedCompleted, End::Completed),
             Does::ReturnError => ends(RunAnswer::ReturnedFailed, End::Failed),
@@ -996,19 +1002,19 @@ fn engine_stops_at_the_limit(run: OpenRun) -> Row {
 /// wake-up ends the run all the same.
 const fn stopped_by_the_crash_limit(run: OpenRun) -> OpenRun {
     let standing = match (run.standing, run.told) {
-        (Standing::Active | Standing::Paused, Told::Cancel) => {
+        (Standing::Active | Standing::Paused(_), Told::Cancel) => {
             return run
                 .with_standing(Standing::Ending(CANCELLED_BY_PARENT))
                 .with_entry(Entry::Due)
         }
         (Standing::Active, Told::Nothing | Told::Pause | Told::Resume) => Standing::Quarantined,
-        (Standing::Paused, Told::Nothing | Told::Pause | Told::Resume) => {
-            Standing::QuarantinedWhilePaused
+        (Standing::Paused(by), Told::Nothing | Told::Pause | Told::Resume) => {
+            Standing::QuarantinedWhilePaused(by)
         }
         (Standing::Ending(ending), _) => Standing::QuarantinedWhileEnding(ending),
         (
             stopped @ (Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_)),
             _,
         ) => stopped,
@@ -1053,10 +1059,12 @@ fn step_begins(run: OpenRun) -> Row {
                 RunAnswer::StepBegun,
                 run.with_body(Body::WaitsForStep(StepAttempt::Running)),
             ),
-            Standing::Paused | Standing::Quarantined | Standing::QuarantinedWhilePaused => gives(
-                RunAnswer::StepParked,
-                run.with_body(Body::WaitsForStep(StepAttempt::Parked)),
-            ),
+            Standing::Paused(_) | Standing::Quarantined | Standing::QuarantinedWhilePaused(_) => {
+                gives(
+                    RunAnswer::StepParked,
+                    run.with_body(Body::WaitsForStep(StepAttempt::Parked)),
+                )
+            }
             Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => gives(
                 RunAnswer::StepCancelled,
                 run.with_body(Body::GoesOn).woken(),
@@ -1113,7 +1121,7 @@ fn step_fails(run: OpenRun) -> Row {
     match run.body {
         Body::WaitsForStep(StepAttempt::Running) => match run.standing {
             Standing::Active => retries(StepAttempt::RetriesLater),
-            Standing::Paused | Standing::Quarantined | Standing::QuarantinedWhilePaused => {
+            Standing::Paused(_) | Standing::Quarantined | Standing::QuarantinedWhilePaused(_) => {
                 retries(StepAttempt::ParkedRetriesLater)
             }
             Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => {

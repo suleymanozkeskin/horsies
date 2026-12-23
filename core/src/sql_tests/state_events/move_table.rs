@@ -275,9 +275,9 @@ impl MovingRun {
         let entry = match (self.standing, standing, self.entry) {
             (
                 Standing::Active
-                | Standing::Paused
+                | Standing::Paused(_)
                 | Standing::Quarantined
-                | Standing::QuarantinedWhilePaused,
+                | Standing::QuarantinedWhilePaused(_),
                 Standing::Ending(_),
                 MoveEntry::RunsItsCode | MoveEntry::ReplaysTheOtherCode,
             ) => MoveEntry::BegunBeforeTheEnding,
@@ -290,9 +290,9 @@ impl MovingRun {
         };
         match standing {
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused => run,
+            | Standing::QuarantinedWhilePaused(_) => run,
             Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => Self {
                 deadline: Deadline::NotSet,
                 ..run
@@ -329,9 +329,9 @@ impl MovingRun {
     const fn woken(self) -> Self {
         match self.standing {
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_) => self,
-            Standing::Active | Standing::Paused | Standing::Ending(_) => match self.entry {
+            Standing::Active | Standing::Paused(_) | Standing::Ending(_) => match self.entry {
                 MoveEntry::Absent | MoveEntry::Due | MoveEntry::Later => {
                     self.with_entry(MoveEntry::Due)
                 }
@@ -361,9 +361,9 @@ impl MovingRun {
 fn asked_to_move(run: MovingRun, to_other: Move) -> Row {
     match run.standing {
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => {
+        | Standing::QuarantinedWhilePaused(_) => {
             if run.to_other == to_other {
                 let refused = NothingChanged::AlreadyInTargetState;
                 return gives(RunAnswer::CommandRefused(refused), run);
@@ -384,9 +384,9 @@ fn asked_to_move(run: MovingRun, to_other: Move) -> Row {
 fn given_signal(run: MovingRun) -> Row {
     match run.standing {
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => match run.record {
+        | Standing::QuarantinedWhilePaused(_) => match run.record {
             Record::OpenWait => gives(
                 RunAnswer::SignalDelivered,
                 run.with_record(Record::Answered).woken(),
@@ -422,14 +422,14 @@ fn begin(run: MovingRun) -> Row {
     };
     let is_for_another_version = run.entry == MoveEntry::ClaimedForAnotherVersion;
     match run.standing {
-        Standing::Active | Standing::Paused if is_for_another_version => gives(
+        Standing::Active | Standing::Paused(_) if is_for_another_version => gives(
             RunAnswer::ReleasedToItsVersion,
             run.with_entry(MoveEntry::Due),
         ),
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::Ending(_)
         | Standing::QuarantinedWhileEnding(_) => {
             gives(RunAnswer::Begun, run.at_its_deadline().with_entry(runs))
@@ -459,7 +459,7 @@ fn turn(run: MovingRun, code: Code) -> Row {
             ) => own_code(run, code),
         },
         // R34p: a paused run runs no code, so a move waits for the resume.
-        Standing::Paused => gives(RunAnswer::Suspended, run.sleeps()),
+        Standing::Paused(_) => gives(RunAnswer::Suspended, run.sleeps()),
         Standing::Ending(ending) => {
             let answer = match ending.to.end() {
                 End::Completed => RunAnswer::ReturnedCompleted,
@@ -470,7 +470,7 @@ fn turn(run: MovingRun, code: Code) -> Row {
         }
         // The quarantine took the claim of its wake-up away.
         Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::QuarantinedWhileEnding(_) => gives(RunAnswer::LostClaim, run),
     }
 }
@@ -546,10 +546,10 @@ fn crash(run: MovingRun, limit: CrashLimit) -> Row {
         (MoveEntry::RunsItsCode | MoveEntry::ReplaysTheOtherCode, CrashLimit::Reached) => {
             let standing = match run.standing {
                 Standing::Active => Standing::Quarantined,
-                Standing::Paused => Standing::QuarantinedWhilePaused,
+                Standing::Paused(by) => Standing::QuarantinedWhilePaused(by),
                 Standing::Ending(ending) => Standing::QuarantinedWhileEnding(ending),
                 stopped @ (Standing::Quarantined
-                | Standing::QuarantinedWhilePaused
+                | Standing::QuarantinedWhilePaused(_)
                 | Standing::QuarantinedWhileEnding(_)) => stopped,
             };
             gives(RunAnswer::ReleaseQuarantined, run.quarantined(standing))

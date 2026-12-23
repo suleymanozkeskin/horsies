@@ -28,7 +28,7 @@ use crate::broker::claims::{
     claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, SkippedTaskNameIds, WakeUpClaimRouteInput,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::open_pools_with_held_pump_for_test_url;
@@ -42,11 +42,8 @@ use crate::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, Workfl
 use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
-use crate::workflow_engine::child_cascade::{
-    deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
-};
+use crate::workflow_engine::child_cascade::ChildCommand;
 use crate::workflow_engine::durable::{run_durable_wake_up, DurableRunOptions, DurableTurnOutcome};
-use crate::workflow_engine::engine_clock::READ_ENGINE_CLOCK;
 use crate::workflow_engine::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
@@ -497,41 +494,14 @@ impl RunWorld {
         }
     }
 
-    /// Delivers `command` to the run as a wake-up of its parent does. The delivery
-    /// takes one fact from the parent: the leaf, which holds a whole tree of runs.
+    /// Delivers `command` to the run as a wake-up of its parent does.
     async fn deliver_from_a_parent(&self, run: Uuid, command: ParentCommand) {
-        let mut cascades = ChildCascades::default();
-        cascades.send(
-            run,
-            match command {
-                ParentCommand::Pause => ChildCommand::Pause,
-                ParentCommand::Resume => ChildCommand::Resume,
-                ParentCommand::Cancel => ChildCommand::Cancel(EndingTaskPolicy::IncludeRunning),
-            },
-        );
-        let run_leaf: String = self
-            .h
-            .db
-            .client()
-            .query_one(
-                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
-                &[&self.h.workflow_class_id, &run],
-            )
-            .await
-            .expect("the leaf of the run")
-            .get(0);
-        let pool = &self.h.pool;
-        let deadline = pool.worker_parent_work_deadline();
-        let mut connection = checkout_batch(pool, &READ_ENGINE_CLOCK, deadline)
-            .await
-            .expect("a connection");
-        let parent = ParentRun {
-            run: self.location(run),
-            run_leaf: &run_leaf,
+        let command = match command {
+            ParentCommand::Pause => ChildCommand::Pause,
+            ParentCommand::Resume => ChildCommand::Resume,
+            ParentCommand::Cancel => ChildCommand::Cancel(EndingTaskPolicy::IncludeRunning),
         };
-        deliver_child_cascades(pool, &mut connection, StatementLog::Off, parent, &cascades)
-            .await
-            .expect("the delivery");
+        self.h.deliver_from_a_parent(run, command).await;
     }
 
     async fn signal(&self, subject: &RunSubject) -> RunAnswer {
