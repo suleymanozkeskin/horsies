@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use horsies::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, HorsiesError, NoError, RerunOutcome, Retry, RunDeadline,
-    RunStop, SendOutcome, SpawnRefused, StartOutcome, StopRequestAnswer, Task, TaskRunRef,
-    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
+    RunStop, SendOutcome, StartOutcome, StopRequestAnswer, Task, TaskRunRef, TaskSpec, TestRuntime,
+    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -238,18 +238,17 @@ async fn a_stand_in_that_panics_ends_its_attempt_as_an_unhandled_exception() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_body_starts_work_of_its_attempt_and_the_stand_in_of_a_queued_task_has_no_run_for_it() {
+async fn a_body_and_the_stand_in_of_a_queued_task_start_work_of_their_attempt() {
     let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         definitions(),
         TestSettings::new(database.url().to_owned()),
         async |runtime| {
             runtime.with_body::<Charge, _, _>(|attempt, input| async move {
-                assert!(matches!(
-                    attempt.spawn("orphan", async {}),
-                    Err(SpawnRefused::NoRun)
-                ));
-                Ok(input)
+                let work = attempt
+                    .spawn("charge", async move { input })
+                    .expect("a stand-in runs where its registered body runs");
+                Ok(work.await.expect("the work ends"))
             });
             let doubled = sent(runtime.app().send(Doubled::call(21)).await);
             let charged = sent(runtime.app().send(Charge::call(7)).await);

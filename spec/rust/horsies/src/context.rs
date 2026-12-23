@@ -295,7 +295,7 @@ pub enum SpawnRefused {
     AttemptEnded,
     /// The attempt has `bound` pieces of work alive already. Wait for one of them.
     TooMuchWork { bound: usize },
-    /// No run holds the attempt: the body is the stand-in of a queued task in the test runtime.
+    /// No run holds the attempt, so nothing waits for its work.
     NoRun,
 }
 impl std::fmt::Display for SpawnRefused {

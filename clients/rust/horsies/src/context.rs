@@ -390,8 +390,8 @@ pub enum SpawnRefused {
     /// The attempt has `bound` pieces of work alive already. Wait for one of them.
     #[error("the attempt has {bound} pieces of work alive already")]
     TooMuchWork { bound: usize },
-    /// No run holds the attempt: the body is the stand-in of a queued task in the test runtime.
-    #[error("the attempt of a stand-in of a queued task has no run that can hold work")]
+    /// No run holds the attempt, so nothing waits for its work.
+    #[error("no run holds the attempt; it takes no work")]
     NoRun,
 }
 

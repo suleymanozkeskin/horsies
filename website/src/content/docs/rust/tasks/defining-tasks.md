@@ -308,9 +308,10 @@ An attempt ends after its body returned and the work that it started ended. Star
 - After the return of the body, the work has the `cancel_grace` of the task. Work that still runs then is dropped at its next `await`.
 - A cancel and a timeout stop the work together with the body. The work reads `attempt.stop_request()` too.
 - No later attempt and no successor of the run starts beside the work. Work that does not stop is reported by its name, and the worker replaces the child process.
-- The answer is `Err(SpawnRefused)` when the attempt ended (`AttemptEnded`), when it has 10,000 pieces of work alive (`TooMuchWork`), and in the stand-in of a queued task in the test runtime (`NoRun`).
+- The answer is `Err(SpawnRefused)` when the attempt ended (`AttemptEnded`), when it has 10,000 pieces of work alive (`TooMuchWork`), and when no run holds the attempt (`NoRun`).
+- The test runtime follows the same rules, also for the stand-in of a task.
 
-A plain `tokio::spawn` starts work that belongs to no attempt. horsies does not wait for it and does not stop it. The test runtime drops the work of `attempt.spawn` when the body returns, so a body under test waits for its handle.
+A plain `tokio::spawn` starts work that belongs to no attempt. horsies does not wait for it and does not stop it.
 
 A task that uses a published value lists it in `.publish(VALUE)` of its spec. Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`.
 
