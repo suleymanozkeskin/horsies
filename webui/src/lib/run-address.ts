@@ -7,7 +7,7 @@ import type { RunKind } from '@/types/api';
 
 /** A page whose list opens runs. A run that is open in it has the address
  * `<page>/<run id>`. */
-export type RunPage = '/tasks' | '/workflows' | '/run-limits';
+export type RunPage = '/tasks' | '/workflows' | '/run-limits' | '/schedules';
 
 /** The page that shows a run of each kind. */
 export const PAGE_OF_KIND = {

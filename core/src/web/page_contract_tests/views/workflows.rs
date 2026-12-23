@@ -133,6 +133,7 @@ fn ended_step(step_seq: i32, kind: WorkflowStepKind, state: WorkflowStepState) -
         kind: step_kind_text(kind),
         state: step_state_text(state),
         name: None,
+        published_name: None,
         segment: Some(1),
         turn: StepTurnView::Ended { generation: 1 },
         wait_members: Vec::new(),
@@ -148,7 +149,8 @@ fn ended_step(step_seq: i32, kind: WorkflowStepKind, state: WorkflowStepState) -
     }
 }
 
-/// The steps of the durable run: one of each kind of work, then an open wait.
+/// The steps of the durable run: one of each kind of work, an open wait, and a
+/// published value.
 fn durable_steps() -> Vec<StepView> {
     use WorkflowStepKind as Kind;
     use WorkflowStepState as State;
@@ -184,6 +186,10 @@ fn durable_steps() -> Vec<StepView> {
             turn: StepTurnView::Running,
             wait_members: vec![2, 4],
             ..ended_step(5, Kind::WaitForFirst, State::Started)
+        },
+        StepView {
+            published_name: Some("stage".to_owned()),
+            ..ended_step(6, Kind::PublishedValue, State::Succeeded)
         },
     ]
 }
