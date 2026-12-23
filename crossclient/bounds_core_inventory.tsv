@@ -122,6 +122,8 @@ core/src/broker/ops/health.rs	FEED_READER_LAG_FAILING_PERCENT	u32	80	no
 core/src/broker/ops/health.rs	FEED_SEQUENCER_STALL_INTERVALS	u32	100	no
 core/src/broker/ops/health.rs	OPEN_RUN_SCAN_MAXIMUM	usize	100_000	no
 core/src/broker/ops/health.rs	PINNED_RANGES_FAILING_COUNT	u32	64	no
+core/src/broker/ops/limit_keys.rs	RANKED_KEYS_MAXIMUM	u32	10_000	no
+core/src/broker/ops/limit_list.rs	COUNTED_KEYS_MAXIMUM	u32	10_000	no
 core/src/broker/ops/limits.rs	LIMIT_RUNS_CURSOR_LIST_TAG	u8	30	no
 core/src/broker/ops/limits.rs	LIMIT_RUNS_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/list_runs/filter.rs	RUN_LIST_CURSOR_VERSION	u8	1	no
@@ -709,7 +711,10 @@ core/src/web/feed_stream.rs	STREAM_RETRY_AFTER_GROUPS_MS	u32	100	no
 core/src/web/feed_stream.rs	STREAM_RETRY_WHEN_IDLE_MS	u32	1_000	no
 core/src/web/handler.rs	MAX_REQUEST_BODY_BYTES	usize	1024 * 1024	no
 core/src/web/handler.rs	MAX_RESPONSE_BYTES	usize	64 * 1024 * 1024	no
+core/src/web/limit_load.rs	INSTANTS	i32	120	no
 core/src/web/name_list.rs	NAMES_READ	i64	PAGE_MAXIMUM as i64 + 1	no
+core/src/web/recent_tasks.rs	END_BUCKETS	i32	60	no
+core/src/web/recent_tasks.rs	WINDOW_RUNS	u32	5_000	no
 core/src/web/run_parts.rs	SHOWN_VALUE_MAXIMUM	usize	64 * 1024	no
 core/src/web/schedule_fires.rs	NEXT_FIRES_MAXIMUM	usize	50	no
 core/src/web/time_text.rs	MICROSECONDS_PER_SECOND	i32	1_000_000	no
