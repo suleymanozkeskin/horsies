@@ -807,9 +807,9 @@ core/src/worker/from_manifest/test_child/parity_app.rs	94	SIGNAL_WAIT	Duration	D
 core/src/worker/from_manifest/test_child/walk_bodies.rs	44	ONE_HOUR	Duration	Duration::from_secs(3_600)	no
 core/src/worker/from_manifest/test_child/walk_bodies.rs	46	SHORT_SLEEP	Duration	Duration::from_millis(300)	no
 core/src/worker/from_manifest/test_child/walk_bodies.rs	48	PAUSE_PAST_THE_STOP	&[u8]	br#"{"micros":60000000}"#	no
-core/src/worker/from_manifest/test_child.rs	83	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
-core/src/worker/from_manifest/test_child.rs	85	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/test_child.rs	153	BOOT_FAILURE_EXIT_CODE	i32	3	no
+core/src/worker/from_manifest/test_child.rs	84	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
+core/src/worker/from_manifest/test_child.rs	86	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/test_child.rs	154	BOOT_FAILURE_EXIT_CODE	i32	3	no
 core/src/worker/metrics_endpoint/serve.rs	34	PROBE_CONTENT_TYPE	&str	"text/plain; charset=utf-8"	no
 core/src/worker/probation.rs	47	MIN_INCIDENT_SUSPECTS	usize	2	no
 core/src/worker/probation.rs	50	MAX_INCIDENT_SUSPECTS	usize	1_000	no

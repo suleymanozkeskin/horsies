@@ -166,13 +166,16 @@ impl StepRest {
             .fold(self.every_turn_at, Instant::min)
     }
 
-    /// Notes in `rung` each budget whose attempts have a due time that came by
-    /// `now`: an attempt of that budget waits to be claimed, as at a doorbell.
+    /// Notes in `rung` each budget whose attempts or wake-ups have a due time that
+    /// came by `now`: an entry of that budget waits to be claimed, as at a doorbell.
     pub(super) fn ring_those_due_by(&self, now: Instant, rung: &mut RungTurns) {
         for (&turn, &left) in &self.left {
             match (turn, later_due_time(left)) {
                 (ClaimTurn::AttemptsOf(budget), Some(due_at)) if due_at <= now => {
                     rung.note_attempt_of(budget);
+                }
+                (ClaimTurn::WakeUpsOf(budget), Some(due_at)) if due_at <= now => {
+                    rung.note_wake_up_of(budget);
                 }
                 (
                     ClaimTurn::AttemptsOf(_) | ClaimTurn::WakeUpsOf(_) | ClaimTurn::AttemptsAhead,
@@ -349,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn a_due_time_that_came_rings_for_the_attempts_of_its_budget_alone() {
+    fn a_due_time_that_came_rings_for_its_kind_and_its_budget_alone() {
         let base = Instant::now();
         let mut rest = drained(base);
         rest.note(ClaimTurn::WakeUpsOf(ASYNC), due_in(base, 1));
@@ -361,7 +364,8 @@ mod tests {
 
         assert!(rung.attempt_rang(ISOLATED));
         assert!(!rung.attempt_rang(ASYNC));
-        assert!(!rung.wake_up_rang(ASYNC));
+        assert!(rung.wake_up_rang(ASYNC));
+        assert!(!rung.wake_up_rang(ISOLATED));
     }
 
     #[test]

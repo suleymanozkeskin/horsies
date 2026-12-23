@@ -21,11 +21,12 @@
 //!   which the next claim turn answers too.
 //! - Linger preemption: after the claims, each budget whose pool holds
 //!   attempts past its free seats, and each budget with no free seat whose
-//!   task route doorbell rang, or whose attempt became due, since the last
-//!   claim step (an attempt of the budget waits and its claim finds no
+//!   doorbell rang, or whose attempt or wake-up became due, since the last
+//!   claim step (an entry of the budget waits and its claim finds no
 //!   seat), asks its wake-ups to
 //!   suspend at once if they linger ([`LiveWakeUps::preempt_lingering_of`]):
-//!   a lingering wake-up never holds the seat that its own step needs. A
+//!   a lingering wake-up never holds the seat that its own step or its child
+//!   run needs. A
 //!   lost doorbell costs at most the linger time.
 //! - The recovery turn, every `check_interval_micros`, and between two of them
 //!   the death watch (the death declaration and the reap only) at each beat
@@ -922,30 +923,13 @@ async fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung:
             .waiting_past_free_of(budget)
             .saturating_add(serving.ahead.waiting_of(budget, serving.claim_plan));
         let open_seats = open_seats(free, budget);
-        let doorbell = match rung.attempt_rang(budget) {
+        let doorbell = match rung.attempt_rang(budget) || rung.wake_up_rang(budget) {
             true => Doorbell::Rang,
             false => Doorbell::Quiet,
         };
         let unclaimed_due = match (waiting_past_free, open_seats, doorbell) {
             (0, 0, Doorbell::Rang) if serving.live_wake_ups.has_of(budget) => {
-                let modes = serving.claim_plan.served_by(budget);
-                match serving
-                    .coordinator
-                    .has_due_unclaimed_attempt(ClaimedModes::Only(&modes))
-                    .await
-                {
-                    Ok(true) => UnclaimedDue::Some,
-                    Ok(false) => UnclaimedDue::None,
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            ?budget,
-                            "could not check for unclaimed due attempts after a doorbell ({error}); \
-                             leaving lingering wake-ups alone"
-                        );
-                        UnclaimedDue::None
-                    }
-                }
+                unclaimed_due_of(serving, budget, rung).await
             }
             (0, 0, Doorbell::Rang) | (0, 0, Doorbell::Quiet) | (0, 1.., _) | (1.., _, _) => {
                 UnclaimedDue::None
@@ -1043,6 +1027,55 @@ fn ahead_room(serving: &Serving) -> usize {
 /// wait in the pools past their free seats. Pure.
 pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
     usize::try_from(claim_ahead.saturating_sub(waiting)).unwrap_or(usize::MAX)
+}
+
+/// Whether an attempt or a wake-up of `budget` is due and unclaimed, for each kind
+/// whose doorbell `rung` names.
+///
+/// Errors: a check failed; nothing was written.
+async fn has_unclaimed_due(
+    serving: &Serving,
+    budget: ExecutionMode,
+    rung: &RungTurns,
+) -> Result<bool, crate::worker::worker::WorkerCoordinatorError> {
+    let modes = serving.claim_plan.served_by(budget);
+    let coordinator = &serving.coordinator;
+    if rung.attempt_rang(budget)
+        && coordinator
+            .has_due_unclaimed_attempt(ClaimedModes::Only(&modes))
+            .await?
+    {
+        return Ok(true);
+    }
+    if !rung.wake_up_rang(budget) {
+        return Ok(false);
+    }
+    let held_runs = serving.dispatched.wake_ups.held_runs();
+    let held: Vec<Uuid> = held_runs.into_iter().collect();
+    coordinator.has_due_unclaimed_wake_up(&modes, &held).await
+}
+
+/// Whether an attempt or a wake-up of `budget`, of the kinds whose doorbells
+/// `rung` names, is due and unclaimed. A failed check is logged and finds none: the
+/// linger time is the bound.
+async fn unclaimed_due_of(
+    serving: &Serving,
+    budget: ExecutionMode,
+    rung: &RungTurns,
+) -> UnclaimedDue {
+    match has_unclaimed_due(serving, budget, rung).await {
+        Ok(true) => UnclaimedDue::Some,
+        Ok(false) => UnclaimedDue::None,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                ?budget,
+                "could not check for unclaimed due work after a doorbell ({error}); leaving \
+                 lingering wake-ups alone"
+            );
+            UnclaimedDue::None
+        }
+    }
 }
 
 /// Claims and begins, for each budget whose turn is in `chosen` (every budget

@@ -123,8 +123,8 @@ CASES: Final = (
     Case('one_run', Kind.CLAIM_ROUND, 1, 'a new run becomes due once'),
     Case('one_run', Kind.WAKE_UP_BEGIN, 1, 'a run that waits for nothing has one wake-up'),
     Case('one_run', Kind.SINGLE_READ, 0, 'the begin of the wake-up can give what the engine needs', READ_GAP),
-    Case('children', Kind.CLAIM_ROUND, 2, 'the child becomes due once, and its end makes its parent due once', CLAIM_GAP),
-    Case('children', Kind.WAKE_UP_BEGIN, 2, 'a parent suspends while it waits for its child: one wake-up for each'),
+    Case('children', Kind.CLAIM_ROUND, 1, 'the child becomes due once, and its parent keeps its claim'),
+    Case('children', Kind.WAKE_UP_BEGIN, 1, 'the wake-up of the parent goes on when its child ends in the linger time'),
     Case('children', Kind.STOP_CHECK, 0, 'the start of a child checks the run under its lock'),
     Case('children', Kind.SINGLE_READ, 0, 'the transactions of the two runs can read what they need', READ_GAP),
     Case('chain', Kind.CLAIM_ROUND, 2, 'the task of a node becomes due once, and its end makes the graph due once', CLAIM_GAP),
@@ -132,6 +132,8 @@ CASES: Final = (
     Case('chain', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
     Case('chain', Kind.WAKE_UP_BEGIN, 1, 'the end of a node makes one wake-up, which starts the next node'),
     Case('chain', Kind.SINGLE_READ, 0, 'the slice of the graph can read what it needs', READ_GAP),
+    Case('signals', Kind.CLAIM_ROUND, 0, 'the run keeps its claim while it waits for a signal'),
+    Case('signals', Kind.WAKE_UP_BEGIN, 0, 'a signal in the linger time goes on in the same wake-up'),
     Case('signals', Kind.SIGNAL_READ, 0, 'the load of the record reads every received signal of the segment'),
 )
 OPERATIONS: Final = frozenset(case.operation for case in CASES) | {'idle'}
