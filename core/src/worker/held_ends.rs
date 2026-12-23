@@ -34,11 +34,11 @@
 //!   share of the byte bound free (the byte bound divided by `H`).
 //! - An attempt is handed over from its slot to its writer with an
 //!   [`EndHandOver`]: it is taken when a child takes the run, while the slot
-//!   still holds the dispatch, and it drops after the writer held the end.
-//!   The slot keeps the [`HandOverSlotGuard`] while it holds the run; when
-//!   the guard drops, the end is in transit to its writer, and the claim
-//!   gate counts it as a held end until the hand-over drops. A hand-over
-//!   charges no bytes.
+//!   still holds the dispatch, and it drops after the end was written. The
+//!   slot keeps the [`HandOverSlotGuard`] while it holds the run; when the
+//!   guard drops, the end is in transit to its writer, and the claim gate
+//!   counts it. The hold of the same end ends the transit ([`HeldEnds::hold`]),
+//!   so the claim gate counts each end once. A hand-over charges no bytes.
 //! - The store shares the [`LockRegains`] of the worker's end batcher: a
 //!   confirmation of liveness after a loss wakes the ends that wait between
 //!   two sends, and starts the reconnect ramp of the batcher.
@@ -51,6 +51,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -79,7 +80,7 @@ pub const HELD_ENDS_BYTE_BOUND: ByteSize = ByteSize::from_mebibytes(512);
 pub const HELD_END_FIXED_BYTES: ByteSize = ByteSize::from_kibibytes(1);
 
 /// Whose end the store holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EndSubject {
     /// A write about an attempt of this task run: its end, its release, or
     /// the begin of its fresh-process confirmation.
@@ -188,7 +189,7 @@ pub enum LongHold {
 
 /// The count and the bytes of the held ends and of those kept for a resend,
 /// and the attempts in hand-over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 struct Ledger {
     /// The ends whose write runs ([`HeldEnd`]).
     held_count: usize,
@@ -201,9 +202,12 @@ struct Ledger {
     /// The attempts between the dispatch to their child and the hold of
     /// their end ([`EndHandOver`]).
     handed_over: usize,
-    /// Of `handed_over`: the attempts whose slot let go of the run, so their
-    /// end is in transit to its writer. Read by the claim gate.
+    /// Of `handed_over`: the attempts whose slot let go of the run and whose
+    /// end no writer holds yet. Read by the claim gate.
     in_transit: usize,
+    /// The newest hand-over of each subject, so that the hold of its end ends
+    /// its transit.
+    hand_overs: HashMap<EndSubject, Arc<Mutex<HandOverStage>>>,
 }
 
 /// Where one hand-over is. Read and changed only under the ledger lock, so
@@ -214,8 +218,9 @@ enum HandOverStage {
     WithSlot,
     /// The slot let go of the run; its end is on its way to the writer.
     InTransit,
-    /// The hand-over dropped: the writer held the end, or the submitter
-    /// left.
+    /// The writer holds or held the end, so it is counted there.
+    Held,
+    /// The hand-over dropped.
     Ended,
 }
 
@@ -290,6 +295,7 @@ pub struct KeptEnd<'held> {
 #[must_use = "dropping the hand-over ends it at once"]
 pub struct EndHandOver {
     ends: HeldEnds,
+    subject: EndSubject,
     stage: Arc<Mutex<HandOverStage>>,
 }
 
@@ -371,6 +377,7 @@ impl HeldEnds {
                 kept_bytes: ByteSize::from_bytes(0),
                 handed_over: 0,
                 in_transit: 0,
+                hand_overs: HashMap::new(),
             }),
         }))
     }
@@ -384,9 +391,11 @@ impl HeldEnds {
     /// Hold the end of `subject`, of `bytes` bytes, while its write runs. The
     /// hold starts now: its self-stop bound is `T_self` from now. No bound
     /// refuses it: the end is in memory before its write starts, and a send
-    /// can write it at once. Never waits.
+    /// can write it at once. An end of `subject` in transit is held from now
+    /// on, so the claim gate counts it once. Never waits.
     pub fn hold(&self, subject: EndSubject, bytes: ByteSize) -> HeldEnd {
         let mut ledger = self.lock();
+        end_the_transit_of(subject, &mut ledger);
         ledger.held_count += 1;
         ledger.held_bytes =
             ByteSize::from_bytes(ledger.held_bytes.size_bytes() + bytes.size_bytes());
@@ -410,27 +419,32 @@ impl HeldEnds {
     pub fn claim_gate(&self) -> ClaimGate {
         match self.0.liveness.is_claim_allowed() {
             false => ClaimGate::LivenessClosed,
-            true => gate_of(self.0.capacity, self.0.byte_bound, *self.lock()),
+            true => gate_of(self.0.capacity, self.0.byte_bound, &self.lock()),
         }
     }
 
-    /// The ends whose write has not ended now: held, or handed over to
-    /// their writer and not held yet. The worker stop reads it.
+    /// Above 0 while the write of an end has not ended: the held ends and the
+    /// hand-overs, which live until their end is written. The worker stop waits
+    /// for 0. An end in its write can count twice here, once for each.
     pub fn ends_in_flight(&self) -> usize {
-        let ledger = *self.lock();
+        let ledger = self.lock();
         ledger.held_count.saturating_add(ledger.handed_over)
     }
 
-    /// Count one attempt as handed over from now until the returned
+    /// Count the attempt `subject` as handed over from now until the returned
     /// hand-over drops. The slot keeps the returned guard while it holds the
-    /// run; from the drop of the guard to the drop of the hand-over, the
-    /// claim gate counts the end as held. Charges no bytes. Never waits.
-    pub fn hand_over(&self) -> (EndHandOver, HandOverSlotGuard) {
-        self.lock().handed_over += 1;
+    /// run; from the drop of the guard to the hold of the end, the claim gate
+    /// counts the end as one in transit. Charges no bytes. Never waits.
+    pub fn hand_over(&self, subject: EndSubject) -> (EndHandOver, HandOverSlotGuard) {
         let stage = Arc::new(Mutex::new(HandOverStage::WithSlot));
+        let mut ledger = self.lock();
+        ledger.handed_over += 1;
+        let _older = ledger.hand_overs.insert(subject, Arc::clone(&stage));
+        drop(ledger);
         (
             EndHandOver {
                 ends: self.clone(),
+                subject,
                 stage: Arc::clone(&stage),
             },
             HandOverSlotGuard {
@@ -473,7 +487,7 @@ impl HeldEnds {
     /// The held count and the held bytes, for the tests of the accounting.
     #[cfg(test)]
     pub(crate) fn held(&self) -> (usize, ByteSize) {
-        let ledger = *self.lock();
+        let ledger = self.lock();
         (ledger.held_count, ledger.held_bytes)
     }
 
@@ -481,7 +495,7 @@ impl HeldEnds {
     /// the bound.
     #[cfg(test)]
     pub(crate) fn kept(&self) -> (usize, ByteSize) {
-        let ledger = *self.lock();
+        let ledger = self.lock();
         (ledger.kept_count, ledger.kept_bytes)
     }
 
@@ -573,7 +587,7 @@ impl HeldEnd {
     pub fn keep_for_resend(&self) -> Result<KeptEnd<'_>, HeldEndsAtBound> {
         let refused = {
             let mut ledger = self.ends.lock();
-            match past_the_bound(self.ends.0.byte_bound, *ledger, self.bytes) {
+            match past_the_bound(self.ends.0.byte_bound, &ledger, self.bytes) {
                 Some(refused) => refused,
                 None => {
                     ledger.kept_count += 1;
@@ -669,6 +683,27 @@ fn lock_stage(stage: &Mutex<HandOverStage>) -> MutexGuard<'_, HandOverStage> {
     stage.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The end of `subject` is held from now on: an end in transit leaves the
+/// count of the transit, and a slot that still holds the run puts nothing in
+/// transit when it lets go.
+fn end_the_transit_of(subject: EndSubject, ledger: &mut Ledger) {
+    let Some(stage) = ledger.hand_overs.get(&subject).map(Arc::clone) else {
+        return;
+    };
+    let mut stage = lock_stage(&stage);
+    match *stage {
+        HandOverStage::WithSlot => *stage = HandOverStage::Held,
+        HandOverStage::InTransit => {
+            let Some(in_transit) = ledger.in_transit.checked_sub(1) else {
+                panic!("the end of {subject} leaves a transit that the ledger does not count");
+            };
+            ledger.in_transit = in_transit;
+            *stage = HandOverStage::Held;
+        }
+        HandOverStage::Held | HandOverStage::Ended => {}
+    }
+}
+
 impl Drop for HandOverSlotGuard {
     fn drop(&mut self) {
         let mut ledger = self.ends.lock();
@@ -680,7 +715,7 @@ impl Drop for HandOverSlotGuard {
             }
             // The writer held the end, or the submitter left, before the
             // slot let go: nothing is in transit.
-            HandOverStage::Ended => {}
+            HandOverStage::Held | HandOverStage::Ended => {}
             HandOverStage::InTransit => {
                 panic!("a hand-over has one slot guard, and it drops once")
             }
@@ -692,10 +727,18 @@ impl Drop for EndHandOver {
     fn drop(&mut self) {
         let mut ledger = self.ends.lock();
         let mut stage = lock_stage(&self.stage);
+        // A later hand-over of the same subject has its own stage in the ledger.
+        if ledger
+            .hand_overs
+            .get(&self.subject)
+            .is_some_and(|newest| Arc::ptr_eq(newest, &self.stage))
+        {
+            let _own = ledger.hand_overs.remove(&self.subject);
+        }
         // Only `hand_over` counts one up, and each hand-over drops once; only
-        // its slot guard counts it in transit.
+        // its slot guard counts it in transit, and only the hold takes it out.
         let in_transit = match *stage {
-            HandOverStage::WithSlot => Some(ledger.in_transit),
+            HandOverStage::WithSlot | HandOverStage::Held => Some(ledger.in_transit),
             HandOverStage::InTransit => ledger.in_transit.checked_sub(1),
             HandOverStage::Ended => None,
         };
@@ -716,7 +759,7 @@ impl Drop for EndHandOver {
 /// `byte_bound` among the kept ends of `ledger`, or none. Pure.
 fn past_the_bound(
     byte_bound: ByteSize,
-    ledger: Ledger,
+    ledger: &Ledger,
     needed: ByteSize,
 ) -> Option<HeldEndsAtBound> {
     let kept = ledger.kept_bytes.size_bytes();
@@ -736,7 +779,7 @@ fn past_the_bound(
 /// - else [`ClaimGate::HeldBytesFull`] when the held bytes leave less than one
 ///   share of the byte bound free, `byte_bound / capacity`;
 /// - else [`ClaimGate::Open`].
-fn gate_of(capacity: HeldEndsCapacity, byte_bound: ByteSize, ledger: Ledger) -> ClaimGate {
+fn gate_of(capacity: HeldEndsCapacity, byte_bound: ByteSize, ledger: &Ledger) -> ClaimGate {
     let count_full = match NonZeroUsize::new(ledger.held_count + ledger.in_transit) {
         Some(held) if held >= capacity.get() => Some(held),
         Some(_) | None => None,

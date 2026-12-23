@@ -1512,7 +1512,7 @@ impl WorkflowContext {
             self.inner.run_inline_step_with_end_hooks(call, hooks),
         )
     }
-    /// Reads and writes tables in the horsies database and records the step in one transaction, exactly once.
+    /// Reads and writes tables of the horsies database in the step's transaction: once, with the record of the step.
     pub fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,

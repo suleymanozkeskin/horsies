@@ -125,7 +125,7 @@ horsies check app.ts
 horsies worker app.ts
 ```
 
-`app.ts` is the module of the app. The command imports the module and reads two exports: `definitions` (for `check` and for each child process) and `app` (for `worker`; `default` is read when a name is missing). A child process runs on the same runtime as the worker, with the same arguments.
+`app.ts` is the module of the app. The command imports the module and reads its export `app`, or the `default` export. It takes the definitions from the app. See [What the Module Exports](/horsies/typescript/cli/#what-the-module-exports). A child process runs on the same runtime as the worker, with the same arguments.
 
 | Command | Does |
 |---------|------|

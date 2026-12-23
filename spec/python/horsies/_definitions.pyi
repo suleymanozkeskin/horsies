@@ -67,7 +67,9 @@ class Queue:
 
 @final
 class Retention:
-    """How long the record of an ended run is kept: whole days, or forever."""
+    """How long the record of an ended run is kept: whole days, or forever. A call can name only a
+    retention that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for
+    those only."""
     @staticmethod
     def days(count: int) -> Retention:
         """1 to 18,250 days."""
@@ -110,7 +112,8 @@ class Deadline:
 
 @final
 class Once:
-    """The key of one keyed call (1 to 255 bytes). While the run is open and for `keep` after its end (`keep` >= 0;
+    """The key of one keyed call (1 to 255 bytes). A key belongs to one definition name: the same text on two tasks or
+    workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
     0 frees the key at the end), the same request gives the existing run (`already_sent`, `already_started`) and
     another request gives `KeyConflict`."""
     def __init__(self, key: str, *, keep: timedelta) -> None: ...

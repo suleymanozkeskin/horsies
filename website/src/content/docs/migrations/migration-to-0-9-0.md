@@ -93,6 +93,23 @@ The names in this table are the names of the Python client. The names of the oth
 | `exception_mapper`, `default_unhandled_error_code` | No 0.9.0 form. An exception that leaves the body ends the attempt with `UNHANDLED_EXCEPTION`. Catch the exception in the body and return a declared error. |
 | Config and definition errors with the numbers `HRS-nnn` | `Err(InvalidConfig)` with one `ConfigProblem` for each problem. Its `code` is a name, for example `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`. |
 
+### Codes of `horsies check`
+
+The new names of ten codes of 0.8.2. The other codes have a new name too, or no 0.9.0 form: `horsies check` prints each code with its place and its fix.
+
+| 0.8.2 | 0.9.0 |
+|-------|-------|
+| `HRS-004` | `NODE_ID_REPEATED` |
+| `HRS-024` | `NODE_INPUT_TYPE_MISMATCH` |
+| `HRS-029` | `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT` |
+| `HRS-038` | `GRAPH_TOO_MANY_NODES` |
+| `HRS-112` | `ERROR_CODE_TEXT_INVALID` |
+| `HRS-113` | `ERROR_CODE_REPEATED` |
+| `HRS-203` | `DATABASE_URL_MALFORMED`. A database that does not answer is `DATABASE_UNREACHABLE`. |
+| `HRS-212` | `ERROR_CODE_RESERVED` |
+| `HRS-219` | `CONNECTIONS_ABOVE_SERVER_LIMIT`, from `horsies check --live`. When the limit cannot be read: `SERVER_CONNECTION_LIMIT_UNREADABLE`. |
+| `HRS-302` | `NODE_DEFINITION_NOT_IN_DEFINITIONS` |
+
 ### Codes of a Retry Policy
 
 Check each code in a retry policy. `BuiltInCode` still holds codes of 0.8.2 that 0.9.0 never writes, and `horsies check` accepts them. Such a code never starts a retry.
@@ -113,7 +130,7 @@ The [Errors Reference](/horsies/tasks/errors/#failure-codes-builtincode) lists e
 |-------|-------|
 | `create_monitoring_app(app, authorization_policy=)` | `app.ops.web_ui(allow_commands=False)`, an ASGI app. It has no authorization policy: put the authentication of your server in front of the mount. The trace link and the custom style sheet are the arguments `trace_link=` (the template text) and `style_sheet_url=`. The paths and the JSON of the API are new. See [Web UI Mount](/horsies/monitoring/web-ui-mount/). |
 | The reads of the app and of the broker (`list_worker_states_async`, `ping_workers_async`, `ping_database_async`, `get_stale_tasks_async`, `get_task_info`) and of `horsies.monitoring` | `app.ops.health()`, `app.ops.list_runs(...)`, `app.state(run)`, `app.attempts(run)`, `app.queues.state(name)`. See [Health Reads](/horsies/monitoring/health-reads/). |
-| `task_status_counts`, `task_facets`, `task_breakdown` and `list_workflow_names` of `horsies.monitoring` | No 0.9.0 call. The metrics `horsies_queue_tasks` and `horsies_workflows` count the open runs by state, and `horsies_runs_ended_total` counts the ends. See [Metric Reference](/horsies/observability/metric-reference/). |
+| `task_status_counts`, `task_facets`, `task_breakdown`, `list_workflow_names` and the timing reads of `horsies.monitoring` | No 0.9.0 call. The metrics `horsies_queue_tasks` and `horsies_workflows` count the open runs by state, and `horsies_runs_ended_total` counts the ends. See [Metric Reference](/horsies/observability/metric-reference/). |
 | SQL on the tables `horsies_tasks` and `horsies_task_history` | The tables of the schema `horsies` are new. See [Database Schema](/horsies/internals/database-schema/). |
 | `@app.on_event(EventType)` | `app.ops.on_notice(handler)`, and `app.feed` for events that must not be lost. The event types are new. See [Event Handlers](/horsies/workers/event-handlers/). |
 | The events of claims, child processes and slots (`TaskClaimed`, `AttemptPlaced`, `ChildStarted`, `ChildReplaced`, `SlotDown`, ...) | No 0.9.0 event. Read the metrics `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.slots.down` and `horsies.task.claims.released`. See [Metric Reference](/horsies/observability/metric-reference/). |
@@ -192,11 +209,17 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `app.send(contract, input, { delaySeconds, goodUntil, idempotencyKey })`, `sent.ok`, `handle.get({ waitMs })` | `app.send(task, input, { delay, deadline })`, `app.sendKeyed(task, input, { key: Once(...) })`, `app.wait(run, { maxWait })`. Switch on `kind`: `"SENT"`, `"NOT_SENT"`, `"MAYBE_SENT"`. |
 | `defineWorkflow({ definitionKey, parameters, checkCases }, build)`, `w.task(...)` | `defineGraph({ name, version, input, output, execution, deadline })` and `implement(graph, { checkInputs, build })`, `g.task(id, task, input, { waitsFor })` |
 | `workerProfiles: { default: { isolated: { kind: "isolatedChildren", count } } }` | `worker: { name, isolated: { count }, sharedAsync, sharedThread, workflows }` |
-| `process.exitCode = await cli.run(app)`, then `node main.ts worker --profile default` | `horsies worker ./app.ts` and `horsies check ./app.ts [--live]`; the module exports `app` and `definitions`. A program can call `app.serve()`. See [CLI Reference](/horsies/typescript/cli/). |
+| `process.exitCode = await cli.run(app)`, then `node main.ts worker --profile default` | `horsies worker ./app.ts` and `horsies check ./app.ts [--live]`; the module exports `app`, and the command takes the definitions from it. A program can call `app.serve()`. See [CLI Reference](/horsies/typescript/cli/). |
 | `app.provide(factory)`, `runtime.state(key)`, `app.onChildStart(hook)` | `worker: { childProcessStart: { run, maxDuration } }`, and state of the module |
 | `taskSchedule({ task, pattern: { kind: "daily", time } })`, `catchUpMissed` | `Schedule({ name, target, input, pattern: SchedulePattern.daily({ hour, minute }), timezone, catchUp })` in `Definitions`, and `scheduler: {}` in `create` |
+<<<<<<< HEAD
 | `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.rerun(...)` in `app.inTransaction(connection, body)` |
 | `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body, basePath })` behind your own authentication. The trace link and the custom style sheet are the options `traceLink` and `styleSheetUrl` of `webUi`. |
+=======
+| `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.rerun(...)` in `app.inTransaction(connection, body)`. A rerun takes the stored input, as in 0.8.2: for another input, send a new run. |
+| `retainRerunInput`, `RerunInputChoice` | No 0.9.0 form. The record of a run keeps its input until retention removes the record. |
+| `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body })` behind your own authentication |
+>>>>>>> program/durable-execution
 | `app.monitoring.*`, `app.pingDatabase()`, `app.pingWorkers()` | `app.ops.health()`, `app.ops.listRuns(...)`, `app.state(run)` |
 | `app.onEvent("AttemptEnded", ...)` | `app.ops.onNotice(handler)`, and `app.feed` |
 | `tracing: { kind: "otelTracing" }`, `logFormat: { kind: "jsonLogs" }` | `telemetry: { otlpTraceEndpoint, logs: "JSON" }` |

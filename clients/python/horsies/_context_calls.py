@@ -551,7 +551,7 @@ class AsyncWorkflowContext:
         )
 
     async def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
+        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
         meta, values = self._eng.encode_run_database_step(task, input, end_hooks)
         return await self._eng._call_async(
             meta,
@@ -1436,7 +1436,7 @@ class WorkflowContext:
         )
 
     def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
+        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
         meta, values = self._eng.encode_run_database_step(task, input, end_hooks)
         return self._eng._call_blocking(
             meta,
