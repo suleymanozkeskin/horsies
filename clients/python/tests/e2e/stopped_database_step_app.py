@@ -65,6 +65,7 @@ def __getattr__(name: str) -> horsies.AsyncHorsies:
             'stopped-step',
             shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
             isolated=horsies.IsolatedProcesses(count=1),
+            workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
         ),
     )
     assert isinstance(created, horsies.Ok), created
