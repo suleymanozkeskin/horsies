@@ -204,6 +204,7 @@ impl DurableFunction for SettleOrder {
 | `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 wait members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await` | The same with a time bound. `wait_all_or_signal` adds an early member such as `EndRequest::arrival()`. |
+| `ctx.wait_first_and_stop_others(members, until).await`, `wait_first_list_and_stop_others(vec, until)` | As `wait_first` and `wait_first_list`, and the open steps and children that did not come first are stopped, as `ctx.stop_steps` does. The answer comes when they have ended. |
 | `ctx.wait_first_list(vec, until).await` | The first member of a runtime-length list of wait members, or `until`. The answer is `FirstOfList::First { member, answer }` (`member` is the 0-based index) or `FirstOfList::TimeReached`. |
 | `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 `Pending` of one type. `_until` and `_or_signal` forms exist. |
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
@@ -225,6 +226,9 @@ nothing of it was recorded. An inline step has no live output: horsies records a
 failure, and the body goes on.
 
 A member that loses a `wait_first` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(..)`.
+`ctx.wait_first_and_stop_others(..)` stops the members that did not come first before it answers, also when `until`
+passes: the body never goes on beside one. A running attempt ends inside its cancel grace, so the answer can come that
+much after `until`. The history of the run shows the stop as a step of its own after the wait.
 When the body returns, horsies stops every step that is still open: a waiting step is cancelled, and a running step
 gets a stop request. A child of `start_child` follows its `ChildAtParentEnd`. For work that must go on after the run,
 use `ctx.send` or `ctx.start`: the run that they make is not a part of this run.

@@ -343,7 +343,7 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `state(run)`, `published(run, value)` | Reads, recorded. List the definition of the other run in `waits_on`. |
 | `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect: it writes nothing and quarantines the run. |
-| `wait_first(m1, ..., until=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `waits_on`. |
+| `wait_first(m1, ..., until=, others=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `waits_on`. |
 | `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. `until` is needed with `on_signal` and with a `ChangeOf` member. Without `until` every member is a `Pending`, and the answer is the tuple of their ends: no `TimeReached` can come. |
 | `stop_steps(*pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
@@ -470,9 +470,30 @@ This is not the connection of your own transaction. In [Send in Your Transaction
 | Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
 | A failed statement | `execute` raises an exception with the attribute `sqlstate`. PostgreSQL refuses each later statement of the transaction, and nothing of it can commit. Let the exception leave the body, or return an error. **Do not catch it and return a value.** |
 
-## Open Steps When the Body Returns
+## Members That Did Not Come First
 
-A member that loses a `wait_first` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`.
+`others` of `ctx.wait_first` says what happens to the members that did not come first. When `until` passed, that is each member.
+
+| `others` | Meaning |
+|----------|---------|
+| `OtherMembers.LET_RUN` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`. |
+| `OtherMembers.STOP` | The open steps and children among them are stopped, as `ctx.stop_steps` does. |
+
+<!-- check: skip partial -- one wait of a durable body; the page shows no body around it -->
+```python
+charge = await ctx.start_step(charge_card, order)
+match await ctx.wait_first(charge, until=timedelta(minutes=2), others=horsies.OtherMembers.STOP):
+    case horsies.First(outcome):
+        ...
+    case horsies.TimeReached():
+        ...  # `charge_card` does not run any more
+```
+
+With `STOP`, the answer comes when the stopped steps have ended. A step that waits is cancelled at once. An attempt that runs gets a stop request (`STOPPED_BY_WORKFLOW_CODE`) and ends inside its cancel grace, so a wait whose `until` passed can answer that much later. The effect of an attempt before its stop is not undone. A signal and a `ChangeOf` member have nothing to stop.
+
+The history of the run shows the stop as a step of its own after the wait. The option is a part of the call: a body that changes it for an open run differs from the record of the run.
+
+## Open Steps When the Body Returns
 
 When the body returns, horsies stops every step that is still open. A waiting step is cancelled, and a running step gets a stop request (`WORKFLOW_RUN_ENDING`). A child of `start_child` follows its `when_parent_ends`. The run ends with the result of the body after the last open step ended.
 
