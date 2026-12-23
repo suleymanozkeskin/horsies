@@ -18,8 +18,8 @@ use uuid::Uuid;
 use crate::broker::outbox::RunDefinition;
 use crate::broker::registries::WorkflowForm;
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_ATTEMPTS_MAX,
-    MAX_ATTEMPTS_MIN, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
+    BATCH_ITEM_MAXIMUM, DEDUP_KEY_PLAIN_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
+    QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
 };
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 use crate::core::workflow::definition::{
@@ -31,6 +31,7 @@ use crate::operations::wire::families::sends::values::{
     CallerTrace, DueWire, OnceWire, PayloadWire, RetentionWire, RunLimitWire, TaskDeadlineWire,
     TraceWire, WorkflowDeadlineWire,
 };
+use crate::operations::wire::match_key::MatchKeyWire;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text, UserJson};
 use crate::operations::wire::shape::{WireShape, WireType};
@@ -315,14 +316,14 @@ wire_request!(RerunWorkflowRunRequest {
 pub struct SignalWire {
     pub name: Text<SIGNAL_NAME_MAXIMUM>,
     pub payload: PayloadWire,
-    pub match_key: Option<Text<MATCH_KEY_PLAIN_MAXIMUM>>,
+    pub match_key: MatchKeyWire,
     pub dedup_key: Option<Text<DEDUP_KEY_PLAIN_MAXIMUM>>,
 }
 
 wire_request!(SignalWire {
     name: Text<SIGNAL_NAME_MAXIMUM> => CallField::Payload,
     payload: PayloadWire => CallField::Payload,
-    match_key: Option<Text<MATCH_KEY_PLAIN_MAXIMUM>> => CallField::MatchKey,
+    match_key: MatchKeyWire => CallField::MatchKey,
     dedup_key: Option<Text<DEDUP_KEY_PLAIN_MAXIMUM>> => CallField::DedupKey,
 });
 

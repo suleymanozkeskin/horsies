@@ -108,7 +108,7 @@ from horsies import (
 )
 
 
-@horsies.signal("go", buffer_limit=5)
+@horsies.signal("go", buffer_limit=5, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(Signal):
     by: str

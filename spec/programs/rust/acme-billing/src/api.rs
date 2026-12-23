@@ -238,8 +238,7 @@ pub async fn approve_invoice(
     };
     let dedup_key = format!("approval-{invoice_id}-{}", approval.reviewer);
     let signal = FINANCE_APPROVAL
-        .with(approval)
-        .match_key(invoice_id)
+        .with_match_key(approval, invoice_id)
         .dedup_key(dedup_key);
     // language rule: the names in one Rust or-pattern bind one type, so NotSignaled(reason) and
     // MaybeSignaled(maybe) take two arms.

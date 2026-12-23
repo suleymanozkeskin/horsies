@@ -622,11 +622,12 @@ async fn adp_24_caller_change_and_published_waits() {
     match app
         .signal(
             watched,
-            program::GO
-                .with(GoPayload {
+            program::GO.with_match_key(
+                GoPayload {
                     note: "publish two".to_owned(),
-                })
-                .match_key("watch"),
+                },
+                "watch",
+            ),
         )
         .await
     {
@@ -917,11 +918,12 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
     match app
         .signal(
             &admin_move_ref,
-            program::GO
-                .with(GoPayload {
+            program::GO.with_match_key(
+                GoPayload {
                     note: "moved".to_owned(),
-                })
-                .match_key("admin:move"),
+                },
+                "admin:move",
+            ),
         )
         .await
     {
@@ -1000,11 +1002,12 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
     match app
         .signal(
             &moved_ref,
-            program::GO
-                .with(GoPayload {
+            program::GO.with_match_key(
+                GoPayload {
                     note: "moved".to_owned(),
-                })
-                .match_key(&moved_label),
+                },
+                &moved_label,
+            ),
         )
         .await
     {

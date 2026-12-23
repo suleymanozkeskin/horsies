@@ -223,6 +223,8 @@ pub enum ReasonCode {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
@@ -2232,6 +2234,8 @@ pub enum OutboxCallInvalid {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(OutboxCallInvalid => InvalidCallCode {
@@ -2239,7 +2243,7 @@ code_set!(OutboxCallInvalid => InvalidCallCode {
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, SignalNotDeclared, DurationOverMaximum,
     AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, BatchEmpty, QueueNameInvalid,
-    InputNotJson, IdGenerationFailed, TextHasNul,
+    InputNotJson, IdGenerationFailed, TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `DeployError` codes of the calls of profile `outbox_install`.
@@ -3334,10 +3338,13 @@ pub enum RecordedSignalInvalid {
     SignalNotDeclared,
     SignalNameReserved,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(RecordedSignalInvalid => InvalidCallCode {
     PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared, SignalNameReserved, TextHasNul,
+    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_signal_or_start`.
@@ -3360,12 +3367,15 @@ pub enum RecordedSignalOrStartInvalid {
     SignalNameReserved,
     InputNotJson,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(RecordedSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, SignalNotDeclared, DurationOverMaximum, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson, TextHasNul,
+    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_value`.
@@ -5492,10 +5502,13 @@ pub enum SignalInvalid {
     SignalNotDeclared,
     SignalNameReserved,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(SignalInvalid => InvalidCallCode {
     PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared, SignalNameReserved, TextHasNul,
+    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `DeployError` codes of the calls of profile `signal_or_start`.
@@ -5570,13 +5583,15 @@ pub enum SignalOrStartInvalid {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(SignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, SignalNotDeclared, DurationOverMaximum, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson, IdGenerationFailed,
-    TextHasNul,
+    TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `TransientError` codes of the calls of profile `signal_or_start`.
@@ -7631,10 +7646,13 @@ pub enum TxSignalInvalid {
     SignalNotDeclared,
     SignalNameReserved,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(TxSignalInvalid => InvalidCallCode {
     PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared, SignalNameReserved, TextHasNul,
+    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_signal_or_start`.
@@ -7753,13 +7771,15 @@ pub enum TxSignalOrStartInvalid {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(TxSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, SignalNotDeclared, DurationOverMaximum, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson, IdGenerationFailed,
-    TextHasNul,
+    TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start_batch`.

@@ -55,6 +55,7 @@ export const Paid = defineSignal({
   name: "paid",
   payload: h.object({ amountCents: h.int() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export interface Program {

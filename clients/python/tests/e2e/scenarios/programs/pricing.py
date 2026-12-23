@@ -36,13 +36,13 @@ ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 6
 
 
-@horsies.signal('ver03_go', buffer_limit=2)
+@horsies.signal('ver03_go', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(horsies.Signal):
     by: str
 
 
-@horsies.signal('ver03_begin', buffer_limit=2)
+@horsies.signal('ver03_begin', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Begin(horsies.Signal):
     by: str

@@ -255,11 +255,12 @@ async fn scenario(mode: Mode) {
             &format!("order {order_id} waiting for approval"),
         )
         .await;
-        let call = APPROVED
-            .with(program::Approved {
+        let call = APPROVED.with_match_key(
+            program::Approved {
                 approver: APPROVER.to_owned(),
-            })
-            .match_key(order_id);
+            },
+            order_id,
+        );
         match app.signal(order_run, call).await {
             SignalOutcome::Signaled(_) => {}
             other => panic!("signal to {order_id}: {other:?}"),

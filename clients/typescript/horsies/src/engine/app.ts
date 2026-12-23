@@ -22,7 +22,7 @@ import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
-import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
+import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -3751,7 +3751,7 @@ export function createHorsiesApp(
       signal: {
         name: signalDef.name,
         payload: payloadBytes,
-        matchKey: sigOptions?.matchKey ?? null,
+        matchKey: matchKeyOnWire(signalDef, sigOptions?.matchKey),
         dedupKey: sigOptions?.dedupKey ?? null,
       },
     });
@@ -3856,7 +3856,7 @@ export function createHorsiesApp(
         signal: {
           name: signalDef.name,
           payload: payloadBytes,
-          matchKey: sosOptions.matchKey ?? null,
+          matchKey: matchKeyOnWire(signalDef, sosOptions.matchKey),
           dedupKey: sosOptions.dedupKey,
         },
       }),

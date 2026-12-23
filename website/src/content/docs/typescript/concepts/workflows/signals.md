@@ -34,6 +34,7 @@ export const addItem = defineSignal({
   payload: h.object({ item: h.string() }),
   reply: h.object({ position: h.int() }),
   bufferLimit: 3,
+  matchKey: "REQUIRED",
 });
 
 export const basket = defineDurableFunction({
@@ -176,12 +177,13 @@ second basket: CANCELLED END_REQUEST_ACCEPTED_BY_CODE
 
 ## Declaring a Signal
 
-`defineSignal({ name, payload, reply?, bufferLimit })` makes a signal definition.
+`defineSignal({ name, payload, reply?, bufferLimit, matchKey? })` makes a signal definition.
 
 - `name` is the stored name of the signal.
 - `payload` is the schema of the payload.
 - `reply` is the schema of the reply. A signal with no `reply` takes no reply. The type refuses `ctx.reply` for it.
 - `bufferLimit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). One definition set holds one limit per signal name.
+- `matchKey` says whether each send and each wait of the signal gives a match key: `"NOT_TAKEN"` (the default) or `"REQUIRED"`. See [Match Keys](#match-keys).
 - A definition lists the signals that it receives: `signals: [addItem]`. A signal that the version of the run does not declare is refused with `SIGNAL_NOT_DECLARED`, also when another version of the workflow declares it. While a move to another version waits, a signal of either version is accepted.
 
 A graph takes only signals with no reply.
@@ -200,7 +202,18 @@ A signal with a reply type goes only to a durable function. `SIGNALED` then carr
 
 ## Match Keys
 
-`matchKey` selects the wait that takes a signal. A wait `addItem.arrival({ matchKey: "b1" })` takes only a signal that was sent with `matchKey: "b1"`. A wait with no key takes only a signal that was sent with no key. One run can wait on many keys at once, so one run can serve many conversations.
+`matchKey` selects the wait that takes a signal. A wait `addItem.arrival({ matchKey: "b1" })` takes only a signal that was sent with `matchKey: "b1"`. One run can wait on many keys at once, so one run can serve many conversations.
+
+The declaration of the signal says whether it takes a match key:
+
+| `matchKey` of `defineSignal` | Send and wait |
+|------------------------------|---------------|
+| `"NOT_TAKEN"` (the default) | They give no match key. |
+| `"REQUIRED"` | Each of them gives one. |
+
+The type refuses a call of the other form. In plain JavaScript, a send gives `NOT_SIGNALED` with `INVALID_CALL`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
+
+A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SIGNAL_NOT_CONSUMED_AT_END_EVENT` names the signal.
 
 ## Dedup Keys
 

@@ -330,7 +330,7 @@ fn seven_plain_calls(wf_id: Uuid, task_id: Uuid, refs: Refs) -> Vec<(&'static st
         ),
         (
             "wait_first_wf",
-            json!({"call": "wait_first", "members": [member], "until": until}),
+            json!({"call": "wait_first", "members": [member], "until": until, "others": "LET_RUN"}),
         ),
         (
             "wait_all_wf",
@@ -372,7 +372,7 @@ async fn call_all_seven(
                 "expected_workflow_name": "dur.child",
                 "signal_name": "approval",
                 "payload": payload,
-                "match_key": {"kind": "no_key"},
+                "match_key": {"declared": "NOT_TAKEN", "key": null},
                 "dedup": {"kind": "by_request_id"},
                 "request_id": mint_task_id().expect("mint request id"),
             }))
@@ -749,6 +749,7 @@ fn wait_for(member: &Value) -> Value {
             "kind": "bound",
             "target": {"kind": "after_duration", "duration_micros": 3_600_000_000_i64},
         },
+        "others": "LET_RUN",
     })
 }
 

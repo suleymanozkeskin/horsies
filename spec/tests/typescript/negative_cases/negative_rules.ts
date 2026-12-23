@@ -17,6 +17,7 @@ import {
   type AttemptFacts,
   type CallerConnection,
   type DurableRunRef,
+  type GraphBuilder,
   type GraphRunRef,
   type KeyedRun,
   type OnStopRequest,
@@ -39,6 +40,7 @@ import {
 import {
   Approval,
   batch,
+  KeyedPing,
   notify,
   order,
   orderInput,
@@ -323,4 +325,49 @@ export async function signalWaitReadOnADurableRun(app: Horsies, run: DurableRunR
 export async function signalWaitRead(app: Horsies, run: GraphRunRef<unknown, unknown>): Promise<number | undefined> {
   const read = await app.step(run, "ping", Ping);
   return read.kind === "FOUND" && read.value.outcome?.kind === "COMPLETED" ? read.value.outcome.value.at : undefined;
+}
+
+export async function signalsOfTheWrongMatchKeyForm(app: Horsies, ctx: WorkflowContext, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
+  // @ts-expect-error NEG v10-34: a send of a signal that requires a match key gives one; with no key no wait takes the signal.
+  ignore(await app.signal(run, KeyedPing, { at: 1 }));
+  // @ts-expect-error NEG v10-35: a dedup key is no match key: the send of a signal that requires a match key gives both.
+  ignore(await app.signal(run, KeyedPing, { at: 1 }, { dedupKey: "d" }));
+  // @ts-expect-error NEG v10-36: a signal that takes no match key is sent with none.
+  ignore(await app.signal(run, Ping, { at: 1 }, { matchKey: "o-1" }));
+  // @ts-expect-error NEG v10-37: a wait for a signal that requires a match key gives one.
+  ignore(await ctx.waitFirst([KeyedPing.arrival()], { until: Duration.hours(1) }));
+  // @ts-expect-error NEG v10-38: a wait for a signal that takes no match key gives none.
+  ignore(await ctx.waitFirst([Ping.arrival({ matchKey: "o-1" })], { until: Duration.hours(1) }));
+  // @ts-expect-error NEG v10-39: a recorded send of a signal that requires a match key gives one.
+  ignore(await ctx.signal(run, KeyedPing, { at: 1 }));
+}
+
+export function graphWaitOfTheWrongMatchKeyForm(g: GraphBuilder): void {
+  // @ts-expect-error NEG v10-40: a graph wait for a signal that requires a match key gives one.
+  g.signalWait("keyed", KeyedPing, { until: Duration.hours(1) });
+  // @ts-expect-error NEG v10-41: a graph wait for a signal that takes no match key gives none.
+  g.signalWait("plain", Ping, { until: Duration.hours(1), matchKey: "o-1" });
+}
+
+/** Positive control of v10-34 to v10-41: each form with the declared match key, and the lost reply still follows the
+ * dedup key. */
+export async function signalsOfTheDeclaredMatchKeyForm(
+  app: Horsies,
+  ctx: WorkflowContext,
+  g: GraphBuilder,
+  run: DurableRunRef<unknown, unknown, never>,
+): Promise<void> {
+  ignore(await app.signal(run, Ping, { at: 1 }));
+  ignore(await app.signal(run, Ping, { at: 1 }, { dedupKey: "d" }));
+  const sent = await app.signal(run, KeyedPing, { at: 1 }, { matchKey: "o-1" });
+  if (sent.kind === "MAYBE_SIGNALED") ignore(await app.repeat(sent));
+  const keyed = await app.signal(run, KeyedPing, { at: 1 }, { matchKey: "o-1", dedupKey: "d" });
+  if (keyed.kind === "MAYBE_SIGNALED") {
+    const again: "SAME_CALL_AGAIN" = keyed.reason.retry;
+    void again;
+  }
+  ignore(await ctx.waitFirst([Ping.arrival(), KeyedPing.arrival({ matchKey: "o-1" })], { until: Duration.hours(1) }));
+  ignore(await ctx.signal(run, KeyedPing, { at: 1 }, { matchKey: "o-1" }));
+  g.signalWait("plain", Ping, { until: Duration.hours(1) });
+  g.signalWait("keyed", KeyedPing, { until: Duration.hours(1), matchKey: "o-1" });
 }

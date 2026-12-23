@@ -43,7 +43,7 @@ class _RetryReq:
     succeed_on: int
 
 
-@horsies.signal('int.ping', buffer_limit=4)
+@horsies.signal('int.ping', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class _PingSig(horsies.Signal[str]):
     tag: str

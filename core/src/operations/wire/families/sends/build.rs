@@ -457,10 +457,7 @@ pub(crate) fn check_rerun_workflow(
 
 /// The match key and the dedup rule of `signal`.
 pub(crate) fn signal_keys(signal: &SignalWire) -> (SignalMatchKey, SignalDedup) {
-    let match_key = match &signal.match_key {
-        Some(key) => SignalMatchKey::Key(key.0.clone()),
-        None => SignalMatchKey::NoKey,
-    };
+    let match_key = SignalMatchKey::from(signal.match_key.clone());
     let dedup = match &signal.dedup_key {
         Some(key) => SignalDedup::ByKey(key.0.clone()),
         None => SignalDedup::ByRequestId,

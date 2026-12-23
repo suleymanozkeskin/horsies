@@ -54,6 +54,7 @@ export const Verdict = defineSignal({
   name: VERDICT_SIGNAL,
   payload: h.object({ officer: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export interface Permit {

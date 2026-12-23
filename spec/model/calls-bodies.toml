@@ -276,7 +276,7 @@ name = "signal"
 family = "write"
 targets = ["workflow"]
 blocking = true
-inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
 outcomes = ["Signaled", { name = "NotSignaled", reasons = ["@READ", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
 codes = ["recorded_signal"]
 
@@ -289,7 +289,7 @@ name = "signal_or_start"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
 outcomes = ["SignaledOpenRun", "StartedWithSignal", "KeyConflict", { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
 codes = ["recorded_signal_or_start"]
 
@@ -354,7 +354,7 @@ surfaces = ["workflow_context"]
 name = "wait_first"
 family = "durable_wait"
 blocking = true
-inputs = [{ name = "members", type = "1..8 wait members" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }]
+inputs = [{ name = "members", type = "1..8 wait members" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }, { name = "others", type = "OtherMembers", default = "OtherMembers.LET_RUN", bound = "LET_RUN: the other members go on; STOP: the open steps and children among them are stopped as stop_steps does, before the wait answers, also when until passes; at most 1,000 steps and children" }]
 outcomes = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "TimeReached"]
 note = "each answer names its member by position (one overload per arity)"
 
@@ -366,7 +366,7 @@ name = "wait_first_list"
 family = "durable_wait"
 blocking = true
 languages = ["rust"]
-inputs = [{ name = "members", type = "1..10,000 wait members" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }]
+inputs = [{ name = "members", type = "1..10,000 wait members" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }, { name = "others", type = "OtherMembers", default = "OtherMembers.LET_RUN", bound = "LET_RUN: the other members go on; STOP: the open steps and children among them are stopped as stop_steps does, before the wait answers, also when until passes; at most 1,000 steps and children" }]
 outcomes = ["First", "TimeReached"]
 note = "the runtime-length list form of wait_first; Rust answers FirstOfList<M::Answer> (First with the member index, or TimeReached)"
 
@@ -574,7 +574,7 @@ capability = ["GRA-8"]
 surfaces = ["graph_builder"]
 name = "signal_wait"
 family = "builder"
-inputs = [{ name = "node_id", type = "text" }, { name = "signal", type = "a Signal class with no reply type" }, { name = "until", type = "duration or time" }, { name = "match_key", type = "text", default = "none" }, { name = "waits_for", type = "Join", default = "none" }]
+inputs = [{ name = "node_id", type = "text" }, { name = "signal", type = "a Signal class with no reply type" }, { name = "until", type = "duration or time" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "waits_for", type = "Join", default = "none" }]
 returns = "SignalWaitNode[S]"
 
 [[call]]

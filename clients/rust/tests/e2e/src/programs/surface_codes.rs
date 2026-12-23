@@ -17,11 +17,11 @@ use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BuiltInCode, CancelScope, ChangeOf, Client, Cluster,
     CommandApplied, Config, Database, DatabaseStepSpec, DatabaseStepTask, Deadline, Definitions,
     DurableFunction, DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph, GraphBuilder,
-    GraphEnd, GraphSpec, InvalidConfig, NoError, PublishedValue, Queue, Reason, RelayWake,
-    Retention, Retry, RunEndAnswer, RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, Signal, StepEndHookInput, StepEndReason, StepError,
-    StopCause, StopRequestAnswer, Task, TaskRunEndReason, TaskSpec, WhenFull, Worker,
-    WorkflowContext, WorkflowPolicy,
+    GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired, NoError, PublishedValue, Queue, Reason,
+    RelayWake, Retention, Retry, RunEndAnswer, RunEndHookInput, RunLimit, RunStop,
+    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Signal, StepEndHookInput,
+    StepEndReason, StepError, StopCause, StopRequestAnswer, Task, TaskRunEndReason, TaskSpec,
+    WhenFull, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +63,8 @@ pub const APP_DATABASE_URL_VARIABLE: &str = "SURFACE_APP_DATABASE_URL";
 pub const OUTBOX_SCHEMA: &str = "surface_outbox";
 const OUTBOX_POLL_EVERY: Duration = Duration::from_millis(100);
 pub const BULK: PublishedValue<String> = PublishedValue::new("surface_codes_bulk");
-pub const GO: Signal<Go, Infallible> = Signal::new("surface_codes_go", 4);
+pub const GO: Signal<Go, Infallible, MatchKeyRequired> =
+    Signal::new("surface_codes_go", 4).match_key_required();
 const SEATS: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

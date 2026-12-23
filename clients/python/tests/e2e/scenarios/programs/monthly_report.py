@@ -36,7 +36,7 @@ ISOLATED_PROCESSES: Final = 3
 SEATS_PER_SHARED_PROCESS: Final = 6
 
 
-@horsies.signal('ver04_approve', buffer_limit=2)
+@horsies.signal('ver04_approve', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Approve(horsies.Signal):
     by: str

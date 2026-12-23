@@ -56,7 +56,7 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunId,
 )
-from horsies._class_markers import signal_name_of
+from horsies._class_markers import signal_match_key_rule_of, signal_name_of
 from horsies._definitions import DatabaseStepTask, Retention, Task
 from horsies.core.codec import (
     decode_bytes,
@@ -707,7 +707,7 @@ def build_signal_call(
         signal=wo.SignalWorkflowReqSignal(
             name=sig_name,
             payload=raw_payload,
-            match_key=match_key,
+            match_key=wo.SignalWorkflowReqSignalMatchKey(declared=signal_match_key_rule_of(type(payload)), key=match_key),
             dedup_key=dedup_key,
         ),
     )
@@ -825,7 +825,7 @@ def build_signal_or_start_call(
         signal=wo.SignalOrStartWorkflowReqSignal(
             name=sig_name,
             payload=raw_payload,
-            match_key=match_key,
+            match_key=wo.SignalOrStartWorkflowReqSignalMatchKey(declared=signal_match_key_rule_of(type(payload)), key=match_key),
             dedup_key=dedup_key,
         ),
     )
@@ -1299,7 +1299,10 @@ def build_signal_in_caller_call(
             run=run.id._uuid,
             workflow=run._workflow_name or None,
             signal=wo.SignalWorkflowInCallerReqCallSignal(
-                name=sig_name, payload=raw_payload, match_key=match_key, dedup_key=dedup_key
+                name=sig_name,
+                payload=raw_payload,
+                match_key=wo.SignalWorkflowInCallerReqCallSignalMatchKey(declared=signal_match_key_rule_of(type(payload)), key=match_key),
+                dedup_key=dedup_key,
             ),
         ),
     )
@@ -1361,7 +1364,10 @@ def build_signal_or_start_in_caller_call(
                 run_limit=rl,
             ),
             signal=wo.SignalOrStartWorkflowInCallerReqCallSignal(
-                name=sig_name, payload=raw_payload, match_key=match_key, dedup_key=dedup_key
+                name=sig_name,
+                payload=raw_payload,
+                match_key=wo.SignalOrStartWorkflowInCallerReqCallSignalMatchKey(declared=signal_match_key_rule_of(type(payload)), key=match_key),
+                dedup_key=dedup_key,
             ),
         ),
     )

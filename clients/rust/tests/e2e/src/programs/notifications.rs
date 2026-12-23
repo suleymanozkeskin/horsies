@@ -18,9 +18,9 @@ use horsies::{
     AllOf, Attempt, AttemptStop, BuiltInCode, Deadline, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, FirstOf1, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError,
-    NoError, Queue, Reason, Retry, RunEndHookInput, RunLimit, RunStop, Signal, StepEnd,
-    StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, WhenFull, Worker,
-    WorkflowContext,
+    MatchKeyRequired, NoError, Queue, Reason, Retry, RunEndHookInput, RunLimit, RunStop, Signal,
+    StepEnd, StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, WhenFull,
+    Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -113,7 +113,8 @@ pub struct Release {
     pub reason: String,
 }
 
-pub const RELEASE: Signal<Release, Infallible> = Signal::new("release", 2);
+pub const RELEASE: Signal<Release, Infallible, MatchKeyRequired> =
+    Signal::new("release", 2).match_key_required();
 
 pub fn end_kind_text(kind: horsies::RunEndKind) -> &'static str {
     match kind {

@@ -153,7 +153,7 @@ async fn signal_all(
         let sent = app
             .signal(
                 &roots[label],
-                FLEET_SIGNAL.with(FleetSignal { amount }).match_key(label),
+                FLEET_SIGNAL.with_match_key(FleetSignal { amount }, label),
             )
             .await;
         match sent {

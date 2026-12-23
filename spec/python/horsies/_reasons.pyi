@@ -218,6 +218,8 @@ class InvalidCallCode(StrEnum):
     INPUT_NOT_JSON = "INPUT_NOT_JSON"
     ID_GENERATION_FAILED = "ID_GENERATION_FAILED"
     TEXT_HAS_NUL = "TEXT_HAS_NUL"
+    SIGNAL_MATCH_KEY_MISSING = "SIGNAL_MATCH_KEY_MISSING"
+    SIGNAL_MATCH_KEY_NOT_TAKEN = "SIGNAL_MATCH_KEY_NOT_TAKEN"
 
 class ReasonCode(StrEnum):
     """The code of each reason that has exactly one code."""

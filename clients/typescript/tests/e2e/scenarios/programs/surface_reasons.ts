@@ -81,12 +81,14 @@ export const Go = defineSignal({
   name: "sr_go",
   payload: h.object({ note: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export const Extra = defineSignal({
   name: "sr_extra",
   payload: h.object({ note: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export const Declined = defineError("SR_DECLINED", h.object({ label: h.string() }));

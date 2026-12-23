@@ -16,8 +16,8 @@ from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
 )
 from ._context import (
-    ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalArrival, SignalReceived, TimeReached, WaitAllMember,
-    WaitMember,
+    ChildAtParentEnd, ChildPending, NewSegment, OtherMembers, Pending, SignalArrival, SignalReceived, TimeReached,
+    WaitAllMember, WaitMember,
 )
 from ._definitions import (
     DatabaseStepTask, Deadline, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue,
@@ -1086,41 +1086,50 @@ class WorkflowContext:
     # Variadic waits take 1 to 8 members (one overload per arity). A wait_first answer names its member by position.
     @overload
     def wait_first[A](
-        self, a: WaitMember[A], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member."""
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer."""
     @overload
     def wait_first[A, B](
-        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | TimeReached: ...
     @overload
     def wait_first[A, B, C](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D, E](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
         d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D, E, F](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
         d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D, E, F, G](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D, E, F, G, H](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
     @overload
     def wait_all[A](

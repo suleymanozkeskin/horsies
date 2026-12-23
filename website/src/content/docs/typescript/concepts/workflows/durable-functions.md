@@ -91,6 +91,7 @@ export const approved = defineSignal({
   name: "approved",
   payload: h.object({ by: h.string() }),
   bufferLimit: 5,
+  matchKey: "REQUIRED",
 });
 
 export const checkout = defineDurableFunction({
@@ -309,7 +310,7 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 | `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. List the definition of the other run in `waitsOn`. |
 | `ctx.publish(value, v)` | Writes a published value of this run. No outcome. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `ctx.reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect (`HorsiesDefect`): it writes nothing and quarantines the run. |
-| `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. List the definition of the run of a `ChangeOf` member in `waitsOn`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
+| `ctx.waitFirst(members, { until, others })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). List the definition of the run of a `ChangeOf` member in `waitsOn`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
 | `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |
 | `ctx.stopSteps(pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `ctx.sleep(until)` | Suspends for a `Duration` (more than 0) or until a `Date`. A sleep past the deadline of the run is not refused: the run ends `DEADLINE_PASSED`. |
@@ -436,9 +437,27 @@ The step runs in the seat of the wake-up and holds one database connection until
 | Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
 | A failed statement | `query` throws an `Error` whose `code` is the SQLSTATE. PostgreSQL refuses each later statement of the transaction, and nothing of it can commit. Let the error leave the body, or return an error. **Do not catch it and return a value.** |
 
-## Open Steps When the Body Returns
+## Members That Did Not Come First
 
-A member that loses a `waitFirst` goes on while the body runs. Wait for it later, or stop it with `ctx.stopSteps(pending)`.
+`others` of `ctx.waitFirst` says what happens to the members that did not come first. When `until` passed, that is each member.
+
+| `others` | Meaning |
+|----------|---------|
+| `"LET_RUN"` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stopSteps([pending])`. |
+| `"STOP"` | The open steps and children among them are stopped, as `ctx.stopSteps` does. |
+
+<!-- ts-check: skip partial -- one wait of a durable body; the page shows no body around it -->
+```ts
+const charge = await ctx.startStep(chargeCard, order);
+const first = await ctx.waitFirst([charge], { until: Duration.minutes(2), others: "STOP" });
+// `first.kind` is "TIME_REACHED": `chargeCard` does not run any more.
+```
+
+With `"STOP"`, the answer comes when the stopped steps have ended. A step that waits is cancelled at once. An attempt that runs gets a stop request (`STOPPED_BY_WORKFLOW_CODE`) and ends inside its cancel grace, so a wait whose `until` passed can answer that much later. The effect of an attempt before its stop is not undone. A signal arrival and a `ChangeOf` member have nothing to stop.
+
+The history of the run shows the stop as a step of its own after the wait. The option is a part of the call: a body that changes it for an open run differs from the record of the run.
+
+## Open Steps When the Body Returns
 
 When the body returns, horsies stops every step that is still open. A waiting step is cancelled, and a running step gets a stop request (`WORKFLOW_RUN_ENDING`). A child of `startChild` follows its `whenParentEnds`. The run ends with the result of the body after the last open step ended.
 

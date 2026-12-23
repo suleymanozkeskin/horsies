@@ -1060,10 +1060,12 @@ async fn surface_codes_cancel_by_run_reports_cancel_by_run_stop_cause() {
     let signaled = app
         .signal(
             &run,
-            GO.with(Go {
-                note: "cancel".to_owned(),
-            })
-            .match_key("by-run"),
+            GO.with_match_key(
+                Go {
+                    note: "cancel".to_owned(),
+                },
+                "by-run",
+            ),
         )
         .await;
     assert!(

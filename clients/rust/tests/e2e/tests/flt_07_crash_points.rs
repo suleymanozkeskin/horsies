@@ -324,11 +324,12 @@ async fn drive(rt: &TestRuntime, root: &program::FulfilBatchRef) -> BatchReport 
             let Some(ref_ordered) = order_ref(rt.app(), root, &order.order_id).await else {
                 continue;
             };
-            let call = APPROVED
-                .with(Approved {
+            let call = APPROVED.with_match_key(
+                Approved {
                     approver: APPROVER.to_owned(),
-                })
-                .match_key(&order.order_id);
+                },
+                &order.order_id,
+            );
             match rt.app().signal(&ref_ordered, call).await {
                 SignalOutcome::Signaled(_) => {}
                 other => panic!("signal to {}: {other:?}", order.order_id),

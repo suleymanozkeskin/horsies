@@ -119,7 +119,7 @@ import { callRefusedHere } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
-import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
+import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { Instant, instantText } from "./value_kinds.ts";
 import { dateToMicros, workflowFormOnWire } from "./wire_convert.ts";
@@ -1421,7 +1421,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
           signal: {
             name: sigDef.name,
             payload: payloadBytes,
-            matchKey: options?.matchKey ?? null,
+            matchKey: matchKeyOnWire(sigDef, options?.matchKey),
             dedupKey: options?.dedupKey ?? null,
           },
           request: null,
@@ -1512,7 +1512,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
           signal: {
             name: sigDef.name,
             payload: payloadBytes,
-            matchKey: options.matchKey ?? null,
+            matchKey: matchKeyOnWire(sigDef, options.matchKey),
             dedupKey: options.dedupKey ?? null,
           },
         },

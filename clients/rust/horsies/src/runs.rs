@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use crate::code_sets::*;
 use crate::definitions::{
-    BuiltInCode, DefinitionRef, ExecutionKind, NoError, Signal, Value, WhenFull,
+    BuiltInCode, DefinitionRef, ExecutionKind, MatchKey, NoError, Signal, Value, WhenFull,
 };
 use crate::outcomes::StepError;
 use crate::reasons::*;
@@ -1007,9 +1007,11 @@ impl<R> Sealed for DefinitionRef<R> {}
 impl<W: WorkflowRef, R: RunRef> StepReadDefinition<W> for DefinitionRef<R> {
     type Outcome = R::StepOutcome;
 }
-impl<P, R> Sealed for Signal<P, R> {}
+impl<P, R, M> Sealed for Signal<P, R, M> {}
 // Only a graph has signal wait nodes, so a step read of a durable-function run with a signal does not compile.
-impl<In, T, P: Value> StepReadDefinition<GraphRunRef<In, T>> for Signal<P, Infallible> {
+impl<In, T, P: Value, M: MatchKey> StepReadDefinition<GraphRunRef<In, T>>
+    for Signal<P, Infallible, M>
+{
     type Outcome = Result<P, StepError<NoError, SignalWaitEndReason>>;
 }
 

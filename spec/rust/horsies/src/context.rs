@@ -1137,8 +1137,8 @@ impl WorkflowContext {
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         unimplemented!("API design crate")
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
-    /// stops work: the other members stay as they are.
+    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
+    /// on: `wait_first_and_stop_others` stops them.
     pub async fn wait_first<M: WaitFirstMembers>(
         &self,
         members: M,
@@ -1146,9 +1146,28 @@ impl WorkflowContext {
     ) -> M::Answer {
         unimplemented!("API design crate")
     }
+    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
+    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
+    /// beside one.
+    pub async fn wait_first_and_stop_others<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> M::Answer {
+        unimplemented!("API design crate")
+    }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). A wait never stops work: the other members stay as they are.
+    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
     pub async fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        unimplemented!("API design crate")
+    }
+    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
+    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
+    pub async fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
         until: impl TimeBound,

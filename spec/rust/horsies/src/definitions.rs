@@ -507,14 +507,33 @@ impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
 // Signals, the end request, patches, definition values
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply) and how many signals of it
-/// may wait in one run's buffer (1 to 10,000). `reply` and `wait_reply` take only a reply type that crosses the wire,
-/// so neither compiles for a signal with no reply.
+/// Whether the sends and the waits of a signal give a match key: [`MatchKeyNotTaken`] or [`MatchKeyRequired`]. A send
+/// or a wait of the other form does not compile, so a forgotten key does not leave the signal in the buffer for a wait
+/// that has another key. Sealed.
+pub trait MatchKey: Sealed {}
+
+/// No send and no wait of the signal gives a match key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKeyNotTaken {}
+
+/// Each send and each wait of the signal gives a match key; a wait takes only the signals of its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKeyRequired {}
+
+impl Sealed for MatchKeyNotTaken {}
+impl MatchKey for MatchKeyNotTaken {}
+impl Sealed for MatchKeyRequired {}
+impl MatchKey for MatchKeyRequired {}
+
+/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply), how many signals of it
+/// may wait in one run's buffer (1 to 10,000), and whether each send and each wait of it gives a match key (`M`, a
+/// [`MatchKey`]). `reply` and `wait_reply` take only a reply type that crosses the wire, so neither compiles for a
+/// signal with no reply.
 #[derive(Debug)]
-pub struct Signal<P, R> {
+pub struct Signal<P, R, M = MatchKeyNotTaken> {
     name: &'static str,
     buffer_limit: u32,
-    types: PhantomData<fn(P, R) -> (P, R)>,
+    types: PhantomData<fn(P, R, M) -> (P, R)>,
 }
 
 impl<P, R> Signal<P, R> {
@@ -525,15 +544,33 @@ impl<P, R> Signal<P, R> {
             types: PhantomData,
         }
     }
-    pub fn name(&self) -> &'static str {
-        self.name
+    /// The signal whose sends and waits each give a match key.
+    pub const fn match_key_required(self) -> Signal<P, R, MatchKeyRequired> {
+        Signal {
+            name: self.name,
+            buffer_limit: self.buffer_limit,
+            types: PhantomData,
+        }
     }
     /// A send of this signal with `payload`.
     pub fn with(&self, payload: P) -> SignalCall<P, R> {
         unimplemented!("API design crate")
     }
-    /// A wait member: the next signal of this name sent without a `match_key`.
+    /// A wait member: the next signal of this name.
     pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<P, R, M> Signal<P, R, M> {
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl<P, R> Signal<P, R, MatchKeyRequired> {
+    /// A send of this signal with `payload` and its match key (1 to 255 bytes): only a wait with this key takes it.
+    pub fn with_match_key(&self, payload: P, match_key: impl Into<String>) -> SignalCall<P, R> {
         unimplemented!("API design crate")
     }
     /// A wait member: the next signal of this name with this match key.
@@ -542,15 +579,15 @@ impl<P, R> Signal<P, R> {
     }
 }
 
-impl<P, R> Clone for Signal<P, R> {
+impl<P, R, M> Clone for Signal<P, R, M> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<P, R> Copy for Signal<P, R> {}
+impl<P, R, M> Copy for Signal<P, R, M> {}
 
-/// One signal to send. `match_key`: only a wait with this key takes it. `dedup_key`: a second signal with this key
+/// One signal to send ([`Signal::with`], or [`Signal::with_match_key`]). `dedup_key`: a second signal with this key
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
 /// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
@@ -570,12 +607,6 @@ where
     P: Clone,
 {
     fn clone(&self) -> SignalCall<P, R, K> {
-        unimplemented!("API design crate")
-    }
-}
-
-impl<P, R, K: LostReplyRepair> SignalCall<P, R, K> {
-    pub fn match_key(self, key: impl Into<String>) -> SignalCall<P, R, K> {
         unimplemented!("API design crate")
     }
 }
@@ -1145,7 +1176,10 @@ macro_rules! durable_function_spec {
             pub fn retention(self, retention: Retention) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            pub fn signal<P: Value, R: Send + 'static>(self, signal: Signal<P, R>) -> $spec<D> {
+            pub fn signal<P: Value, R: Send + 'static, M: MatchKey>(
+                self,
+                signal: Signal<P, R, M>,
+            ) -> $spec<D> {
                 unimplemented!("API design crate")
             }
             pub fn publish<V: Value>(self, value: PublishedValue<V>) -> $spec<D> {
@@ -1242,7 +1276,10 @@ impl<D: Graph> GraphSpec<D> {
         unimplemented!("API design crate")
     }
     /// A graph signal takes no reply (`Infallible`).
-    pub fn signal<P: Value>(self, signal: Signal<P, std::convert::Infallible>) -> GraphSpec<D> {
+    pub fn signal<P: Value, M: MatchKey>(
+        self,
+        signal: Signal<P, std::convert::Infallible, M>,
+    ) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> GraphSpec<D> {

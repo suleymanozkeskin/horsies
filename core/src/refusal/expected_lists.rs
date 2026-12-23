@@ -165,6 +165,8 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 210] = [
     "INPUT_NOT_JSON",
     "ID_GENERATION_FAILED",
     "TEXT_HAS_NUL",
+    "SIGNAL_MATCH_KEY_MISSING",
+    "SIGNAL_MATCH_KEY_NOT_TAKEN",
     "KEY_CONFLICT",
     "RUN_LIMIT_FULL",
     "RUN_OF_ANOTHER_DEFINITION",
@@ -226,7 +228,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 210] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 159] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 161] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -250,6 +252,8 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 159] = [
     "LIMITED_WORKFLOW_WITHOUT_DEADLINE",
     "SIGNAL_NAME_RESERVED",
     "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
+    "SIGNAL_MATCH_KEY_MISSING",
+    "SIGNAL_MATCH_KEY_NOT_TAKEN",
     "ERROR_CODE_TEXT_INVALID",
     "ERROR_CODE_REPEATED",
     "ERROR_CODE_RESERVED",
@@ -650,7 +654,7 @@ pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 72] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 50] = [
+pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 52] = [
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -701,4 +705,6 @@ pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 50] = [
     "INPUT_NOT_JSON",
     "ID_GENERATION_FAILED",
     "TEXT_HAS_NUL",
+    "SIGNAL_MATCH_KEY_MISSING",
+    "SIGNAL_MATCH_KEY_NOT_TAKEN",
 ];

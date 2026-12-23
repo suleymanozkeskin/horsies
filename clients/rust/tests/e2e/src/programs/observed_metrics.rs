@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, EndHook, Execution, FirstOf1, InvalidConfig, NoError,
-    RunEndHookInput, RunStop, Signal, Task, TaskSpec, Telemetry, Worker, WorkflowContext,
+    DurableFunctionCall, DurableFunctionSpec, EndHook, Execution, FirstOf1, InvalidConfig,
+    MatchKeyRequired, NoError, RunEndHookInput, RunStop, Signal, Task, TaskSpec, Telemetry, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +33,8 @@ pub struct Letter {
     pub text: String,
 }
 
-pub const LETTER: Signal<Letter, Infallible> = Signal::new("obs01_letter", 4);
+pub const LETTER: Signal<Letter, Infallible, MatchKeyRequired> =
+    Signal::new("obs01_letter", 4).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiverIn {

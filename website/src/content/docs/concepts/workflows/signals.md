@@ -47,7 +47,7 @@ class ItemAck:
     position: int
 
 
-@horsies.signal("add_item", buffer_limit=3)
+@horsies.signal("add_item", buffer_limit=3, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class AddItem(Signal[ItemAck]):
     item: str
@@ -241,10 +241,11 @@ second basket: END_REQUEST_ACCEPTED_BY_CODE
 
 ## Declaring a Signal
 
-`@horsies.signal(name, buffer_limit=)` goes on a dataclass that extends `Signal`.
+`@horsies.signal(name, buffer_limit=, match_key=)` goes on a dataclass that extends `Signal`.
 
 - `name` is the stored name of the signal.
 - `buffer_limit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). A workflow holds one limit per signal name: two limits for one name in one workflow are refused with `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+- `match_key` says whether each send and each wait of the signal gives a match key: `MatchKey.NOT_TAKEN` (the default) or `MatchKey.REQUIRED`. See [Match Keys](#match-keys).
 - `Signal[R]` names the reply type `R`. `Signal` alone takes no reply.
 - A definition lists the signals that it receives: `signals=(AddItem,)`. A signal that the version of the run does not declare is refused with `SIGNAL_NOT_DECLARED`, also when another version of the workflow declares it. While a move to another version waits, a signal of either version is accepted.
 
@@ -264,7 +265,18 @@ A signal with a reply type goes only to a durable function. `Signaled(sent)` the
 
 ## Match Keys
 
-`match_key` selects the wait that takes a signal. A wait `AddItem.arrival(match_key="b1")` takes only a signal that was sent with `match_key="b1"`. A wait with no key takes only a signal that was sent with no key. One run can wait on many keys at once, so one run can serve many conversations.
+`match_key` selects the wait that takes a signal. A wait `AddItem.arrival(match_key="b1")` takes only a signal that was sent with `match_key="b1"`. One run can wait on many keys at once, so one run can serve many conversations.
+
+The declaration of the signal says whether it takes a match key:
+
+| `match_key` of `@horsies.signal` | Send and wait |
+|----------------------------------|---------------|
+| `MatchKey.NOT_TAKEN` (the default) | They give no match key. |
+| `MatchKey.REQUIRED` | Each of them gives one. |
+
+A send of the other form gives `NotSignaled(InvalidCall)`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
+
+A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SignalNotConsumedAtEndEvent` names the signal.
 
 ## Dedup Keys
 

@@ -389,7 +389,7 @@ fn workflow_ref(name: &str) -> Value {
 }
 
 fn signal_of(payload: &Value) -> Value {
-    json!({"name": super::tests::APPROVAL, "payload": payload, "match_key": null, "dedup_key": null})
+    json!({"name": super::tests::APPROVAL, "payload": payload, "match_key": { "declared": "NOT_TAKEN", "key": null }, "dedup_key": null})
 }
 
 fn read_args(run: Uuid) -> Value {

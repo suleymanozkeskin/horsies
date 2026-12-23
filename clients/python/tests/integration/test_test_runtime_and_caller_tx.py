@@ -27,7 +27,7 @@ class _PermErr(horsies.Error, code='PERM_ERR'):
     code: int
 
 
-@horsies.signal('test.approve', buffer_limit=4)
+@horsies.signal('test.approve', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class _ApproveSignal(horsies.Signal[str]):
     reviewer: str

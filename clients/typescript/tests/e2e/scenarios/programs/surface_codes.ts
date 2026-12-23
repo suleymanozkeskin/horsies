@@ -93,6 +93,7 @@ export const Go = defineSignal({
   name: "surface_codes_go",
   payload: h.object({ note: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export interface Label {

@@ -36,7 +36,7 @@ NAP: Final = timedelta(seconds=5)
 three test files at a time: that body begins 4.8 s before the sleep ends."""
 
 
-@horsies.signal('sig03_manager_approval', buffer_limit=2)
+@horsies.signal('sig03_manager_approval', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class ManagerApproval(horsies.Signal):
     approver: str
@@ -48,7 +48,7 @@ class FinanceApproval(horsies.Signal):
     approver: str
 
 
-@horsies.signal('sig03_race_signal', buffer_limit=1)
+@horsies.signal('sig03_race_signal', buffer_limit=1, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class RaceSignal(horsies.Signal):
     label: str

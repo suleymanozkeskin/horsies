@@ -11,7 +11,7 @@ import { callerSite, type SourceSite } from "./caller_site.ts";
 import { durationToMicros } from "./units.ts";
 import type { RunLimitInternal } from "./definitions.ts";
 import { limitKeyJsonText } from "./run_limit_key.ts";
-import { deadlineFact } from "./definitions.ts";
+import { deadlineFact, matchKeyOnWire } from "./definitions.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import type {
@@ -820,7 +820,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         body: {
           SIGNAL_WAIT: {
             signal_name: signal.name,
-            match_key: options.matchKey ?? null,
+            match_key: matchKeyOnWire(signal, options.matchKey),
             until: encodeTimerTarget(options.until),
             publish_as: null,
           },

@@ -604,6 +604,7 @@ async fn a_signal_before_the_build_of_a_run_makes_no_wake_up_due_after_the_build
 fn approval_wait(seconds: u64) -> GraphSignalWaitNodeSpec {
     GraphSignalWaitNodeSpec {
         signal_name: "approval".to_owned(),
+        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         match_key_digest: None,
         until: GraphTimerTarget::after_duration(Duration::from_secs(seconds)),
         publish_as: None,

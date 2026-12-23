@@ -41,6 +41,13 @@ const work = defineTask({
 
 const ping = defineSignal({ name: "utf8_ping", payload: h.object({ note: h.string() }), bufferLimit: 8 });
 
+const keyedPing = defineSignal({
+  name: "utf8_keyed_ping",
+  payload: h.object({ note: h.string() }),
+  bufferLimit: 8,
+  matchKey: "REQUIRED",
+});
+
 const target = defineDurableFunction({
   name: "utf8_target",
   version: 1,
@@ -49,7 +56,7 @@ const target = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
-  signals: [ping],
+  signals: [ping, keyedPing],
 });
 
 const sender = defineDurableFunction({
@@ -96,7 +103,7 @@ const DEFINITIONS = Definitions({
       const key = Once(LONE, { keep: WINDOW });
       const sent = await ctx.sendKeyed(work, { tag: input.tag }, { key });
       const started = await ctx.startKeyed(target, { tag: input.tag }, { key });
-      const signaled = await ctx.signal(target.ref(parsedRun(input.tag)), ping, { note: "n" }, { matchKey: LONE });
+      const signaled = await ctx.signal(target.ref(parsedRun(input.tag)), keyedPing, { note: "n" }, { matchKey: LONE });
       const signalOrStart = await ctx.signalOrStart(target, { tag: input.tag }, ping, { note: "n" }, { key, dedupKey: "ok" });
 
       return ok({ answers: [sent, started, signaled, signalOrStart].map(refusalOf) });
