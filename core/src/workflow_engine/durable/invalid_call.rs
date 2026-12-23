@@ -20,6 +20,7 @@ use crate::core::defaults::{STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::core::task::error::ErrorCodeTextRefusal;
 use crate::core::value_codec::ValueCodecError;
 use crate::refusal::CallField;
+use crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH;
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError};
 use crate::workflow_engine::lifecycle::CommandValidationError;
 use crate::workflow_engine::signals::{EndRequestValidationError, SignalValidationError};
@@ -74,7 +75,10 @@ pub enum InvalidDurableCall {
     #[error("the step deadline is not after its due time {due_at}")]
     StepDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
     /// The value of a publish is above the stored value limit.
-    #[error("the published value of {actual} bytes is above the limit of {limit} bytes")]
+    #[error(
+        "{ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH}: the published value of {actual} bytes is above \
+         the limit of {limit} bytes"
+    )]
     PublishedValueTooLarge { actual: usize, limit: usize },
     /// A publish of a value name that the workflow does not register.
     #[error("published value name {name:?} is not registered for workflow {workflow:?}")]
@@ -333,7 +337,7 @@ fn cancel_code(refusal: &TaskRunCancelValidationError) -> CodedArgument {
 mod tests {
     use super::*;
     use crate::core::task::error::ErrorCodeTextRefusal;
-    use crate::core::value_codec::{CodecOperation, CodecRole, CodecRoot};
+    use crate::core::value_codec::{CodecCrash, CodecOperation, CodecRole, CodecRoot};
 
     fn coded(code: InvalidCallCode, field: CallField) -> CodedArgument {
         CodedArgument { code, field }
@@ -515,6 +519,8 @@ mod tests {
         }
     }
 
+    /// A size is a refused argument. A failure of the codec makes the run due
+    /// again, for an input and for a reply.
     #[test]
     fn a_value_over_its_limit_is_refused_and_one_that_the_codec_fails_on_defers_the_call() {
         let over = ValueCodecError::StoredSizeExceeded {
@@ -540,6 +546,7 @@ mod tests {
             role: CodecRole::Input,
             root: CodecRoot::workflow_run(uuid::Uuid::from_u128(1)),
             operation: CodecOperation::Encode,
+            crash: CodecCrash::Panicked,
         };
         for end in [
             step_input_not_encoded(3, &failed),

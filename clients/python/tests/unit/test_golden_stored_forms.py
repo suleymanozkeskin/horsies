@@ -73,9 +73,6 @@ KNOWN_DRIFT: Final[dict[str, str]] = {
     'result_envelope::ok_bytes': 'the client reads bytes as base64 text; the core vector stores them as UTF-8 text',
     'task_input::datetime_naive': 'the client refuses a datetime without an offset ("must be timezone-aware")',
     'task_input::datetime_naive_whole_milliseconds': 'the client refuses a datetime without an offset ("must be timezone-aware")',
-    'schedule_pattern::cron_by_weekday': 'the text is 277 bytes; schedule_fire_times of the core refuses a pattern text above 255 bytes',
-    'schedule_pattern::cron_either_day': 'the text is 275 bytes; schedule_fire_times of the core refuses a pattern text above 255 bytes',
-    'schedule_pattern::cron_both_days': 'the text is 258 bytes; schedule_fire_times of the core refuses a pattern text above 255 bytes',
 }
 
 

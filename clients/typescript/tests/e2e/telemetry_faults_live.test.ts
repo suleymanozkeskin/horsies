@@ -7,7 +7,6 @@ import { get as httpGet, type IncomingMessage } from "node:http";
 import { connect as netConnect, createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import {
@@ -24,11 +23,10 @@ import {
   type TaskRunRef,
   type WorkerFacts,
 } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 240_000;
 const SNAPSHOT_WAIT_S = 90;
 const SERVING_WAIT_S = 60;
@@ -55,14 +53,8 @@ const SENDER_DEFS = Definitions({
 function workerSource(): string {
   return [
     `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `const quick = defineTask({ name: "ts_telemetry_quick", input: h.int(), output: h.int(), execution: "ISOLATED", timeout: Duration.seconds(30), cancelGrace: Duration.seconds(1), retry: Retry.none(), retention: Retention.days(1) });`,
     `const definitions = Definitions({ tasks: [implement(quick, async (_attempt, input) => ok(input + 1))] });`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const telemetry = {};`,
     `const metricsPort = process.env.HORSIES_E2E_METRICS_PORT;`,
     `if (metricsPort !== undefined && metricsPort !== "") { telemetry.metricsPort = Number(metricsPort); }`,

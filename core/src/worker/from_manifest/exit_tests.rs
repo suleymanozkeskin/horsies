@@ -46,6 +46,7 @@ use crate::worker::executor::slots::scripted::{
     shared_child_dying_with_its_runs, shared_child_with_a_stuck_run, stuck_run_log, TestDir,
 };
 use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::served_app::ServedApp;
 
 /// The `max_drain_time` of the draining test: far below the timeout of its
 /// tasks ([`SHARED_TIMEOUT_MICROS`]), so the kill at it is the drain kill.
@@ -79,7 +80,6 @@ fn one_shared_async_child(max_drain_time_micros: u64) -> Value {
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
         "drain_timeout_micros": 5_000_000,
-        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
 }
@@ -423,7 +423,6 @@ fn mixed_profile_of_seven_seats() -> Value {
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
         "drain_timeout_micros": 5_000_000,
-        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
 }
@@ -512,7 +511,7 @@ fn the_registration_declares_every_engine_written_code_once() {
     let manifest = super::tests::worker_manifest_on("postgresql://u@h/db", &command);
     let mut definitions = definitions();
     definitions.error_codes = vec!["CARD_DECLINED".to_owned(), "TASK_TIMEOUT".to_owned()];
-    let plan = plan_of(&manifest, &definitions).expect("a plan");
+    let plan = plan_of(&manifest, &definitions, &ServedApp::NoClient).expect("a plan");
     let codes = registration_of(&definitions, &plan).error_codes;
     assert_eq!(&codes[..2], ["CARD_DECLINED", "TASK_TIMEOUT"]);
     for code in engine_written_error_codes() {
@@ -610,7 +609,7 @@ fn the_start_hook_of_the_manifest_reaches_the_init_frame_and_a_zero_limit_is_ref
     let mut document = worker_document_on("postgresql://u@h/db", &command);
     document["child_launch"]["start_hook"] =
         json!({"kind": "START_HOOK", "max_duration_micros": 2_500_000});
-    let plan = plan_of(&parsed(&document), &definitions()).expect("a plan");
+    let plan = plan_of(&parsed(&document), &definitions(), &ServedApp::NoClient).expect("a plan");
     match plan.launch.start_hook {
         StartHookLimit::Within(limit) => assert_eq!(limit.get(), 2_500_000),
         StartHookLimit::NoStartHook => panic!("the manifest names a start hook"),
@@ -618,6 +617,7 @@ fn the_start_hook_of_the_manifest_reaches_the_init_frame_and_a_zero_limit_is_ref
     let plan = plan_of(
         &super::tests::worker_manifest_on("postgresql://u@h/db", &command),
         &definitions(),
+        &ServedApp::NoClient,
     )
     .expect("a plan");
     assert_eq!(plan.launch.start_hook, StartHookLimit::NoStartHook);

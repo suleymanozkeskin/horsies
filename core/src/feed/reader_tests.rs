@@ -19,8 +19,10 @@ use super::sequencer::{sequence_once, SequenceBatch};
 use super::support::{event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::process_listener::ProcessListener;
+use crate::catalog::InvalidCallCode;
 use crate::core::defaults::LOCK_NS_FEED_REGISTRY;
 use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+use crate::refusal::TextHasNul;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -92,6 +94,9 @@ fn a_reader_name_is_one_to_255_bytes_and_a_maximum_lag_is_at_least_one_minute() 
         FeedReaderName::parse(&"n".repeat(256)),
         Err(FeedReaderNameError::TooLong { bytes: 256 })
     );
+    let nul = FeedReaderName::parse("a\0b").expect_err("a NUL character");
+    assert_eq!(nul, FeedReaderNameError::HasNul(TextHasNul { offset: 1 }));
+    assert_eq!(nul.invalid_call(), InvalidCallCode::TextHasNul);
     assert_eq!(
         FeedMaxLag::new(Duration::from_secs(59)),
         Err(FeedMaxLagError::BelowMinimum {

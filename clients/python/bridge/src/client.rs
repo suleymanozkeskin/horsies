@@ -367,8 +367,7 @@ impl CoreClient {
         })
     }
 
-    /// The `Telemetry.logs` of the app: `"TEXT"` or `"JSON"`. A worker child
-    /// passes it to `serve_child_blocking`.
+    /// The `Telemetry.logs` of the app: `"TEXT"` or `"JSON"`.
     fn log_format(&self) -> &'static str {
         match self.client.log_format() {
             LogFormat::Text => "TEXT",
@@ -521,7 +520,8 @@ pub fn check_exit_code_of_not_run(cause: &str) -> PyResult<u8> {
 }
 
 /// The exit status that the wire text `name` names (`PASSED`, `FINDINGS`,
-/// `PROBLEMS`, `TRANSIENT`, `APP_IMPORT_RAISED`, `USAGE_INVALID`).
+/// `PROBLEMS`, `TRANSIENT`, `APP_IMPORT_RAISED`, `USAGE_INVALID`,
+/// `CHECK_CRASHED`).
 ///
 /// Errors: `ValueError` for another text.
 #[pyfunction]

@@ -252,7 +252,8 @@ export const outcomesOf: T.outcomesOfApi = engine_outcomesOf;
 export const valuesOf: T.valuesOfApi = engine_valuesOf;
 
 /** The checks of `horsies check`, from code, with no worker and no database: every definition, every graph builder on
- * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. Pure. */
+ * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. It
+ * reads the source files that declare the definitions. */
 export function check(definitions: T.Definitions): ReturnType<T.checkApi> {
   return engine_check(definitions);
 }

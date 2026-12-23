@@ -186,7 +186,6 @@ __all__ = [
     'CtxRunChildReqEndHooksItemWorkflowVersion',
     'CtxRunChildReqEndHooksItem',
     'CtxRunChildReqDeadlineOfVersion',
-    'CtxRunChildReqDeadlineAt',
     'CtxRunChildReqDeadlineAfterDue',
     'CtxRunChildReqDeadlineNoDeadline',
     'CtxRunChildReqDeadline',
@@ -203,11 +202,11 @@ __all__ = [
     'CtxStartChildReqEndHooksItemWorkflowVersion',
     'CtxStartChildReqEndHooksItem',
     'CtxStartChildReqDeadlineOfVersion',
-    'CtxStartChildReqDeadlineAt',
     'CtxStartChildReqDeadlineAfterDue',
     'CtxStartChildReqDeadlineNoDeadline',
     'CtxStartChildReqDeadline',
     'CtxStartChildReq',
+    'CtxStartChildAnsRefused',
     'CtxStartChildAns',
     'CtxSleepReqTargetAfterDuration',
     'CtxSleepReqTargetUntil',
@@ -444,14 +443,16 @@ __all__ = [
     'CtxSignalOrStartAns',
     'CtxReplyReqReceived',
     'CtxReplyReq',
-    'CtxReplyAnsReplied',
-    'CtxReplyAnsAlreadyReplied',
     'CtxReplyAns',
     'CtxRequestEndReqTargetRetentionDays',
     'CtxRequestEndReqTargetRetentionForever',
     'CtxRequestEndReqTargetRetentionNotKnown',
     'CtxRequestEndReqTargetRetention',
     'CtxRequestEndReqTarget',
+    'CtxRequestEndReqExpectedDefinitionNamed',
+    'CtxRequestEndReqExpectedDefinitionNotKnown',
+    'CtxRequestEndReqExpectedDefinition',
+    'CtxRequestEndReqExpected',
     'CtxRequestEndReq',
     'CtxRequestEndAnsAnsweredAnswerRecorded',
     'CtxRequestEndAnsAnsweredAnswerAlreadyRequested',
@@ -472,6 +473,10 @@ __all__ = [
     'CtxCommandWorkflowRunReqTargetRetentionNotKnown',
     'CtxCommandWorkflowRunReqTargetRetention',
     'CtxCommandWorkflowRunReqTarget',
+    'CtxCommandWorkflowRunReqExpectedDefinitionNamed',
+    'CtxCommandWorkflowRunReqExpectedDefinitionNotKnown',
+    'CtxCommandWorkflowRunReqExpectedDefinition',
+    'CtxCommandWorkflowRunReqExpected',
     'CtxCommandWorkflowRunReqActionPause',
     'CtxCommandWorkflowRunReqActionResume',
     'CtxCommandWorkflowRunReqActionUnblock',
@@ -505,12 +510,16 @@ __all__ = [
     'CtxCancelTaskRunReqTargetRetentionNotKnown',
     'CtxCancelTaskRunReqTargetRetention',
     'CtxCancelTaskRunReqTarget',
+    'CtxCancelTaskRunReqExpectedNamed',
+    'CtxCancelTaskRunReqExpectedNotKnown',
+    'CtxCancelTaskRunReqExpected',
     'CtxCancelTaskRunReq',
     'CtxCancelTaskRunAnsApplied',
     'CtxCancelTaskRunAnsAlreadyCancelling',
     'CtxCancelTaskRunAnsAlreadyEnded',
     'CtxCancelTaskRunAnsRefusedTaskRunning',
     'CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun',
+    'CtxCancelTaskRunAnsRunOfAnotherDefinition',
     'CtxCancelTaskRunAnsAbsent',
     'CtxCancelTaskRunAns',
     'CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays',
@@ -518,12 +527,19 @@ __all__ = [
     'CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown',
     'CtxReadOtherRunReqTargetWorkflowRunRunRetention',
     'CtxReadOtherRunReqTargetWorkflowRunRun',
+    'CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed',
+    'CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown',
+    'CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition',
+    'CtxReadOtherRunReqTargetWorkflowRunExpected',
     'CtxReadOtherRunReqTargetWorkflowRun',
     'CtxReadOtherRunReqTargetTaskRunRunRetentionDays',
     'CtxReadOtherRunReqTargetTaskRunRunRetentionForever',
     'CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown',
     'CtxReadOtherRunReqTargetTaskRunRunRetention',
     'CtxReadOtherRunReqTargetTaskRunRun',
+    'CtxReadOtherRunReqTargetTaskRunExpectedNamed',
+    'CtxReadOtherRunReqTargetTaskRunExpectedNotKnown',
+    'CtxReadOtherRunReqTargetTaskRunExpected',
     'CtxReadOtherRunReqTargetTaskRun',
     'CtxReadOtherRunReqTarget',
     'CtxReadOtherRunReqWhatState',
@@ -671,6 +687,10 @@ __all__ = [
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue',
@@ -681,14 +701,17 @@ __all__ = [
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun',
     'CtxWaitFirstReqMembersItemChangeMemberObserveWatched',
     'CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet',
-    'CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq',
-    'CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken',
+    'CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable',
     'CtxWaitFirstReqMembersItemChangeMemberObserveAfter',
     'CtxWaitFirstReqMembersItemChangeMemberObserve',
     'CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays',
@@ -799,6 +822,14 @@ __all__ = [
     'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished',
     'CtxWaitFirstAnsChangedAnswerObservedFact',
     'CtxWaitFirstAnsChangedAnswerObserved',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusal',
     'CtxWaitFirstAnsChangedAnswerRefused',
     'CtxWaitFirstAnsChangedAnswerReplied',
     'CtxWaitFirstAnsChangedAnswerReplyNotComing',
@@ -822,6 +853,10 @@ __all__ = [
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue',
@@ -832,14 +867,17 @@ __all__ = [
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown',
+    'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun',
     'CtxWaitAllReqMembersItemChangeMemberObserveWatched',
     'CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet',
-    'CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq',
-    'CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount',
+    'CtxWaitAllReqMembersItemChangeMemberObserveAfterToken',
+    'CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable',
     'CtxWaitAllReqMembersItemChangeMemberObserveAfter',
     'CtxWaitAllReqMembersItemChangeMemberObserve',
     'CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays',
@@ -952,6 +990,14 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFact',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing',
@@ -1581,11 +1627,6 @@ class CtxRunChildReqDeadlineOfVersion:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxRunChildReqDeadlineAt:
-    instant: datetime
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRunChildReqDeadlineAfterDue:
     duration: timedelta
 
@@ -1595,7 +1636,7 @@ class CtxRunChildReqDeadlineNoDeadline:
     pass
 
 
-type CtxRunChildReqDeadline = CtxRunChildReqDeadlineOfVersion | CtxRunChildReqDeadlineAt | CtxRunChildReqDeadlineAfterDue | CtxRunChildReqDeadlineNoDeadline
+type CtxRunChildReqDeadline = CtxRunChildReqDeadlineOfVersion | CtxRunChildReqDeadlineAfterDue | CtxRunChildReqDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1674,11 +1715,6 @@ class CtxStartChildReqDeadlineOfVersion:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxStartChildReqDeadlineAt:
-    instant: datetime
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxStartChildReqDeadlineAfterDue:
     duration: timedelta
 
@@ -1688,7 +1724,7 @@ class CtxStartChildReqDeadlineNoDeadline:
     pass
 
 
-type CtxStartChildReqDeadline = CtxStartChildReqDeadlineOfVersion | CtxStartChildReqDeadlineAt | CtxStartChildReqDeadlineAfterDue | CtxStartChildReqDeadlineNoDeadline
+type CtxStartChildReqDeadline = CtxStartChildReqDeadlineOfVersion | CtxStartChildReqDeadlineAfterDue | CtxStartChildReqDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1704,11 +1740,19 @@ class CtxStartChildReq:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxStartChildAnsRefused:
+    error_code: str
+    error_message: str | None = None
+    ended_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxStartChildAns:
     step_seq: int
     kind: Literal['QUEUED_TASK', 'INLINE_TASK', 'DATABASE_TASK', 'CHILD_WORKFLOW', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'SIGNAL_REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FIRST', 'WAIT_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN_NODE', 'SEND', 'START']
     task_run_id: uuid.UUID | None = None
     child_workflow_run_id: uuid.UUID | None = None
+    refused: CtxStartChildAnsRefused | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2921,16 +2965,8 @@ class CtxReplyReq:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxReplyAnsReplied:
+class CtxReplyAns:
     pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class CtxReplyAnsAlreadyReplied:
-    replied_at_micros: datetime
-
-
-type CtxReplyAns = CtxReplyAnsReplied | CtxReplyAnsAlreadyReplied
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2958,8 +2994,28 @@ class CtxRequestEndReqTarget:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRequestEndReqExpectedDefinitionNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRequestEndReqExpectedDefinitionNotKnown:
+    pass
+
+
+type CtxRequestEndReqExpectedDefinition = CtxRequestEndReqExpectedDefinitionNamed | CtxRequestEndReqExpectedDefinitionNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRequestEndReqExpected:
+    definition: CtxRequestEndReqExpectedDefinition
+    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRequestEndReq:
     target: CtxRequestEndReqTarget
+    expected: CtxRequestEndReqExpected
     window: timedelta
     reason: str
 
@@ -3054,6 +3110,25 @@ class CtxCommandWorkflowRunReqTarget:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxCommandWorkflowRunReqExpectedDefinitionNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxCommandWorkflowRunReqExpectedDefinitionNotKnown:
+    pass
+
+
+type CtxCommandWorkflowRunReqExpectedDefinition = CtxCommandWorkflowRunReqExpectedDefinitionNamed | CtxCommandWorkflowRunReqExpectedDefinitionNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxCommandWorkflowRunReqExpected:
+    definition: CtxCommandWorkflowRunReqExpectedDefinition
+    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxCommandWorkflowRunReqActionPause:
     pass
 
@@ -3089,6 +3164,7 @@ type CtxCommandWorkflowRunReqAction = CtxCommandWorkflowRunReqActionPause | CtxC
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxCommandWorkflowRunReq:
     target: CtxCommandWorkflowRunReqTarget
+    expected: CtxCommandWorkflowRunReqExpected
     action: CtxCommandWorkflowRunReqAction
     reason: str
 
@@ -3215,8 +3291,22 @@ class CtxCancelTaskRunReqTarget:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxCancelTaskRunReqExpectedNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxCancelTaskRunReqExpectedNotKnown:
+    pass
+
+
+type CtxCancelTaskRunReqExpected = CtxCancelTaskRunReqExpectedNamed | CtxCancelTaskRunReqExpectedNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxCancelTaskRunReq:
     target: CtxCancelTaskRunReqTarget
+    expected: CtxCancelTaskRunReqExpected
     scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING']
     reason: str
 
@@ -3249,11 +3339,16 @@ class CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxCancelTaskRunAnsRunOfAnotherDefinition:
+    found: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxCancelTaskRunAnsAbsent:
-    pass
+    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
 
 
-type CtxCancelTaskRunAns = CtxCancelTaskRunAnsApplied | CtxCancelTaskRunAnsAlreadyCancelling | CtxCancelTaskRunAnsAlreadyEnded | CtxCancelTaskRunAnsRefusedTaskRunning | CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun | CtxCancelTaskRunAnsAbsent
+type CtxCancelTaskRunAns = CtxCancelTaskRunAnsApplied | CtxCancelTaskRunAnsAlreadyCancelling | CtxCancelTaskRunAnsAlreadyEnded | CtxCancelTaskRunAnsRefusedTaskRunning | CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun | CtxCancelTaskRunAnsRunOfAnotherDefinition | CtxCancelTaskRunAnsAbsent
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3281,9 +3376,28 @@ class CtxReadOtherRunReqTargetWorkflowRunRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown:
+    pass
+
+
+type CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition = CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed | CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunReqTargetWorkflowRunExpected:
+    definition: CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition
+    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunReqTargetWorkflowRun:
     run: CtxReadOtherRunReqTargetWorkflowRunRun
-    workflow_name: str
+    expected: CtxReadOtherRunReqTargetWorkflowRunExpected
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3311,9 +3425,22 @@ class CtxReadOtherRunReqTargetTaskRunRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunReqTargetTaskRunExpectedNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunReqTargetTaskRunExpectedNotKnown:
+    pass
+
+
+type CtxReadOtherRunReqTargetTaskRunExpected = CtxReadOtherRunReqTargetTaskRunExpectedNamed | CtxReadOtherRunReqTargetTaskRunExpectedNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunReqTargetTaskRun:
     run: CtxReadOtherRunReqTargetTaskRunRun
-    task_name: str
+    expected: CtxReadOtherRunReqTargetTaskRunExpected
 
 
 type CtxReadOtherRunReqTarget = CtxReadOtherRunReqTargetWorkflowRun | CtxReadOtherRunReqTargetTaskRun
@@ -3583,7 +3710,7 @@ class CtxReadOtherRunAnsWorkflowStateStateEndFailed:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn:
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3822,7 +3949,7 @@ class CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseNoCause:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn:
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3949,7 +4076,7 @@ class CtxReadOtherRunAnsTaskStateStateStateEndedEnd:
     worker_id: int | None = None
     claimed_at: datetime | None = None
     began_at: datetime | None = None
-    ended_how: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH'] | None = None
+    ended_how: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH'] | None = None
     exit_kind: Literal['OS_SIGNAL', 'CORE_STOPPED', 'EXIT_CODE', 'PROTOCOL_VIOLATION', 'NOT_SEEN'] | None = None
     exit_value: int | None = None
     cause: CtxReadOtherRunAnsTaskStateStateStateEndedEndCause
@@ -4123,6 +4250,25 @@ class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown:
+    pass
+
+
+type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected:
+    definition: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition
+    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd:
     pass
 
@@ -4134,7 +4280,6 @@ class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue:
-    workflow_name: str
     value_name: str
 
 
@@ -4144,6 +4289,7 @@ type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact = CtxWa
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun:
     run: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun
+    expected: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected
     fact: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact
 
 
@@ -4172,13 +4318,25 @@ class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown:
+    pass
+
+
+type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue:
-    task_name: str
     value_name: str
 
 
@@ -4188,6 +4346,7 @@ type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact = CtxWaitFi
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun:
     run: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun
+    expected: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected
     fact: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact
 
 
@@ -4200,16 +4359,16 @@ class CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq:
-    seq: int
+class CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken:
+    token: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount:
-    count: int
+class CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable:
+    pass
 
 
-type CtxWaitFirstReqMembersItemChangeMemberObserveAfter = CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet | CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq | CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount
+type CtxWaitFirstReqMembersItemChangeMemberObserveAfter = CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet | CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken | CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4636,7 +4795,7 @@ class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndFailed:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn:
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4828,8 +4987,47 @@ class CtxWaitFirstAnsChangedAnswerObserved:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition:
+    found: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared:
+    value_name: str
+    definition: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun:
+    cause: Literal['ANOTHER_RUN', 'OF_PUBLISHED_VALUE', 'OF_STATE', 'ANOTHER_VALUE', 'NOT_READABLE']
+
+
+type CtxWaitFirstAnsChangedAnswerRefusedRefusal = CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention | CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition | CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared | CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerRefused:
-    refusal: Literal['RUN_NOT_FOUND', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_DROPPED_BY_RETENTION', 'WAIT_TARGET_RUNS_INSIDE_WAKE_UP']
+    refusal: CtxWaitFirstAnsChangedAnswerRefusedRefusal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4941,6 +5139,25 @@ class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown:
+    pass
+
+
+type CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition = CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected:
+    definition: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition
+    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd:
     pass
 
@@ -4952,7 +5169,6 @@ class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue:
-    workflow_name: str
     value_name: str
 
 
@@ -4962,6 +5178,7 @@ type CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact = CtxWait
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun:
     run: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun
+    expected: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected
     fact: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact
 
 
@@ -4990,13 +5207,25 @@ class CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed:
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown:
+    pass
+
+
+type CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected = CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue:
-    task_name: str
     value_name: str
 
 
@@ -5006,6 +5235,7 @@ type CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact = CtxWaitAllR
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun:
     run: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun
+    expected: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected
     fact: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact
 
 
@@ -5018,16 +5248,16 @@ class CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq:
-    seq: int
+class CtxWaitAllReqMembersItemChangeMemberObserveAfterToken:
+    token: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount:
-    count: int
+class CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable:
+    pass
 
 
-type CtxWaitAllReqMembersItemChangeMemberObserveAfter = CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet | CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq | CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount
+type CtxWaitAllReqMembersItemChangeMemberObserveAfter = CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet | CtxWaitAllReqMembersItemChangeMemberObserveAfterToken | CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5452,7 +5682,7 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateState
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn:
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5644,8 +5874,47 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition:
+    found: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared:
+    value_name: str
+    definition: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun:
+    cause: Literal['ANOTHER_RUN', 'OF_PUBLISHED_VALUE', 'OF_STATE', 'ANOTHER_VALUE', 'NOT_READABLE']
+
+
+type CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal = CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused:
-    refusal: Literal['RUN_NOT_FOUND', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_DROPPED_BY_RETENTION', 'WAIT_TARGET_RUNS_INSIDE_WAKE_UP']
+    refusal: CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5831,8 +6100,8 @@ class CtxUnansweredReplyFailedErrorWorkflowFailed:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxUnansweredReplyFailedErrorInvalidCall:
     detail: str
-    code: Literal['INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED']
-    field: Literal['key', 'key.keep', 'task', 'workflow', 'input', 'delay', 'deadline', 'priority', 'retention', 'payload', 'match_key', 'dedup_key', 'run', 'source', 'reason', 'items', 'name', 'target', 'pattern', 'timezone', 'catch_up', 'deadline_after', 'fire_time', 'page_size', 'after', 'from_at', 'to_at', 'max_open', 'role', 'start', 'max_lag', 'max_wait', 'filter', 'worker', 'version', 'max_runs', 'handler', 'allow_commands', 'definitions', 'database', 'connection', 'lost', 'call', 'published', 'sent', 'step', 'scope', 'running_steps', 'quarantine', 'window', 'chunk', 'value', 'until', 'end_hooks', 'when_parent_ends', 'received', 'pending', 'on_signal', 'patch', 'compute', 'members', 'state', 'before', 'end', 'reasons', 'id', 'text', 'url', 'point', 'by', 'stand_in', 'max_steps', 'wake_up_crash_limit', 'error_code']
+    code: Literal['INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED', 'TEXT_HAS_NUL']
+    field: Literal['key', 'key.keep', 'task', 'queue', 'workflow', 'input', 'delay', 'deadline', 'priority', 'retention', 'payload', 'match_key', 'dedup_key', 'run', 'source', 'reason', 'items', 'name', 'target', 'pattern', 'timezone', 'catch_up', 'deadline_after', 'fire_time', 'page_size', 'after', 'from_at', 'to_at', 'max_open', 'role', 'start', 'max_lag', 'max_wait', 'filter', 'worker', 'version', 'max_runs', 'handler', 'allow_commands', 'definitions', 'database', 'connection', 'lost', 'call', 'published', 'sent', 'step', 'scope', 'running_steps', 'quarantine', 'window', 'chunk', 'value', 'until', 'end_hooks', 'when_parent_ends', 'received', 'pending', 'on_signal', 'patch', 'compute', 'members', 'state', 'before', 'end', 'reasons', 'id', 'text', 'url', 'point', 'by', 'stand_in', 'max_steps', 'wake_up_crash_limit', 'error_code']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5938,7 +6207,7 @@ class CtxUnansweredReplyFailed:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxUnansweredReplyDefect:
     subject: str
-    cause_code: Literal['APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED']
+    cause_code: Literal['APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED', 'WORKER_START_REFUSED', 'CALLER_DRIVER_FAILED', 'TEST_RUNTIME_STEP_FAILED']
     cause: str
 
 
@@ -7133,12 +7402,6 @@ def _enc_CtxRunChildReqDeadlineOfVersion(val: CtxRunChildReqDeadlineOfVersion, e
     return obj
 
 
-def _enc_CtxRunChildReqDeadlineAt(val: CtxRunChildReqDeadlineAt, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['instant'] = enc.epoch_micros(val.instant)
-    return obj
-
-
 def _enc_CtxRunChildReqDeadlineAfterDue(val: CtxRunChildReqDeadlineAfterDue, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['duration'] = enc.micros(val.duration)
@@ -7155,10 +7418,6 @@ def _enc_CtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder) -
         case CtxRunChildReqDeadlineOfVersion():
             obj = _enc_CtxRunChildReqDeadlineOfVersion(val, enc)
             obj['kind'] = 'of_version'
-            return obj
-        case CtxRunChildReqDeadlineAt():
-            obj = _enc_CtxRunChildReqDeadlineAt(val, enc)
-            obj['kind'] = 'at'
             return obj
         case CtxRunChildReqDeadlineAfterDue():
             obj = _enc_CtxRunChildReqDeadlineAfterDue(val, enc)
@@ -7326,12 +7585,6 @@ def _enc_CtxStartChildReqDeadlineOfVersion(val: CtxStartChildReqDeadlineOfVersio
     return obj
 
 
-def _enc_CtxStartChildReqDeadlineAt(val: CtxStartChildReqDeadlineAt, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['instant'] = enc.epoch_micros(val.instant)
-    return obj
-
-
 def _enc_CtxStartChildReqDeadlineAfterDue(val: CtxStartChildReqDeadlineAfterDue, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['duration'] = enc.micros(val.duration)
@@ -7348,10 +7601,6 @@ def _enc_CtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEncode
         case CtxStartChildReqDeadlineOfVersion():
             obj = _enc_CtxStartChildReqDeadlineOfVersion(val, enc)
             obj['kind'] = 'of_version'
-            return obj
-        case CtxStartChildReqDeadlineAt():
-            obj = _enc_CtxStartChildReqDeadlineAt(val, enc)
-            obj['kind'] = 'at'
             return obj
         case CtxStartChildReqDeadlineAfterDue():
             obj = _enc_CtxStartChildReqDeadlineAfterDue(val, enc)
@@ -7382,6 +7631,23 @@ def _enc_CtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder) -> dict[str, 
     return obj
 
 
+def _dec_CtxStartChildAnsRefused(raw: object, dec: WireDecoder) -> CtxStartChildAnsRefused:
+    obj = dec.expect_dict(raw, 'CtxStartChildAnsRefused')
+    if 'error_code' not in obj:
+        raise WireDecodeError(f'missing member CtxStartChildAnsRefused.error_code')
+    raw_v = obj['error_code']
+    f_error_code = dec.expect_str(raw_v, 'CtxStartChildAnsRefused.error_code')
+    raw_v = obj.get('error_message')
+    f_error_message = None if raw_v is None else dec.expect_str(raw_v, 'CtxStartChildAnsRefused.error_message')
+    raw_v = obj.get('ended_at')
+    f_ended_at = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'CtxStartChildAnsRefused.ended_at')
+    return CtxStartChildAnsRefused(
+        error_code=f_error_code,
+        error_message=f_error_message,
+        ended_at=f_ended_at,
+    )
+
+
 def _dec_CtxStartChildAns(raw: object, dec: WireDecoder) -> CtxStartChildAns:
     obj = dec.expect_dict(raw, 'CtxStartChildAns')
     if 'step_seq' not in obj:
@@ -7396,11 +7662,14 @@ def _dec_CtxStartChildAns(raw: object, dec: WireDecoder) -> CtxStartChildAns:
     f_task_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'CtxStartChildAns.task_run_id')
     raw_v = obj.get('child_workflow_run_id')
     f_child_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'CtxStartChildAns.child_workflow_run_id')
+    raw_v = obj.get('refused')
+    f_refused = None if raw_v is None else _dec_CtxStartChildAnsRefused(raw_v, dec)
     return CtxStartChildAns(
         step_seq=f_step_seq,
         kind=f_kind,
         task_run_id=f_task_run_id,
         child_workflow_run_id=f_child_workflow_run_id,
+        refused=f_refused,
     )
 
 
@@ -9998,30 +10267,9 @@ def _enc_CtxReplyReq(val: CtxReplyReq, enc: WireEncoder) -> dict[str, object]:
     return obj
 
 
-def _dec_CtxReplyAnsReplied(raw: object, dec: WireDecoder) -> CtxReplyAnsReplied:
-    _ = dec.expect_dict(raw, 'CtxReplyAnsReplied')
-    return CtxReplyAnsReplied()
-
-
-def _dec_CtxReplyAnsAlreadyReplied(raw: object, dec: WireDecoder) -> CtxReplyAnsAlreadyReplied:
-    obj = dec.expect_dict(raw, 'CtxReplyAnsAlreadyReplied')
-    if 'replied_at_micros' not in obj:
-        raise WireDecodeError(f'missing member CtxReplyAnsAlreadyReplied.replied_at_micros')
-    raw_v = obj['replied_at_micros']
-    f_replied_at_micros = dec.expect_epoch_micros(raw_v, 'CtxReplyAnsAlreadyReplied.replied_at_micros')
-    return CtxReplyAnsAlreadyReplied(
-        replied_at_micros=f_replied_at_micros,
-    )
-
-
 def _dec_CtxReplyAns(raw: object, dec: WireDecoder) -> CtxReplyAns:
-    obj = dec.expect_dict(raw, 'CtxReplyAns')
-    tag_val = dec.expect_str(obj.get('kind'), 'CtxReplyAns.kind')
-    if tag_val == 'replied':
-        return _dec_CtxReplyAnsReplied(obj, dec)
-    elif tag_val == 'already_replied':
-        return _dec_CtxReplyAnsAlreadyReplied(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxReplyAns')
+    _ = dec.expect_dict(raw, 'CtxReplyAns')
+    return CtxReplyAns()
 
 
 def _enc_CtxRequestEndReqTargetRetentionDays(val: CtxRequestEndReqTargetRetentionDays, enc: WireEncoder) -> dict[str, object]:
@@ -10065,9 +10313,42 @@ def _enc_CtxRequestEndReqTarget(val: CtxRequestEndReqTarget, enc: WireEncoder) -
     return obj
 
 
+def _enc_CtxRequestEndReqExpectedDefinitionNamed(val: CtxRequestEndReqExpectedDefinitionNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxRequestEndReqExpectedDefinitionNotKnown(val: CtxRequestEndReqExpectedDefinitionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxRequestEndReqExpectedDefinition(val: CtxRequestEndReqExpectedDefinition, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxRequestEndReqExpectedDefinitionNamed():
+            obj = _enc_CtxRequestEndReqExpectedDefinitionNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxRequestEndReqExpectedDefinitionNotKnown():
+            obj = _enc_CtxRequestEndReqExpectedDefinitionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxRequestEndReqExpectedDefinition: {type(val).__name__}')
+
+
+def _enc_CtxRequestEndReqExpected(val: CtxRequestEndReqExpected, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['definition'] = _enc_CtxRequestEndReqExpectedDefinition(val.definition, enc)
+    obj['form'] = val.form
+    return obj
+
+
 def _enc_CtxRequestEndReq(val: CtxRequestEndReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_CtxRequestEndReqTarget(val.target, enc)
+    obj['expected'] = _enc_CtxRequestEndReqExpected(val.expected, enc)
     obj['window'] = enc.micros(val.window)
     obj['reason'] = val.reason
     return obj
@@ -10272,6 +10553,38 @@ def _enc_CtxCommandWorkflowRunReqTarget(val: CtxCommandWorkflowRunReqTarget, enc
     return obj
 
 
+def _enc_CtxCommandWorkflowRunReqExpectedDefinitionNamed(val: CtxCommandWorkflowRunReqExpectedDefinitionNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxCommandWorkflowRunReqExpectedDefinitionNotKnown(val: CtxCommandWorkflowRunReqExpectedDefinitionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxCommandWorkflowRunReqExpectedDefinition(val: CtxCommandWorkflowRunReqExpectedDefinition, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxCommandWorkflowRunReqExpectedDefinitionNamed():
+            obj = _enc_CtxCommandWorkflowRunReqExpectedDefinitionNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxCommandWorkflowRunReqExpectedDefinitionNotKnown():
+            obj = _enc_CtxCommandWorkflowRunReqExpectedDefinitionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxCommandWorkflowRunReqExpectedDefinition: {type(val).__name__}')
+
+
+def _enc_CtxCommandWorkflowRunReqExpected(val: CtxCommandWorkflowRunReqExpected, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['definition'] = _enc_CtxCommandWorkflowRunReqExpectedDefinition(val.definition, enc)
+    obj['form'] = val.form
+    return obj
+
+
 def _enc_CtxCommandWorkflowRunReqActionPause(val: CtxCommandWorkflowRunReqActionPause, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     return obj
@@ -10339,6 +10652,7 @@ def _enc_CtxCommandWorkflowRunReqAction(val: CtxCommandWorkflowRunReqAction, enc
 def _enc_CtxCommandWorkflowRunReq(val: CtxCommandWorkflowRunReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_CtxCommandWorkflowRunReqTarget(val.target, enc)
+    obj['expected'] = _enc_CtxCommandWorkflowRunReqExpected(val.expected, enc)
     obj['action'] = _enc_CtxCommandWorkflowRunReqAction(val.action, enc)
     obj['reason'] = val.reason
     return obj
@@ -10633,9 +10947,35 @@ def _enc_CtxCancelTaskRunReqTarget(val: CtxCancelTaskRunReqTarget, enc: WireEnco
     return obj
 
 
+def _enc_CtxCancelTaskRunReqExpectedNamed(val: CtxCancelTaskRunReqExpectedNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxCancelTaskRunReqExpectedNotKnown(val: CtxCancelTaskRunReqExpectedNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxCancelTaskRunReqExpected(val: CtxCancelTaskRunReqExpected, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxCancelTaskRunReqExpectedNamed():
+            obj = _enc_CtxCancelTaskRunReqExpectedNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxCancelTaskRunReqExpectedNotKnown():
+            obj = _enc_CtxCancelTaskRunReqExpectedNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxCancelTaskRunReqExpected: {type(val).__name__}')
+
+
 def _enc_CtxCancelTaskRunReq(val: CtxCancelTaskRunReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_CtxCancelTaskRunReqTarget(val.target, enc)
+    obj['expected'] = _enc_CtxCancelTaskRunReqExpected(val.expected, enc)
     obj['scope'] = val.scope
     obj['reason'] = val.reason
     return obj
@@ -10700,9 +11040,26 @@ def _dec_CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun(raw: object, dec: WireDec
     )
 
 
+def _dec_CtxCancelTaskRunAnsRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxCancelTaskRunAnsRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxCancelTaskRunAnsRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxCancelTaskRunAnsRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxCancelTaskRunAnsRunOfAnotherDefinition.found')
+    return CtxCancelTaskRunAnsRunOfAnotherDefinition(
+        found=f_found,
+    )
+
+
 def _dec_CtxCancelTaskRunAnsAbsent(raw: object, dec: WireDecoder) -> CtxCancelTaskRunAnsAbsent:
-    _ = dec.expect_dict(raw, 'CtxCancelTaskRunAnsAbsent')
-    return CtxCancelTaskRunAnsAbsent()
+    obj = dec.expect_dict(raw, 'CtxCancelTaskRunAnsAbsent')
+    if 'reason' not in obj:
+        raise WireDecodeError(f'missing member CtxCancelTaskRunAnsAbsent.reason')
+    raw_v = obj['reason']
+    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxCancelTaskRunAnsAbsent.reason'))
+    return CtxCancelTaskRunAnsAbsent(
+        reason=f_reason,
+    )
 
 
 def _dec_CtxCancelTaskRunAns(raw: object, dec: WireDecoder) -> CtxCancelTaskRunAns:
@@ -10718,6 +11075,8 @@ def _dec_CtxCancelTaskRunAns(raw: object, dec: WireDecoder) -> CtxCancelTaskRunA
         return _dec_CtxCancelTaskRunAnsRefusedTaskRunning(obj, dec)
     elif tag_val == 'task_run_is_step_of_workflow_run':
         return _dec_CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun(obj, dec)
+    elif tag_val == 'run_of_another_definition':
+        return _dec_CtxCancelTaskRunAnsRunOfAnotherDefinition(obj, dec)
     elif tag_val == 'absent':
         return _dec_CtxCancelTaskRunAnsAbsent(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxCancelTaskRunAns')
@@ -10764,10 +11123,42 @@ def _enc_CtxReadOtherRunReqTargetWorkflowRunRun(val: CtxReadOtherRunReqTargetWor
     return obj
 
 
+def _enc_CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed(val: CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown(val: CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition(val: CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed():
+            obj = _enc_CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown():
+            obj = _enc_CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition: {type(val).__name__}')
+
+
+def _enc_CtxReadOtherRunReqTargetWorkflowRunExpected(val: CtxReadOtherRunReqTargetWorkflowRunExpected, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['definition'] = _enc_CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition(val.definition, enc)
+    obj['form'] = val.form
+    return obj
+
+
 def _enc_CtxReadOtherRunReqTargetWorkflowRun(val: CtxReadOtherRunReqTargetWorkflowRun, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_CtxReadOtherRunReqTargetWorkflowRunRun(val.run, enc)
-    obj['workflow_name'] = val.workflow_name
+    obj['expected'] = _enc_CtxReadOtherRunReqTargetWorkflowRunExpected(val.expected, enc)
     return obj
 
 
@@ -10812,10 +11203,35 @@ def _enc_CtxReadOtherRunReqTargetTaskRunRun(val: CtxReadOtherRunReqTargetTaskRun
     return obj
 
 
+def _enc_CtxReadOtherRunReqTargetTaskRunExpectedNamed(val: CtxReadOtherRunReqTargetTaskRunExpectedNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxReadOtherRunReqTargetTaskRunExpectedNotKnown(val: CtxReadOtherRunReqTargetTaskRunExpectedNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxReadOtherRunReqTargetTaskRunExpected(val: CtxReadOtherRunReqTargetTaskRunExpected, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxReadOtherRunReqTargetTaskRunExpectedNamed():
+            obj = _enc_CtxReadOtherRunReqTargetTaskRunExpectedNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxReadOtherRunReqTargetTaskRunExpectedNotKnown():
+            obj = _enc_CtxReadOtherRunReqTargetTaskRunExpectedNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxReadOtherRunReqTargetTaskRunExpected: {type(val).__name__}')
+
+
 def _enc_CtxReadOtherRunReqTargetTaskRun(val: CtxReadOtherRunReqTargetTaskRun, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_CtxReadOtherRunReqTargetTaskRunRun(val.run, enc)
-    obj['task_name'] = val.task_name
+    obj['expected'] = _enc_CtxReadOtherRunReqTargetTaskRunExpected(val.expected, enc)
     return obj
 
 
@@ -11542,7 +11958,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(raw: ob
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     return CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(
         code=f_code,
     )
@@ -12178,7 +12594,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(raw: object, 
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(
         code=f_code,
     )
@@ -12496,7 +12912,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw: object, dec: WireDec
     raw_v = obj.get('began_at')
     f_began_at = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.began_at')
     raw_v = obj.get('ended_how')
-    f_ended_how = None if raw_v is None else cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how'))
+    f_ended_how = None if raw_v is None else cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how'))
     raw_v = obj.get('exit_kind')
     f_exit_kind = None if raw_v is None else cast('Literal[\'OS_SIGNAL\', \'CORE_STOPPED\', \'EXIT_CODE\', \'PROTOCOL_VIOLATION\', \'NOT_SEEN\']', dec.expect_choice(raw_v, ('OS_SIGNAL', 'CORE_STOPPED', 'EXIT_CODE', 'PROTOCOL_VIOLATION', 'NOT_SEEN',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.exit_kind'))
     raw_v = obj.get('exit_value')
@@ -12882,6 +13298,38 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val:
     return obj
 
 
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition: {type(val).__name__}')
+
+
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['definition'] = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition(val.definition, enc)
+    obj['form'] = val.form
+    return obj
+
+
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     return obj
@@ -12894,7 +13342,6 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactStat
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['workflow_name'] = val.workflow_name
     obj['value_name'] = val.value_name
     return obj
 
@@ -12920,6 +13367,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val.run, enc)
+    obj['expected'] = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(val.expected, enc)
     obj['fact'] = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val.fact, enc)
     return obj
 
@@ -12965,6 +13413,31 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun(val: Ctx
     return obj
 
 
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected: {type(val).__name__}')
+
+
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     return obj
@@ -12972,7 +13445,6 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd(val:
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['task_name'] = val.task_name
     obj['value_name'] = val.value_name
     return obj
 
@@ -12994,6 +13466,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact(val: Ct
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun(val.run, enc)
+    obj['expected'] = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected(val.expected, enc)
     obj['fact'] = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact(val.fact, enc)
     return obj
 
@@ -13017,15 +13490,14 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet(val: CtxWa
     return obj
 
 
-def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq, enc: WireEncoder) -> dict[str, object]:
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['seq'] = val.seq
+    obj['token'] = val.token
     return obj
 
 
-def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount, enc: WireEncoder) -> dict[str, object]:
+def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['count'] = val.count
     return obj
 
 
@@ -13035,13 +13507,13 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfter(val: CtxWaitFirstReq
             obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet(val, enc)
             obj['kind'] = 'not_seen_yet'
             return obj
-        case CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq():
-            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq(val, enc)
-            obj['kind'] = 'state_change_seq'
+        case CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken(val, enc)
+            obj['kind'] = 'token'
             return obj
-        case CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount():
-            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount(val, enc)
-            obj['kind'] = 'publish_count'
+        case CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable():
+            obj = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable(val, enc)
+            obj['kind'] = 'not_readable'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveAfter: {type(val).__name__}')
@@ -14138,7 +14610,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFail
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn(
         code=f_code,
     )
@@ -14663,12 +15135,90 @@ def _dec_CtxWaitFirstAnsChangedAnswerObserved(raw: object, dec: WireDecoder) -> 
     )
 
 
+def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound:
+    _ = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound')
+    return CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound()
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit:
+    _ = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit')
+    return CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit()
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention:
+    _ = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention')
+    return CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention()
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp:
+    _ = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp')
+    return CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp()
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition.found')
+    return CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared')
+    if 'value_name' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.value_name')
+    raw_v = obj['value_name']
+    f_value_name = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.value_name')
+    if 'definition' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.definition')
+    raw_v = obj['definition']
+    f_definition = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.definition')
+    return CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(
+        value_name=f_value_name,
+        definition=f_definition,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'ANOTHER_RUN\', \'OF_PUBLISHED_VALUE\', \'OF_STATE\', \'ANOTHER_VALUE\', \'NOT_READABLE\']', dec.expect_choice(raw_v, ('ANOTHER_RUN', 'OF_PUBLISHED_VALUE', 'OF_STATE', 'ANOTHER_VALUE', 'NOT_READABLE',), 'CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun.cause'))
+    return CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(
+        cause=f_cause,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusal(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusal:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusal')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitFirstAnsChangedAnswerRefusedRefusal.kind')
+    if tag_val == 'run_not_found':
+        return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound(obj, dec)
+    elif tag_val == 'run_not_found_may_still_commit':
+        return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit(obj, dec)
+    elif tag_val == 'run_dropped_by_retention':
+        return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention(obj, dec)
+    elif tag_val == 'wait_target_runs_inside_wake_up':
+        return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(obj, dec)
+    elif tag_val == 'run_of_another_definition':
+        return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition(obj, dec)
+    elif tag_val == 'published_value_not_declared':
+        return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(obj, dec)
+    elif tag_val == 'token_of_another_run':
+        return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerRefusedRefusal')
+
+
 def _dec_CtxWaitFirstAnsChangedAnswerRefused(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefused:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefused')
     if 'refusal' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerRefused.refusal')
     raw_v = obj['refusal']
-    f_refusal = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\', \'RUN_DROPPED_BY_RETENTION\', \'WAIT_TARGET_RUNS_INSIDE_WAKE_UP\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_DROPPED_BY_RETENTION', 'WAIT_TARGET_RUNS_INSIDE_WAKE_UP',), 'CtxWaitFirstAnsChangedAnswerRefused.refusal'))
+    f_refusal = _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusal(raw_v, dec)
     return CtxWaitFirstAnsChangedAnswerRefused(
         refusal=f_refusal,
     )
@@ -14898,6 +15448,38 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val: C
     return obj
 
 
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition: {type(val).__name__}')
+
+
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['definition'] = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition(val.definition, enc)
+    obj['form'] = val.form
+    return obj
+
+
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     return obj
@@ -14910,7 +15492,6 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState(
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['workflow_name'] = val.workflow_name
     obj['value_name'] = val.value_name
     return obj
 
@@ -14936,6 +15517,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val: 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val.run, enc)
+    obj['expected'] = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(val.expected, enc)
     obj['fact'] = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val.fact, enc)
     return obj
 
@@ -14981,6 +15563,31 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun(val: CtxWa
     return obj
 
 
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected: {type(val).__name__}')
+
+
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     return obj
@@ -14988,7 +15595,6 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd(val: C
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['task_name'] = val.task_name
     obj['value_name'] = val.value_name
     return obj
 
@@ -15010,6 +15616,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact(val: CtxW
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun(val.run, enc)
+    obj['expected'] = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected(val.expected, enc)
     obj['fact'] = _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact(val.fact, enc)
     return obj
 
@@ -15033,15 +15640,14 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet(val: CtxWait
     return obj
 
 
-def _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq(val: CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq, enc: WireEncoder) -> dict[str, object]:
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterToken(val: CtxWaitAllReqMembersItemChangeMemberObserveAfterToken, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['seq'] = val.seq
+    obj['token'] = val.token
     return obj
 
 
-def _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount(val: CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount, enc: WireEncoder) -> dict[str, object]:
+def _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable(val: CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['count'] = val.count
     return obj
 
 
@@ -15051,13 +15657,13 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfter(val: CtxWaitAllReqMemb
             obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet(val, enc)
             obj['kind'] = 'not_seen_yet'
             return obj
-        case CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq():
-            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq(val, enc)
-            obj['kind'] = 'state_change_seq'
+        case CtxWaitAllReqMembersItemChangeMemberObserveAfterToken():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterToken(val, enc)
+            obj['kind'] = 'token'
             return obj
-        case CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount():
-            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount(val, enc)
-            obj['kind'] = 'publish_count'
+        case CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable():
+            obj = _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable(val, enc)
+            obj['kind'] = 'not_readable'
             return obj
         case _:
             raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveAfter: {type(val).__name__}')
@@ -16114,7 +16720,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateSt
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn(
         code=f_code,
     )
@@ -16639,12 +17245,90 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved(raw: object, dec: 
     )
 
 
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound:
+    _ = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound()
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit:
+    _ = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit()
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention:
+    _ = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention()
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp:
+    _ = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp()
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition.found')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared')
+    if 'value_name' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared.value_name')
+    raw_v = obj['value_name']
+    f_value_name = dec.expect_str(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared.value_name')
+    if 'definition' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared.definition')
+    raw_v = obj['definition']
+    f_definition = dec.expect_str(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared.definition')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared(
+        value_name=f_value_name,
+        definition=f_definition,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'ANOTHER_RUN\', \'OF_PUBLISHED_VALUE\', \'OF_STATE\', \'ANOTHER_VALUE\', \'NOT_READABLE\']', dec.expect_choice(raw_v, ('ANOTHER_RUN', 'OF_PUBLISHED_VALUE', 'OF_STATE', 'ANOTHER_VALUE', 'NOT_READABLE',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun.cause'))
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun(
+        cause=f_cause,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal.kind')
+    if tag_val == 'run_not_found':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound(obj, dec)
+    elif tag_val == 'run_not_found_may_still_commit':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit(obj, dec)
+    elif tag_val == 'run_dropped_by_retention':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention(obj, dec)
+    elif tag_val == 'wait_target_runs_inside_wake_up':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(obj, dec)
+    elif tag_val == 'run_of_another_definition':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition(obj, dec)
+    elif tag_val == 'published_value_not_declared':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared(obj, dec)
+    elif tag_val == 'token_of_another_run':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal')
+
+
 def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused')
     if 'refusal' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused.refusal')
     raw_v = obj['refusal']
-    f_refusal = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\', \'RUN_DROPPED_BY_RETENTION\', \'WAIT_TARGET_RUNS_INSIDE_WAKE_UP\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_DROPPED_BY_RETENTION', 'WAIT_TARGET_RUNS_INSIDE_WAKE_UP',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused.refusal'))
+    f_refusal = _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal(raw_v, dec)
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused(
         refusal=f_refusal,
     )
@@ -17110,11 +17794,11 @@ def _dec_CtxUnansweredReplyFailedErrorInvalidCall(raw: object, dec: WireDecoder)
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyFailedErrorInvalidCall.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'INPUT_REFUSED\', \'PAYLOAD_REFUSED\', \'VALUE_TOO_LARGE\', \'DEADLINE_NOT_AFTER_DUE_TIME\', \'DUE_TIME_OVER_MAXIMUM\', \'COUNT_OUT_OF_RANGE\', \'TEXT_SIZE_OUT_OF_RANGE\', \'DURATION_OUT_OF_RANGE\', \'BYTE_SIZE_OUT_OF_RANGE\', \'TIME_ZONE_MISSING\', \'NAME_INVALID\', \'TEXT_FORM_MALFORMED\', \'TEXT_OF_ANOTHER_KIND\', \'TEXT_FROM_NEWER_FORMAT\', \'TEXT_OF_ANOTHER_DEFINITION\', \'SIGNAL_NOT_DECLARED\', \'PUBLISHED_VALUE_NOT_DECLARED\', \'NOT_A_FIRE_TIME_OF_PATTERN\', \'WORKER_CONFIG_MISSING\', \'TEST_DATABASE_IS_PRODUCTION\', \'TEST_DATABASE_IN_USE\', \'DURATION_OVER_MAXIMUM\', \'STEP_OF_ANOTHER_DEFINITION\', \'NODE_ID_ON_DURABLE_FUNCTION_RUN\', \'APP_DATABASE_NOT_IN_CONFIG\', \'CURSOR_OF_ANOTHER_LIST\', \'KEY_REPEATED_IN_BATCH\', \'BATCH_ITEM_OF_ANOTHER_DEFINITION\', \'CALL_OF_ANOTHER_DATABASE\', \'FEED_START_POSITION_OUT_OF_RANGE\', \'RUN_LIMIT_HAS_NO_KEY_FIELD\', \'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN\', \'STEP_NOT_IN_SEGMENT\', \'RUN_LIMIT_KEY_MISSING\', \'ERROR_CODE_TEXT_INVALID\', \'END_HOOK_TARGET_NOT_QUEUED_TASK\', \'RUN_LIMIT_KEY_ON_END_HOOK_TARGET\', \'WAIT_NEEDS_UNTIL\', \'WAIT_ALL_SIGNAL_NOT_EARLY\', \'TIME_BEFORE_MINIMUM\', \'TIME_NOT_WHOLE_MICROSECONDS\', \'DURATION_NOT_WHOLE_MICROSECONDS\', \'SIGNAL_NAME_RESERVED\', \'WINDOW_ENDS_BEFORE_START\', \'BATCH_EMPTY\', \'QUEUE_NAME_INVALID\', \'CALL_STORAGE_MISMATCH\', \'INPUT_NOT_JSON\', \'ID_GENERATION_FAILED\']', dec.expect_choice(raw_v, ('INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED',), 'CtxUnansweredReplyFailedErrorInvalidCall.code'))
+    f_code = cast('Literal[\'INPUT_REFUSED\', \'PAYLOAD_REFUSED\', \'VALUE_TOO_LARGE\', \'DEADLINE_NOT_AFTER_DUE_TIME\', \'DUE_TIME_OVER_MAXIMUM\', \'COUNT_OUT_OF_RANGE\', \'TEXT_SIZE_OUT_OF_RANGE\', \'DURATION_OUT_OF_RANGE\', \'BYTE_SIZE_OUT_OF_RANGE\', \'TIME_ZONE_MISSING\', \'NAME_INVALID\', \'TEXT_FORM_MALFORMED\', \'TEXT_OF_ANOTHER_KIND\', \'TEXT_FROM_NEWER_FORMAT\', \'TEXT_OF_ANOTHER_DEFINITION\', \'SIGNAL_NOT_DECLARED\', \'PUBLISHED_VALUE_NOT_DECLARED\', \'NOT_A_FIRE_TIME_OF_PATTERN\', \'WORKER_CONFIG_MISSING\', \'TEST_DATABASE_IS_PRODUCTION\', \'TEST_DATABASE_IN_USE\', \'DURATION_OVER_MAXIMUM\', \'STEP_OF_ANOTHER_DEFINITION\', \'NODE_ID_ON_DURABLE_FUNCTION_RUN\', \'APP_DATABASE_NOT_IN_CONFIG\', \'CURSOR_OF_ANOTHER_LIST\', \'KEY_REPEATED_IN_BATCH\', \'BATCH_ITEM_OF_ANOTHER_DEFINITION\', \'CALL_OF_ANOTHER_DATABASE\', \'FEED_START_POSITION_OUT_OF_RANGE\', \'RUN_LIMIT_HAS_NO_KEY_FIELD\', \'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN\', \'STEP_NOT_IN_SEGMENT\', \'RUN_LIMIT_KEY_MISSING\', \'ERROR_CODE_TEXT_INVALID\', \'END_HOOK_TARGET_NOT_QUEUED_TASK\', \'RUN_LIMIT_KEY_ON_END_HOOK_TARGET\', \'WAIT_NEEDS_UNTIL\', \'WAIT_ALL_SIGNAL_NOT_EARLY\', \'TIME_BEFORE_MINIMUM\', \'TIME_NOT_WHOLE_MICROSECONDS\', \'DURATION_NOT_WHOLE_MICROSECONDS\', \'SIGNAL_NAME_RESERVED\', \'WINDOW_ENDS_BEFORE_START\', \'BATCH_EMPTY\', \'QUEUE_NAME_INVALID\', \'CALL_STORAGE_MISMATCH\', \'INPUT_NOT_JSON\', \'ID_GENERATION_FAILED\', \'TEXT_HAS_NUL\']', dec.expect_choice(raw_v, ('INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED', 'TEXT_HAS_NUL',), 'CtxUnansweredReplyFailedErrorInvalidCall.code'))
     if 'field' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyFailedErrorInvalidCall.field')
     raw_v = obj['field']
-    f_field = cast('Literal[\'key\', \'key.keep\', \'task\', \'workflow\', \'input\', \'delay\', \'deadline\', \'priority\', \'retention\', \'payload\', \'match_key\', \'dedup_key\', \'run\', \'source\', \'reason\', \'items\', \'name\', \'target\', \'pattern\', \'timezone\', \'catch_up\', \'deadline_after\', \'fire_time\', \'page_size\', \'after\', \'from_at\', \'to_at\', \'max_open\', \'role\', \'start\', \'max_lag\', \'max_wait\', \'filter\', \'worker\', \'version\', \'max_runs\', \'handler\', \'allow_commands\', \'definitions\', \'database\', \'connection\', \'lost\', \'call\', \'published\', \'sent\', \'step\', \'scope\', \'running_steps\', \'quarantine\', \'window\', \'chunk\', \'value\', \'until\', \'end_hooks\', \'when_parent_ends\', \'received\', \'pending\', \'on_signal\', \'patch\', \'compute\', \'members\', \'state\', \'before\', \'end\', \'reasons\', \'id\', \'text\', \'url\', \'point\', \'by\', \'stand_in\', \'max_steps\', \'wake_up_crash_limit\', \'error_code\']', dec.expect_choice(raw_v, ('key', 'key.keep', 'task', 'workflow', 'input', 'delay', 'deadline', 'priority', 'retention', 'payload', 'match_key', 'dedup_key', 'run', 'source', 'reason', 'items', 'name', 'target', 'pattern', 'timezone', 'catch_up', 'deadline_after', 'fire_time', 'page_size', 'after', 'from_at', 'to_at', 'max_open', 'role', 'start', 'max_lag', 'max_wait', 'filter', 'worker', 'version', 'max_runs', 'handler', 'allow_commands', 'definitions', 'database', 'connection', 'lost', 'call', 'published', 'sent', 'step', 'scope', 'running_steps', 'quarantine', 'window', 'chunk', 'value', 'until', 'end_hooks', 'when_parent_ends', 'received', 'pending', 'on_signal', 'patch', 'compute', 'members', 'state', 'before', 'end', 'reasons', 'id', 'text', 'url', 'point', 'by', 'stand_in', 'max_steps', 'wake_up_crash_limit', 'error_code',), 'CtxUnansweredReplyFailedErrorInvalidCall.field'))
+    f_field = cast('Literal[\'key\', \'key.keep\', \'task\', \'queue\', \'workflow\', \'input\', \'delay\', \'deadline\', \'priority\', \'retention\', \'payload\', \'match_key\', \'dedup_key\', \'run\', \'source\', \'reason\', \'items\', \'name\', \'target\', \'pattern\', \'timezone\', \'catch_up\', \'deadline_after\', \'fire_time\', \'page_size\', \'after\', \'from_at\', \'to_at\', \'max_open\', \'role\', \'start\', \'max_lag\', \'max_wait\', \'filter\', \'worker\', \'version\', \'max_runs\', \'handler\', \'allow_commands\', \'definitions\', \'database\', \'connection\', \'lost\', \'call\', \'published\', \'sent\', \'step\', \'scope\', \'running_steps\', \'quarantine\', \'window\', \'chunk\', \'value\', \'until\', \'end_hooks\', \'when_parent_ends\', \'received\', \'pending\', \'on_signal\', \'patch\', \'compute\', \'members\', \'state\', \'before\', \'end\', \'reasons\', \'id\', \'text\', \'url\', \'point\', \'by\', \'stand_in\', \'max_steps\', \'wake_up_crash_limit\', \'error_code\']', dec.expect_choice(raw_v, ('key', 'key.keep', 'task', 'queue', 'workflow', 'input', 'delay', 'deadline', 'priority', 'retention', 'payload', 'match_key', 'dedup_key', 'run', 'source', 'reason', 'items', 'name', 'target', 'pattern', 'timezone', 'catch_up', 'deadline_after', 'fire_time', 'page_size', 'after', 'from_at', 'to_at', 'max_open', 'role', 'start', 'max_lag', 'max_wait', 'filter', 'worker', 'version', 'max_runs', 'handler', 'allow_commands', 'definitions', 'database', 'connection', 'lost', 'call', 'published', 'sent', 'step', 'scope', 'running_steps', 'quarantine', 'window', 'chunk', 'value', 'until', 'end_hooks', 'when_parent_ends', 'received', 'pending', 'on_signal', 'patch', 'compute', 'members', 'state', 'before', 'end', 'reasons', 'id', 'text', 'url', 'point', 'by', 'stand_in', 'max_steps', 'wake_up_crash_limit', 'error_code',), 'CtxUnansweredReplyFailedErrorInvalidCall.field'))
     return CtxUnansweredReplyFailedErrorInvalidCall(
         detail=f_detail,
         code=f_code,
@@ -17394,7 +18078,7 @@ def _dec_CtxUnansweredReplyDefect(raw: object, dec: WireDecoder) -> CtxUnanswere
     if 'cause_code' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyDefect.cause_code')
     raw_v = obj['cause_code']
-    f_cause_code = cast('Literal[\'APP_CALL_INSIDE_WORKER_CHILD_PROCESS\', \'BLOCKING_CLIENT_ON_EVENT_LOOP\', \'CLIENT_CALL_INSIDE_HOST_CALLBACK\', \'CLIENT_USED_AFTER_CLOSE\', \'CLIENT_CLOSED_DURING_CALL\', \'UNRECOGNIZED_SQL_STATE\', \'STORED_VALUE_CORRUPT\', \'CONTRACT_BROKEN\', \'REFUSAL_OUTSIDE_CALL_CONTRACT\', \'CALL_SHAPE_REFUSED\', \'PROCESS_FORKED_AFTER_RUNTIME_START\', \'PROCESS_RUNTIME_START_REFUSED\', \'LOST_REPLY_NOT_ARMABLE\', \'NOTICE_HANDLER_WITHOUT_WORKER\', \'NOTICE_HANDLER_AFTER_SERVE_STARTED\', \'NOTICE_HANDLER_LIMIT_REACHED\', \'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS\', \'SUSPEND_TOKEN_WITHOUT_SUSPEND\', \'ATTEMPT_PUBLISH_IN_INLINE_STEP\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'DECLARED_ERROR_NOT_IN_UNION\', \'HOST_CALLBACK_TIMED_OUT\', \'TEST_RUNTIME_RECOVERY_FAILED\', \'CORE_PANICKED\', \'CALLER_TRANSACTION_NOT_ABORTED\']', dec.expect_choice(raw_v, ('APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED',), 'CtxUnansweredReplyDefect.cause_code'))
+    f_cause_code = cast('Literal[\'APP_CALL_INSIDE_WORKER_CHILD_PROCESS\', \'BLOCKING_CLIENT_ON_EVENT_LOOP\', \'CLIENT_CALL_INSIDE_HOST_CALLBACK\', \'CLIENT_USED_AFTER_CLOSE\', \'CLIENT_CLOSED_DURING_CALL\', \'UNRECOGNIZED_SQL_STATE\', \'STORED_VALUE_CORRUPT\', \'CONTRACT_BROKEN\', \'REFUSAL_OUTSIDE_CALL_CONTRACT\', \'CALL_SHAPE_REFUSED\', \'PROCESS_FORKED_AFTER_RUNTIME_START\', \'PROCESS_RUNTIME_START_REFUSED\', \'LOST_REPLY_NOT_ARMABLE\', \'NOTICE_HANDLER_WITHOUT_WORKER\', \'NOTICE_HANDLER_AFTER_SERVE_STARTED\', \'NOTICE_HANDLER_LIMIT_REACHED\', \'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS\', \'SUSPEND_TOKEN_WITHOUT_SUSPEND\', \'ATTEMPT_PUBLISH_IN_INLINE_STEP\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'DECLARED_ERROR_NOT_IN_UNION\', \'HOST_CALLBACK_TIMED_OUT\', \'TEST_RUNTIME_RECOVERY_FAILED\', \'CORE_PANICKED\', \'CALLER_TRANSACTION_NOT_ABORTED\', \'WORKER_START_REFUSED\', \'CALLER_DRIVER_FAILED\', \'TEST_RUNTIME_STEP_FAILED\']', dec.expect_choice(raw_v, ('APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED', 'WORKER_START_REFUSED', 'CALLER_DRIVER_FAILED', 'TEST_RUNTIME_STEP_FAILED',), 'CtxUnansweredReplyDefect.cause_code'))
     if 'cause' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyDefect.cause')
     raw_v = obj['cause']

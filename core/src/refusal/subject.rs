@@ -12,9 +12,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::InvalidCallCode;
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::operations::CallName;
 use crate::refusal::ids::RunId;
+use crate::refusal::TextHasNul;
 
 /// Why a text is not a registered name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -27,6 +29,20 @@ pub enum RegisteredNameRefused {
         "a registered name is at most {DEFINITION_NAME_MAX_BYTES} bytes; the text has {given}"
     )]
     AboveMaximum { given: usize },
+    /// The text has a NUL character.
+    #[error(transparent)]
+    HasNul(TextHasNul),
+}
+
+impl RegisteredNameRefused {
+    /// The `InvalidCall` code of the refusal: `NAME_INVALID` for the length,
+    /// `TEXT_HAS_NUL` for a NUL character. Pure.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::Empty | Self::AboveMaximum { .. } => InvalidCallCode::NameInvalid,
+            Self::HasNul(refused) => refused.invalid_call(),
+        }
+    }
 }
 
 /// The name of a task, a workflow, a schedule, a queue, a run limit or a
@@ -53,15 +69,18 @@ impl From<RegisteredName> for String {
 impl RegisteredName {
     /// The registered name `text`.
     ///
-    /// Errors: [`RegisteredNameRefused`] for an empty text or a text above
-    /// the bound.
+    /// Errors: [`RegisteredNameRefused`] for an empty text, a text above the
+    /// bound, or a text with a NUL character.
     pub fn new(text: String) -> Result<Self, RegisteredNameRefused> {
         match text.len() {
             0 => Err(RegisteredNameRefused::Empty),
             given if given > DEFINITION_NAME_MAX_BYTES => {
                 Err(RegisteredNameRefused::AboveMaximum { given })
             }
-            _ => Ok(Self(text)),
+            _ => match TextHasNul::check(&text) {
+                Ok(()) => Ok(Self(text)),
+                Err(refused) => Err(RegisteredNameRefused::HasNul(refused)),
+            },
         }
     }
 

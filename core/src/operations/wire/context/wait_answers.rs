@@ -20,10 +20,10 @@ use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::wire::context::members::{
     name_text_of, AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText,
-    MessageText, NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
+    NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
     StepOutcomeWire, StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
 };
-use crate::operations::wire::context::scalars::{Count, Int32, Small};
+use crate::operations::wire::context::scalars::{Count, Int32, MessageText, Small};
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::scalars::{Decimal, Items, RawBytes, Text};
 use crate::workflow_engine::change_waiters::{
@@ -256,7 +256,8 @@ context_union! {
         TaskRunIsStepOfWorkflowRun = "task_run_is_step_of_workflow_run" {
             workflow_run_id: Uuid,
         },
-        Absent = "absent" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
+        Absent = "absent" { reason: AbsenceWire },
     }
 }
 
@@ -278,7 +279,14 @@ impl From<RecordedTaskRunCancel> for RecordedCancelWire {
             RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun { workflow_run_id } => {
                 Self::TaskRunIsStepOfWorkflowRun { workflow_run_id }
             }
-            RecordedTaskRunCancel::Absent => Self::Absent {},
+            RecordedTaskRunCancel::RunOfAnotherDefinition { found } => {
+                Self::RunOfAnotherDefinition {
+                    found: name_text_of(&found),
+                }
+            }
+            RecordedTaskRunCancel::Absent(reason) => Self::Absent {
+                reason: reason.into(),
+            },
         }
     }
 }
@@ -431,7 +439,9 @@ impl From<EndFailure> for EndFailureWire {
         Self {
             error_code: Text(failure.code),
             message: match failure.message {
-                FailureMessage::Given(text) => FailureMessageWire::Given { text: Text(text) },
+                FailureMessage::Given(text) => FailureMessageWire::Given {
+                    text: MessageText(text),
+                },
                 FailureMessage::NotGiven => FailureMessageWire::NotGiven {},
             },
         }

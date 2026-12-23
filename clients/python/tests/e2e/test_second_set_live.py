@@ -110,7 +110,10 @@ async def test_a_worker_whose_listen_goes_through_a_transaction_pooler_refuses_i
     if not pooler_url:
         pytest.skip(f'{_POOLER_VARIABLE} is not set')
     through_pooler = _pooler_url_for(pooler_url, db_url)
-    decided, output = await _start_of_a_worker(_APP, through_pooler, {'DATABASE_URL_SESSION': through_pooler})
+    # `create` refuses the same text for both urls, so the session url names another application. It still goes through the
+    # pooler, and only the start of the worker can find that.
+    session_url = f'{through_pooler}{"&" if "?" in through_pooler else "?"}application_name=horsies_listen'
+    decided, output = await _start_of_a_worker(_APP, through_pooler, {'DATABASE_URL_SESSION': session_url})
     # guarantee: O20p
     assert decided == _DEPLOYMENT_PROBLEM_EXIT_CODE, f'a worker that listens through the pooler: {decided}; {output}'
     # guarantee: O20p

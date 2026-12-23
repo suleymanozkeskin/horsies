@@ -37,6 +37,7 @@ use ClientCheckCodeRefused
 use ClientCheckProblem
 use ClientInputs
 use DEFAULT_DEFINITION_RETENTION_DAYS
+use DEFINITION_LIST_MAXIMUM
 use DeclaredBackoff
 use DeclaredCancelGrace
 use DeclaredClusterCap
@@ -72,6 +73,7 @@ use DefinitionDefaults
 use DefinitionInputs
 use DefinitionSite
 use DurableBodyScan
+use GRAPH_CHECK_INPUT_MAXIMUM
 use InvalidConfig
 use LiveCheckProblems
 use LocationKind

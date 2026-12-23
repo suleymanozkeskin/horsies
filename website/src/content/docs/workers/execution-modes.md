@@ -16,7 +16,7 @@ A task and a workflow declare where they run. The declaration and the kind of th
 | Shared thread | `execution=Execution.SHARED` with a `def` body | `execution: "SHARED_THREAD"` | `Execution::Shared` on a `BlockingTask` (blocking body) |
 | Isolated | `execution=Execution.ISOLATED` with an `async def` or `def` body | `execution: "ISOLATED"` | `Execution::Isolated` on a `Task` or a `BlockingTask` |
 
-- Python: the kind of the body (`async def` or `def`) completes the choice. `horsies check` refuses a declaration that does not fit the body with `EXECUTION_MODE_BODY_KIND_MISMATCH`.
+- Python: the kind of the body (`async def` or `def`) completes the choice, so a declaration always fits its body.
 - TypeScript: every body is async, so the word itself names the seat (`"SHARED_ASYNC"` or `"SHARED_THREAD"`).
 - Rust: the trait of the definition (`Task` or `BlockingTask`, `DurableFunction` or `BlockingDurableFunction`) gives the kind of the body.
 
@@ -62,6 +62,7 @@ A worker gives a run more isolation than it asked for, never less.
   - The child starts within about 5 seconds after the work is due, and ends when no such work waits. The worker logs the queue on which the work waits.
   - An isolated group gives such work more than one process at a time. While work waits, the check `UNSERVED_ROUTES` of the [health read](/horsies/monitoring/health-reads/) names its queue with the mode `ISOLATED`.
 - `AsyncHorsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
+- The retry of an attempt that ended with `TASK_STUCK`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` runs in an isolated child only. It waits until a worker with an isolated group serves its queue. A worker with no isolated group logs one warning at its start when a task that it serves has such a retry policy, and the warning names the tasks.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
 

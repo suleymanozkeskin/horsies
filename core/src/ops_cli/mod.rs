@@ -93,6 +93,9 @@ impl ResetInstallationError {
                 ProcessConnectError::ConnectionSettingsUnreadable { .. } => {
                     Some(DeployCode::DatabaseConnectionSettingsUnreadable.as_str())
                 }
+                ProcessConnectError::ConnectionVariableRefused { .. } => {
+                    Some(DeployCode::DatabaseConnectionVariableRefused.as_str())
+                }
                 ProcessConnectError::SettingsRefusedAfterCheck(_)
                 | ProcessConnectError::SchemaInstall(_)
                 | ProcessConnectError::SessionCheck(_)

@@ -8,12 +8,13 @@
 
 use std::any::Any;
 
+use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
-    SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest,
-    StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget, WakeUpPriority, WorkflowItem,
-    WorkflowTarget, WorkflowVersion,
+    QueueOption, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
+    SendTaskRequest, SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest,
+    StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget,
+    WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
 };
 use horsies_core::operations::wire::families::sends::values::{
     DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
@@ -24,7 +25,7 @@ use horsies_core::operations::wire::scalars::{
     Int, Items, KeyTextWire, Span, Text, UserJson, micros_of_instant,
 };
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
-use horsies_core::refusal::RegisteredName;
+use horsies_core::refusal::{RegisteredName, TextHasNul};
 
 use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
@@ -400,7 +401,7 @@ pub(crate) fn registered_name(
     RegisteredName::new(name.to_owned()).map_err(|refused| {
         invalid_call(
             call,
-            InvalidCallCode::NameInvalid,
+            crate::link::invalid_call_code_of_core(refused.invalid_call()),
             field,
             refused.to_string(),
         )
@@ -434,7 +435,7 @@ pub(crate) fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidC
         )),
         Err(refused) => Err(invalid_call(
             call,
-            InvalidCallCode::TextSizeOutOfRange,
+            crate::link::invalid_call_code_of_core(refused.invalid_call()),
             "key",
             refused.to_string(),
         )),
@@ -489,6 +490,22 @@ pub(crate) fn workflow_start_deadline_of(
         Some(RunDeadline::NoDeadline) => Ok(WorkflowStartDeadline::NoDeadline),
         Some(RunDeadline::After(after)) => wire_span(call, "deadline", after)
             .map(|span| WorkflowStartDeadline::AfterDue(span.get())),
+    }
+}
+
+/// The deadline of a child workflow run as the core holds it: the rule of [`workflow_start_deadline_of`].
+///
+/// Errors: the refusals of [`wire_span`] for the field `deadline`. Pure.
+pub(crate) fn child_run_deadline_of(
+    call: CallName,
+    call_deadline: Option<RunDeadline>,
+) -> Result<ChildRunDeadline, InvalidCall> {
+    match call_deadline {
+        None => Ok(ChildRunDeadline::OfVersion),
+        Some(RunDeadline::NoDeadline) => Ok(ChildRunDeadline::NoDeadline),
+        Some(RunDeadline::After(after)) => {
+            wire_span(call, "deadline", after).map(|span| ChildRunDeadline::AfterDue(span.get()))
+        }
     }
 }
 
@@ -559,6 +576,21 @@ fn input_member(
     }
 }
 
+/// The queue that a send names. A name with a NUL character is refused here; the core answers every other name that is not
+/// registered. Pure.
+fn queue_option(call: CallName, queue: &str) -> Result<QueueOption, InvalidCall> {
+    TextHasNul::check(queue)
+        .map(|()| QueueOption(queue.to_owned()))
+        .map_err(|refused| {
+            invalid_call(
+                call,
+                crate::link::invalid_call_code_of_core(refused.invalid_call()),
+                "queue",
+                refused.to_string(),
+            )
+        })
+}
+
 /// The target and the item of the send of `call`, with the idempotency key `key` when it has one.
 ///
 /// Errors: `InvalidCall` for an input that does not encode, a key window outside bounds, or a name that the core
@@ -587,7 +619,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
         .transpose()?;
     let queue = options
         .queue
-        .map(|queue| text(name_of_call, "queue", queue.name()))
+        .map(|queue| queue_option(name_of_call, queue.name()))
         .transpose()?;
     let retention = options
         .retention
@@ -625,7 +657,7 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
     let (task, item) = task_target_and_item(specs, call, key, name_of_call)?;
     Ok(SendTaskRequest {
         task,
-        trace: crate::trace_context::send_trace(name_of_call, "input")?,
+        trace: crate::trace_context::send_trace(),
         item,
     })
 }
@@ -668,8 +700,7 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
     match target {
         Some(task) => Ok(SendTaskBatchRequest {
             task,
-            trace: crate::trace_context::send_trace(call_name, "input")
-                .map_err(RefusedBatch::Whole)?,
+            trace: crate::trace_context::send_trace(),
             items: self::items(call_name, "items", items).map_err(RefusedBatch::Whole)?,
         }),
         None => Err(RefusedBatch::Whole(invalid_call(
@@ -741,7 +772,7 @@ pub(crate) fn start_workflow_request<S: StartCall>(
     let (workflow, item) = workflow_target_and_item(specs, call, key, name_of_call)?;
     Ok(StartWorkflowRequest {
         workflow,
-        trace: crate::trace_context::send_trace(name_of_call, "input")?,
+        trace: crate::trace_context::send_trace(),
         item,
     })
 }
@@ -777,8 +808,7 @@ pub(crate) fn start_workflow_batch_request<S: StartCall>(
     match target {
         Some(workflow) => Ok(StartWorkflowBatchRequest {
             workflow,
-            trace: crate::trace_context::send_trace(call_name, "input")
-                .map_err(RefusedBatch::Whole)?,
+            trace: crate::trace_context::send_trace(),
             items: self::items(call_name, "items", items).map_err(RefusedBatch::Whole)?,
         }),
         None => Err(RefusedBatch::Whole(invalid_call(
@@ -852,7 +882,7 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
     let signal = signal_wire(call_name, signal)?;
     Ok(SignalOrStartWorkflowRequest {
         workflow,
-        trace: crate::trace_context::send_trace(call_name, "input")?,
+        trace: crate::trace_context::send_trace(),
         item,
         signal,
     })
@@ -875,7 +905,7 @@ pub(crate) fn rerun_task_request(
         source: source.to_core(),
         reason,
         key,
-        trace: crate::trace_context::send_trace(call, "reason")?,
+        trace: crate::trace_context::send_trace(),
         run: None,
         task,
     })
@@ -904,7 +934,7 @@ pub(crate) fn rerun_workflow_request(
         source: source.to_core(),
         reason,
         key,
-        trace: crate::trace_context::send_trace(call, "reason")?,
+        trace: crate::trace_context::send_trace(),
         run: None,
         workflow,
         form,
@@ -1065,6 +1095,23 @@ mod tests {
         let none =
             workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline)).expect("accepted");
         assert!(matches!(none, WorkflowStartDeadline::NoDeadline));
+    }
+
+    #[test]
+    fn a_child_run_deadline_is_the_choice_of_the_call_and_its_length_is_in_the_wire_range() {
+        let length = Duration::from_secs(30);
+        for (chosen, expected) in [
+            (None, ChildRunDeadline::OfVersion),
+            (Some(RunDeadline::NoDeadline), ChildRunDeadline::NoDeadline),
+            (
+                Some(RunDeadline::After(length)),
+                ChildRunDeadline::AfterDue(length),
+            ),
+        ] {
+            assert_eq!(child_run_deadline_of(CALL, chosen), Ok(expected));
+        }
+        let refused = child_run_deadline_of(CALL, Some(RunDeadline::After(above_wire_range())));
+        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
     }
 
     // ---- the requests

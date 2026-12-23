@@ -93,8 +93,12 @@ async fn claimed_modes(
     let definitions = app_definitions(&tasks, Vec::new());
     let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
     let manifest = manifest_of(&database, &command, children, &tasks);
-    let plan = plan_of(&manifest, &definitions)
-        .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
+    let plan = plan_of(
+        &manifest,
+        &definitions,
+        &crate::worker::served_app::ServedApp::NoClient,
+    )
+    .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     let ids = register_a_build(&database, definitions.clone()).await;
 
     let setup = claim_setup_of(&ids, &plan, &definitions);

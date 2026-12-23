@@ -77,8 +77,9 @@ pub(crate) const TYPED_WAIT_ENDED: RoundTrips = 2;
 /// A workflow start of one item: `BEGIN`, the clock and settings, the period
 /// ranges, the workflow versions, the root start id locks, the admission of
 /// the ranges, the route priorities, the inserts, the notices owed, `COMMIT`.
+/// One statement writes a run: its row, its queue entry and its feed event.
 /// The retention class read is served from the cache of the pool.
-pub(crate) const WORKFLOW_START: RoundTrips = 11;
+pub(crate) const WORKFLOW_START: RoundTrips = 10;
 
 /// The claim of a due wake-up with no permit pool: one statement in
 /// autocommit.

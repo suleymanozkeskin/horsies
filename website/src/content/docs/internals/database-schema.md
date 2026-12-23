@@ -545,7 +545,7 @@ Fillfactor: 100. CHECK constraints: 1.
 | `owner` | `smallint` | no | 1 the code, 2 data |
 | `target_kind` | `smallint` | no | 1 a task, 2 a workflow |
 | `input` | `bytea` | no | the encoded input of the target (the constant input) |
-| `pattern` | `text` | no | the pattern: the five fields of a cron expression, or the canonical JSON text of another pattern |
+| `pattern` | `text` | no | the pattern, canonical JSON text; each cron expression of 255 bytes fits |
 | `time_zone` | `text` | no | an IANA zone name |
 
 Foreign keys: `FOREIGN KEY (retention_class_id) REFERENCES horsies.horsies_retention_classes(retention_class_id)`; `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`; `FOREIGN KEY (task_name_id) REFERENCES horsies.horsies_task_names(task_name_id)`; `FOREIGN KEY (workflow_id) REFERENCES horsies.horsies_workflows(workflow_id)`.
@@ -714,7 +714,7 @@ CHECK constraints: 8.
 | `child_drain_deadline` | `timestamp with time zone[]` | no | the same children: when the worker kills it at the latest |
 | `tasks_without_body` | `integer[]` | no | the task names whose entries it claimed and released since its start because it registered no body for them (the health read lists their names), at most MONITORING_LIST_CAP |
 | `hostname` | `text` | no |  |
-| `profile_name` | `text` | yes | the name of the worker, a free text; NULL: none |
+| `profile_name` | `text` | yes | the name of the worker, a free text with no control character; NULL: none |
 
 Indexes:
 

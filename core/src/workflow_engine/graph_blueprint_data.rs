@@ -63,7 +63,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphTimerTarget,
 };
 use crate::workflow_engine::signals::signal_match_key_digest;
-use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::start::ChildRunDeadline;
 
 /// The one graph blueprint data version this core reads.
 pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 4;
@@ -281,7 +281,6 @@ enum TaskDeadlineData {
 enum ChildDeadlineData {
     OfVersion,
     NoDeadline,
-    At { instant: DateTime<Utc> },
     AfterDue { micros: u64 },
 }
 
@@ -636,14 +635,11 @@ impl TaskDeadlineData {
 }
 
 impl ChildDeadlineData {
-    fn into_deadline(self) -> WorkflowStartDeadline {
+    fn into_deadline(self) -> ChildRunDeadline {
         match self {
-            Self::OfVersion => WorkflowStartDeadline::OfVersion,
-            Self::NoDeadline => WorkflowStartDeadline::NoDeadline,
-            Self::At { instant } => WorkflowStartDeadline::At(instant),
-            Self::AfterDue { micros } => {
-                WorkflowStartDeadline::AfterDue(Duration::from_micros(micros))
-            }
+            Self::OfVersion => ChildRunDeadline::OfVersion,
+            Self::NoDeadline => ChildRunDeadline::NoDeadline,
+            Self::AfterDue { micros } => ChildRunDeadline::AfterDue(Duration::from_micros(micros)),
         }
     }
 }

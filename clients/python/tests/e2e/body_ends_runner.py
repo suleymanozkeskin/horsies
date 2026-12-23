@@ -248,6 +248,7 @@ class CrewRun:
                 first_end, recorded = _code_of(attempt), EndedAt(attempt.end.ended_at.timestamp())
             case StepOfARun(function=function):
                 run = await self._started(function, work)
+                await self._stop(case, run)
                 end = _end_of_run(await self.app.wait(run, max_wait=self._run_ends_within()))
                 step = next(iter(await steps(self.app, run)))
                 attempt = await self._first_attempt(horsies.TaskRunRef.of_id(task_run_id_of_step(step)))

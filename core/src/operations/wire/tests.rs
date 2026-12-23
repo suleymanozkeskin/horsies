@@ -117,6 +117,7 @@ async fn a_negative_give_up_after_raises_call_shape_refused_with_its_path() {
 const READING_OPERATIONS: &[&str] = &[
     "read_task_state",
     "read_workflow_state",
+    "read_workflow_definition",
     "read_task_input",
     "read_workflow_input",
     "read_task_published",

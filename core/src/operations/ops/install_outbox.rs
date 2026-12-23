@@ -198,6 +198,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseReadOnly,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabaseConnectionSettingsUnreadable,
+    RefusalCode::DatabaseConnectionVariableRefused,
     RefusalCode::DatabaseSchemaNewerThanClient,
     RefusalCode::DatabaseSchemaOlderThanClient,
     RefusalCode::DatabaseSchemaNotOwnChain,
@@ -215,6 +216,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::AppDatabaseOutboxSchemaOld,
     RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::TextSizeOutOfRange,
+    RefusalCode::TextHasNul,
     RefusalCode::AppDatabaseNotInConfig,
 ];
 

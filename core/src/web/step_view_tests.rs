@@ -42,7 +42,7 @@ fn starts_two_and_waits(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 
 fn publishes_and_sleeps(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _published = ctx.publish("stage", b"1").await?;
+        ctx.publish("stage", b"1").await?;
         ctx.sleep(DurableSleepRequest::after(Duration::from_secs(3_600)))
             .await?;
         Ok(DurableBodyResult::Completed(b"null".to_vec()))
@@ -86,9 +86,9 @@ async fn a_step_shows_its_name_its_turn_its_wait_members_and_its_child_run() {
 /// Publishes one name twice, and another name between.
 fn publishes_three_times(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _first = ctx.publish("stage", b"1").await?;
-        let _other = ctx.publish("total", b"2").await?;
-        let _second = ctx.publish("stage", b"3").await?;
+        ctx.publish("stage", b"1").await?;
+        ctx.publish("total", b"2").await?;
+        ctx.publish("stage", b"3").await?;
         ctx.sleep(DurableSleepRequest::after(Duration::from_secs(3_600)))
             .await?;
         Ok(DurableBodyResult::Completed(b"null".to_vec()))

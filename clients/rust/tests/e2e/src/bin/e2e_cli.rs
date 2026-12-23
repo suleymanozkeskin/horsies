@@ -1,4 +1,4 @@
-//! A Rust program that gives its command line to `horsies::cli::run`: the commands `worker` and `check [--live]`.
+//! A Rust program that gives its command line to `horsies::cli::create_and_run`: the commands `worker` and `check [--live]`.
 //!
 //! The database is `DATABASE_URL`. `E2E_CLI_WORKER` selects the worker and the definitions
 //! (`horsies_e2e::programs::command_line::WorkerChoice`): `none` builds the client with no worker, so `worker` is
@@ -6,8 +6,8 @@
 //! builds the client with one shared async worker.
 //!
 //! The client is built before the arguments are read. A worker starts each child process as this binary again, with
-//! child arguments and the same variables: `Client::create` records the child, and `run` hands the client to the child
-//! host before it reads the command line.
+//! child arguments and the same variables: `Client::create` records the child, and the command hands the client to the
+//! child host before it reads the command line.
 
 use std::process::ExitCode;
 
@@ -27,11 +27,5 @@ fn main() -> ExitCode {
     let choice = WorkerChoice::of_value(value.as_deref());
     let config = command_line::config(choice, &url);
     let definitions = command_line::definitions(choice);
-    match horsies::blocking::Client::create(definitions, config) {
-        Ok(client) => horsies::cli::run(client),
-        Err(invalid) => {
-            eprintln!("e2e-cli: invalid horsies config: {:?}", invalid.problems);
-            ExitCode::from(WorkerExitCode::ConfigInvalid.number())
-        }
-    }
+    horsies::cli::create_and_run(definitions, config)
 }

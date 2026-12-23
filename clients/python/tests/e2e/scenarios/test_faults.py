@@ -49,7 +49,13 @@ class Effect:
     """Starts of the database step body beyond one per order: the step that died before its commit runs again."""
 
 
-EFFECT_OF_POINT: Final[dict[str, Effect]] = {
+@dataclass(frozen=True)
+class NotReached:
+    """The program never does the work of the point. A test that arms it gets the defect of an armed fault that never
+    happened, so the sweep leaves it out."""
+
+
+EFFECT_OF_POINT: Final[dict[str, Effect | NotReached]] = {
     # The start of the batch commits; the engine dies before the caller reads the reply.
     'AFTER_SEND_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0, start_reply_lost=True),
     # A claim is released and made again; nothing ran.
@@ -76,8 +82,10 @@ EFFECT_OF_POINT: Final[dict[str, Effect]] = {
     # The database step dies before its commit, inside a wake-up: that wake-up is lost, the step runs again, and its row
     # is committed once.
     'BEFORE_DATABASE_STEP_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=1, extra_database_steps=1),
-    # The program never quarantines a run: the point is never reached and the armed crash stays armed.
-    'AFTER_QUARANTINE_COMMIT': Effect(worker_replaced=False, lost_attempts=0, lost_wake_ups=0),
+    # No run of the program is quarantined, calls another run, or starts a new segment.
+    'AFTER_QUARANTINE_COMMIT': NotReached(),
+    'AFTER_RECORDED_CALL_COMMIT': NotReached(),
+    'AFTER_SEGMENT_COMMIT': NotReached(),
     # The end of a run is written; the engine dies before it tells anyone: the end stands.
     'AFTER_RUN_END_BEFORE_NOTICE': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0),
 }
@@ -221,8 +229,12 @@ def db_rows(url: str) -> dict[str, int]:
 
 
 def point_params() -> list[pytest.ParameterSet]:
-    """One test per crash point."""
-    return [pytest.param(point, id=point.name) for point in horsies.CrashPoint]
+    """One test per crash point that the program reaches, with what the crash leaves."""
+    return [
+        pytest.param(horsies.CrashPoint[name], effect, id=name)
+        for name, effect in EFFECT_OF_POINT.items()
+        if isinstance(effect, Effect)
+    ]
 
 
 async def live_worker_ids(app: horsies.AsyncHorsies) -> set[horsies.WorkerId]:
@@ -253,12 +265,11 @@ def test_flt_07_the_specification_names_every_crash_point() -> None:
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('point', point_params())
+@pytest.mark.parametrize(('point', 'effect'), point_params())
 async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same(
-    scenario: Scenario, point: horsies.CrashPoint, monkeypatch: pytest.MonkeyPatch
+    scenario: Scenario, point: horsies.CrashPoint, effect: Effect, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     prog = program()
-    effect = EFFECT_OF_POINT[point.name]
     monkeypatch.setenv('DATABASE_URL', scenario.url)
     with psycopg.connect(scenario.url, autocommit=True) as connection:
         connection.execute(DB_ROWS_SCHEMA)
@@ -377,12 +388,18 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
                 f'{point.name}: repeat of {label} in attempt {repeat.attempt}, first apply in attempt {original.attempt}'
             )
 
-        # The wake-ups that WORKER_LOST ended.
+        # The wake-ups that WORKER_LOST ended, and the ones whose child process died on a worker that lives on.
         lost_wake_ups = 0
+        crashed_wake_ups = 0
         for run in await workflow_runs_of(rt.app, prog, root):
             wake_ups = inv.events_of(await inv.history(rt.app, run), horsies.WakeUpEndedEvent)
             for event in wake_ups:
                 if event.ended_how not in inv.WAKE_UP_LOSS_CODES:
+                    continue
+                if point.name == 'CHILD_PROCESS_DIES_IN_WAKE_UP':
+                    assert event.ended_how is horsies.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS, f'{point.name}: {event}'
+                    assert event.worker in workers_after, f'{point.name}: the worker {event.worker} of the dead child lives on, after {workers_after}'
+                    crashed_wake_ups += 1
                     continue
                 assert event.ended_how is horsies.WakeUpEndCode.WORKER_LOST, f'{point.name}: {event}'
                 assert event.worker in workers_before and event.worker not in workers_after, (
@@ -391,6 +408,7 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
                 assert event.began_at <= event.ended_at, f'{point.name}: {event}'
                 lost_wake_ups += 1
         assert lost_wake_ups == effect.lost_wake_ups, f'{point.name}: {lost_wake_ups} lost wake-ups, expected {effect.lost_wake_ups}'
+        assert crashed_wake_ups == int(point.name == 'CHILD_PROCESS_DIES_IN_WAKE_UP'), f'{point.name}: {crashed_wake_ups} crashed wake-ups'
 
         # The database step committed once for every order.
         assert db_rows(scenario.url) == {'o1': 1, 'o2': 1, 'o3': 1}, db_rows(scenario.url)

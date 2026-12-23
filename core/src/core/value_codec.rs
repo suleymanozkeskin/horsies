@@ -334,6 +334,36 @@ impl fmt::Display for CodecOperation {
     }
 }
 
+/// How a custom codec ended with no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodecCrash {
+    /// The codec panicked. The text of the panic is not here: it can hold a
+    /// part of the value.
+    Panicked,
+    /// The codec of a host language raised an exception of the type
+    /// `error_type`. The text of the exception is not here: it can hold a part
+    /// of the value.
+    Raised { error_type: String },
+}
+
+impl fmt::Display for CodecCrash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Panicked => f.write_str("panicked"),
+            Self::Raised { error_type } => write!(f, "raised {error_type}"),
+        }
+    }
+}
+
+/// The panic payload of a host language whose codec raised an exception
+/// ([`std::panic::resume_unwind`]). The refusal of the codec then names the
+/// type ([`CodecCrash::Raised`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodecRaised {
+    /// The name of the type of the exception.
+    pub error_type: String,
+}
+
 /// The stored value was erased: the codec returned `None` during decode because
 /// the key for its run tree was destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -363,12 +393,13 @@ pub enum ValueCodecError {
     /// Recorded value exceeded `RECORDED_VALUE_MAXIMUM`.
     #[error("recorded value of {actual} bytes exceeds limit of {limit} bytes")]
     RecordedValueTooLarge { actual: usize, limit: usize },
-    /// Custom codec panicked during encode or decode.
-    #[error("value codec panicked during {operation} for role {role} in run tree {root}")]
+    /// Custom codec panicked or raised during encode or decode.
+    #[error("value codec {crash} during {operation} for role {role} in run tree {root}")]
     CodecPanicked {
         role: CodecRole,
         root: CodecRoot,
         operation: CodecOperation,
+        crash: CodecCrash,
     },
     /// Stored value has custom header `0x01`, but no custom codec is configured.
     #[error(
@@ -469,7 +500,8 @@ fn check_stored_len(
     Ok(())
 }
 
-/// The error of a codec call that panicked with `payload`.
+/// The error of a codec call that panicked with `payload`. A [`CodecRaised`]
+/// payload gives the type of the exception of a host language.
 ///
 /// A [`HorsiesDefect`] payload is no refusal of the codec: it is a defect of
 /// the core or of the host (for example `HostCallbackTimedOut`), so it goes on
@@ -483,10 +515,17 @@ fn codec_panic(
     if payload.is::<crate::refusal::HorsiesDefect>() {
         std::panic::resume_unwind(payload);
     }
+    let crash = match payload.downcast::<CodecRaised>() {
+        Ok(raised) => CodecCrash::Raised {
+            error_type: raised.error_type,
+        },
+        Err(_other_payload) => CodecCrash::Panicked,
+    };
     ValueCodecError::CodecPanicked {
         role,
         root,
         operation,
+        crash,
     }
 }
 
@@ -862,6 +901,7 @@ mod tests {
                 role: CodecRole::ErrorData,
                 root,
                 operation: CodecOperation::Encode,
+                crash: CodecCrash::Panicked,
             })
         );
 
@@ -876,8 +916,56 @@ mod tests {
                 role: CodecRole::ErrorData,
                 root,
                 operation: CodecOperation::Decode,
+                crash: CodecCrash::Panicked,
             })
         );
+    }
+
+    /// A codec of a host language that raises on every call.
+    struct RaisingCodec;
+
+    impl ValueCodec for RaisingCodec {
+        fn encode(&self, _data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            std::panic::resume_unwind(Box::new(CodecRaised {
+                error_type: "KeyError".to_owned(),
+            }))
+        }
+
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            std::panic::resume_unwind(Box::new(CodecRaised {
+                error_type: "KeyError".to_owned(),
+            }))
+        }
+    }
+
+    #[test]
+    fn the_refusal_of_a_codec_that_raised_names_the_type_of_the_exception() {
+        let root = CodecRoot::Schedule(Uuid::from_u128(1));
+        let ctx = CodecContext::new(CodecRole::Input, root);
+        let stored = [CODEC_HEADER_CUSTOM, b'x'];
+        for (refused, operation) in [
+            (
+                encode_stored_bytes(Some(&RaisingCodec), b"payload", &ctx, None),
+                "encode",
+            ),
+            (
+                decode_stored_bytes(Some(&RaisingCodec), &stored, &ctx),
+                "decode",
+            ),
+        ] {
+            let error = refused.expect_err("the codec raises");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "value codec raised KeyError during {operation} for role INPUT in run tree \
+                     sc_00000000-0000-0000-0000-000000000001"
+                )
+            );
+            assert_eq!(
+                error.refusal_class(),
+                ValueCodecRefusalClass::Deploy(crate::catalog::DeployCode::ValueCodecRefused)
+            );
+        }
     }
 
     #[test]

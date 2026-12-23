@@ -20,9 +20,10 @@
 use serde_json::{json, Value};
 
 use crate::catalog::InvalidCallCode;
+use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
 use crate::core::workflow::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::BytesAboveBound;
+use crate::operations::wire::scalars::{BytesAboveBound, TextAboveBound};
 use crate::operations::wire::shape::{ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{BoundedText, CallField, HOST_TEXT_MAXIMUM_BYTES};
@@ -394,6 +395,41 @@ impl ReadWire for HostText {
 impl WriteWire for HostText {
     fn write(&self, _out: &mut WireOut) -> Value {
         Value::String(self.0.as_str().to_owned())
+    }
+}
+
+/// The message of an error that a body or a server gave: at most
+/// [`ERROR_MESSAGE_MAXIMUM`] bytes. It is no argument of a call, so it can hold
+/// each character; the write of a stored message replaces a NUL character.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageText(pub String);
+
+impl WireShape for MessageText {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: ERROR_MESSAGE_MAXIMUM,
+    };
+}
+
+impl ReadWire for MessageText {
+    /// Errors: `TEXT_SIZE_OUT_OF_RANGE` above the bound.
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = from.text()?;
+        match text.len() > ERROR_MESSAGE_MAXIMUM {
+            true => {
+                let refused = TextAboveBound {
+                    bytes: text.len(),
+                    maximum: ERROR_MESSAGE_MAXIMUM,
+                };
+                Err(from.refuse(refused.invalid_call(), refused.to_string()))
+            }
+            false => Ok(Self(text.to_owned())),
+        }
+    }
+}
+
+impl WriteWire for MessageText {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.0.clone())
     }
 }
 

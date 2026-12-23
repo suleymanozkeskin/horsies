@@ -48,7 +48,7 @@ A frozen client also holds its open transaction and its locks. Set `idle_in_tran
 
 ## The Reaper
 
-Every worker runs the reaper in a background loop. The death watch runs at the smaller of the check interval of the scheduler and `beat_interval`. The full reaper pass runs every 30 s. No `Worker` option changes the 30 s. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span of that worker apart on its own monotonic clock, and the counter did not change.
+Every worker runs the reaper in a background loop. A pass runs at the shortest of 30 s, `claim_lease` and `beat_interval`. So a shorter `claim_lease` or `beat_interval` makes recovery faster and gives the database more work. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span of that worker apart on its own monotonic clock, and the counter did not change.
 
 ```text
 death span = self_stop_after + beat_interval + 5 s + liveness_margin
@@ -69,7 +69,7 @@ Then the reaper settles the work of the dead worker:
 | Running attempt that was stop-requested | Ends it cancelled. No retry. |
 | A claimed workflow wake-up | Releases it. Another worker takes it. |
 
-A claim that a worker does not renew expires after `claim_lease` (default 60 s). A lease expiry pass returns such a claim to the queue. For a workflow wake-up that is claimed and not begun, the time counts from the last beat of the worker. A begun wake-up stays with its worker until the reaper declares the worker dead. A worker that stops also gives back each run that it claimed and did not begin.
+A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most. For a workflow wake-up that is claimed and not begun, the time counts from the last beat of the worker. A begun wake-up stays with its worker until the reaper declares the worker dead. A worker that stops also gives back each run that it claimed and did not begin.
 
 The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
 
@@ -263,7 +263,7 @@ attempt 1: ENDED BY_HORSIES ATTEMPT_LOST_WITH_WORKER
 attempt 2: ENDED COMPLETED
 ```
 
-Worker 2 declares worker 1 dead within about one death span plus a few beats after the kill. The death span of this worker is 10 s (`3 + 1 + 5 + 1`), and `beat_interval` is 1 s, so the declaration comes after about 10 s. The death watch reads the beat counter at every beat interval, and it declares the death at the first read that is a death span later. Attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
+Worker 2 declares worker 1 dead within about one death span plus a few beats after the kill. The death span of this worker is 10 s (`3 + 1 + 5 + 1`), and `beat_interval` is 1 s, so the declaration comes after about 10 s. The reaper reads the beat counter at every beat interval, and it declares the death at the first read that is a death span later. Attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
 
 ## Next Steps
 

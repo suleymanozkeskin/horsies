@@ -4,7 +4,7 @@
 
 import { loadAddon } from "../native/load.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
-import { thrownFacts } from "../native/call/thrown-facts.ts";
+import { thrownFacts } from "../thrown-facts.ts";
 import type { PanicRule } from "../thrown-errors.ts";
 import { HorsiesDefect } from "./results.ts";
 
@@ -499,6 +499,7 @@ export interface NativeCoreTestRuntime {
   crashAt(point: string): NativeEnvelope<undefined>;
   loseNextReply(call: string): NativeEnvelope<undefined>;
   loseReplyUntilGiveUp(call: string): NativeEnvelope<undefined>;
+  faultsNotMet(): NativeEnvelope<string | null | undefined>;
   withBody(
     taskName: string,
     body: (callId: bigint, arg: NativeTaskInvocation) => void,
@@ -703,6 +704,7 @@ export interface BridgeAddon {
   serveChild(
     socketFd: number,
     workerPid: number,
+    client: NativeCoreClient,
     codeManifestJson: string,
     callbacks: NativeHostCallbacks | null,
     noticeHandlerNames: ReadonlyArray<string>,

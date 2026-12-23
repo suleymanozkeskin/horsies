@@ -224,6 +224,8 @@ A node that reads the value of the child must wait for it, as for a task node (s
 
 `ctx.startChild(workflow, input, { whenParentEnds })` starts the child and gives a `ChildPending`: a `Pending` for `waitFirst`, `waitAll` and `waitAllList`, with `run` as the child's typed run ref. Pass it to `waitFirst`, `waitAll`, `waitAllList` or `stopSteps`; pass `pending.run` to `ctx.signal` to signal the child. A signal sent to the parent is never routed to the child. `whenParentEnds` is required:
 
+A full run limit with `whenFull: "REFUSE"`, or the nesting depth, can refuse a child at its start. The child then has no run, and its outcome names the cause. `runChild` returns that outcome, and a wait on the `ChildPending` gives it. A parent that neither waits for a refused child nor passes it to `stopSteps` ends with `UNHANDLED_FAILED_OUTCOME`.
+
 | Value | When the parent ends first |
 |-------|----------------------------|
 | `"CANCEL"` | The child is cancelled (`CANCELLED_BY_PARENT`). |
@@ -234,7 +236,7 @@ A node that reads the value of the child must wait for it, as for a task node (s
 A child ends like any workflow run: `COMPLETED`, a declared error, `NOT_COMPLETED` with a system failure, a cancel or a deadline. The parent reads the end as an answer. It decides what the end means.
 
 - A durable parent that returns a `NOT_COMPLETED` answer ends failed, with the child as the cause.
-- A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, no new node starts, horsies asks the running attempts to stop, and every node that has not started is skipped.
+- A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, no new node starts, every node that has not started is skipped, and the run ends when its running attempts finish.
 - A cancel of the parent cancels a running child: its steps and children get `CANCELLED_BY_PARENT`, unless the parent used `KEEP_RUNNING`.
 
 ## Limits

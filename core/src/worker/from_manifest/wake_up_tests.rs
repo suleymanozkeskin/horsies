@@ -489,9 +489,13 @@ fn a_worker_of_workflows_without_a_wake_up_crash_limit_is_refused() {
     let url = "postgresql://horsies@127.0.0.1:1/horsies";
     let mut document = worker_document_on(url, &command);
     document["recovery"]["wake_up_crash_limit"] = json!({"kind": "NOT_SET"});
-    let refused = super::boot::plan_of(&parsed(&document), &durable_definitions())
-        .err()
-        .expect("the plan is refused");
+    let refused = super::boot::plan_of(
+        &parsed(&document),
+        &durable_definitions(),
+        &ServedApp::NoClient,
+    )
+    .err()
+    .expect("the plan is refused");
     assert!(
         matches!(
             refused,
@@ -499,5 +503,5 @@ fn a_worker_of_workflows_without_a_wake_up_crash_limit_is_refused() {
         ),
         "{refused}"
     );
-    assert!(super::boot::plan_of(&parsed(&document), &definitions()).is_ok());
+    assert!(super::boot::plan_of(&parsed(&document), &definitions(), &ServedApp::NoClient).is_ok());
 }

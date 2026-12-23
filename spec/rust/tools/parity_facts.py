@@ -650,15 +650,21 @@ class Extractor:
     def found_values(self) -> dict[str, Any]:
         """The end reasons inside the Found value of app.step: the `NotCompleted` reasons of the `StepOutcome` that the
         run ref of the definition kind gives (`Task`: TaskRunRef, `DurableFunction`: DurableRunRef, `Graph`:
-        GraphRunRef)."""
-        run_refs = {"Task": "TaskRunRef", "DatabaseStepTask": "TaskRunRef", "DurableFunction": "DurableRunRef",
-                    "Graph": "GraphRunRef"}
+        GraphRunRef), and of the `Outcome` that a signal with no reply gives (`Signal`)."""
+        task_step = (Ty("TaskRunRef"), "StepOutcome")
+        step_outcomes = {
+            "Task": task_step,
+            "DatabaseStepTask": task_step,
+            "DurableFunction": (Ty("DurableRunRef"), "StepOutcome"),
+            "Graph": (Ty("GraphRunRef"), "StepOutcome"),
+            "Signal": (Ty("Signal", (Ty("?"), Ty("Infallible"))), "Outcome"),
+        }
         result: dict[str, Any] = {}
         for key, value in self.model.found_values.items():
-            refs = {run_refs.get(word, word) for word in re.split(r"\s+or\s+|,\s*", value.definition) if word}
+            words = [word for word in re.split(r"\s+or\s+|,\s*", value.definition) if word]
             reasons: dict[str, Any] = {}
-            for ref in sorted(refs):
-                outcome = self.resolver.assoc_of(Ty(ref), "StepOutcome")
+            for word in words:
+                outcome = self.resolver.assoc_of(*step_outcomes[word])
                 if outcome is None:
                     continue
                 for entry in self.resolver.answers(outcome, {}):

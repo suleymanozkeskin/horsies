@@ -46,8 +46,16 @@ impl Effect {
     }
 }
 
-fn effect_of_point(point: CrashPoint) -> Effect {
-    match point {
+/// What a crash at a point leaves in the history of the program.
+enum PointInProgram {
+    Reached(Effect),
+    /// The program never does the work of the point. A test that arms it gets the defect of an armed fault that never
+    /// happened, so the sweep leaves it out.
+    NotReached,
+}
+
+fn point_in_program(point: CrashPoint) -> PointInProgram {
+    PointInProgram::Reached(match point {
         CrashPoint::AfterSendCommit => Effect {
             start_reply_lost: true,
             ..Effect::new(true, 0, 0)
@@ -67,9 +75,12 @@ fn effect_of_point(point: CrashPoint) -> Effect {
             extra_database_steps: 1,
             ..Effect::new(true, 0, 1)
         },
-        CrashPoint::AfterQuarantineCommit => Effect::new(false, 0, 0),
         CrashPoint::AfterRunEndBeforeNotice => Effect::new(true, 0, 0),
-    }
+        // No run of the program is quarantined, calls another run, or starts a new segment.
+        CrashPoint::AfterQuarantineCommit
+        | CrashPoint::AfterRecordedCallCommit
+        | CrashPoint::AfterSegmentCommit => return PointInProgram::NotReached,
+    })
 }
 
 fn point_name(point: CrashPoint) -> &'static str {
@@ -86,13 +97,15 @@ fn point_name(point: CrashPoint) -> &'static str {
         CrashPoint::BeforeWakeUpSliceCommit => "BeforeWakeUpSliceCommit",
         CrashPoint::AfterWakeUpSliceCommit => "AfterWakeUpSliceCommit",
         CrashPoint::AfterFrontierCommit => "AfterFrontierCommit",
+        CrashPoint::AfterRecordedCallCommit => "AfterRecordedCallCommit",
         CrashPoint::BeforeDatabaseStepCommit => "BeforeDatabaseStepCommit",
+        CrashPoint::AfterSegmentCommit => "AfterSegmentCommit",
         CrashPoint::AfterQuarantineCommit => "AfterQuarantineCommit",
         CrashPoint::AfterRunEndBeforeNotice => "AfterRunEndBeforeNotice",
     }
 }
 
-const ALL_POINTS: [CrashPoint; 15] = [
+const ALL_POINTS: [CrashPoint; 17] = [
     CrashPoint::AfterSendCommit,
     CrashPoint::AfterClaimCommit,
     CrashPoint::AfterBeginCommit,
@@ -105,7 +118,9 @@ const ALL_POINTS: [CrashPoint; 15] = [
     CrashPoint::BeforeWakeUpSliceCommit,
     CrashPoint::AfterWakeUpSliceCommit,
     CrashPoint::AfterFrontierCommit,
+    CrashPoint::AfterRecordedCallCommit,
     CrashPoint::BeforeDatabaseStepCommit,
+    CrashPoint::AfterSegmentCommit,
     CrashPoint::AfterQuarantineCommit,
     CrashPoint::AfterRunEndBeforeNotice,
 ];
@@ -116,7 +131,7 @@ fn flt_07_the_specification_names_every_crash_point() {
     // guarantee: P8-11
     assert_eq!(names.len(), ALL_POINTS.len(), "duplicate point names");
     for point in ALL_POINTS {
-        let _effect = effect_of_point(point);
+        let _in_program = point_in_program(point);
     }
 }
 
@@ -599,7 +614,9 @@ async fn run_point(point: CrashPoint) {
             .expect("the db rows schema");
     }
     set_database_url(&url);
-    let effect = effect_of_point(point);
+    let PointInProgram::Reached(effect) = point_in_program(point) else {
+        panic!("the program does not reach {}", point_name(point));
+    };
     let point_text = point_name(point);
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         program::definitions(),
@@ -821,6 +838,8 @@ async fn run_point(point: CrashPoint) {
             }
 
             let mut lost_wake_ups = 0;
+            // The wake-ups whose child process died on a worker that lives on.
+            let mut crashed_wake_ups = 0;
             for run in workflow_runs_of(app, &root).await {
                 for row in run.history(app).await {
                     if let WorkflowRunEvent::WakeUpEnded {
@@ -834,12 +853,25 @@ async fn run_point(point: CrashPoint) {
                         if !invariants::is_wake_up_loss(ended_how) {
                             continue;
                         }
+                        let worker_text = worker.to_string();
+                        if point == CrashPoint::ChildProcessDiesInWakeUp {
+                            assert_eq!(
+                                ended_how,
+                                WakeUpEndCode::CrashedAloneInFreshChildProcess,
+                                "{point_text}: a wake-up ended {ended_how:?}"
+                            );
+                            assert!(
+                                workers_after.contains(&worker_text),
+                                "{point_text}: the worker {worker} of the dead child lives on, after {workers_after:?}"
+                            );
+                            crashed_wake_ups += 1;
+                            continue;
+                        }
                         assert_eq!(
                             ended_how,
                             WakeUpEndCode::WorkerLost,
                             "{point_text}: a wake-up ended {ended_how:?}"
                         );
-                        let worker_text = worker.to_string();
                         assert!(
                             workers_before.contains(&worker_text)
                                 && !workers_after.contains(&worker_text),
@@ -851,6 +883,8 @@ async fn run_point(point: CrashPoint) {
                 }
             }
             assert_eq!(lost_wake_ups, effect.lost_wake_ups, "{point_text}: {lost_wake_ups} lost wake-ups");
+            let dead_children = i32::from(point == CrashPoint::ChildProcessDiesInWakeUp);
+            assert_eq!(crashed_wake_ups, dead_children, "{point_text}: {crashed_wake_ups} crashed wake-ups");
 
             let rows = db_rows(&url).await;
             let expected_rows: BTreeMap<String, i64> = [
@@ -936,10 +970,6 @@ point_test!(
 point_test!(
     flt_07_before_database_step_commit,
     CrashPoint::BeforeDatabaseStepCommit
-);
-point_test!(
-    flt_07_after_quarantine_commit,
-    CrashPoint::AfterQuarantineCommit
 );
 point_test!(
     flt_07_after_run_end_before_notice,

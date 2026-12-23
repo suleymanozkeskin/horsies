@@ -81,7 +81,6 @@ pub(super) fn one_isolated_child() -> Value {
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
         "drain_timeout_micros": 5_000_000,
-        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
 }
@@ -109,7 +108,6 @@ pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
             "program": command.program.to_string_lossy(),
             "args": command.args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
         },
-        "preload": {"kind": "NO_PRELOAD_PROGRAM"},
         "program": {"kind": "HOST"},
         "log_level": "INFO",
         "start_hook": {"kind": "NO_START_HOOK"}
@@ -169,6 +167,7 @@ pub(super) fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> W
             stopped.store(true, Ordering::Release);
         })),
         app: AttemptApp::NoClient,
+        served_app: ServedApp::NoClient,
         loop_fault: LoopFault::default(),
     }
 }
@@ -833,6 +832,7 @@ fn the_capabilities_name_the_modes_of_the_children() {
     let plan = plan_of(
         &worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command),
         &definitions(),
+        &ServedApp::NoClient,
     )
     .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     assert_eq!(capabilities_of(&plan.selected), vec![1]);
@@ -850,6 +850,7 @@ fn the_end_writes_of_the_worker_carry_the_registered_stored_value_limit() {
     let plan = plan_of(
         &worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command),
         &registered,
+        &ServedApp::NoClient,
     )
     .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     let options = end_batch_options_of(&plan);

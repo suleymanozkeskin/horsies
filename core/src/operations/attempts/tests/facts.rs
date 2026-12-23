@@ -124,6 +124,15 @@ fn a_value_name_above_the_maximum_is_refused_and_one_at_the_maximum_is_a_name() 
 }
 
 #[test]
+fn a_value_name_with_a_nul_character_is_refused_with_its_own_code() {
+    let refused = PublishedValueName::new("a\0b".to_owned()).expect_err("a NUL character");
+    assert_eq!(
+        invalid_call(refused.failure(&SITE)),
+        (InvalidCallCode::TextHasNul, CallField::Published)
+    );
+}
+
+#[test]
 fn a_published_value_above_the_maximum_is_refused_as_a_value_too_large() {
     let refused = PublishedBytesRefused {
         given: PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM + 1,

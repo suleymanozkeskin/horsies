@@ -11,16 +11,16 @@ use crate::core::config::socket::input::{
 use crate::core::config::socket::socket_settings;
 use crate::db::SocketSettings;
 
-/// The persistent connections of the general broker pool of a config that
-/// names no `pool_size`. It is the one source of the default of both
-/// clients: `horsies-codegen` writes it into the Python client
-/// (`horsies._catalog.broker_pool_defaults`).
-pub const BROKER_POOL_SIZE_DEFAULT: u32 = 5;
+/// The most connections of the general broker pool of a config that names no
+/// `pool_size`: the default of `Database.pool_size` in the three clients
+/// ([`crate::client::CLIENT_DEFAULTS`]). It is the number that the pool of the
+/// released version opened with its defaults (5, and 10 more under load).
+pub const BROKER_POOL_SIZE_DEFAULT: u32 = 15;
 
 /// The connections past the pool size that the general broker pool of a
-/// config that names no `max_overflow` opens under load. It is the one
-/// source of the default of both clients, as [`BROKER_POOL_SIZE_DEFAULT`].
-pub const BROKER_MAX_OVERFLOW_DEFAULT: u32 = 10;
+/// config that names no `max_overflow` opens under load: none, so the pool
+/// size is the most connections of the pool.
+pub const BROKER_MAX_OVERFLOW_DEFAULT: u32 = 0;
 
 /// PostgreSQL broker configuration.
 ///
@@ -66,7 +66,7 @@ pub struct PostgresConfig {
     #[serde(default)]
     pub worker_pool_pre_ping: bool,
 
-    /// The persistent connections of the general broker pool: the pool of
+    /// The connections of the general broker pool, without `max_overflow`: the pool of
     /// a producer, a web process, a scheduler or an app API. Default
     /// [`BROKER_POOL_SIZE_DEFAULT`]. It does not size the pools of a
     /// worker: the worker process opens `WorkerProfile.pool`.
@@ -637,17 +637,17 @@ mod tests {
         assert!(!config.retain_rerun_input_default);
     }
 
-    /// A config that names no pool gets the general broker pool of 5
-    /// connections and 10 more under load, by serde and by `from_database_url`.
+    /// A config that names no pool gets the general broker pool of at most 15
+    /// connections, by serde and by `from_database_url`.
     #[test]
-    fn the_general_broker_pool_default_is_5_and_10() {
+    fn the_general_broker_pool_default_is_at_most_15_connections() {
         let parsed: PostgresConfig =
             serde_json::from_str(r#"{"database_url": "postgresql://localhost/db"}"#)
                 .expect("a config with only a URL is valid");
         let built = PostgresConfig::from_database_url("postgresql://localhost/db");
 
-        assert_eq!((parsed.pool_size, parsed.max_overflow), (5, 10));
-        assert_eq!((built.pool_size, built.max_overflow), (5, 10));
+        assert_eq!((parsed.pool_size, parsed.max_overflow), (15, 0));
+        assert_eq!((built.pool_size, built.max_overflow), (15, 0));
     }
 
     #[test]

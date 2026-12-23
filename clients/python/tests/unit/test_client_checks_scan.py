@@ -164,7 +164,6 @@ def test_each_listed_path_is_found_in_the_function_of_a_record(
     assert found == {written: [code] for written in found}
 
 
-@pytest.mark.xfail(strict=True, reason='the rule table does not list these forms: a body that uses one passes the check')
 @pytest.mark.parametrize(
     'body',
     [

@@ -868,7 +868,9 @@ fn parse_workflow(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow> {
 
 fn parse_version_body(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredVersionBody> {
     match req_str(dict, "form")?.as_str() {
-        "GRAPH" => Ok(DeclaredVersionBody::Graph),
+        "GRAPH" => Ok(DeclaredVersionBody::Graph {
+            check_input_count: req_item(dict, "check_input_count")?.extract::<usize>()?,
+        }),
         "DURABLE_FUNCTION" => Ok(DeclaredVersionBody::DurableFunction {
             segment_limit: req_number(dict, "max_steps_per_segment")?,
             observed_definitions: parse_wait_targets(&req_list(dict, "observed_definitions")?)?,

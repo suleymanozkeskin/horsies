@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import re
 import signal
 from typing import Never
 
@@ -99,7 +100,7 @@ async def test_a_run_whose_asyncio_task_blocks_the_loop_is_blamed_for_it_and_its
     db_url: str, tmp_path: pathlib.Path
 ) -> None:
     path, beside_path = tmp_path / 'culprit', tmp_path / 'neighbour'
-    async with running_worker(_locator('stops_app'), db_url):
+    async with running_worker(_locator('stops_app'), db_url) as worker:
         async with producer(apps.STOP_DEFS, db_url) as app:
             await wait_for_live_worker(app)
             beside = await sent(app, apps.neighbour, apps.Trace(path=str(beside_path), seconds=25.0))
@@ -107,8 +108,12 @@ async def test_a_run_whose_asyncio_task_blocks_the_loop_is_blamed_for_it_and_its
             culprit = await sent(app, apps.a_task_of_the_body_blocks_the_loop, apps.Trace(path=str(path), seconds=30.0))
             culprit_out = await end(app, culprit, seconds=60)
             beside_out = await end(app, beside, seconds=60)
+        worker.send_signal(signal.SIGTERM)
+        _, log = await asyncio.to_thread(worker.communicate, timeout=60)
     assert failure_code(culprit_out) is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP
     assert failure_code(beside_out) is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP
+    # The log of the worker names the line that holds the loop.
+    assert re.search(r'did not turn at \S*body_stop_apps\.py:\d+ in _hold_the_thread; killing the child', log), log
 
 
 @pytest.mark.e2e

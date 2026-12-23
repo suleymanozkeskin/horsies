@@ -49,8 +49,9 @@ wire_union!(KeyedTaskRunRead, "kind", {
 });
 
 wire_union!(KeyedWorkflowRunRead, "kind", {
-    KeyedWorkflowRunRead::Found { workflow_run_id, end_kind, kept_until, is_forever } => "found" {
+    KeyedWorkflowRunRead::Found { workflow_run_id, version, end_kind, kept_until, is_forever } => "found" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        version: Option<WorkflowVersion> = (*version).map(|version| Int(i64::from(version))),
         end: Option<RunEndKind> = *end_kind,
         kept_until: Option<DateTime<Utc>> = *kept_until,
         is_forever: bool = *is_forever,

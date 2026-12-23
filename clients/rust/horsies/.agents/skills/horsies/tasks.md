@@ -85,7 +85,7 @@ Rules of a definition:
   serde ignores a stored field that the type does not have, so a renamed field with a default loses the old value with no error. To rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
 - Rust does not send record unions to the check. A `#[serde(untagged)]` enum of structs must keep the required fields of its variants disjoint, or add a required literal tag field with a different value for each variant. The core check refuses a union whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`), but only for the clients that send their unions.
 
-List every task in `Definitions` (see `configs.md`). A task that another definition uses and that is not listed is refused at `check` and `create` (`DEFINITION_REFERENCED_NOT_LISTED`).
+List every task in `Definitions` (see `configs.md`). A task that another definition uses and that is not listed is refused at `check` and `create` (`STEP_CALL_NOT_IN_DEFINITIONS`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` or `DEFINITION_REFERENCED_NOT_LISTED`).
 A task that is only sent: a send gives `NotSent` with `TASK_NOT_REGISTERED` when no worker registered it.
 
 ## Execution modes
@@ -152,7 +152,7 @@ impl Task for RenderReport {
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`OnStopRequest::KillAfterGrace`, the default),
-  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`. Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`).
+  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`. Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `IsolatedProcesses` group. Give at least one worker such a group.
   With the default `Retry::none()` the run ends failed.
@@ -268,6 +268,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see (see below). It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
+| `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only): the attempt ends after it, and a cancel stops it. Do not use `tokio::spawn` for work that must not outlive the attempt. |
 
 A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`.
 A drain (`WorkerDraining`) releases the attempt with no failure and no retry.

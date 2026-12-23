@@ -3,7 +3,7 @@ name = "tokio"
 version = "1.0.0"
 edition = "2024"
 publish = false
-description = "Stand-in for tokio: the runtime builder and the entry macros. No crates.io."
+description = "Stand-in for tokio: the runtime builder, the task handle and the entry macros. No crates.io."
 
 [features]
 macros = ["dep:tokio-macros"]
