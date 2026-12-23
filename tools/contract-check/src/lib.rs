@@ -1,32 +1,36 @@
 //! The contract check of the repository (not part of any published crate).
 //!
 //! The cluster contract: what two builds of one cluster exchange through the
-//! database, as a committed snapshot and a release line.
+//! database, as a committed snapshot.
 //!
 //! Committed files (`core/contract/`):
-//! - `release_line`: one integer, the line of the contract.
 //! - `contract.snapshot`: the contract as sorted text, one item per line
 //!   ([`Snapshot::render`]).
+//! - `stored_forms.txt`: the version of each form that a build stores in the
+//!   database and another build reads. It is a part of the snapshot.
 //!
 //! The snapshot holds the items of [`ContractItem`]: the `horsies_` functions
 //! (with parameter defaults) and procedures of the schema, the columns, the
 //! attributes of the composite types, the CHECK, UNIQUE, PRIMARY KEY and
 //! FOREIGN KEY constraints, the unique indexes that no constraint owns, the
-//! triggers, the migrations that run only in an advance and the cross-build
-//! protocol
-//! ([`protocol_items`]). [`compute_snapshot`] applies the embedded migration
-//! chain to an empty database and reads the catalog.
+//! triggers and the cross-build protocol ([`protocol_items`]).
+//! [`compute_snapshot`] installs the schema in an empty database and reads the
+//! catalog.
 //!
-//! [`check_contract`] applies the four rules of the CI job `contract-check`
-//! (the binary `horsies-contract-snapshot`) to a computed snapshot, the
-//! committed files and the files of the merge base. A change of the contract
-//! is [`ContractChange`]. An added function, table, view, nullable column or
-//! column with a default is not one: a build of the older line does not read
-//! it. Function bodies and comments are not compared.
+//! [`check_contract`] applies the two rules of the CI job `contract-check`
+//! (the binary `horsies-contract-snapshot`):
+//!
+//! 1. The committed snapshot is the snapshot of this build.
+//! 2. A patch release has no contract change against the previous release: the
+//!    builds of one minor version work together in one cluster. A minor release
+//!    may change the contract, and is compared with nothing.
+//!
+//! A change of the contract is [`ContractChange`]. An added function, table,
+//! view, nullable column or column with a default is not one: an older build
+//! does not read it. Function bodies and comments are not compared.
 
 use std::collections::HashSet;
 use std::fmt;
-use std::num::NonZeroU16;
 
 use tokio_postgres::Client;
 
@@ -35,57 +39,9 @@ use horsies_core::db::{
     DEFAULT_SOCKET_SETTINGS,
 };
 
-/// The line that the first committed `release_line` holds.
-pub const FIRST_RELEASE_LINE: ReleaseLine = ReleaseLine(NonZeroU16::MIN);
-
 /// The most columns, constraints and functions that a schema of the chain may
 /// have. A catalog read that returns more fails closed.
 pub const MAX_CATALOG_ROWS: usize = 100_000;
-
-/// A number of the cluster contract, 1 to 65535. It is not a version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ReleaseLine(NonZeroU16);
-
-/// Why a text is not a [`ReleaseLine`].
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ReleaseLineError {
-    #[error(
-        "release line {text:?} is not one integer of 1 to 65535 with an optional final newline"
-    )]
-    NotOneInteger { text: String },
-}
-
-impl ReleaseLine {
-    /// Parses the content of `core/contract/release_line`: ASCII digits and
-    /// one optional final newline, value 1 to 65535. Pure.
-    pub fn parse(text: &str) -> Result<Self, ReleaseLineError> {
-        let digits = text.strip_suffix('\n').unwrap_or(text);
-        let refused = || ReleaseLineError::NotOneInteger {
-            text: text.to_owned(),
-        };
-        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(refused());
-        }
-        let value: u16 = digits.parse().map_err(|_| refused())?;
-        NonZeroU16::new(value).map(Self).ok_or_else(refused)
-    }
-
-    /// The value of the line.
-    pub fn get(self) -> u16 {
-        self.0.get()
-    }
-
-    /// The next line, or `None` after 65535. Pure.
-    pub fn successor(self) -> Option<Self> {
-        self.0.checked_add(1).map(Self)
-    }
-}
-
-impl fmt::Display for ReleaseLine {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.0)
-    }
-}
 
 /// A release version `X.Y.Z` (an optional leading `v`), digits only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,11 +198,6 @@ pub enum ContractItem {
     UniqueIndex(TableObjectItem),
     Trigger(TableObjectItem),
     TypeAttribute(TypeAttributeItem),
-    /// A migration that runs only in an advance: an `Exclusive` lock or a
-    /// `NeedsAdvance` contract change.
-    AdvanceMigration {
-        version: i64,
-    },
     Protocol(ProtocolItem),
 }
 
@@ -302,7 +253,6 @@ impl ContractItem {
                 "attribute {}.{} {} {}",
                 item.type_name, item.position, item.name, item.data_type
             ),
-            Self::AdvanceMigration { version } => format!("migration {version} ADVANCE"),
             Self::Protocol(item) => format!("protocol {}", item.0),
         }
     }
@@ -317,12 +267,6 @@ impl ContractItem {
             "unique_index" => Self::parse_table_object(rest).map(Self::UniqueIndex),
             "trigger" => Self::parse_table_object(rest).map(Self::Trigger),
             "attribute" => Self::parse_attribute(rest),
-            "migration" => {
-                let version = rest.strip_suffix(" ADVANCE")?;
-                Some(Self::AdvanceMigration {
-                    version: version.parse().ok()?,
-                })
-            }
             "protocol" if !rest.is_empty() => Some(Self::Protocol(ProtocolItem(rest.to_owned()))),
             _ => None,
         }
@@ -469,33 +413,6 @@ impl Snapshot {
         }
     }
 
-    /// Reads the snapshot file of a base commit. A base written before the
-    /// advance item form lists each `Exclusive` migration as
-    /// `migration <version> EXCLUSIVE`. Every such migration runs only in an
-    /// advance, so each of those lines is read as
-    /// `migration <version> ADVANCE`; the text is then read as
-    /// [`Snapshot::parse`] reads it. The snapshot of the tree under check is
-    /// read only by [`Snapshot::parse`]. Pure.
-    pub fn parse_base(text: &str) -> Result<Self, SnapshotError> {
-        let current: String = text
-            .split_inclusive('\n')
-            .map(|line| {
-                let (content, end) = match line.strip_suffix('\n') {
-                    Some(content) => (content, "\n"),
-                    None => (line, ""),
-                };
-                match content
-                    .strip_prefix("migration ")
-                    .and_then(|rest| rest.strip_suffix(" EXCLUSIVE"))
-                {
-                    Some(version) => format!("migration {version} ADVANCE{end}"),
-                    None => line.to_owned(),
-                }
-            })
-            .collect();
-        Self::parse(&current)
-    }
-
     /// The text of the snapshot file: one line per item, each ended by a
     /// newline. Pure.
     pub fn render(&self) -> String {
@@ -531,7 +448,6 @@ impl Snapshot {
                 | ContractItem::UniqueIndex(_)
                 | ContractItem::Trigger(_)
                 | ContractItem::TypeAttribute(_)
-                | ContractItem::AdvanceMigration { .. }
                 | ContractItem::Protocol(_) => None,
             })
             .collect()
@@ -548,15 +464,14 @@ impl Snapshot {
                 | ContractItem::Constraint(_)
                 | ContractItem::UniqueIndex(_)
                 | ContractItem::Trigger(_)
-                | ContractItem::AdvanceMigration { .. }
                 | ContractItem::Protocol(_) => None,
             })
             .collect()
     }
 }
 
-/// One change of the contract between the snapshot of the merge base and the
-/// computed snapshot.
+/// One change of the contract between the snapshot of the previous release and
+/// the computed snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContractChange {
     /// An item of the base is absent: removed, or changed (its changed form
@@ -574,11 +489,6 @@ pub enum ContractChange {
     AttributeAddedToExistingType(TypeAttributeItem),
     /// A NOT NULL column with no default on a table that existed.
     RequiredColumnAddedToExistingTable(ColumnItem),
-    /// A migration that runs only in an advance: a database settled at the
-    /// older line refuses it, so the change needs the next line.
-    AdvanceMigrationAdded {
-        version: i64,
-    },
     ProtocolItemAdded(ProtocolItem),
 }
 
@@ -611,12 +521,6 @@ impl fmt::Display for ContractChange {
                 "NOT NULL column with no default added to an existing table: {}",
                 ContractItem::Column(item.clone()).render()
             ),
-            Self::AdvanceMigrationAdded { version } => {
-                write!(
-                    formatter,
-                    "migration that runs only in an advance added: {version}"
-                )
-            }
             Self::ProtocolItemAdded(item) => {
                 write!(formatter, "protocol item added: {}", item.0)
             }
@@ -651,7 +555,7 @@ pub fn contract_changes(base: &Snapshot, computed: &Snapshot) -> Vec<ContractCha
                 Some(ContractChange::AttributeAddedToExistingType(attribute))
             }
             ContractItem::Trigger(trigger) => Some(ContractChange::TriggerAdded(trigger)),
-            // A new table, index or type: a build of the older line does not
+            // A new table, index or type: an older build does not
             // read it. A removed or changed one is found above.
             ContractItem::Constraint(_)
             | ContractItem::UniqueIndex(_)
@@ -667,63 +571,34 @@ pub fn contract_changes(base: &Snapshot, computed: &Snapshot) -> Vec<ContractCha
                 | (Nullability::Nullable, DefaultState::NoDefault)
                 | (Nullability::Nullable, DefaultState::HasDefault) => None,
             },
-            ContractItem::AdvanceMigration { version } => {
-                Some(ContractChange::AdvanceMigrationAdded { version })
-            }
             ContractItem::Protocol(protocol) => Some(ContractChange::ProtocolItemAdded(protocol)),
             ContractItem::Function(_) => None,
         });
     removed.chain(added).collect()
 }
 
-/// The files of the merge base on `main`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MergeBase {
-    /// The merge base holds both contract files.
-    Committed {
-        snapshot: Snapshot,
-        line: ReleaseLine,
-    },
-    /// The merge base holds neither file: the change that commits them. The
-    /// line must then be [`FIRST_RELEASE_LINE`].
-    NotCommittedYet,
-}
-
-/// The release line at the previous release tag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PreviousReleaseLine {
-    Recorded(ReleaseLine),
-    /// The previous release tag holds no `release_line`: a release before
-    /// the contract check.
-    BeforeContractCheck,
-}
-
-/// The release that the job runs for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReleaseUnderCheck {
-    pub version: ReleaseVersion,
-    pub previous: PreviousReleaseLine,
-}
-
 /// Where the check runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CheckScope {
-    /// A pull request into `main`, or a push to `main`.
+    /// A pull request, or a push to a branch: rule 1 only.
     Branch,
-    /// `release.yml` at a tag: rule 4 applies too.
-    Release(ReleaseUnderCheck),
+    /// A minor release: rule 1 only, because it may change the contract.
+    MinorRelease,
+    /// A patch release: rule 2 compares it with `previous`, the snapshot at the
+    /// previous release tag.
+    PatchRelease {
+        version: ReleaseVersion,
+        previous: Snapshot,
+    },
 }
 
 /// The inputs of [`check_contract`].
 #[derive(Clone, Debug)]
 pub struct ContractCheckInput {
-    /// The snapshot that the migration chain of this build produces.
+    /// The snapshot of the schema that this build installs.
     pub computed: Snapshot,
     /// The committed `contract.snapshot`.
     pub committed: Snapshot,
-    /// The committed `release_line`.
-    pub line: ReleaseLine,
-    pub base: MergeBase,
     pub scope: CheckScope,
 }
 
@@ -735,27 +610,10 @@ pub enum ContractViolation {
         only_in_computed: Vec<ContractItem>,
         only_in_committed: Vec<ContractItem>,
     },
-    /// Rule 2: a contract change and a line that is not the base line + 1.
-    ContractChangedWithoutNextLine {
-        base_line: ReleaseLine,
-        line: ReleaseLine,
-        changes: Vec<ContractChange>,
-    },
-    /// Rule 2 at the last line: the contract changed and no next line exists.
-    ReleaseLineExhausted { base_line: ReleaseLine },
-    /// Rule 3: no contract change and a line that is not the base line.
-    LineChangedWithoutContractChange {
-        base_line: ReleaseLine,
-        line: ReleaseLine,
-    },
-    /// The change that commits the contract files writes another line than
-    /// [`FIRST_RELEASE_LINE`].
-    FirstLineExpected { line: ReleaseLine },
-    /// Rule 4: a patch release whose line differs from the previous tag.
-    PatchReleaseChangedLine {
+    /// Rule 2.
+    PatchReleaseChangedContract {
         version: ReleaseVersion,
-        previous_line: ReleaseLine,
-        line: ReleaseLine,
+        changes: Vec<ContractChange>,
     },
 }
 
@@ -793,42 +651,22 @@ impl fmt::Display for ContractViolation {
                     "rule 1: contract.snapshot is stale: run the generator"
                 )?;
                 write_items(formatter, "only in the computed snapshot", only_in_computed)?;
-                write_items(formatter, "only in the committed snapshot", only_in_committed)
+                write_items(
+                    formatter,
+                    "only in the committed snapshot",
+                    only_in_committed,
+                )
             }
-            Self::ContractChangedWithoutNextLine {
-                base_line,
-                line,
-                changes,
-            } => {
+            Self::PatchReleaseChangedContract { version, changes } => {
                 writeln!(
                     formatter,
-                    "rule 2: the contract changed, so release_line must be the merge-base line {base_line} + 1; it is {line}"
+                    "rule 2: release {version} is a patch release, so the contract must stay the one of the previous release; move the change to a minor release"
                 )?;
                 for change in changes {
                     writeln!(formatter, "  {change}")?;
                 }
                 Ok(())
             }
-            Self::ReleaseLineExhausted { base_line } => writeln!(
-                formatter,
-                "rule 2: the contract changed and the merge-base line {base_line} is the last line"
-            ),
-            Self::LineChangedWithoutContractChange { base_line, line } => writeln!(
-                formatter,
-                "rule 3: the contract did not change, so release_line must stay the merge-base line {base_line}; it is {line}"
-            ),
-            Self::FirstLineExpected { line } => writeln!(
-                formatter,
-                "the merge base holds no contract files, so release_line must be {FIRST_RELEASE_LINE}; it is {line}"
-            ),
-            Self::PatchReleaseChangedLine {
-                version,
-                previous_line,
-                line,
-            } => writeln!(
-                formatter,
-                "rule 4: release {version} is a patch release, so release_line must stay the line {previous_line} of the previous release tag; it is {line}"
-            ),
         }
     }
 }
@@ -854,70 +692,31 @@ fn rule_snapshot_fresh(input: &ContractCheckInput) -> Option<ContractViolation> 
     }
 }
 
-/// Rules 2 and 3, or the first-line rule when the merge base holds no
-/// contract files. The change is read from the computed snapshot. Pure.
-fn rule_line_follows_contract(input: &ContractCheckInput) -> Option<ContractViolation> {
-    match &input.base {
-        MergeBase::NotCommittedYet => match input.line == FIRST_RELEASE_LINE {
-            true => None,
-            false => Some(ContractViolation::FirstLineExpected { line: input.line }),
-        },
-        MergeBase::Committed { snapshot, line } => {
-            let changes = contract_changes(snapshot, &input.computed);
+/// Rule 2. The change is read from the computed snapshot. Pure.
+fn rule_patch_keeps_contract(input: &ContractCheckInput) -> Option<ContractViolation> {
+    match &input.scope {
+        CheckScope::Branch | CheckScope::MinorRelease => None,
+        CheckScope::PatchRelease { version, previous } => {
+            let changes = contract_changes(previous, &input.computed);
             match changes.is_empty() {
-                true => match input.line == *line {
-                    true => None,
-                    false => Some(ContractViolation::LineChangedWithoutContractChange {
-                        base_line: *line,
-                        line: input.line,
-                    }),
-                },
-                false => match line.successor() {
-                    None => Some(ContractViolation::ReleaseLineExhausted { base_line: *line }),
-                    Some(next) if next == input.line => None,
-                    Some(_) => Some(ContractViolation::ContractChangedWithoutNextLine {
-                        base_line: *line,
-                        line: input.line,
-                        changes,
-                    }),
-                },
+                true => None,
+                false => Some(ContractViolation::PatchReleaseChangedContract {
+                    version: *version,
+                    changes,
+                }),
             }
         }
     }
 }
 
-/// Rule 4. Pure.
-fn rule_patch_keeps_line(input: &ContractCheckInput) -> Option<ContractViolation> {
-    match input.scope {
-        CheckScope::Branch => None,
-        CheckScope::Release(release) => match (release.version.kind(), release.previous) {
-            (ReleaseKind::Minor, _)
-            | (ReleaseKind::Patch, PreviousReleaseLine::BeforeContractCheck) => None,
-            (ReleaseKind::Patch, PreviousReleaseLine::Recorded(previous)) => {
-                match previous == input.line {
-                    true => None,
-                    false => Some(ContractViolation::PatchReleaseChangedLine {
-                        version: release.version,
-                        previous_line: previous,
-                        line: input.line,
-                    }),
-                }
-            }
-        },
-    }
-}
-
-/// Applies rules 1 to 4 and returns every rule that fails. The result is
+/// Applies rules 1 and 2 and returns every rule that fails. The result is
 /// the same for the same inputs; it reads no file and no database. Pure.
 pub fn check_contract(input: &ContractCheckInput) -> Result<(), ContractViolations> {
-    let violations: Vec<ContractViolation> = [
-        rule_snapshot_fresh(input),
-        rule_line_follows_contract(input),
-        rule_patch_keeps_line(input),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let violations: Vec<ContractViolation> =
+        [rule_snapshot_fresh(input), rule_patch_keeps_contract(input)]
+            .into_iter()
+            .flatten()
+            .collect();
     match violations.is_empty() {
         true => Ok(()),
         false => Err(ContractViolations(violations)),
@@ -928,91 +727,80 @@ pub fn check_contract(input: &ContractCheckInput) -> Result<(), ContractViolatio
 // The cross-build protocol
 // ---------------------------------------------------------------------------
 
-/// The name of a NOTIFY channel.
+/// The name of a notice channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotifyChannel {
     /// The channel is this name.
     Exact(&'static str),
-    /// The channel is this prefix followed by a queue name.
-    QueuePrefix(&'static str),
+    /// The channel is this prefix followed by the number of a claim route.
+    RoutePrefix(&'static str),
 }
 
-/// What the payload of a notification holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotifyPayload {
-    TaskId,
-    WorkerId,
-    RunId,
-    /// The task id, a space and the claim generation (`claimed_at`) as epoch
-    /// microseconds.
-    CancelNotice,
-    /// One of these constant words.
-    Words(&'static [&'static str]),
-}
-
-/// One NOTIFY channel of the chain and its payload.
+/// One notice channel of the database of horsies, and its payload in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotifyDeclaration {
     pub channel: NotifyChannel,
-    pub payload: NotifyPayload,
+    pub payload: &'static str,
 }
 
-/// Every channel that a `pg_notify` of the migration chain sends. A core test
-/// checks that the list and the chain name the same channels. Each channel
-/// also carries the gap notice ([`GAP_NOTICE_PROTOCOL`]).
-pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 8] = [
+/// Every channel on which one build notifies another one: the notices of the
+/// schema functions and of the core. A test compares the list with the functions
+/// and with the channel names of the core. Each channel also carries the gap
+/// notice ([`GAP_NOTICE_PROTOCOL`]).
+pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 10] = [
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("task_new"),
-        payload: NotifyPayload::TaskId,
+        channel: NotifyChannel::Exact("horsies_app_outbox"),
+        payload: "app_database_name",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::QueuePrefix("task_queue_"),
-        payload: NotifyPayload::Words(&["capacity", "class", "new"]),
+        channel: NotifyChannel::Exact("horsies_feed_sequenced"),
+        payload: "last_feed_position",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("task_done"),
-        payload: NotifyPayload::TaskId,
+        channel: NotifyChannel::Exact("horsies_queue_pause"),
+        payload: "queue_id:paused or queue_id:resumed",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_task_status"),
-        payload: NotifyPayload::TaskId,
+        channel: NotifyChannel::Exact("horsies_relay"),
+        payload: "command",
+    },
+    NotifyDeclaration {
+        channel: NotifyChannel::RoutePrefix("horsies_route_"),
+        payload: "held:workflow_run_id, or a doorbell: send, start, queue_resumed, route_id, task_run_id, workflow_run_id",
     },
     NotifyDeclaration {
         channel: NotifyChannel::Exact("horsies_task_cancel"),
-        payload: NotifyPayload::CancelNotice,
+        payload: "task_run_id claim_generation stop_cause",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_worker_state"),
-        payload: NotifyPayload::WorkerId,
+        channel: NotifyChannel::Exact("horsies_waiting_runs"),
+        payload: "arrival or change",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_run_done"),
-        payload: NotifyPayload::RunId,
+        channel: NotifyChannel::Exact("run_change"),
+        payload: "workflow_run_id",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_run_status"),
-        payload: NotifyPayload::RunId,
+        channel: NotifyChannel::Exact("run_done"),
+        payload: "workflow_run_id",
+    },
+    NotifyDeclaration {
+        channel: NotifyChannel::Exact("task_done"),
+        payload: "task_run_id",
     },
 ];
 
 fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
     let channel = match declaration.channel {
         NotifyChannel::Exact(name) => name.to_owned(),
-        NotifyChannel::QueuePrefix(prefix) => format!("{prefix}<queue_name>"),
+        NotifyChannel::RoutePrefix(prefix) => format!("{prefix}<route_id>"),
     };
-    let payload = match declaration.payload {
-        NotifyPayload::TaskId => "task_id".to_owned(),
-        NotifyPayload::WorkerId => "worker_id".to_owned(),
-        NotifyPayload::RunId => "run_id".to_owned(),
-        NotifyPayload::CancelNotice => "task_id claim_generation_epoch_microseconds".to_owned(),
-        NotifyPayload::Words(words) => format!("one of {}", words.join(",")),
-    };
-    ProtocolItem(format!("notify {channel} payload {payload}"))
+    ProtocolItem(format!("notify {channel} payload {}", declaration.payload))
 }
 
 /// The protocol text of the gap notice. Each channel of
 /// [`NOTIFY_DECLARATIONS`] also carries the empty payload: the drain of the
-/// owed notices (`horsies_send_owed_notices`, migration 1034) sends it once
+/// owed notices (`horsies_send_owed_notices`) sends it once
 /// on each channel whose owed notices overflowed the outbox, and every
 /// reader of the channel reads it as a gap of the channel, whatever payload
 /// the channel declares. A core test ties the text to the gap payload of the
@@ -1020,24 +808,24 @@ fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
 pub const GAP_NOTICE_PROTOCOL: &str =
     "notify <every channel> payload empty: the gap notice of the channel";
 
-/// The stored envelope facts, committed in `core/contract/stored_envelopes.txt`
-/// (one `protocol` text per line). A core test checks that the file lists the
-/// versions the core reads.
-const STORED_ENVELOPES: &str = include_str!("../../../core/contract/stored_envelopes.txt");
+/// The stored forms, committed in `core/contract/stored_forms.txt`: one line
+/// `<name of the version constant> <version>` each. A test compares the file with
+/// the constants of the core.
+const STORED_FORMS: &str = include_str!("../../../core/contract/stored_forms.txt");
 
-/// The protocol items of this build: the NOTIFY channels with their payloads
+/// The protocol items of this build: the notice channels with their payloads
 /// ([`NOTIFY_DECLARATIONS`]), the gap notice of every channel
-/// ([`GAP_NOTICE_PROTOCOL`]) and the stored envelope facts
-/// ([`STORED_ENVELOPES`]). Pure.
+/// ([`GAP_NOTICE_PROTOCOL`]) and the stored forms
+/// ([`STORED_FORMS`]). Pure.
 pub fn protocol_items() -> Vec<ContractItem> {
     let notifications = NOTIFY_DECLARATIONS.iter().map(notify_item);
     let gap_notice = std::iter::once(ProtocolItem(GAP_NOTICE_PROTOCOL.to_owned()));
-    let envelopes = STORED_ENVELOPES
+    let stored_forms = STORED_FORMS
         .lines()
-        .map(|text| ProtocolItem(text.to_owned()));
+        .map(|text| ProtocolItem(format!("stored_form {text}")));
     notifications
         .chain(gap_notice)
-        .chain(envelopes)
+        .chain(stored_forms)
         .map(ContractItem::Protocol)
         .collect()
 }
@@ -1057,7 +845,7 @@ pub enum ComputeSnapshotError {
     Connect { cause: String },
     #[error("the database is not empty: its schema holds {objects} tables, views, sequences or functions; the chain must apply to an empty database")]
     DatabaseNotEmpty { objects: i64 },
-    #[error("applying the migration chain failed: {cause}")]
+    #[error("installing the schema failed: {cause}")]
     Migrate { cause: String },
     #[error("reading the catalog failed ({subject}): {cause}")]
     Catalog {
@@ -1370,16 +1158,10 @@ async fn require_empty_schema(client: &Client) -> Result<(), ComputeSnapshotErro
     }
 }
 
-/// One item per migration of the embedded chain that runs only in an
-/// advance. This build ships the baseline only, so the list is empty. Pure.
-pub fn advance_migration_items() -> Vec<ContractItem> {
-    Vec::new()
-}
-
 /// The snapshot of this build.
 ///
-/// The database at `url` must be empty: it gets the embedded migration chain
-/// of the Rust client, then the catalog is read. The install is left in the
+/// The database at `url` must be empty: it gets the schema that this build
+/// installs, then the catalog is read. The install is left in the
 /// database; the caller drops the database. Side effects: DDL on that
 /// database. It does not commit to anything else.
 pub async fn compute_snapshot(url: &str) -> Result<Snapshot, ComputeSnapshotError> {
@@ -1398,7 +1180,6 @@ pub async fn compute_snapshot(url: &str) -> Result<Snapshot, ComputeSnapshotErro
             cause: cause.to_string(),
         })?;
     let mut items = read_catalog_items(&client).await?;
-    items.extend(advance_migration_items());
     items.extend(protocol_items());
     Snapshot::new(items).map_err(|cause| ComputeSnapshotError::Snapshot { cause })
 }
