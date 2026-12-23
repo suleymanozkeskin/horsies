@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import * as otel from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import { test } from "bun:test";
 import { Client } from "pg";
@@ -14,6 +15,7 @@ import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 
 import { withTempDatabase } from "../../support/pg.ts";
 import * as helpers from "./helpers.ts";
+import { comparable } from "./helpers_feed.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -285,7 +287,7 @@ test("surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unblock_returns
       const state = await app.state(run);
 
       mustBe(state, "FOUND");
-      assert.deepEqual(state.value.state, held);
+      assert.deepEqual(comparable(state.value.state), comparable(held));
       assert.deepEqual(
         [...state.value.allowedCommands].sort(),
         ["CANCEL", "FAIL", "MOVE_TO_VERSION", "RESUME", "UNBLOCK"],
@@ -1242,7 +1244,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
       mustBe(notTested, "NOT_TESTED");
       mustBe(notTested.reason, "INVALID_CALL");
       assert.equal(notTested.reason.code, "COUNT_OUT_OF_RANGE", JSON.stringify(notTested));
-      assert.equal(notTested.reason.field, "max_runs", JSON.stringify(notTested));
+      assert.equal(notTested.reason.field, "maxRuns", JSON.stringify(notTested));
       assert.equal(notTested.reason.subject.call, "REPLAY_TEST", JSON.stringify(notTested));
 
       // checkLive: a known installation, with problems or none; NOT_CHECKED on an unreachable database.
@@ -1316,6 +1318,7 @@ async function withTracing<T>(
   });
 
   otel.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  otel.propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   otel.trace.setGlobalTracerProvider(provider);
   const tracer = otel.trace.getTracer("surface-reasons-test");
 
@@ -1333,6 +1336,7 @@ async function withTracing<T>(
     });
   } finally {
     otel.trace.disable();
+    otel.propagation.disable();
     otel.context.disable();
   }
 }
@@ -1531,7 +1535,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
 
         mustBe(quarantined.state, "QUARANTINED");
         assert.equal(quarantined.state.code, "QUARANTINED", JSON.stringify(quarantined));
-        assert.deepEqual(quarantined.state.quarantine, held, JSON.stringify(quarantined));
+        assert.deepEqual(comparable(quarantined.state.quarantine), comparable(held), JSON.stringify(quarantined));
         assert.deepEqual(
           [...quarantined.allowedCommands].sort(),
           ["CANCEL", "FAIL", "MOVE_TO_VERSION", "UNBLOCK"],

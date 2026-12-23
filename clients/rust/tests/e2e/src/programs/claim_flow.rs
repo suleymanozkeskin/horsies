@@ -6,7 +6,8 @@
 //! - build `ClaimFixed`: the order of `ClaimFirst` again (the fix);
 //! - build `ClaimChangedInput`: the order of `ClaimFirst`, with another input for `assess` (a changed step input).
 //!
-//! All builds name the same four tasks, so they have the same wait edges. `intake` runs on the queue
+//! All builds name the same five tasks (`ver02_assess_note` runs only in build `ClaimCompatibleOutput`), so they have
+//! the same wait edges. `intake` runs on the queue
 //! `ver02_intake` so that the scenario can hold one run in front of it.
 
 use std::convert::Infallible;
@@ -225,7 +226,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(DECISION)
+                        .waits_on(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -270,7 +273,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(DECISION)
+                        .waits_on(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -309,7 +314,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(DECISION)
+                        .waits_on(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -348,7 +355,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(DECISION)
+                        .waits_on(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -387,7 +396,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(DECISION)
+                        .waits_on(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -426,7 +437,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(DECISION)
+                        .waits_on(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -465,7 +478,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(DECISION)
+                        .waits_on(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -504,7 +519,9 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(DECISION)
+                        .waits_on(AssessNote::definition())
                 }
 
                 async fn run(
@@ -541,6 +558,7 @@ macro_rules! async_program {
                         .task::<AssessChanged>()
                         .task::<Review>()
                         .task::<Pay>()
+                        .task::<AssessNote>()
                         .durable_function::<ClaimFlowChangedOutput>(),
                     Build::ClaimCompatibleOutput => Definitions::new()
                         .task::<Intake>()
@@ -556,7 +574,8 @@ macro_rules! async_program {
                             .task::<Intake>()
                             .task::<Assess>()
                             .task::<Review>()
-                            .task::<Pay>();
+                            .task::<Pay>()
+                            .task::<AssessNote>();
                         match other {
                             Build::ClaimFirst => base.durable_function::<ClaimFlowFirst>(),
                             Build::ClaimReordered => base.durable_function::<ClaimFlowReordered>(),

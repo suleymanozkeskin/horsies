@@ -21,7 +21,7 @@ const WAITING: KeyItem = { label: 'waits for a seat', color: 'var(--phase-enqueu
 const PARKED: KeyItem = {
   label: 'not claimable yet',
   color: 'var(--phase-claimed-fill)',
-  hint: 'Tasks that wait for a place of a run limit, for their start time, or for their workflow run.',
+  hint: 'Tasks that wait for their retry, for their start time, for a place of a run limit, or for their workflow run.',
 };
 
 const COLUMNS = 'grid grid-cols-[minmax(6rem,8rem)_minmax(0,1fr)_7.5rem_4rem_minmax(4.5rem,auto)] items-center gap-x-3';

@@ -507,7 +507,8 @@ impl DurableContext {
                 detail: encode_record(recorded)?,
             },
         };
-        self.finish_recorded_call(tx, write, deadline).await
+        self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
+            .await
     }
 
     async fn apply_recorded_send(
@@ -576,7 +577,8 @@ impl DurableContext {
             now: db_now,
             outcome,
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
+            .await?;
         Ok(recorded)
     }
 
@@ -621,7 +623,8 @@ impl DurableContext {
             }
         };
         let write = start_step_write(step, &recorded, db_now)?;
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
+            .await?;
         Ok(recorded)
     }
 }

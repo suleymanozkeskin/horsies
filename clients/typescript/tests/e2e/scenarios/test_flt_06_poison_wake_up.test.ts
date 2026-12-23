@@ -8,7 +8,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
-import { feedSince, watchFeed } from "./helpers_feed.ts";
+import { comparable, feedSince, watchFeed } from "./helpers_feed.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
@@ -183,7 +183,7 @@ describe("FLT-06 poison wake-up", () => {
           const finalWakeUps = invariants.eventsOf(await invariants.history(app, poison), "WAKE_UP_ENDED_EVENT");
 
           // guarantee: D58p
-          assert.deepEqual(finalWakeUps.slice(0, wakeUps.length), wakeUps, "wake-up records after the run end");
+          assert.deepEqual(comparable(finalWakeUps.slice(0, wakeUps.length)), comparable(wakeUps), "wake-up records after the run end");
 
           // effects_once, bodies_bounded: the poison step applied nothing and started once per crashed wake-up; the
           // neighbour applied its inline effect and its queued step once each.

@@ -84,7 +84,7 @@ export function queueLoads(fleet: Fleet): QueueLoad[] {
       name,
       held: heldCount(fleet, name, false),
       waiting: both(partCount(fleet.waiting_tasks, name), partCount(turns, name)),
-      parked: heldCount(fleet, name, true),
+      parked: both(heldCount(fleet, name, true), partCount(fleet.later_tasks, name)),
       oldestMs: oldest(fleet, name),
       gaps: gapsOf(fleet, name),
       pausedAt: fleet.paused_queues.find(each => each.queue_name === name)?.paused_at ?? null,

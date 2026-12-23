@@ -516,7 +516,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
         const step = await mix.taskStepRun(app, run, 1, prog.quick);
         const claimedStatus = await helpers.taskStatusWithin(app, step, "CLAIMED", { bound: harness.STEP_BOUND });
 
-        assert.deepEqual(claimedStatus, { kind: "OPEN", code: "CLAIMED" }, JSON.stringify(claimedStatus));
+        assert.ok(claimedStatus.kind === "OPEN" && claimedStatus.code === "CLAIMED", JSON.stringify(claimedStatus));
         const claimed = await invariants.attempts(app, step);
 
         assert.ok(
@@ -533,7 +533,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
         const status = await helpers.taskStatusWithin(app, step, "WAITING", { bound: harness.STEP_BOUND });
 
         // guarantee: D05p
-        assert.deepEqual(status, { kind: "OPEN", code: "WAITING" }, JSON.stringify(status));
+        assert.ok(status.kind === "OPEN" && status.code === "WAITING", JSON.stringify(status));
         assert.equal((await helpersI.workerFacts(app, holderId)).state, "DECLARED_DEAD");
         // guarantee: D05p
         assert.deepEqual(

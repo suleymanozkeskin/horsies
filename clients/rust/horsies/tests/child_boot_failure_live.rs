@@ -55,6 +55,8 @@ enum Program {
     ChildExits,
     /// In a child, the program panics after its `create`.
     ChildPanics,
+    /// In a child, a signal ends the process after its `create` (`std::process::abort`): no exit handler runs.
+    ChildAborts,
     /// In a child, `create` refuses the settings, and the program panics with the refusal.
     ChildSettingsRefused,
     /// In each process, a first client is dropped before the second one serves.
@@ -64,10 +66,11 @@ enum Program {
 }
 
 impl Program {
-    const ALL: [Program; 6] = [
+    const ALL: [Program; 7] = [
         Program::ChildReturns,
         Program::ChildExits,
         Program::ChildPanics,
+        Program::ChildAborts,
         Program::ChildSettingsRefused,
         Program::DropsAClient,
         Program::CreatesAgain,
@@ -79,6 +82,7 @@ impl Program {
             Program::ChildReturns => "child_returns",
             Program::ChildExits => "child_exits",
             Program::ChildPanics => "child_panics",
+            Program::ChildAborts => "child_aborts",
             Program::ChildSettingsRefused => "child_settings_refused",
             Program::DropsAClient => "drops_a_client",
             Program::CreatesAgain => "creates_again",
@@ -150,6 +154,10 @@ fn run_program(program: Program, url: &str) -> ExitCode {
             let _client = created(url);
             panic!("{PANIC_TEXT}")
         }
+        (Program::ChildAborts, true) => {
+            let _client = created(url);
+            std::process::abort()
+        }
         (Program::ChildSettingsRefused, true) => panic!("the program of the child: {}", refused()),
         (Program::DropsAClient, _) => drop(created(url)),
         (Program::CreatesAgain, _) => {
@@ -159,6 +167,7 @@ fn run_program(program: Program, url: &str) -> ExitCode {
             Program::ChildReturns
             | Program::ChildExits
             | Program::ChildPanics
+            | Program::ChildAborts
             | Program::ChildSettingsRefused,
             false,
         ) => {}
@@ -220,6 +229,10 @@ fn run_tests() {
             runtime().block_on(the_worker_names_the_cause(program, cause))
         });
     }
+    asked.run(
+        "the_worker_names_the_signal_of_a_child_that_aborts_before_it_serves",
+        || runtime().block_on(the_worker_names_the_signal_only()),
+    );
     for (name, program) in serves {
         asked.run(name, || runtime().block_on(the_worker_serves(program)));
     }
@@ -266,6 +279,29 @@ async fn the_worker_names_the_cause(program: Program, cause: &str) -> Result<(),
         true => Ok(()),
         false => Err(format!(
             "the boots that name the cause: {boots:?}, the refusal does: {refusal_is_named}, the end: {status}\n{}",
+            worker.report()
+        )),
+    }
+}
+
+/// A child that a signal ended told the worker nothing: each failed boot names the signal, and none names an end of the
+/// program.
+async fn the_worker_names_the_signal_only() -> Result<(), String> {
+    let database = TestDatabase::create().await;
+    let mut worker = worker_of(Program::ChildAborts, &database);
+    let Some(_status) = worker.wait_exit_with_output(WAIT).await else {
+        return Err(format!("no end within {WAIT:?}\n{}", worker.report()));
+    };
+    let lines = worker.logs();
+    let boots: Vec<bool> = lines
+        .iter()
+        .filter(|line| line.contains(FAILED_BOOT))
+        .map(|line| line.contains("signal") && !line.contains("ProgramEnded"))
+        .collect();
+    match boots == [true; BOOT_ATTEMPTS] {
+        true => Ok(()),
+        false => Err(format!(
+            "the boots that name the signal only: {boots:?}\n{}",
             worker.report()
         )),
     }

@@ -385,7 +385,7 @@ async def test_ver_02_a_changed_stored_outcome_type_quarantines_record_unreadabl
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODES)
-async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook_after_the_final_end(
+async def test_ver_02_a_cancelled_run_whose_wake_up_crashes_ends_and_then_runs_its_end_hook(
     scenario: Scenario, mode: Mode
 ) -> None:
     prog = ending_poison.program(mode)
@@ -425,31 +425,8 @@ async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook
         assert ledger.body_starts(url, 'ending_hook') == [], 'the run end hook started while the run was ending'
         ledger.open_gate(url, ending_poison.GATE)
 
-        async def quarantined_while_ending() -> horsies.WorkflowRunQuarantined | None:
-            state = await app.state(run)
-            assert isinstance(state, horsies.Found), state
-            status = state.value.state
-            if (
-                isinstance(status, horsies.WorkflowRunQuarantined)
-                and status.code is horsies.WorkflowRunStateCode.QUARANTINED_WHILE_ENDING
-            ):
-                return status
-            return None
-
-        status = await wait_until(quarantined_while_ending, bound=STEP_BOUND, what='the run quarantined while ending')
-        # guarantee: R29p
-        assert status.quarantine.reason is horsies.QuarantineReason.WAKE_UP_CRASH_LIMIT_REACHED, status
-        # guarantee: R29p
-        # guarantee: R19p
-        # guarantee: D66p
-        assert ledger.body_starts(url, 'ending_hook') == [], 'the run end hook started while quarantined while ending'
-        hook_runs_while_held = await app.ops.list_runs(
-            horsies.RunFilter.task_runs(task=prog.hook), page_size=inv.PAGE_SIZE
-        )
-        # guarantee: R29p
-        assert isinstance(hook_runs_while_held, horsies.Found) and hook_runs_while_held.value.items == (), hook_runs_while_held
-        unblocked = await app.unblock(run, quarantine=status.quarantine.id, reason='r29p: unblock the ending')
-        assert isinstance(unblocked, horsies.Applied), unblocked
+        # The crash limit of the worker is 1. The crash of the body that the cancel met does not count, so the ending goes
+        # on by itself: no quarantine, and no operator.
         end = await wait_for_end(app, run, bound=STEP_BOUND)
         assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), end
         assert end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, end
@@ -478,7 +455,7 @@ async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook
         hook_attempts = await inv.attempts(app, prog.hook.ref(hook_run_id))
         assert len(hook_attempts) == 1 and isinstance(hook_attempts[0], horsies.AttemptEnded), hook_attempts
         assert hook_attempts[0].began_at is not None, hook_attempts[0]
-        # guarantee: R29p
+        # guarantee: D66p
         assert hook_attempts[0].began_at > final_end_at, (hook_attempts[0].began_at, final_end_at)
 
         async def hook_effect() -> bool | None:
