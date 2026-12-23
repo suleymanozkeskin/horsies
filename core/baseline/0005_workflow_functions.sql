@@ -2933,7 +2933,7 @@ DECLARE
     v_next_priority smallint;
     v_rowcount integer;
 BEGIN
-    IF p_quarantine_reason IS NULL OR p_quarantine_reason NOT BETWEEN 1 AND 17 THEN
+    IF p_quarantine_reason IS NULL OR p_quarantine_reason NOT BETWEEN 1 AND 19 THEN
         RAISE EXCEPTION 'horsies_quarantine_workflow_run: invalid quarantine_reason %', p_quarantine_reason;
     END IF;
     IF p_quarantine_detail IS NULL OR octet_length(p_quarantine_detail) NOT BETWEEN 1 AND 65536 THEN

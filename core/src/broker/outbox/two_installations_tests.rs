@@ -31,7 +31,8 @@ use crate::worker::relay::{relay_app_outbox, RelayError};
 /// that the first one installed.
 struct World {
     owner: TaskSendFixture,
-    other: TaskSendFixture,
+    other: CorePool,
+    _other_db: TestDatabase,
     app_db: TestDatabase,
     app_pool: CorePool,
     outbox: AppOutbox,
@@ -40,11 +41,12 @@ struct World {
 impl World {
     async fn new() -> Self {
         let owner = TaskSendFixture::new().await;
-        let other = TaskSendFixture::new().await;
+        let other_db = TestDatabase::create().await;
+        let other = session_core_pool_for_test_url(other_db.url(), 2);
         // The databases of the tests are copies of one template, so both have
         // its installation id until the reset of one of them.
-        crate::test_support::connect(other.pool.url())
-            .await
+        other_db
+            .client()
             .batch_execute(
                 "SELECT horsies.horsies_reset_installation(i.installation_id) \
                  FROM horsies.horsies_installation AS i",
@@ -62,6 +64,7 @@ impl World {
         Self {
             owner,
             other,
+            _other_db: other_db,
             app_db,
             app_pool,
             outbox,
@@ -105,7 +108,7 @@ async fn the_install_of_another_installation_is_refused_at_an_outbox_table_that_
     let w = World::new().await;
     let log = StatementLog::Off;
 
-    let other = install_app_outbox(&w.other.core, &w.app_pool, &w.outbox, log).await;
+    let other = install_app_outbox(&w.other, &w.app_pool, &w.outbox, log).await;
 
     assert!(
         matches!(other, Err(OutboxError::OutboxOfAnotherInstallation { .. })),
@@ -122,7 +125,7 @@ async fn the_boot_check_of_another_installation_is_refused_at_an_outbox_table_th
     let w = World::new().await;
     let log = StatementLog::Off;
 
-    let other = verify_separate_app_database(&w.other.core, &w.app_pool, &w.outbox, log).await;
+    let other = verify_separate_app_database(&w.other, &w.app_pool, &w.outbox, log).await;
 
     assert!(
         matches!(other, Err(OutboxError::OutboxOfAnotherInstallation { .. })),
@@ -139,7 +142,7 @@ async fn a_relay_of_another_installation_leaves_the_calls_of_the_owner_in_the_ou
     let call = w.commit_send_of_the_owner().await;
     let (log, pool, outbox) = (StatementLog::Off, &w.app_pool, &w.outbox);
 
-    let relayed = relay_app_outbox(&w.other.core, pool, outbox, log, None, None, RELAY_BATCH).await;
+    let relayed = relay_app_outbox(&w.other, pool, outbox, log, None, None, RELAY_BATCH).await;
 
     assert!(
         matches!(
@@ -181,7 +184,7 @@ async fn an_outbox_without_an_owner_goes_to_the_first_relay_that_finds_a_call() 
 
     assert!(relayed.is_ok(), "{relayed:?}");
     assert_eq!(w.queued_calls().await, 0, "the owner relayed its call");
-    let other = verify_separate_app_database(&w.other.core, pool, outbox, log).await;
+    let other = verify_separate_app_database(&w.other, pool, outbox, log).await;
     assert!(
         matches!(other, Err(OutboxError::OutboxOfAnotherInstallation { .. })),
         "{other:?}"

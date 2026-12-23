@@ -213,6 +213,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::AppDatabaseReadRefused,
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
+    RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::TextSizeOutOfRange,
     RefusalCode::AppDatabaseNotInConfig,
 ];

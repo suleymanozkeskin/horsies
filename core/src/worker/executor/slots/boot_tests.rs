@@ -645,7 +645,12 @@ async fn a_begun_run_behind_a_shared_slot_with_no_child_goes_back() {
     let config = shared_config(shell(&script), shared_async_init(2));
     let pool = start_shared(&spawner, &board, config);
 
-    let answer = answer_of(submit_shared(&pool, &first, async_work(60_000, 1_000))).await;
+    let answer = answer_of(submit_shared(
+        &pool,
+        &first,
+        async_work(60_000_000, 1_000_000),
+    ))
+    .await;
 
     assert_eq!(answer, AttemptEnd::NotDispatched(NotRunCause::PoolFailed));
     assert_eq!(board.health(), PoolHealth::Serving);

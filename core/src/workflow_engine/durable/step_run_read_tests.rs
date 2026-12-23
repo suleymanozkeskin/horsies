@@ -448,8 +448,11 @@ async fn a_recorded_read_whose_run_is_purged_between_its_reads_finds_no_run() {
     }
 
     let read = reading.await.expect("the read ends");
-    assert!(read.is_none(), "a run that the purge deleted has no state");
     assert_eq!(looks_for_the_end, 1, "the second look finds no run row");
+    assert!(
+        read.is_none(),
+        "a run that the purge deleted has no state: {read:?}"
+    );
 }
 
 /// The end of an inline attempt commits after a recorded read found no end of

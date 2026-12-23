@@ -1297,7 +1297,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         }
     }
     let (first, second) = (sent_ids[0], sent_ids[1]);
-    let wf_run_id = Uuid::new_v4();
+    let wf_run_id = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
     sql::query(
         "UPDATE horsies.horsies_attempt_queue \
          SET origin = 4, workflow_run_id = $1 \

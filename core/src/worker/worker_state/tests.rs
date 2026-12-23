@@ -123,7 +123,7 @@ fn validation_rejects_invalid_snapshot_fields() {
     ));
 
     let mut bad_profile = base_snapshot(1);
-    bad_profile.profile_name = Some("-invalid".to_owned());
+    bad_profile.profile_name = Some("in\0valid".to_owned());
     assert!(matches!(
         bad_profile.validated_and_normalized(),
         Err(WorkerStateError::Validation(_))

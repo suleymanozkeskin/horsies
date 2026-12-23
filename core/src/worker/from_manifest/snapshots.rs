@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn a_profile_name_outside_the_column_rule_is_no_profile_name() {
-        let facts = StaticFacts::of_process("bad name!", Vec::new(), Utc::now());
+        let facts = StaticFacts::of_process("bad\0name", Vec::new(), Utc::now());
         assert_eq!(facts.profile_name, None);
         let facts = StaticFacts::of_process("default", Vec::new(), Utc::now());
         assert_eq!(facts.profile_name.as_deref(), Some("default"));

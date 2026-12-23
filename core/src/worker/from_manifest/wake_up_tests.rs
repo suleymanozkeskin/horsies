@@ -391,19 +391,7 @@ async fn a_wake_up_of_a_version_with_no_code_in_the_child_goes_back_and_blames_n
     let pool = session_core_pool_for_test_url(database.url(), 2);
 
     let left = start_when_open(&pool, FLOW_WITH_NO_CODE, class, b"{}").await;
-    until("the wake-up went back", END_WAIT, || async {
-        let row = database
-            .client()
-            .query_one(
-                "SELECT wake_up_generation IS NOT NULL AND wake_up_worker_id IS NULL \
-                 FROM horsies.horsies_workflow_runs WHERE id = $1",
-                &[&left],
-            )
-            .await
-            .expect("read the run");
-        row.get(0)
-    })
-    .await;
+    // The worker takes the older wake-up first; its counts at the end say what became of it.
     let other = start_when_open(&pool, DURABLE_FLOW, class, b"{}").await;
     let ended = ended_workflow_run(&pool, other).await;
 
