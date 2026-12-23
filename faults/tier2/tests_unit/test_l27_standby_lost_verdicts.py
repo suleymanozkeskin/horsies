@@ -815,7 +815,9 @@ def test_l27_manifest_markers_and_fault_plan_contract() -> None:
     assert by_id['L27-standby-lost'].cell == 'sync-replication-no-loss/standby-lost'
     for entry in by_id.values():
         assert entry.runner is RunnerKind.HARNESS_ROW
-        assert entry.requires == (Requirement.DOCKER_TIER2,)
+
+    assert by_id['L27-task-end'].requires == (Requirement.DOCKER_TIER2,)
+    assert by_id['L27-standby-lost'].requires == (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)
 
     markers = _extract_fault_row_markers(REPO_ROOT)
     assert 'L27-task-end' in markers
@@ -845,6 +847,11 @@ def test_l27_manifest_markers_and_fault_plan_contract() -> None:
                 assert plan_entry.tier is gv_mod.FaultTier.TIER2
                 assert plan_entry.targets == ('faults/tier2/tests/test_l27_standby_lost.py',)
                 assert set(plan_entry.rows) == {'L27-task-end', 'L27-standby-lost'}
-                assert dict(plan_entry.row_judges) == {}
+                assert dict(plan_entry.row_judges) == {
+                    'L27-standby-lost': gv_mod.RowJudgePolicy(
+                        gv_mod.DefaultBoundsOnly(frozenset({Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value})),
+                        gv_mod.AmberRefused(),
+                    ),
+                }
         finally:
             sys.modules.pop(mod_name, None)
