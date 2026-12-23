@@ -65,7 +65,7 @@ fn forms_of(form: ValueForm, found: &mut BTreeSet<Form>) {
             found.extend(code_values(union).into_iter().map(|value| Form::Code {
                 union: union.alias_name,
                 value,
-            }))
+            }));
         }
         ValueForm::List { item, .. } => forms_of(*item, found),
         ValueForm::Named(type_name) => match value_type(type_name).shape {
@@ -73,7 +73,7 @@ fn forms_of(form: ValueForm, found: &mut BTreeSet<Form>) {
                 found.extend(values.iter().map(|value| Form::Member {
                     type_name,
                     member: value.value,
-                }))
+                }));
             }
             NamedShape::Variants { variants } => {
                 for variant in variants {
