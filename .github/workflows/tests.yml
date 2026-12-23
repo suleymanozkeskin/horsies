@@ -128,11 +128,11 @@ jobs:
       - name: Run unit tests
         run: uv run --no-sync pytest clients/python/tests/unit/ -v --tb=short
 
-      # The unit tests of the cross-client harnesses in crossclient/:
-      # the perf harness and the package root. They run from the repository
-      # root with the pytest settings of the Python project.
+      # The unit tests of crossclient/: the package root with the client of
+      # this checkout, and the perf harness with the released client that it is
+      # written for.
       - name: Run the unit tests of the cross-client harnesses
-        run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/perf/ crossclient/test_*.py -v --tb=short
+        run: .github/scripts/crossclient-unit.sh
 
   extension:
     needs: [scope, python-wheel]
