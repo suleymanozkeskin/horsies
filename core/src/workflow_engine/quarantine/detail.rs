@@ -739,12 +739,18 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         D::WakeUpCrashLimitReached {
             crash_count,
             crash_limit,
-        } => format!("the wake-up crash count reached {crash_count}; the crash limit is {crash_limit}"),
+        } => format!(
+            "the wake-up crash count reached {crash_count}; the crash limit is {crash_limit}"
+        ),
         D::StepNotInDefinitions {
             step_seq,
             target,
             miss,
-        } => format!("step {step_seq} runs {}, which {}", target_words(target), miss_words(*miss)),
+        } => format!(
+            "step {step_seq} runs {}, which {}",
+            target_words(target),
+            miss_words(*miss)
+        ),
         D::SegmentFull {
             step_seq,
             segment,
@@ -767,19 +773,19 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             suspended_step,
             next_call,
         } => render_swallowed_suspend(*suspended_step, *next_call),
-        D::EndHookTargetNotInDefinitions { step_seq, target } => format!(
-            "step {step_seq} declares an end hook on {}, which is not registered",
-            target_words(target)
-        ),
+        D::EndHookTargetNotInDefinitions { step_seq, target } => render_end_hook(*step_seq, target),
         D::StepStartDeploymentProblem {
             step_seq,
             call,
             deploy_code,
-        } => format!("step {step_seq} ({}): {}", call_words(*call), deploy_code.as_str()),
-        D::ObservedRunNotInDefinitions { step_seq, target } => format!(
-            "step {step_seq} names a run of {}, which the version's observed_definitions do not list",
-            target_words(target)
+        } => format!(
+            "step {step_seq} ({}): {}",
+            call_words(*call),
+            deploy_code.as_str()
         ),
+        D::ObservedRunNotInDefinitions { step_seq, target } => {
+            render_observed_run(*step_seq, target)
+        }
         D::SentRunNotInDefinitions {
             step_seq,
             call,
@@ -794,10 +800,28 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             requested_version,
             signal,
         } => render_dropped_signal(*requested_version, signal),
-        D::NewSegmentChangesRunLimit { requested_version } => {
-            render_refused_segment(*requested_version, "has another run limit than the version of the run")
-        }
+        D::NewSegmentChangesRunLimit { requested_version } => render_refused_segment(
+            *requested_version,
+            "has another run limit than the version of the run",
+        ),
     }
+}
+
+/// The text of an end hook on a target that is not registered. Pure.
+fn render_end_hook(step_seq: i32, target: &DetailTarget) -> String {
+    format!(
+        "step {step_seq} declares an end hook on {}, which is not registered",
+        target_words(target)
+    )
+}
+
+/// The text of a step that reads a run of a definition that the version does not
+/// list. Pure.
+fn render_observed_run(step_seq: i32, target: &DetailTarget) -> String {
+    format!(
+        "step {step_seq} names a run of {}, which the version's observed_definitions do not list",
+        target_words(target)
+    )
 }
 
 /// The text of a recorded send or start on a target that is not registered.
