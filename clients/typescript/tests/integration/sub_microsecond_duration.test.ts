@@ -83,7 +83,7 @@ describe("a length with a part below one microsecond, in the other call families
         let sendField = "no InvalidCall";
 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
-          const sent = await tx.send(work, { tag: "a" }, { delay: FRACTION });
+          const sent = await tx.now.send(work, { tag: "a" }, { delay: FRACTION });
 
           if (sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL") {
             sendField = sent.reason.field ?? "names no field";
@@ -117,7 +117,7 @@ describe("a length with a part below one microsecond, in the other call families
 
       try {
         ignore(await rt.app.inTransaction(pg, async (tx) => {
-          note(await tx.sendKeyed(work, { tag: "a" }, { key }));
+          note(await tx.afterCommit.sendKeyed(work, { tag: "a" }, { key }));
         }));
       } finally {
         await pg.end();

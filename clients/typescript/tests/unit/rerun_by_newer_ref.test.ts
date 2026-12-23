@@ -85,7 +85,7 @@ async function rerunIn<I, O, E>(app: ReturnType<typeof appOf>, source: DurableRu
   const outcomes: (TransactionRerunWorkflowOutcome<Ref> | TransactionRerunKeyedOutcome<Ref>)[] = [];
 
   const transaction = await app.inTransaction(CONNECTION, async (tx) => {
-    outcomes.push(keyed ? await tx.rerunKeyed(source, { reason: "again", key: KEY }) : await tx.rerun(source, { reason: "again" }));
+    outcomes.push(keyed ? await tx.afterCommit.rerunKeyed(source, { reason: "again", key: KEY }) : await tx.now.rerun(source, { reason: "again" }));
   });
 
   ignore(transaction);

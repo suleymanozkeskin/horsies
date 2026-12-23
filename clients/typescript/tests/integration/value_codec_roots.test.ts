@@ -91,7 +91,7 @@ describe("the root of a value codec context", () => {
         assert.match(scheduleRoot.id, UUID_FORM);
         assert.deepEqual(scheduleRoot, { kind: "CODEC_SCHEDULE_ROOT", id: scheduleRoot.id, text: `sc_${scheduleRoot.id}` });
 
-        const committed = await app.inTransaction(connection, async (tx) => (await tx.signal(flow.run, GO, "payload of the held signal")).kind);
+        const committed = await app.inTransaction(connection, async (tx) => (await tx.afterCommit.signal(flow.run, GO, "payload of the held signal")).kind);
 
         assert.deepEqual(committed.kind === "COMMITTED" ? committed.value : committed, "SIGNAL_HELD");
 
