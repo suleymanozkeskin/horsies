@@ -189,13 +189,15 @@ def _parent_child_reads_failed_task(g: horsies.GraphBuilder, data: Num) -> horsi
 @_graph('ch_parent_child_after_a_required_failure')
 def _parent_child_after_a_required_failure(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[str]:
     failed = g.task('failed', fail_task, data)
+    failed_too = g.task('failed_too', fail_task, data)
     child = g.child(
         'reader_child',
         _child_reads_error,
         ErrorText(outcome=failed.outcome()),
-        waits_for=horsies.AllOf(failed.ended()),
+        waits_for=horsies.AllOf(failed.ended(), failed_too.ended()),
     )
-    return g.end(output=child, completes_when=horsies.AllOf(child, failed))
+    # The end needs one of the two tasks, so no check can say before the run that the child never runs.
+    return g.end(output=child, completes_when=horsies.AllOf(child, horsies.AnyOf(failed, failed_too)))
 
 
 @_graph('ch_parent_any_child_all_fail')

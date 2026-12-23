@@ -174,7 +174,7 @@ def test_graph_v2_blueprint_passes_core_parser() -> None:
             publish_as=_PROG,
             end_hooks=(EndHook.task(_g_step_hook),),
         )
-        child = g.child('child', _g_child, data, waits_for=AllOf(first.ended()), deadline=timedelta(minutes=2))
+        child = g.child('child', _g_child, data, waits_for=AllOf(first), deadline=timedelta(minutes=2))
         nap = g.sleep('nap', timedelta(seconds=5))
         sig = g.signal_wait('sig', _GoSignal, until=timedelta(minutes=1), waits_for=AnyOf(first, nap))
         join = g.join('enough', QuorumOf(2, first, child, nap, sig))

@@ -45,7 +45,7 @@ _JOINED: Final = Graph(
     path='check2',
     nodes=(
         TaskNode(id='n0', work=_work('check2.n0'), waits_for=None, bind=()),
-        SleepNode(id='n1', units=1, waits_for=AllOf((Ref('n0', True),))),
+        SleepNode(id='n1', units=1, waits_for=AllOf((Ref('n0', False),))),
         JoinNode(id='n2', join=AnyOf((Ref('n0', False), Ref('n1', False)))),
         TaskNode(
             id='n3',

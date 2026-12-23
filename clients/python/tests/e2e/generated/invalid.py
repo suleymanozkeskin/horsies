@@ -24,6 +24,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, Final, Literal
 
@@ -31,8 +32,10 @@ import horsies
 from tests.e2e.generated.bounds import IDLE_STEPS
 from tests.e2e.generated.case import (
     AllOf,
+    AnyOf,
     Graph,
     GraphEnd,
+    Join,
     JoinNode,
     Node,
     OutcomeOf,
@@ -422,7 +425,7 @@ def _builder_and_definition_mutations() -> tuple[GraphMutation, ...]:
         mutation(
             'node_of_a_task_that_the_version_does_not_list',
             node_of_a_task_that_the_version_does_not_list,
-            Passes(),
+            Passes(frozenset({'WAIT_TARGET_NOT_NAMED'})),
             refused_at_build('NODE_DEFINITION_NOT_IN_DEFINITIONS'),
             frozenset({'gen_task_fanout'}),
         ),
@@ -440,17 +443,62 @@ GRAPH_MUTATIONS: Final[tuple[GraphMutation, ...]] = (
 
 
 def generated_graphs(count: int) -> tuple[tuple[int, Graph], ...]:
-    """The first `count` seeds (from 1) whose generated case has a graph as its root program, with that graph. Each graph is
-    valid (`validate`); the seeds are the generator's, never invented here."""
+    """The first `count` seeds (from 1) whose generated case has a graph as its root program that `horsies check` accepts,
+    with that graph. Each graph is valid (`validate`), so a run of it starts; the check also refuses an `ended()` that has no
+    effect (`has_an_ended_member_with_no_effect`). The seeds are the generator's, never invented here."""
     found: list[tuple[int, Graph]] = []
     seed = 0
     while len(found) < count:
         seed += 1
         assert seed < 10_000, f'fewer than {count} graph root cases in the first 10,000 seeds'
         program = generate(seed).program
-        if isinstance(program, Graph):
+        if isinstance(program, Graph) and not has_an_ended_member_with_no_effect(program):
             found.append((seed, program))
     return tuple(found)
+
+
+def _join_of(node: Node) -> Join | None:
+    return node.join if isinstance(node, JoinNode) else node.waits_for
+
+
+def _members_that_every_way_needs(join: Join, needs_of_member: Callable[[Ref], frozenset[str]]) -> frozenset[str]:
+    """The nodes that every way in which `join` holds needs, when a member needs `needs_of_member(member)`."""
+    match join:
+        case AllOf():
+            enough = len(join.refs)
+        case AnyOf():
+            enough = 1
+        case QuorumOf(k=k):
+            enough = k
+    counted = Counter(node for ref in join.refs for node in needs_of_member(ref))
+    return frozenset(node for node, count in counted.items() if count > len(join.refs) - enough)
+
+
+def has_an_ended_member_with_no_effect(graph: Graph) -> bool:
+    """Whether a node waits for the end of a node that `completes_when` needs to complete, as the core finds it
+    (`ENDED_NODE_REQUIRED_BY_END_JOIN`, `ended_members_without_effect`)."""
+    needs: dict[str, frozenset[str]] = {}
+
+    def needs_to_complete(ref: Ref) -> frozenset[str]:
+        return frozenset() if ref.ended else needs[ref.node]
+
+    # A node waits only for nodes before it, so the needs of each member are known.
+    joins = {node.id: _join_of(node) for node in graph.nodes}
+    for node_id, join in joins.items():
+        before = frozenset[str]() if join is None else _members_that_every_way_needs(join, needs_to_complete)
+        needs[node_id] = before | {node_id}
+    needed_at_the_end = _members_that_every_way_needs(graph.end.completes_when, needs_to_complete)
+    cannot_fail = {node.id for node in graph.nodes if isinstance(node, SleepNode) and node.waits_for is None}
+    for node_id, join in joins.items():
+        if join is None:
+            continue
+        ended_before_it = _members_that_every_way_needs(join, lambda ref: frozenset({ref.node}))
+        plain = {ref.node for ref in join.refs if not ref.ended}
+        for ref in join.refs:
+            has_effect = ref.node not in ended_before_it or ref.node in needs[node_id] or ref.node in cannot_fail
+            if ref.ended and ref.node not in plain and ref.node in needed_at_the_end and not has_effect:
+                return True
+    return False
 
 
 # --- Meeting the engine -------------------------------------------------------------------------------------------------
