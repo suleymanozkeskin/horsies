@@ -23,7 +23,7 @@ import {
   TestRuntime,
   WorkflowRunId,
 } from "horsies";
-import type { SignalDefinition, WaitMember, WorkNode } from "horsies";
+import type { SignalDefinition, SignalWaitNode, WaitMember } from "horsies";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -219,9 +219,13 @@ describe("a signal whose match key does not have the declared form", () => {
         await pg.connect();
 
         try {
-          await pg.query("BEGIN");
-          assert.equal(refusalOf(await call(untyped(rt.app.transaction(pg)))), expected);
-          await pg.query("ROLLBACK");
+          let refusal = "";
+
+          const ended = await rt.app.inTransaction(pg, async (tx) => {
+            refusal = refusalOf(await call(untyped(tx)));
+          });
+          assert.equal(refusal, expected);
+          assert.equal(ended.kind, "ROLLED_BACK", "a refused call leaves only the rollback");
         } finally {
           await pg.end();
         }
@@ -286,7 +290,7 @@ describe("a signal whose match key does not have the declared form", () => {
         checkInputs: [1],
         build(g, value) {
           // SAFETY: two of the four forms are wrong on purpose, and the type of the call refuses them.
-          const waitOf = g.signalWait as (id: string, signal: unknown, options: object) => WorkNode<unknown>;
+          const waitOf = g.signalWait as (id: string, signal: unknown, options: object) => SignalWaitNode<unknown>;
           const wait = waitOf("wait", signal, { until: HALF_HOUR, ...options });
           const done = g.task("work", work, value, { waitsFor: AllOf([wait]) });
 
