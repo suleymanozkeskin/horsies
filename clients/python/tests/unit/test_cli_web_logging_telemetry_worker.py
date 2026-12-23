@@ -8,7 +8,7 @@ import sys
 import types
 import uuid
 from datetime import datetime, timedelta, timezone
-from collections.abc import Callable, Iterator, MutableMapping
+from collections.abc import Callable, Iterator, MutableMapping, Sequence
 from typing import Any
 
 import pytest
@@ -666,8 +666,11 @@ async def test_caller_tx_generic_async_and_blocking_runners() -> None:
         def fetchall(self) -> list[list[object]]:
             return [[1, 'a']]
 
+    asked: list[tuple[str, Sequence[object]]] = []
+
     class _FakeSyncConn:
-        def execute(self, sql: str, *params: object) -> _FakeCursor:
+        def execute(self, sql: str, params: Sequence[object], /) -> _FakeCursor:
+            asked.append((sql, params))
             if 'FAIL' in sql:
                 err = RuntimeError('boom')
                 # SAFETY: a driver error carries `sqlstate`; the test sets it on a plain `RuntimeError` to imitate one
@@ -676,7 +679,8 @@ async def test_caller_tx_generic_async_and_blocking_runners() -> None:
             return _FakeCursor()
 
     class _FakeAsyncConn:
-        async def execute(self, sql: str, *params: object) -> _FakeCursor:
+        async def execute(self, sql: str, params: Sequence[object], /) -> _FakeCursor:
+            asked.append((sql, params))
             if 'FAIL' in sql:
                 err = RuntimeError('boom')
                 # SAFETY: a driver error carries `sqlstate`; the test sets it on a plain `RuntimeError` to imitate one
@@ -695,6 +699,12 @@ async def test_caller_tx_generic_async_and_blocking_runners() -> None:
     assert await async_run({'sql': 'SELECT 1', 'named_sql': 'SELECT 1', 'parameters': [], 'shape': 'ROWS'}) == {'ok': True, 'rows': [[1, 'a']]}
     fail_async = await async_run({'sql': 'FAIL', 'named_sql': 'FAIL', 'parameters': [], 'shape': 'ROWS'})
     assert fail_async['ok'] is False and fail_async['sqlstate'] == '40001'
+
+    asked.clear()
+    two_parameters = {'sql': 'SELECT $1, $2', 'named_sql': 'SELECT :p1, :p2', 'parameters': [1, 'b'], 'shape': 'ROWS'}
+    assert sync_run(dict(two_parameters))['ok'] is True
+    assert (await async_run(dict(two_parameters)))['ok'] is True
+    assert [(sql, list(params)) for sql, params in asked] == [('SELECT $1, $2', [1, 'b'])] * 2
 
 
 def test_cli_usage_errors_exit_with_usage_invalid_never_2_or_4() -> None:
