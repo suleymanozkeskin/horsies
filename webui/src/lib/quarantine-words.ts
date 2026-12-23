@@ -18,4 +18,6 @@ export const QUARANTINE_WORDS: Record<QuarantineReason, string> = {
   DURABLE_SUSPEND_SWALLOWED: 'the code caught the exception that suspends it',
   STEP_START_DEPLOYMENT_PROBLEM: 'the deployment cannot start a step',
   DATABASE_STATEMENT_REFUSED: 'the database refused a statement',
+  NEW_SEGMENT_DROPS_BUFFERED_SIGNAL: 'the version of the new segment does not accept a waiting signal',
+  NEW_SEGMENT_CHANGES_RUN_LIMIT: 'the version of the new segment has another run limit',
 };
