@@ -1,15 +1,16 @@
 # clients/python/examples/acme/scenarios/maintenance.py
-"""Start the back office graphs once each.
+"""Start the back office workflows once each.
 
     uv run python -m examples.acme.scenarios maintenance
 
 A price sync, a win-back campaign, a stock transfer, a seasonal markdown, and a
-fraud review. Each graph has its own shape.
+fraud review. The first four are graphs. The fraud review is a durable
+function.
 """
 
 from __future__ import annotations
 
-from horsies import Err, Graph, Ok
+from horsies import DurableFunction, Err, Error, Graph, Ok
 
 from .. import store, tuning
 from ..settings import DATABASE
@@ -22,7 +23,11 @@ from ..workflows.warehouse_transfer import TransferParams, warehouse_transfer
 from . import WEB_BASE_URL, bullet, heading, run_url, say, start
 
 
-def _start[In, T](label: str, workflow: Graph[In, T], input: In) -> None:
+def _start[In, T, E: Error](
+    label: str,
+    workflow: Graph[In, T] | DurableFunction[In, T, E],
+    input: In,
+) -> None:
     """Start one run and print its address."""
     run_id = start(workflow, input)
     if run_id is None:
@@ -32,7 +37,7 @@ def _start[In, T](label: str, workflow: Graph[In, T], input: In) -> None:
 
 
 def run() -> int:
-    """Start one run of each back office graph. Returns a process exit code."""
+    """Start one run of each back office workflow. Returns a process exit code."""
     heading('Acme Clothing: maintenance')
     say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
 
@@ -91,5 +96,5 @@ def run() -> int:
     bullet(f'{WEB_BASE_URL}  the web UI, page Durable functions')
     bullet('price_sync waits for both publishes; compare it with flash_sale')
     bullet('seasonal_markdown ends with one node after the fan-out')
-    bullet('fraud_review refunds only after a completed reconciliation')
+    bullet('fraud_review waits for a person when the reconciliation fails')
     return 0

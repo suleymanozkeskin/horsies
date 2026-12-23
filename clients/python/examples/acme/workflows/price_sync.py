@@ -24,7 +24,7 @@ from ..tasks.promotions import (
     publish_origin,
     warm_cache_edge,
 )
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 from .flash_sale import CampaignParams
 
 _CHECK_PARAMS: Final[CampaignParams] = CampaignParams(
@@ -36,7 +36,7 @@ _CHECK_PARAMS: Final[CampaignParams] = CampaignParams(
     'price_sync',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_PARAMS,),
 )
 def price_sync(g: GraphBuilder, params: CampaignParams) -> GraphEnd[CacheWarm]:

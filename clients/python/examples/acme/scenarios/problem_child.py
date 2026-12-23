@@ -6,7 +6,7 @@
 It makes three kinds of trouble:
 
   * returns of captured orders, some of which the inspection finds damaged, so
-    the run writes the item off;
+    the run waits for a person (see the `decide-returns` scenario);
   * orders whose card the issuer declines;
   * one order with a discontinued SKU, so the reservation fails and the nodes
     after it are skipped.
@@ -34,7 +34,7 @@ from . import (
     run_url,
     say,
     store_order,
-    will_be_written_off,
+    will_find_damage,
 )
 from .steady import send_standalone, start_fulfillment
 
@@ -82,7 +82,7 @@ def _open_returns() -> int:
                 started = open_return_for(order_id, sku, quantity)
                 if started is None:
                     continue
-                damaged = will_be_written_off(started.return_id)
+                damaged = will_find_damage(started.return_id)
                 say(
                     f'{started.return_id}  {"damaged" if damaged else "resellable"}'
                     f'  ->  {run_url(started.run_id)}'
@@ -124,5 +124,6 @@ def run() -> int:
     bullet(f'{WEB_BASE_URL}  the web UI')
     bullet('Tasks: CARD_DECLINED, INSUFFICIENT_STOCK, DAMAGED_ITEM')
     bullet('Durable functions: the skipped nodes of a failed order')
-    bullet('  restock_or_writeoff runs after a failed inspect_item')
+    bullet('  a damaged return waits for a person')
+    bullet('decide them: python -m examples.acme.scenarios decide-returns')
     return 0

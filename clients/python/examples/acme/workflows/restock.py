@@ -27,7 +27,7 @@ from ..tasks.inventory import (
     sync_supplier_feed,
     update_stock_levels,
 )
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def _feed_node_id(supplier: str) -> str:
     'restock',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_PARAMS,),
 )
 def restock(g: GraphBuilder, params: RestockParams) -> GraphEnd[RestockPlan]:

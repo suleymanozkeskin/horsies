@@ -17,7 +17,7 @@ from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 from ..domain import StockRelease
 from ..tasks.inventory import ReleaseStockInput, release_stock
 from ..tasks.orders import AllocateWarehouseInput, allocate_warehouse
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 
 
 @dataclass(frozen=True)
@@ -33,7 +33,7 @@ _CHECK_PARAMS: Final[TransferParams] = TransferParams(sku='ACME-SKU-0001', quant
     'warehouse_transfer',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_PARAMS,),
 )
 def warehouse_transfer(

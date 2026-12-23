@@ -24,7 +24,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Final
 
 from horsies import (
+    AnyWorkflowRunRef,
     Deadline,
+    DurableFunction,
     Err,
     Error,
     Graph,
@@ -34,6 +36,7 @@ from horsies import (
     NotStarted,
     Ok,
     Sent,
+    StartOutcome,
     Started,
     Task,
 )
@@ -101,9 +104,24 @@ def send[In, T, E: Error](
                     return None
 
 
-def start[In, T](workflow: Graph[In, T], input: In) -> str | None:
-    """Start one graph run. Returns its id, or None after it printed why not."""
-    match app.start(workflow, input):
+def start[In, T, E: Error](
+    workflow: Graph[In, T] | DurableFunction[In, T, E],
+    input: In,
+) -> str | None:
+    """Start one workflow run, of a graph or a durable function.
+
+    Returns its id, or None after it printed why not.
+    """
+    match workflow:
+        case Graph():
+            return _started_id(app.start(workflow, input))
+        case DurableFunction():
+            return _started_id(app.start(workflow, input))
+
+
+def _started_id[R: AnyWorkflowRunRef](outcome: StartOutcome[R]) -> str | None:
+    """The run id of a start. A lost reply is repaired with `app.repeat`."""
+    match outcome:
         case Started(run):
             return run.id.to_text()
         case NotStarted(reason):
@@ -271,7 +289,7 @@ def open_return_for(order_id: str, sku: str, quantity: int) -> StartedReturn | N
     return StartedReturn(return_id=return_id, run_id=run_id)
 
 
-def will_be_written_off(return_id: str) -> bool:
+def will_find_damage(return_id: str) -> bool:
     """Whether the inspection of this return finds damage.
 
     The draw is a stable hash of the return id, so it is known before the run.

@@ -1,5 +1,5 @@
 # clients/python/examples/acme/definitions.py
-"""The registry of the showcase: its tasks, its graphs, and its schedules.
+"""The registry of the showcase: its tasks, its workflows, and its schedules.
 
 The worker, the scenarios and the web UI read the same `DEFINITIONS`. Check it
 with no database, from `clients/python`:

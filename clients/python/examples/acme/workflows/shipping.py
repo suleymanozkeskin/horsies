@@ -22,7 +22,7 @@ from ..tasks.shipping import (
     print_label,
     tracking_seed,
 )
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ _CHECK_PARAMS: Final[ShippingParams] = ShippingParams(
     'shipping',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_PARAMS,),
 )
 def shipping(g: GraphBuilder, params: ShippingParams) -> GraphEnd[TrackingSeed]:

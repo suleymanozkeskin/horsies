@@ -30,7 +30,7 @@ from .definitions import DEFINITIONS
 from .settings import DATABASE
 
 # Six isolated children for the tasks of one order, and one shared child with
-# thread seats for the other tasks and for the graph wake-ups.
+# thread seats for the other tasks and for the workflow wake-ups.
 WORKER: Final[Worker] = Worker(
     'acme',
     isolated=IsolatedProcesses(count=6),

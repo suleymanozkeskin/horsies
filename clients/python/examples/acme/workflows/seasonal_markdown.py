@@ -19,7 +19,7 @@ from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 from ..domain import SalesRollup
 from ..tasks.analytics import SalesRollupInput, sales_rollup
 from ..tasks.promotions import UpdatePriceInput, update_price
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ _CHECK_PARAMS: Final[MarkdownParams] = MarkdownParams(
     'seasonal_markdown',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_PARAMS,),
 )
 def seasonal_markdown(

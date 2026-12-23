@@ -1,28 +1,56 @@
 # clients/python/examples/acme/workflows/fraud_review.py
-"""Reconcile first, then refund a disputed order.
+"""The fraud review: a durable function that guards a refund.
 
-    reconcile_payments -> refund_payment
+    reconcile_payments
+        completed       -> refund_payment
+        declared error  -> wait for `RefundDecision`
+                             refund      -> refund_payment
+                             refuse      -> ends with `RefundRefused`
+                             no decision -> ends with `RefundDecisionExpired`
 
-The refund moves money, so it waits for the reconciliation to complete. When
-the reconciliation fails, the refund is skipped and no money moves.
+A refund moves money. When the reconciliation returns an error, a person
+decides, and no money moves without that decision.
+
+`reconcile_payments` has one declared error, `StoreUnavailable`. So a run waits
+only when the reconciliation cannot read the database.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final
+from enum import Enum
 
 import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd
+from horsies import (
+    Completed,
+    Err,
+    Execution,
+    First,
+    NotCompleted,
+    Ok,
+    Signal,
+    SignalReceived,
+    TimeReached,
+    WorkflowContext,
+    WorkflowResult,
+)
 
-from ..domain import PaymentRefund
+from .. import tuning
+from ..domain import (
+    FraudReviewError,
+    OrderNotFound,
+    PaymentRefund,
+    RefundDecisionExpired,
+    RefundRefused,
+    StoreUnavailable,
+)
 from ..tasks.payments import (
     PaymentInput,
     ReconcilePaymentsInput,
     reconcile_payments,
     refund_payment,
 )
-from . import GRAPH_DEADLINE
+from . import REVIEW_STAGE, WORKFLOW_DEADLINE, ReviewStage
 
 
 @dataclass(frozen=True)
@@ -31,29 +59,61 @@ class DisputeParams:
     amount_cents: int
 
 
-_CHECK_PARAMS: Final[DisputeParams] = DisputeParams(
-    order_id='ACME-CHECK-0001', amount_cents=4_900,
-)
+class RefundChoice(Enum):
+    """What a person does with a disputed order."""
+
+    REFUND = 'refund'
+    REFUSE = 'refuse'
 
 
-@horsies.graph(
+@horsies.signal('refund_decision', buffer_limit=1)
+@dataclass(frozen=True)
+class RefundDecision(Signal):
+    """The decision about one refund. A run takes one."""
+
+    choice: RefundChoice
+
+
+@horsies.durable_function(
     'fraud_review',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
-    check_inputs=(_CHECK_PARAMS,),
+    deadline=WORKFLOW_DEADLINE,
+    signals=(RefundDecision,),
+    published=(REVIEW_STAGE,),
 )
-def fraud_review(g: GraphBuilder, params: DisputeParams) -> GraphEnd[PaymentRefund]:
+def fraud_review(
+    ctx: WorkflowContext,
+    params: DisputeParams,
+) -> WorkflowResult[PaymentRefund, FraudReviewError]:
     """Check the payments, then refund the disputed order."""
-    reconcile = g.task(
-        'reconcile_payments',
-        reconcile_payments,
-        ReconcilePaymentsInput(window=f'dispute-{params.order_id}'),
-    )
-    refund = g.task(
-        'refund_payment',
-        refund_payment,
-        PaymentInput(order_id=params.order_id, amount_cents=params.amount_cents),
-        waits_for=AllOf(reconcile),
-    )
-    return g.end(output=refund, completes_when=AllOf(refund))
+    order_id = params.order_id
+    window = ReconcilePaymentsInput(window=f'dispute-{order_id}')
+    match ctx.run_step(reconcile_payments, window):
+        case Completed():
+            pass
+        case NotCompleted() as failure:
+            return failure
+        case StoreUnavailable():
+            ctx.publish(REVIEW_STAGE, ReviewStage.WAITING_FOR_PERSON)
+            match ctx.wait_first(
+                RefundDecision.arrival(), until=tuning.HUMAN_DECISION_TIMEOUT,
+            ):
+                case First(SignalReceived(payload=RefundDecision(choice=choice))):
+                    ctx.publish(REVIEW_STAGE, ReviewStage.DECIDED)
+                    match choice:
+                        case RefundChoice.REFUND:
+                            pass
+                        case RefundChoice.REFUSE:
+                            return Err(RefundRefused(order_id=order_id))
+                case TimeReached():
+                    return Err(RefundDecisionExpired(order_id=order_id))
+
+    payment = PaymentInput(order_id=order_id, amount_cents=params.amount_cents)
+    match ctx.run_step(refund_payment, payment):
+        case Completed(refund):
+            return Ok(refund)
+        case NotCompleted() as failure:
+            return failure
+        case OrderNotFound() | StoreUnavailable() as declared:
+            return Err(declared)

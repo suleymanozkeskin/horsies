@@ -16,6 +16,7 @@ from ..app import app
 from . import (
     bulk_import,
     chaos,
+    decide_returns,
     flash_sale,
     maintenance,
     pause_disabled,
@@ -31,6 +32,7 @@ SCENARIOS: Final[dict[str, Callable[[], int]]] = {
     'steady': steady.run,
     'rush': rush.run,
     'problem-child': problem_child.run,
+    'decide-returns': decide_returns.run,
     'bulk-import': bulk_import.run,
     'flash-sale': flash_sale.run,
     'chaos': chaos.run,

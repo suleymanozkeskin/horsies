@@ -19,7 +19,7 @@ from .. import tuning
 from ..domain import MarketingBlast
 from ..tasks.analytics import CartSweepInput, abandoned_cart_sweep
 from ..tasks.notify import WinbackBlastInput, winback_blast
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ _CHECK_PARAMS: Final[WinbackParams] = WinbackParams(
     'customer_winback',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_PARAMS,),
 )
 def customer_winback(

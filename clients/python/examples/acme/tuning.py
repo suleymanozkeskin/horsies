@@ -152,11 +152,17 @@ RETURN_SPAWN_EVERY: Final[int] = 6
 """Steady mode opens a return for one order in this many."""
 
 RETURN_DAMAGE_RATE: Final[float] = 0.30
-"""Returns whose inspection finds damage. The workflow writes these off."""
+"""Returns whose inspection finds damage. The run of each one waits for a person."""
 
 RECEIVE_RETURN_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=3_500)
 INSPECT_ITEM_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_500, high_ms=5_000)
 RESTOCK_OR_WRITEOFF_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=4_000)
+
+HUMAN_DECISION_TIMEOUT: Final[timedelta] = timedelta(minutes=30)
+"""How long `returns_review` and `fraud_review` wait for the decision of a
+person. A demo value. A longer wait gives the person more time. It must stay
+below the run deadline (`WORKFLOW_DEADLINE`, one hour) with room for the steps,
+or the deadline ends the run before the wait does."""
 
 # --- Restock (quorum) ---------------------------------------------------
 

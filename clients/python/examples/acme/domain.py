@@ -9,6 +9,7 @@ node before it.
 from __future__ import annotations
 
 from datetime import datetime
+from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel
@@ -81,11 +82,35 @@ class ReturnNotFound(Error, code='RETURN_NOT_FOUND'):
 
 
 class DamagedItem(Error, code='DAMAGED_ITEM'):
-    """The inspection found damage. The item cannot be sold again."""
+    """The inspection found damage. A person decides what happens to the item."""
 
     return_id: str
     sku: str
     quantity: int
+
+
+class ReturnKeptOpen(Error, code='RETURN_KEPT_OPEN'):
+    """A person decided to keep the return of a damaged item open."""
+
+    return_id: str
+
+
+class ReturnDecisionExpired(Error, code='RETURN_DECISION_EXPIRED'):
+    """No person decided about the damaged item in time. The return stays open."""
+
+    return_id: str
+
+
+class RefundRefused(Error, code='REFUND_REFUSED'):
+    """A person refused the refund. No money moved."""
+
+    order_id: str
+
+
+class RefundDecisionExpired(Error, code='REFUND_DECISION_EXPIRED'):
+    """No person decided about the refund in time. No money moved."""
+
+    order_id: str
 
 
 class CourierUnavailable(Error, code='COURIER_UNAVAILABLE'):
@@ -165,8 +190,22 @@ BookingError = CourierUnavailable | ShipmentNotFound | StoreUnavailable
 LabelError = BookingError | DependencyNotCompleted
 InspectionError = DamagedItem | ReturnNotFound | StoreUnavailable
 SupplierError = SupplierTimeout | StoreUnavailable
+ReturnsReviewError = (
+    ReturnKeptOpen | ReturnDecisionExpired | ReturnNotFound | StoreUnavailable
+)
+FraudReviewError = (
+    RefundRefused | RefundDecisionExpired | OrderNotFound | StoreUnavailable
+)
 
 # --- Value sets ---------------------------------------------------------
+
+
+class SettleAction(Enum):
+    """What to do with a returned item."""
+
+    RESTOCK = 'restock'
+    WRITE_OFF = 'write_off'
+
 
 OrderStatus = Literal[
     'placed',

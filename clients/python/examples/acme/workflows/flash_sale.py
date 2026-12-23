@@ -29,7 +29,7 @@ from ..tasks.promotions import (
     publish_origin,
     warm_cache_edge,
 )
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,7 @@ _CHECK_PARAMS: Final[CampaignParams] = CampaignParams(
     'flash_sale',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_PARAMS,),
 )
 def flash_sale(g: GraphBuilder, params: CampaignParams) -> GraphEnd[CacheWarm]:

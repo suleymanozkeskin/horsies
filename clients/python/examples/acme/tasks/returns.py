@@ -2,8 +2,7 @@
 """The returns desk: receive, inspect, and then restock or write off.
 
 `inspect_item` returns `DamagedItem` when it finds damage.
-`restock_or_writeoff` waits for the inspection to end, not to complete, so it
-also runs after a failed inspection and writes the item off.
+`restock_or_writeoff` does what its input says.
 """
 
 from __future__ import annotations
@@ -14,13 +13,8 @@ from datetime import datetime, timezone
 import horsies
 from horsies import (
     Attempt,
-    Completed,
     Err,
-    Error,
     Execution,
-    NodeNotEnded,
-    NodeOutcome,
-    NotCompleted,
     Ok,
     TaskResult,
 )
@@ -34,6 +28,7 @@ from ..domain import (
     ReturnCase,
     ReturnNotFound,
     ReturnReceipt,
+    SettleAction,
     StoreUnavailable,
 )
 from ..queues import QUEUE_FULFILLMENT
@@ -145,7 +140,7 @@ def inspect_item(
 @dataclass(frozen=True)
 class RestockOrWriteoffInput:
     return_id: str
-    inspection: NodeOutcome[Inspection, InspectionError]
+    action: SettleAction
 
 
 @horsies.task(
@@ -159,7 +154,7 @@ def restock_or_writeoff(
     attempt: Attempt,
     input: RestockOrWriteoffInput,
 ) -> TaskResult[RestockDecision, ReturnNotFound | StoreUnavailable]:
-    """Restock a resellable item, or write off any other one."""
+    """Restock a returned item, or write it off."""
     match store.get_return(input.return_id):
         case Err(error):
             return store_failure(error)
@@ -170,10 +165,10 @@ def restock_or_writeoff(
 
     simulate.perform(tuning.RESTOCK_OR_WRITEOFF_WORK, input.return_id, 'settle')
 
-    match input.inspection:
-        case Completed(_):
+    match input.action:
+        case SettleAction.RESTOCK:
             return _restock(settling)
-        case Error() | NotCompleted() | NodeNotEnded():
+        case SettleAction.WRITE_OFF:
             return _write_off(settling)
 
 

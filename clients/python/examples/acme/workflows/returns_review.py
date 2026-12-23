@@ -1,22 +1,48 @@
 # clients/python/examples/acme/workflows/returns_review.py
-"""The returns graph: receive, inspect, then restock or write off.
+"""The returns workflow: a durable function that can wait for a person.
 
-    receive_return -> inspect_item -> restock_or_writeoff
+    receive_return -> inspect_item
+        resellable  -> restock_or_writeoff (restock)
+        damaged     -> wait for `ReturnDecision`
+                         write off   -> restock_or_writeoff (write off)
+                         keep open   -> ends with `ReturnKeptOpen`
+                         no decision -> ends with `ReturnDecisionExpired`
 
-A damaged item fails `inspect_item` with `DamagedItem`. The settle node waits
-for the inspection to end, not to complete, so it runs and writes the item
-off. The run completes when the settle node completes.
+Only damage stops the run. Each other failure of a step ends the run with that
+failure. While the run waits it holds no worker seat.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final
+from enum import Enum
 
 import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd
+from horsies import (
+    Completed,
+    Err,
+    Execution,
+    First,
+    NotCompleted,
+    Ok,
+    Signal,
+    SignalReceived,
+    TimeReached,
+    WorkflowContext,
+    WorkflowResult,
+)
 
-from ..domain import RestockDecision
+from .. import tuning
+from ..domain import (
+    DamagedItem,
+    RestockDecision,
+    ReturnDecisionExpired,
+    ReturnKeptOpen,
+    ReturnNotFound,
+    ReturnsReviewError,
+    SettleAction,
+    StoreUnavailable,
+)
 from ..tasks.returns import (
     InspectItemInput,
     ReceiveReturnInput,
@@ -25,7 +51,7 @@ from ..tasks.returns import (
     receive_return,
     restock_or_writeoff,
 )
-from . import GRAPH_DEADLINE
+from . import REVIEW_STAGE, WORKFLOW_DEADLINE, ReviewStage
 
 
 @dataclass(frozen=True)
@@ -36,40 +62,79 @@ class ReturnsParams:
     quantity: int
 
 
-_CHECK_PARAMS: Final[ReturnsParams] = ReturnsParams(
-    return_id='RET-CHECK', order_id='ACME-CHECK-0001', sku='ACME-SKU-0001', quantity=1,
-)
+class ReturnChoice(Enum):
+    """What a person does with a damaged item."""
+
+    WRITE_OFF = 'write_off'
+    KEEP_OPEN = 'keep_open'
 
 
-@horsies.graph(
+@horsies.signal('return_decision', buffer_limit=1)
+@dataclass(frozen=True)
+class ReturnDecision(Signal):
+    """The decision about one damaged item. A run takes one."""
+
+    choice: ReturnChoice
+
+
+@horsies.durable_function(
     'returns_review',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
-    check_inputs=(_CHECK_PARAMS,),
+    deadline=WORKFLOW_DEADLINE,
+    signals=(ReturnDecision,),
+    published=(REVIEW_STAGE,),
 )
-def returns_review(g: GraphBuilder, params: ReturnsParams) -> GraphEnd[RestockDecision]:
+def returns_review(
+    ctx: WorkflowContext,
+    params: ReturnsParams,
+) -> WorkflowResult[RestockDecision, ReturnsReviewError]:
     """Settle one return. The output says where the item went."""
-    receive = g.task(
-        'receive_return',
+    return_id = params.return_id
+    received = ctx.run_step(
         receive_return,
         ReceiveReturnInput(
-            return_id=params.return_id,
+            return_id=return_id,
             order_id=params.order_id,
             sku=params.sku,
             quantity=params.quantity,
         ),
     )
-    inspect = g.task(
-        'inspect_item',
-        inspect_item,
-        InspectItemInput(return_id=params.return_id),
-        waits_for=AllOf(receive),
-    )
-    settle = g.task(
-        'restock_or_writeoff',
-        restock_or_writeoff,
-        RestockOrWriteoffInput(return_id=params.return_id, inspection=inspect.outcome()),
-        waits_for=AllOf(inspect.ended()),
-    )
-    return g.end(output=settle, completes_when=AllOf(settle))
+    match received:
+        case Completed():
+            pass
+        case NotCompleted() as failure:
+            return failure
+        case StoreUnavailable() as declared:
+            return Err(declared)
+
+    match ctx.run_step(inspect_item, InspectItemInput(return_id=return_id)):
+        case Completed():
+            action = SettleAction.RESTOCK
+        case NotCompleted() as failure:
+            return failure
+        case ReturnNotFound() | StoreUnavailable() as declared:
+            return Err(declared)
+        case DamagedItem():
+            ctx.publish(REVIEW_STAGE, ReviewStage.WAITING_FOR_PERSON)
+            match ctx.wait_first(
+                ReturnDecision.arrival(), until=tuning.HUMAN_DECISION_TIMEOUT,
+            ):
+                case First(SignalReceived(payload=ReturnDecision(choice=choice))):
+                    ctx.publish(REVIEW_STAGE, ReviewStage.DECIDED)
+                    match choice:
+                        case ReturnChoice.WRITE_OFF:
+                            action = SettleAction.WRITE_OFF
+                        case ReturnChoice.KEEP_OPEN:
+                            return Err(ReturnKeptOpen(return_id=return_id))
+                case TimeReached():
+                    return Err(ReturnDecisionExpired(return_id=return_id))
+
+    settle = RestockOrWriteoffInput(return_id=return_id, action=action)
+    match ctx.run_step(restock_or_writeoff, settle):
+        case Completed(decision):
+            return Ok(decision)
+        case NotCompleted() as failure:
+            return failure
+        case ReturnNotFound() | StoreUnavailable() as declared:
+            return Err(declared)

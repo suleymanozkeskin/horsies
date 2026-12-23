@@ -24,7 +24,7 @@ from ..tasks.analytics import (
     sales_rollup,
 )
 from ..tasks.notify import WinbackBlastInput, winback_blast
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ _CHECK_PARAMS: Final[DailyReportParams] = DailyReportParams(
     'daily_report',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_PARAMS,),
 )
 def daily_report(

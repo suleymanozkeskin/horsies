@@ -41,7 +41,7 @@ from ..tasks.payments import (
     authorize_payment,
     capture_payment,
 )
-from . import GRAPH_DEADLINE
+from . import WORKFLOW_DEADLINE
 from .shipping import ShippingParams, shipping
 
 _CHECK_ORDER: Final[Order] = Order(
@@ -68,7 +68,7 @@ _CHECK_ORDER: Final[Order] = Order(
     'order_fulfillment',
     version=1,
     execution=Execution.SHARED,
-    deadline=GRAPH_DEADLINE,
+    deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_ORDER,),
 )
 def order_fulfillment(g: GraphBuilder, order: Order) -> GraphEnd[PaymentCapture]:

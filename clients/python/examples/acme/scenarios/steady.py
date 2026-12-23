@@ -43,7 +43,7 @@ from . import (
     say,
     send,
     start,
-    will_be_written_off,
+    will_find_damage,
 )
 
 
@@ -90,7 +90,7 @@ def spawn_return(order: Order) -> None:
     started = open_return_for(order.order_id, line.sku, line.quantity)
     if started is None:
         return
-    marker = 'damaged' if will_be_written_off(started.return_id) else 'resellable'
+    marker = 'damaged, will wait for a person' if will_find_damage(started.return_id) else 'resellable'
     say(
         f'{started.return_id}  return on {order.order_id} ({marker})  ->  '
         f'{run_url(started.run_id)}'
@@ -113,7 +113,8 @@ def _what_to_watch() -> None:
     bullet('Tasks: retried authorizations, CARD_DECLINED, INSUFFICIENT_STOCK')
     bullet('Tasks: UNHANDLED_EXCEPTION, DATA_CORRUPTION, LOYALTY_ENGINE_BUG')
     bullet('Tasks: a stalled invoice render that passes its timeout')
-    bullet('Durable functions: the graph runs and their nodes')
+    bullet('Durable functions: graph runs, and review runs that wait for a person')
+    bullet('decide the waiting reviews: python -m examples.acme.scenarios decide-returns')
     bullet('Workers: seats, child processes, CPU and memory')
     say()
     bullet('pause a running workflow from its run page, then resume it')
