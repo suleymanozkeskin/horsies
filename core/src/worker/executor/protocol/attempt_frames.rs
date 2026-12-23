@@ -10,9 +10,12 @@
 //!
 //! The body of each frame holds the metadata of the call or the reply and
 //! then its value bytes, cut at the length that the frame metadata names.
-//! The metadata of the call is JSON and is read once, by the operation. The
-//! frame carries no fact of the claim: no worker id, no claim generation, no
-//! tree root. The parent knows them for each run that it holds.
+//! The metadata of the call is JSON and is read once, by the operation.
+//!
+//! The frame names the run that makes the call: a run of a shared child by its
+//! dispatch number, the run of an isolated child by its claim generation. It
+//! carries no fence: the parent knows the worker id, the claim generation and
+//! the tree root of each run that it holds, and takes them from there.
 //!
 //! Pure: no I/O.
 
@@ -27,7 +30,7 @@
 
 use uuid::Uuid;
 
-use super::header::MAX_META_BYTES;
+use super::header::{MAX_BODY_BYTES, MAX_META_BYTES};
 use super::metadata::{Fields, MalformedFrame};
 use super::values::DispatchNumber;
 use crate::core::codec::check_json_bytes;
@@ -90,12 +93,18 @@ impl AttemptCallId {
     pub const FIRST: Self = Self(1);
 }
 
-/// The run that makes a call: the seat occupant of the child.
+/// The run that makes a call: the seat occupant of the child. Two attempts of
+/// one task run are two occupants, also in the same child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttemptOccupant {
-    /// The one run of an isolated child.
-    Isolated { task_id: Uuid },
-    /// One run of a shared child.
+    /// The one run of an isolated child, as one claim of its task run: the
+    /// child can run the next attempt of the same task run too, and a call that
+    /// an attempt left behind in the process is no call of the next one.
+    Isolated {
+        task_id: Uuid,
+        claim_generation: i64,
+    },
+    /// One run of a shared child. A child never gets a dispatch number twice.
     Shared {
         dispatch: DispatchNumber,
         task_id: Uuid,
@@ -106,7 +115,7 @@ impl AttemptOccupant {
     /// The task run of the occupant.
     pub fn task_id(self) -> Uuid {
         match self {
-            Self::Isolated { task_id } | Self::Shared { task_id, .. } => task_id,
+            Self::Isolated { task_id, .. } | Self::Shared { task_id, .. } => task_id,
         }
     }
 
@@ -117,6 +126,32 @@ impl AttemptOccupant {
             Self::Shared { dispatch, .. } => Some(dispatch),
         }
     }
+
+    /// The claim generation of an isolated occupant.
+    pub fn claim_generation(self) -> Option<i64> {
+        match self {
+            Self::Isolated {
+                claim_generation, ..
+            } => Some(claim_generation),
+            Self::Shared { .. } => None,
+        }
+    }
+}
+
+/// The most bytes of the metadata and the values of one relayed call together:
+/// the bound of the body of a frame.
+pub const ATTEMPT_CALL_BODY_MAXIMUM: usize = MAX_BODY_BYTES as usize;
+
+/// Why a call does not travel in a frame. Nothing of it was sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CallNotFramed {
+    #[error(transparent)]
+    Metadata(CallMetaRefused),
+    /// The metadata and the values are together over the bound of a body.
+    #[error(
+        "the metadata and the values of a relayed call are {bytes} bytes; the bound is {bound}"
+    )]
+    BodyOverBound { bytes: usize, bound: usize },
 }
 
 /// Why metadata is not the metadata of a relayed call.
@@ -143,20 +178,35 @@ pub struct AttemptCallFrame {
 impl AttemptCallFrame {
     /// The frame of `call` for `occupant`, as call number `call_id`.
     ///
-    /// Errors: [`CallMetaRefused`] when the metadata of the call is over the
-    /// bound of a frame or is not strict JSON. Nothing is sent.
+    /// Errors: [`CallNotFramed`] when the metadata of the call is over the
+    /// bound of a frame or is not strict JSON, or when the metadata and the
+    /// values are together over [`ATTEMPT_CALL_BODY_MAXIMUM`]. Nothing is sent.
     pub fn new(
         call_id: AttemptCallId,
         occupant: AttemptOccupant,
         call: &WireCall,
-    ) -> Result<Self, CallMetaRefused> {
+    ) -> Result<Self, CallNotFramed> {
+        Self::within(call_id, occupant, call, ATTEMPT_CALL_BODY_MAXIMUM)
+    }
+
+    /// [`Self::new`] for a body of at most `body_bound` bytes. The size is
+    /// checked before a byte of the call is copied.
+    pub(in crate::worker::executor) fn within(
+        call_id: AttemptCallId,
+        occupant: AttemptOccupant,
+        call: &WireCall,
+        body_bound: usize,
+    ) -> Result<Self, CallNotFramed> {
         let meta_len = call.meta.len();
-        Self::of_body(
-            call_id,
-            occupant,
-            meta_len,
-            joined(&call.meta, &call.values),
-        )
+        let bytes = meta_len.saturating_add(call.values.len());
+        if bytes > body_bound {
+            return Err(CallNotFramed::BodyOverBound {
+                bytes,
+                bound: body_bound,
+            });
+        }
+        let body = joined(&call.meta, &call.values);
+        Self::of_body(call_id, occupant, meta_len, body).map_err(CallNotFramed::Metadata)
     }
 
     /// The frame whose body `body` holds `meta_len` bytes of metadata and
@@ -319,19 +369,42 @@ fn meta_len_in(fields: &Fields<'_>, field: &str, body_len: usize) -> Result<usiz
     }
 }
 
+/// Reads the run that a call frame names: `dispatch` for a run of a shared
+/// child, `claim_generation` for the run of an isolated child. The other member
+/// of the two is `null`.
+fn decode_occupant(fields: &Fields<'_>) -> Result<AttemptOccupant, MalformedFrame> {
+    let task_id = fields.task_id("task_id")?;
+    let dispatch = fields.optional_dispatch("dispatch")?;
+    let claim_generation = fields.optional_positive_i64("claim_generation")?;
+    match (dispatch, claim_generation) {
+        (Some(dispatch), None) => Ok(AttemptOccupant::Shared { dispatch, task_id }),
+        (None, Some(claim_generation)) => Ok(AttemptOccupant::Isolated {
+            task_id,
+            claim_generation,
+        }),
+        (Some(_), Some(_)) | (None, None) => Err(fields.broken_rule(
+            "claim_generation",
+            "an isolated run names its claim generation, and a shared run names none",
+        )),
+    }
+}
+
 /// Reads the frame `attempt_call` from its metadata fields and body.
 pub(super) fn decode_attempt_call(
     fields: &Fields<'_>,
     body: Vec<u8>,
 ) -> Result<AttemptCallFrame, MalformedFrame> {
-    fields.only(&["kind", "call_id", "dispatch", "task_id", "call_meta_bytes"])?;
+    fields.only(&[
+        "kind",
+        "call_id",
+        "dispatch",
+        "task_id",
+        "claim_generation",
+        "call_meta_bytes",
+    ])?;
     let call_id = AttemptCallId::new(fields.whole("call_id")?)
         .ok_or_else(|| fields.out_of_bounds("call_id"))?;
-    let task_id = fields.task_id("task_id")?;
-    let occupant = match fields.optional_dispatch("dispatch")? {
-        Some(dispatch) => AttemptOccupant::Shared { dispatch, task_id },
-        None => AttemptOccupant::Isolated { task_id },
-    };
+    let occupant = decode_occupant(fields)?;
     let meta_len = meta_len_in(fields, "call_meta_bytes", body.len())?;
     AttemptCallFrame::of_body(call_id, occupant, meta_len, body).map_err(|_refused| {
         fields.broken_rule("call_meta_bytes", "the call metadata is strict JSON")

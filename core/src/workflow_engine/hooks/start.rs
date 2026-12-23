@@ -1,32 +1,53 @@
-//! The hook start: the writes that the transaction of an end makes for each
-//! hook of its subject.
+//! The hook starts: the writes that a transaction makes for the hooks of the
+//! ends that it writes.
+//!
+//! One transaction can write many ends: the slice of a wake-up, or the ending
+//! of a run. [`start_hooks_of_ends_in`] writes the hook runs of all of them with
+//! set statements, so its statements do not grow with the ends or the hooks. A
+//! statement writes at most [`FEED_GROUP_EVENTS_MAXIMUM`] runs with one feed
+//! group; a caller that bounds its hook runs by that number sends each
+//! statement once.
 //!
 //! Preconditions, which every caller keeps:
-//! - The transaction writes the subject's end, under the locks of that end.
-//! - It took the limit key lock of every limited target of the list (see
+//! - The transaction writes each subject's end, under the locks of that end.
+//! - It took the limit key lock of every limited target of the lists (see
 //!   [`super::targets::HookTargets::limit_keys`]) before its first in-flight
 //!   write, in ascending second key with its other limit key locks.
 //!
-//! Effects per hook, in hook index order: a task target gets its route pair,
-//! its task run (origin 5 or 6) and its attempt entry; a workflow target gets
-//! its route pair, its workflow run (origin 6, one level deeper in the tree)
-//! and its first wake-up entry. A target whose run would pass the tree depth
-//! bound, whose `REFUSE` limit has no free place, or whose task a later deploy
-//! made a database step task, gets no run: the owner run gets the event 'end
-//! hook not started' with the cause, and the end goes on. A hook run that exists already (a repeated end) is checked for its
-//! owner and left as it is. Nothing here locks, checks or wakes the owner run.
-//! It does not commit.
+//! Effects per hook: a task target gets its route pair, its task run (origin 5
+//! or 6) and its attempt entry; a workflow target gets its route pair, its
+//! workflow run (origin 6, one level deeper in the tree) and its first wake-up
+//! entry. A target whose run would pass the tree depth bound, whose `REFUSE`
+//! limit has no free place, or whose task a later deploy made a database step
+//! task, gets no run: the owner run gets the event 'end hook not started' with
+//! the cause, and the end goes on. A hook run that exists already (a repeated
+//! end) is checked for its owner and left as it is. Each distinct route of a
+//! new entry that is ready gets one owed notice. Nothing here locks, checks or
+//! wakes the owner run. It does not commit.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, execute_in, first_row, one_row, query_in, StatementLog};
+use crate::broker::contract_breach::ContractBreach;
+use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
-use crate::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM;
+use crate::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
+use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
 use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::hooks::events::write_hook_not_started_in;
+use crate::workflow_engine::hooks::events::{write_hooks_not_started_in, HookNotStarted};
 use crate::workflow_engine::hooks::ids::{hook_task_run_id, hook_workflow_run_id};
 use crate::workflow_engine::hooks::model::{
     EndHookList, HookIndex, HookNotStartedCause, HookOwnerRun, HookRun, HookStart, HookStartReport,
@@ -34,8 +55,9 @@ use crate::workflow_engine::hooks::model::{
 };
 use crate::workflow_engine::hooks::reference::EndHookReference;
 use crate::workflow_engine::hooks::targets::{
-    HookTarget, HookTargetLimit, HookTargets, TaskHookTarget, WorkflowHookTarget,
+    HookTarget, HookTargets, TaskHookTarget, WorkflowHookTarget,
 };
+use crate::workflow_engine::steps::owe_start_notices_on_routes_in;
 
 /// `deadline_scope` 2: the deadline holds before every attempt.
 const DEADLINE_BEFORE_EVERY_ATTEMPT: i16 = 2;
@@ -43,125 +65,188 @@ const DEADLINE_BEFORE_EVERY_ATTEMPT: i16 = 2;
 const LIMIT_SUBJECT_TASK_RUN: i16 = 1;
 const LIMIT_SUBJECT_WORKFLOW_RUN: i16 = 2;
 
-static PROBE_HOOK_TASK_RUN: TypedStatement = TypedStatement::new(
-    "end_hooks_probe_task_run",
-    "SELECT workflow_run_id, origin, step_seq, hook_index \
-     FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
-    &[ParameterType::Uuid, ParameterType::Int2],
-);
-
-static PROBE_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
-    "end_hooks_probe_workflow_run",
-    "SELECT hook_of_workflow_run_id AS workflow_run_id, origin, hook_of_step_seq AS step_seq, \
-            hook_index \
-     FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
-    &[ParameterType::Uuid, ParameterType::Int2],
-);
-
-static ARRIVE_AT_LIMIT: TypedStatement = TypedStatement::new(
-    "end_hooks_arrive_at_limit",
-    "SELECT status, due_at, wait_seq FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
+// The probes read each id by the primary key of its partition, under any plan. The
+// hook runs of one owner have the birth time of its tree, so their ids are in one
+// leaf: the bounds `$3` and `$4`, the least and the greatest id, let the planner
+// open and lock that leaf only.
+static PROBE_HOOK_TASK_RUNS: TypedStatement = TypedStatement::new(
+    "end_hooks_probe_task_runs",
+    "SELECT found.id, found.workflow_run_id, found.origin, found.step_seq, found.hook_index \
+     FROM unnest($1::uuid[]) AS u(id) \
+     CROSS JOIN LATERAL ( \
+         SELECT t.id, t.workflow_run_id, t.origin, t.step_seq, t.hook_index \
+         FROM horsies.horsies_task_runs t \
+         WHERE t.id = u.id AND t.retention_class_id = $2 AND t.id BETWEEN $3 AND $4 \
+         OFFSET 0 \
+     ) AS found",
     &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Uuid,
+        ParameterType::UuidArray,
         ParameterType::Int2,
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+    ],
+);
+
+static PROBE_HOOK_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+    "end_hooks_probe_workflow_runs",
+    "SELECT found.id, found.workflow_run_id, found.origin, found.step_seq, found.hook_index \
+     FROM unnest($1::uuid[]) AS u(id) \
+     CROSS JOIN LATERAL ( \
+         SELECT r.id, r.hook_of_workflow_run_id AS workflow_run_id, r.origin, \
+                r.hook_of_step_seq AS step_seq, r.hook_index \
+         FROM horsies.horsies_workflow_runs r \
+         WHERE r.id = u.id AND r.retention_class_id = $2 AND r.id BETWEEN $3 AND $4 \
+         OFFSET 0 \
+     ) AS found",
+    &[
+        ParameterType::UuidArray,
+        ParameterType::Int2,
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+    ],
+);
+
+// The function runs once per row of the arrays, in their order, and each call
+// sees the places that the calls before it took.
+static ARRIVE_AT_LIMITS: TypedStatement = TypedStatement::new(
+    "end_hooks_arrive_at_limits",
+    "SELECT u.subject_id, a.status, a.due_at, a.wait_seq \
+     FROM unnest($1::int4[], $2::uuid[], $3::uuid[], $4::int2[]) \
+          WITH ORDINALITY AS u(run_limit_id, key_digest, subject_id, subject_kind, ord) \
+     CROSS JOIN LATERAL horsies.horsies_run_limit_arrive_locked( \
+         u.run_limit_id, u.key_digest, u.subject_id, u.subject_kind, $5) AS a \
+     ORDER BY u.ord",
+    &[
+        ParameterType::Int4Array,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
         ParameterType::Int2,
     ],
 );
 
-static INSERT_ROUTE_PAIR: TypedStatement = TypedStatement::new(
-    "end_hooks_insert_route_pair",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) VALUES ($1, $2) \
+static INSERT_ROUTE_PAIRS: TypedStatement = TypedStatement::new(
+    "end_hooks_insert_route_pairs",
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+     SELECT DISTINCT r, p \
+     FROM unnest($1::int4[], $2::int2[]) AS u(r, p) \
+     ORDER BY 1, 2 \
      ON CONFLICT (route_id, priority) DO NOTHING",
-    &[ParameterType::Int4, ParameterType::Int2],
+    &[ParameterType::Int4Array, ParameterType::Int2Array],
 );
 
-static INSERT_HOOK_TASK_RUN: TypedStatement = TypedStatement::new(
-    "end_hooks_insert_task_run",
+static INSERT_HOOK_TASK_RUNS: TypedStatement = TypedStatement::new(
+    "end_hooks_insert_task_runs",
     "WITH ins AS ( \
          INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, limit_key_digest, sent_at, due_at, deadline, task_name_id, \
              route_id, options_id, step_seq, run_limit_id, priority, max_attempts, \
              retention_class_id, origin, hook_index, deadline_scope, invocation, input, \
              trace_id, trace_carrier \
-         ) VALUES ( \
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-             1::smallint, $18, \
-             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
-              WHERE r.id = $2 AND r.retention_class_id = $14), \
-             (SELECT CASE WHEN $15 = 5 THEN \
-                 horsies.horsies_span_carrier(r.run_trace_id, horsies.horsies_step_span_id(r.id, $10)) \
-              ELSE horsies.horsies_span_carrier(r.run_trace_id, r.run_span_id) END \
-              FROM horsies.horsies_workflow_runs r \
-              WHERE r.id = $2 AND r.retention_class_id = $14) \
          ) \
+         SELECT \
+             u.id, $1, u.limit_key_digest, $2, u.due_at, u.deadline, u.task_name_id, \
+             u.route_id, u.options_id, u.step_seq, u.run_limit_id, $3, u.max_attempts, \
+             $4, u.origin, u.hook_index, u.deadline_scope, 1::smallint, u.input, \
+             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
+              WHERE r.id = $1 AND r.retention_class_id = $4), \
+             horsies.horsies_span_carrier( \
+                 (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
+                  WHERE r.id = $1 AND r.retention_class_id = $4), \
+                 CASE WHEN u.step_seq IS NOT NULL \
+                      THEN horsies.horsies_step_span_id($1, u.step_seq) \
+                      ELSE (SELECT r.run_span_id FROM horsies.horsies_workflow_runs r \
+                            WHERE r.id = $1 AND r.retention_class_id = $4) END) \
+         FROM unnest( \
+             $5::uuid[], $6::uuid[], $7::timestamptz[], $8::timestamptz[], $9::int4[], \
+             $10::int4[], $11::int4[], $12::int4[], $13::int4[], $14::int2[], $15::int2[], \
+             $16::int2[], $17::int2[], $18::bytea[] \
+         ) WITH ORDINALITY AS u( \
+             id, limit_key_digest, due_at, deadline, task_name_id, \
+             route_id, options_id, step_seq, run_limit_id, max_attempts, origin, \
+             hook_index, deadline_scope, input, ord \
+         ) \
+         ORDER BY u.ord \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
-         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
+         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq, \
+                   hook_index \
      ), feed AS ( \
          INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
          SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
-                1::smallint, \
-                horsies.horsies_feed_event(1::smallint, ins.id, ins.workflow_run_id, ins.origin, \
-                                   ins.invocation, ins.task_name_id::bigint, ins.sent_at, \
-                                   CASE ins.origin WHEN 5 THEN int4send(ins.step_seq) END, \
-                                   NULL::text) \
+                count(*)::smallint, \
+                string_agg( \
+                    horsies.horsies_feed_event(1::smallint, ins.id, ins.workflow_run_id, \
+                                       ins.origin, ins.invocation, ins.task_name_id::bigint, \
+                                       ins.sent_at, \
+                                       CASE ins.origin WHEN 5 THEN int4send(ins.step_seq) END, \
+                                       NULL::text), \
+                    ''::bytea ORDER BY ins.step_seq, ins.hook_index) \
          FROM ins \
+         HAVING count(*) > 0 \
      ) \
-     SELECT id FROM ins",
+     SELECT count(*) AS inserted FROM ins",
     &[
-        ParameterType::Uuid,        // $1 id
-        ParameterType::Uuid,        // $2 workflow_run_id (the owner)
-        ParameterType::Uuid,        // $3 limit_key_digest
-        ParameterType::Timestamptz, // $4 sent_at
-        ParameterType::Timestamptz, // $5 due_at
-        ParameterType::Timestamptz, // $6 deadline
-        ParameterType::Int4,        // $7 task_name_id
-        ParameterType::Int4,        // $8 route_id
-        ParameterType::Int4,        // $9 options_id
-        ParameterType::Int4,        // $10 step_seq
-        ParameterType::Int4,        // $11 run_limit_id
-        ParameterType::Int2,        // $12 priority
-        ParameterType::Int2,        // $13 max_attempts
-        ParameterType::Int2,        // $14 retention_class_id
-        ParameterType::Int2,        // $15 origin (5 or 6)
-        ParameterType::Int2,        // $16 hook_index
-        ParameterType::Int2,        // $17 deadline_scope
-        ParameterType::Bytea,       // $18 input (the reference)
+        ParameterType::Uuid,             // $1 workflow_run_id (the owner)
+        ParameterType::Timestamptz,      // $2 sent_at
+        ParameterType::Int2,             // $3 priority
+        ParameterType::Int2,             // $4 retention_class_id
+        ParameterType::UuidArray,        // $5 ids
+        ParameterType::UuidArray,        // $6 limit_key_digests
+        ParameterType::TimestamptzArray, // $7 due_ats
+        ParameterType::TimestamptzArray, // $8 deadlines
+        ParameterType::Int4Array,        // $9 task_name_ids
+        ParameterType::Int4Array,        // $10 route_ids
+        ParameterType::Int4Array,        // $11 options_ids
+        ParameterType::Int4Array,        // $12 step_seqs (NULL: the end of the run)
+        ParameterType::Int4Array,        // $13 run_limit_ids
+        ParameterType::Int2Array,        // $14 max_attempts
+        ParameterType::Int2Array,        // $15 origins (5 or 6)
+        ParameterType::Int2Array,        // $16 hook_indexes
+        ParameterType::Int2Array,        // $17 deadline_scopes
+        ParameterType::ByteaArray,       // $18 inputs (the references)
     ],
 );
 
-static INSERT_HOOK_ATTEMPT_ENTRY: TypedStatement = TypedStatement::new(
-    "end_hooks_insert_attempt_entry",
+static INSERT_HOOK_ATTEMPT_ENTRIES: TypedStatement = TypedStatement::new(
+    "end_hooks_insert_attempt_entries",
     "INSERT INTO horsies.horsies_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, \
          deadline, route_id, task_name_id, run_limit_id, priority, state, attempt, claims, \
          origin, suspect_count, retention_class_id \
-     ) VALUES ( \
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1::smallint, 0::smallint, \
-         $13, 0::smallint, $14 \
      ) \
+     SELECT \
+         u.task_run_id, $1, u.limit_key_digest, u.due_at, u.parked_at, u.limit_wait_seq, \
+         u.deadline, u.route_id, u.task_name_id, u.run_limit_id, $2, u.state, 1::smallint, \
+         0::smallint, u.origin, 0::smallint, $3 \
+     FROM unnest( \
+         $4::uuid[], $5::uuid[], $6::timestamptz[], $7::timestamptz[], $8::int8[], \
+         $9::timestamptz[], $10::int4[], $11::int4[], $12::int4[], $13::int2[], $14::int2[] \
+     ) WITH ORDINALITY AS u( \
+         task_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, \
+         deadline, route_id, task_name_id, run_limit_id, state, origin, ord \
+     ) \
+     ORDER BY u.ord \
      ON CONFLICT (task_run_id) DO NOTHING",
     &[
-        ParameterType::Uuid,        // $1 task_run_id
-        ParameterType::Uuid,        // $2 workflow_run_id
-        ParameterType::Uuid,        // $3 limit_key_digest
-        ParameterType::Timestamptz, // $4 due_at
-        ParameterType::Timestamptz, // $5 parked_at
-        ParameterType::Int8,        // $6 limit_wait_seq
-        ParameterType::Timestamptz, // $7 deadline
-        ParameterType::Int4,        // $8 route_id
-        ParameterType::Int4,        // $9 task_name_id
-        ParameterType::Int4,        // $10 run_limit_id
-        ParameterType::Int2,        // $11 priority
-        ParameterType::Int2,        // $12 state (1 or 6)
-        ParameterType::Int2,        // $13 origin
-        ParameterType::Int2,        // $14 retention_class_id
+        ParameterType::Uuid,             // $1 workflow_run_id
+        ParameterType::Int2,             // $2 priority
+        ParameterType::Int2,             // $3 retention_class_id
+        ParameterType::UuidArray,        // $4 task_run_ids
+        ParameterType::UuidArray,        // $5 limit_key_digests
+        ParameterType::TimestamptzArray, // $6 due_ats
+        ParameterType::TimestamptzArray, // $7 parked_ats
+        ParameterType::Int8Array,        // $8 limit_wait_seqs
+        ParameterType::TimestamptzArray, // $9 deadlines
+        ParameterType::Int4Array,        // $10 route_ids
+        ParameterType::Int4Array,        // $11 task_name_ids
+        ParameterType::Int4Array,        // $12 run_limit_ids
+        ParameterType::Int2Array,        // $13 states (1 or 6)
+        ParameterType::Int2Array,        // $14 origins
     ],
 );
 
-static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
-    "end_hooks_insert_workflow_run",
+static INSERT_HOOK_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+    "end_hooks_insert_workflow_runs",
     "WITH ins AS ( \
          INSERT INTO horsies.horsies_workflow_runs ( \
              id, root_workflow_run_id, request_digest, limit_key_digest, hook_of_workflow_run_id, \
@@ -170,84 +255,126 @@ static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
              build_stage, origin, hook_index, retention_class_id, input, deadline, \
              state_change_seq, trace_id, run_trace_id, run_span_id, trace_carrier \
-         ) VALUES ( \
-             $1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 1, $9, $10, $11, $12, 1::smallint, $13, $14, \
-             1::smallint, 0::smallint, 0::smallint, 1::smallint, $15, 6::smallint, $16, $17, $18, \
-             $19, 1, \
-             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
-              WHERE r.id = $5 AND r.retention_class_id = $17), \
-             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
-              WHERE r.id = $5 AND r.retention_class_id = $17), \
-             horsies.horsies_mint_span_id(), \
-             (SELECT CASE WHEN $12 IS NULL THEN \
-                 horsies.horsies_span_carrier(r.run_trace_id, r.run_span_id) \
-              ELSE horsies.horsies_span_carrier(r.run_trace_id, horsies.horsies_step_span_id(r.id, $12)) END \
-              FROM horsies.horsies_workflow_runs r \
-              WHERE r.id = $5 AND r.retention_class_id = $17) \
          ) \
+         SELECT \
+             u.id, $1, u.request_digest, u.limit_key_digest, $2, \
+             $3, u.due_at, u.workflow_version_id, 0, 0, 1, \
+             u.segment, u.segment_first_seq, u.run_limit_id, u.hook_of_step_seq, 1::smallint, \
+             u.form, $4, \
+             1::smallint, 0::smallint, 0::smallint, 1::smallint, \
+             u.build_stage, 6::smallint, u.hook_index, $5, u.input, u.deadline, \
+             1, \
+             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
+              WHERE r.id = $2 AND r.retention_class_id = $5), \
+             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
+              WHERE r.id = $2 AND r.retention_class_id = $5), \
+             horsies.horsies_mint_span_id(), \
+             horsies.horsies_span_carrier( \
+                 (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
+                  WHERE r.id = $2 AND r.retention_class_id = $5), \
+                 CASE WHEN u.hook_of_step_seq IS NOT NULL \
+                      THEN horsies.horsies_step_span_id($2, u.hook_of_step_seq) \
+                      ELSE (SELECT r.run_span_id FROM horsies.horsies_workflow_runs r \
+                            WHERE r.id = $2 AND r.retention_class_id = $5) END) \
+         FROM unnest( \
+             $6::uuid[], $7::uuid[], $8::uuid[], $9::timestamptz[], $10::int4[], \
+             $11::int4[], $12::int4[], $13::int4[], $14::int4[], $15::int2[], $16::int2[], \
+             $17::int2[], $18::bytea[], $19::timestamptz[] \
+         ) WITH ORDINALITY AS u( \
+             id, request_digest, limit_key_digest, due_at, workflow_version_id, \
+             segment, segment_first_seq, run_limit_id, hook_of_step_seq, form, build_stage, \
+             hook_index, input, deadline, ord \
+         ) \
+         ORDER BY u.ord \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, hook_of_workflow_run_id, origin, form, workflow_version_id, started_at, \
-                   hook_of_step_seq \
+                   hook_of_step_seq, hook_index \
      ), feed AS ( \
          INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
          SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
-                1::smallint, \
-                horsies.horsies_feed_event(4::smallint, ins.id, ins.hook_of_workflow_run_id, ins.origin, \
-                                   ins.form, ins.workflow_version_id::bigint, ins.started_at, \
-                                   int4send(ins.hook_of_step_seq), NULL::text) \
+                count(*)::smallint, \
+                string_agg( \
+                    horsies.horsies_feed_event(4::smallint, ins.id, ins.hook_of_workflow_run_id, \
+                                       ins.origin, ins.form, ins.workflow_version_id::bigint, \
+                                       ins.started_at, int4send(ins.hook_of_step_seq), \
+                                       NULL::text), \
+                    ''::bytea ORDER BY ins.hook_of_step_seq, ins.hook_index) \
          FROM ins \
+         HAVING count(*) > 0 \
      ) \
-     SELECT id FROM ins",
+     SELECT count(*) AS inserted FROM ins",
     &[
-        ParameterType::Uuid,        // $1 id
-        ParameterType::Uuid,        // $2 root_workflow_run_id
-        ParameterType::Uuid,        // $3 request_digest
-        ParameterType::Uuid,        // $4 limit_key_digest
-        ParameterType::Uuid,        // $5 hook_of_workflow_run_id
-        ParameterType::Timestamptz, // $6 started_at
-        ParameterType::Timestamptz, // $7 due_at
-        ParameterType::Int4,        // $8 workflow_version_id
-        ParameterType::Int4,        // $9 segment
-        ParameterType::Int4,        // $10 segment_first_seq
-        ParameterType::Int4,        // $11 run_limit_id
-        ParameterType::Int4,        // $12 hook_of_step_seq
-        ParameterType::Int2,        // $13 form
-        ParameterType::Int2,        // $14 depth
-        ParameterType::Int2,        // $15 build_stage
-        ParameterType::Int2,        // $16 hook_index
-        ParameterType::Int2,        // $17 retention_class_id
-        ParameterType::Bytea,       // $18 input (the reference)
-        ParameterType::Timestamptz, // $19 deadline (the version's run deadline)
+        ParameterType::Uuid,             // $1 root_workflow_run_id
+        ParameterType::Uuid,             // $2 hook_of_workflow_run_id
+        ParameterType::Timestamptz,      // $3 started_at
+        ParameterType::Int2,             // $4 depth
+        ParameterType::Int2,             // $5 retention_class_id
+        ParameterType::UuidArray,        // $6 ids
+        ParameterType::UuidArray,        // $7 request_digests
+        ParameterType::UuidArray,        // $8 limit_key_digests
+        ParameterType::TimestamptzArray, // $9 due_ats
+        ParameterType::Int4Array,        // $10 workflow_version_ids
+        ParameterType::Int4Array,        // $11 segments
+        ParameterType::Int4Array,        // $12 segment_first_seqs
+        ParameterType::Int4Array,        // $13 run_limit_ids
+        ParameterType::Int4Array,        // $14 hook_of_step_seqs (NULL: the end of the run)
+        ParameterType::Int2Array,        // $15 forms
+        ParameterType::Int2Array,        // $16 build_stages
+        ParameterType::Int2Array,        // $17 hook_indexes
+        ParameterType::ByteaArray,       // $18 inputs (the references)
+        ParameterType::TimestamptzArray, // $19 deadlines (the run deadline of each version)
     ],
 );
 
-static INSERT_HOOK_WAKE_UP_ENTRY: TypedStatement = TypedStatement::new(
-    "end_hooks_insert_wake_up_entry",
+static INSERT_HOOK_WAKE_UP_ENTRIES: TypedStatement = TypedStatement::new(
+    "end_hooks_insert_wake_up_entries",
     "INSERT INTO horsies.horsies_wake_up_queue ( \
          workflow_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, route_id, \
          run_limit_id, priority, state, retention_class_id, deadline \
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+     ) \
+     SELECT \
+         u.workflow_run_id, u.limit_key_digest, u.due_at, u.parked_at, u.limit_wait_seq, \
+         u.route_id, u.run_limit_id, u.priority, u.state, $1, u.deadline \
+     FROM unnest( \
+         $2::uuid[], $3::uuid[], $4::timestamptz[], $5::timestamptz[], $6::int8[], \
+         $7::int4[], $8::int4[], $9::int2[], $10::int2[], $11::timestamptz[] \
+     ) WITH ORDINALITY AS u( \
+         workflow_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, \
+         route_id, run_limit_id, priority, state, deadline, ord \
+     ) \
+     ORDER BY u.ord \
      ON CONFLICT (workflow_run_id) DO NOTHING",
     &[
-        ParameterType::Uuid,        // $1 workflow_run_id
-        ParameterType::Uuid,        // $2 limit_key_digest
-        ParameterType::Timestamptz, // $3 due_at
-        ParameterType::Timestamptz, // $4 parked_at
-        ParameterType::Int8,        // $5 limit_wait_seq
-        ParameterType::Int4,        // $6 route_id
-        ParameterType::Int4,        // $7 run_limit_id
-        ParameterType::Int2,        // $8 priority
-        ParameterType::Int2,        // $9 state (1 or 6)
-        ParameterType::Int2,        // $10 retention_class_id
-        ParameterType::Timestamptz, // $11 deadline (state 6: the run deadline)
+        ParameterType::Int2,             // $1 retention_class_id
+        ParameterType::UuidArray,        // $2 workflow_run_ids
+        ParameterType::UuidArray,        // $3 limit_key_digests
+        ParameterType::TimestamptzArray, // $4 due_ats
+        ParameterType::TimestamptzArray, // $5 parked_ats
+        ParameterType::Int8Array,        // $6 limit_wait_seqs
+        ParameterType::Int4Array,        // $7 route_ids
+        ParameterType::Int4Array,        // $8 run_limit_ids
+        ParameterType::Int2Array,        // $9 priorities
+        ParameterType::Int2Array,        // $10 states (1 or 6)
+        ParameterType::TimestamptzArray, // $11 deadlines (state 6: the run deadline)
     ],
 );
 
-static OWE_ROUTE_NOTICE: TypedStatement = TypedStatement::new(
-    "end_hooks_owe_route_notice",
-    "SELECT horsies.horsies_owe_notice($1, $2)",
-    &[ParameterType::Text, ParameterType::Text],
-);
+/// One end that the transaction writes, with the hook list of its subject.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EndedSubject<'a> {
+    pub subject: HookSubject,
+    pub list: &'a EndHookList,
+}
+
+/// The ends whose hooks start: their owner run, each end with its hook list,
+/// the facts of the targets of every list, and the database time of the ends.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HookStartBatch<'a> {
+    pub owner: &'a HookOwnerRun,
+    pub ends: &'a [EndedSubject<'a>],
+    pub targets: &'a HookTargets,
+    pub now: DateTime<Utc>,
+}
 
 /// One end whose hooks start: its owner run, its subject, the subject's list
 /// and the facts of the list's targets, and the end's database time.
@@ -260,32 +387,319 @@ pub(crate) struct HookStartInput<'a> {
     pub now: DateTime<Utc>,
 }
 
-/// Starts each hook of one end. See the module text for the preconditions.
+/// Starts each hook of one end. See [`start_hooks_of_ends_in`].
 pub(crate) async fn start_end_hooks_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     input: HookStartInput<'_>,
     deadline: WorkDeadline,
 ) -> Result<HookStartReport, BrokerError> {
-    let indexed = input.list.indexed();
-    let mut starts = Vec::with_capacity(indexed.len());
-    for (index, target_id) in indexed {
-        let start = match input.targets.get(target_id) {
-            HookTarget::Task(target) => {
-                start_task_hook_in(tx, log, &input, index, target, deadline).await?
-            }
-            HookTarget::Workflow(target) => {
-                start_workflow_hook_in(tx, log, &input, index, target, deadline).await?
-            }
-            HookTarget::DatabaseStepTask => {
-                let cause = HookNotStartedCause::TargetIsNotAQueuedTask;
-                write_hook_not_started_in(tx, log, &input, index, cause, deadline).await?;
-                HookStart::NotStarted { index, cause }
-            }
-        };
-        starts.push(start);
+    let ends = [EndedSubject {
+        subject: input.subject,
+        list: input.list,
+    }];
+    let batch = HookStartBatch {
+        owner: input.owner,
+        ends: &ends,
+        targets: input.targets,
+        now: input.now,
+    };
+    let mut reports = Box::pin(start_hooks_of_ends_in(tx, log, batch, deadline)).await?;
+    Ok(reports.pop().unwrap_or_default())
+}
+
+/// Starts each hook of every end of `batch` and gives one report for each end,
+/// in the order of the ends. See the module text for the preconditions and the
+/// effects.
+///
+/// Errors: a statement failed; the transaction is aborted then. A hook run that
+/// exists with another owner, or that another transaction wrote after the probe
+/// of this one, or an arrival that gives no answer
+/// ([`BrokerError::ReadContract`]): the caller rolls back.
+pub(crate) async fn start_hooks_of_ends_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    batch: HookStartBatch<'_>,
+    deadline: WorkDeadline,
+) -> Result<Vec<HookStartReport>, BrokerError> {
+    let mut results = HookResults::default();
+    let hooks = hooks_to_start(&batch, &mut results);
+    let hooks = Box::pin(hooks_with_no_run_in(
+        tx,
+        log,
+        &batch,
+        hooks,
+        &mut results,
+        deadline,
+    ))
+    .await?;
+    let placed = Box::pin(arrive_at_limits_in(
+        tx,
+        log,
+        &batch,
+        hooks,
+        &mut results,
+        deadline,
+    ))
+    .await?;
+    Box::pin(write_hook_runs_in(tx, log, &batch, &placed, deadline)).await?;
+    let not_started = results.not_started(&batch);
+    Box::pin(write_hooks_not_started_in(
+        tx,
+        log,
+        (batch.owner.run, batch.now),
+        &not_started,
+        deadline,
+    ))
+    .await?;
+    Ok(results.reports(batch.ends.len()))
+}
+
+/// What each hook of a batch did, by the place of its end and its index.
+#[derive(Debug, Default)]
+struct HookResults {
+    by_hook: BTreeMap<(usize, HookIndex), HookStart>,
+}
+
+impl HookResults {
+    fn note(&mut self, end: usize, index: HookIndex, start: HookStart) {
+        let _none_before = self.by_hook.insert((end, index), start);
     }
-    Ok(HookStartReport { starts })
+
+    /// The hooks that started no run, in the order of the ends. Pure.
+    fn not_started(&self, batch: &HookStartBatch<'_>) -> Vec<HookNotStarted> {
+        self.by_hook
+            .iter()
+            .filter_map(|((end, index), start)| match start {
+                HookStart::NotStarted { cause, .. } => {
+                    batch.ends.get(*end).map(|ended| HookNotStarted {
+                        subject: ended.subject,
+                        index: *index,
+                        cause: *cause,
+                    })
+                }
+                HookStart::Started { .. } | HookStart::AlreadyStarted { .. } => None,
+            })
+            .collect()
+    }
+
+    /// One report for each of the `ends` ends, its hooks in index order. Pure.
+    fn reports(self, ends: usize) -> Vec<HookStartReport> {
+        let mut reports = vec![HookStartReport::default(); ends];
+        for ((end, _index), start) in self.by_hook {
+            if let Some(report) = reports.get_mut(end) {
+                report.starts.push(start);
+            }
+        }
+        reports
+    }
+}
+
+/// The run that one hook starts, with the facts of its target.
+#[derive(Debug, Clone, Copy)]
+enum RunToStart<'a> {
+    Task(&'a TaskHookTarget),
+    Workflow(&'a WorkflowHookTarget),
+}
+
+/// One hook of a batch whose target can start a run.
+#[derive(Debug, Clone, Copy)]
+struct HookToStart<'a> {
+    /// The end of the hook, by its place in the batch.
+    end: usize,
+    subject: HookSubject,
+    index: HookIndex,
+    /// The engine-made id of the hook run.
+    id: Uuid,
+    run: RunToStart<'a>,
+}
+
+impl HookToStart<'_> {
+    fn hook_run(&self) -> HookRun {
+        match self.run {
+            RunToStart::Task(_) => HookRun::Task(self.id),
+            RunToStart::Workflow(_) => HookRun::Workflow(self.id),
+        }
+    }
+
+    fn is_task(&self) -> bool {
+        matches!(self.run, RunToStart::Task(_))
+    }
+
+    /// The stored `origin` of the hook run.
+    fn origin(&self) -> i16 {
+        match (self.run, self.subject) {
+            (RunToStart::Task(_), HookSubject::StepEnd { .. }) => ORIGIN_STEP_END_HOOK,
+            (RunToStart::Task(_), HookSubject::RunEnd) => ORIGIN_RUN_END_HOOK,
+            (RunToStart::Workflow(_), HookSubject::StepEnd { .. } | HookSubject::RunEnd) => {
+                ORIGIN_HOOK_WORKFLOW_RUN
+            }
+        }
+    }
+
+    /// The limit key that the start takes under the owner run `owner_run_id`.
+    fn limit_key(&self, owner_run_id: Uuid) -> Option<(i32, Uuid)> {
+        match self.run {
+            RunToStart::Task(target) => target.limit.key(owner_run_id),
+            RunToStart::Workflow(target) => target.limit.key(owner_run_id),
+        }
+    }
+
+    fn limit_subject(&self) -> i16 {
+        match self.run {
+            RunToStart::Task(_) => LIMIT_SUBJECT_TASK_RUN,
+            RunToStart::Workflow(_) => LIMIT_SUBJECT_WORKFLOW_RUN,
+        }
+    }
+
+    /// The route and the priority of the entry of the hook run.
+    fn route_pair(&self, owner_priority: i16) -> (i32, i16) {
+        match self.run {
+            RunToStart::Task(target) => (target.attempt_route_id, owner_priority),
+            RunToStart::Workflow(target) => (target.wake_up_route_id, target.wake_up_priority),
+        }
+    }
+
+    /// The stored input: the reference to the end.
+    fn reference(&self, owner: &HookOwnerRun) -> Vec<u8> {
+        EndHookReference {
+            owner: owner.run,
+            subject: self.subject,
+        }
+        .encode()
+    }
+}
+
+/// The hooks of `batch` whose targets can start a run, in the order of the ends
+/// and the hook indexes. A target that starts nothing is noted in `results`
+/// with its cause. Pure but for `results`.
+fn hooks_to_start<'a>(
+    batch: &HookStartBatch<'a>,
+    results: &mut HookResults,
+) -> Vec<HookToStart<'a>> {
+    let past_depth_bound = usize::try_from(batch.owner.depth.saturating_add(1))
+        .map_or(true, |depth| {
+            depth > usize::from(WORKFLOW_TREE_DEPTH_MAXIMUM)
+        });
+    let mut hooks = Vec::new();
+    for (end, ended) in batch.ends.iter().enumerate() {
+        let subject = ended.subject;
+        for (index, target_id) in ended.list.indexed() {
+            let not_started = |cause| HookStart::NotStarted { index, cause };
+            let (id, run) = match batch.targets.get(target_id) {
+                HookTarget::Task(target) => (
+                    hook_task_run_id(batch.owner, subject, index),
+                    RunToStart::Task(target),
+                ),
+                HookTarget::Workflow(_) if past_depth_bound => {
+                    let cause = HookNotStartedCause::DepthLimitReached;
+                    results.note(end, index, not_started(cause));
+                    continue;
+                }
+                HookTarget::Workflow(target) => (
+                    hook_workflow_run_id(batch.owner, subject, index),
+                    RunToStart::Workflow(target),
+                ),
+                HookTarget::DatabaseStepTask => {
+                    let cause = HookNotStartedCause::TargetIsNotAQueuedTask;
+                    results.note(end, index, not_started(cause));
+                    continue;
+                }
+            };
+            hooks.push(HookToStart {
+                end,
+                subject,
+                index,
+                id,
+                run,
+            });
+        }
+    }
+    hooks
+}
+
+/// The owner facts that a hook run stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HookOwnerFacts {
+    owner_run_id: Option<Uuid>,
+    origin: i16,
+    step_seq: Option<i32>,
+    hook_index: Option<i16>,
+}
+
+/// The hooks of `hooks` whose run does not exist. A run that exists comes from
+/// an earlier end of the same subject: it is noted in `results` and stays as it
+/// is.
+///
+/// Errors: a failed statement; a run that exists with other owner facts than
+/// this end's ([`BrokerError::ReadContract`]). An engine-made id names one hook
+/// only.
+async fn hooks_with_no_run_in<'a>(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    batch: &HookStartBatch<'a>,
+    hooks: Vec<HookToStart<'a>>,
+    results: &mut HookResults,
+    deadline: WorkDeadline,
+) -> Result<Vec<HookToStart<'a>>, BrokerError> {
+    let owner = batch.owner.run;
+    let ids_of = |tasks: bool| -> Vec<Uuid> {
+        hooks
+            .iter()
+            .filter(|hook| hook.is_task() == tasks)
+            .map(|hook| hook.id)
+            .collect()
+    };
+    let probes = [
+        (&PROBE_HOOK_TASK_RUNS, ids_of(true)),
+        (&PROBE_HOOK_WORKFLOW_RUNS, ids_of(false)),
+    ];
+    let mut existing: HashMap<Uuid, HookOwnerFacts> = HashMap::new();
+    for (probe, ids) in &probes {
+        let (Some(least), Some(greatest)) = (ids.iter().min(), ids.iter().max()) else {
+            continue;
+        };
+        let bound = probe
+            .bind()
+            .value(ids)
+            .value(&owner.retention_class_id)
+            .value(least)
+            .value(greatest)
+            .finish();
+        let rows = query_in(tx, log, &bound, deadline).await?;
+        for row in &rows {
+            let facts = HookOwnerFacts {
+                owner_run_id: column(row, probe, "workflow_run_id")?,
+                origin: column(row, probe, "origin")?,
+                step_seq: column(row, probe, "step_seq")?,
+                hook_index: column(row, probe, "hook_index")?,
+            };
+            let _other = existing.insert(column(row, probe, "id")?, facts);
+        }
+    }
+    let mut new_hooks = Vec::with_capacity(hooks.len());
+    for hook in hooks {
+        let Some(found) = existing.get(&hook.id) else {
+            new_hooks.push(hook);
+            continue;
+        };
+        let expected = HookOwnerFacts {
+            owner_run_id: Some(owner.workflow_run_id),
+            origin: hook.origin(),
+            step_seq: hook.subject.stored_step_seq(),
+            hook_index: Some(hook.index.get()),
+        };
+        if *found != expected {
+            return Err(ContractBreach::impossible(
+                format!("end hook run {}", hook.id),
+                format!("it exists with {found:?}, and this end starts it with {expected:?}"),
+            )
+            .into());
+        }
+        let (index, run) = (hook.index, hook.hook_run());
+        results.note(hook.end, index, HookStart::AlreadyStarted { index, run });
+    }
+    Ok(new_hooks)
 }
 
 /// Where a new hook entry starts: waiting, or in its limit's wait line.
@@ -307,180 +721,139 @@ impl EntryPlace {
 /// The answer of the limit arrival of one hook run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LimitArrival {
-    Unlimited,
-    Placed { key: (i32, Uuid), place: EntryPlace },
+    Placed(EntryPlace),
     Refused,
 }
 
-impl LimitArrival {
-    fn key(self) -> (Option<i32>, Option<Uuid>) {
-        match self {
-            Self::Placed { key, .. } => (Some(key.0), Some(key.1)),
-            Self::Unlimited | Self::Refused => (None, None),
-        }
-    }
-
-    fn place(self, now: DateTime<Utc>) -> EntryPlace {
-        match self {
-            Self::Placed { place, .. } => place,
-            Self::Unlimited | Self::Refused => EntryPlace::Waiting { due_at: now },
-        }
-    }
-}
-
-/// The new hook run that arrives at its target's run limit.
+/// A hook whose run starts, with the place of its entry.
 #[derive(Debug, Clone, Copy)]
-struct LimitArrivalSubject {
-    run_id: Uuid,
-    /// 1 a task run, 2 a workflow run.
-    kind: i16,
+struct PlacedHook<'a> {
+    hook: HookToStart<'a>,
+    /// The key of the target's run limit; `None` for a target with no limit.
+    limit_key: Option<(i32, Uuid)>,
+    place: EntryPlace,
 }
 
-async fn arrive_in(
+impl PlacedHook<'_> {
+    /// The due time of the entry of the hook run: the time of its limit place.
+    fn due_at(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        match self.place {
+            EntryPlace::Waiting { due_at } => due_at,
+            EntryPlace::WaitsForLimitPlace { .. } => now,
+        }
+    }
+
+    /// The columns `parked_at` and `limit_wait_seq` of the entry.
+    fn wait_columns(&self, now: DateTime<Utc>) -> (Option<DateTime<Utc>>, Option<i64>) {
+        match self.place {
+            EntryPlace::Waiting { .. } => (None, None),
+            EntryPlace::WaitsForLimitPlace { wait_seq } => (Some(now), Some(wait_seq)),
+        }
+    }
+}
+
+/// Takes the place of each hook of `hooks` under the run limit of its target. A
+/// target with no limit is placed at once. A hook that a full `REFUSE` limit
+/// refuses is noted in `results` and is not in the answer.
+async fn arrive_at_limits_in<'a>(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    input: &HookStartInput<'_>,
-    limit: &HookTargetLimit,
-    subject: LimitArrivalSubject,
+    batch: &HookStartBatch<'a>,
+    hooks: Vec<HookToStart<'a>>,
+    results: &mut HookResults,
     deadline: WorkDeadline,
-) -> Result<LimitArrival, BrokerError> {
-    let owner = input.owner.run;
-    let Some(key) = limit.key(owner.workflow_run_id) else {
-        return Ok(LimitArrival::Unlimited);
-    };
-    let now = input.now;
-    let subject_id = subject.run_id;
-    let bound = ARRIVE_AT_LIMIT
+) -> Result<Vec<PlacedHook<'a>>, BrokerError> {
+    let owner_run_id = batch.owner.run.workflow_run_id;
+    let arrivals = read_arrivals_in(tx, log, batch, &hooks, deadline).await?;
+    let mut placed = Vec::with_capacity(hooks.len());
+    for hook in hooks {
+        let limit_key = hook.limit_key(owner_run_id);
+        let arrival = match limit_key {
+            None => LimitArrival::Placed(EntryPlace::Waiting { due_at: batch.now }),
+            Some(_) => arrivals.get(&hook.id).copied().ok_or_else(|| {
+                let arrival = format!("the arrival of end hook run {} at its run limit", hook.id);
+                ContractBreach::fact_missing(arrival, "answer")
+            })?,
+        };
+        let index = hook.index;
+        match arrival {
+            LimitArrival::Refused => {
+                let cause = HookNotStartedCause::RunLimitFull;
+                results.note(hook.end, index, HookStart::NotStarted { index, cause });
+            }
+            LimitArrival::Placed(place) => {
+                let run = hook.hook_run();
+                results.note(hook.end, index, HookStart::Started { index, run });
+                placed.push(PlacedHook {
+                    hook,
+                    limit_key,
+                    place,
+                });
+            }
+        }
+    }
+    Ok(placed)
+}
+
+/// The answer of the limit arrival of each limited hook of `hooks`, by the id
+/// of its run. Runs no statement when no hook is limited.
+async fn read_arrivals_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    batch: &HookStartBatch<'_>,
+    hooks: &[HookToStart<'_>],
+    deadline: WorkDeadline,
+) -> Result<HashMap<Uuid, LimitArrival>, BrokerError> {
+    let owner = batch.owner.run;
+    let mut limit_ids: Vec<i32> = Vec::new();
+    let mut digests: Vec<Uuid> = Vec::new();
+    let mut subjects: Vec<Uuid> = Vec::new();
+    let mut kinds: Vec<i16> = Vec::new();
+    for hook in hooks {
+        if let Some((run_limit_id, key_digest)) = hook.limit_key(owner.workflow_run_id) {
+            limit_ids.push(run_limit_id);
+            digests.push(key_digest);
+            subjects.push(hook.id);
+            kinds.push(hook.limit_subject());
+        }
+    }
+    let mut arrivals = HashMap::with_capacity(subjects.len());
+    if subjects.is_empty() {
+        return Ok(arrivals);
+    }
+    let bound = ARRIVE_AT_LIMITS
         .bind()
-        .value(&key.0)
-        .value(&key.1)
-        .value(&subject_id)
-        .value(&subject.kind)
+        .value(&limit_ids)
+        .value(&digests)
+        .value(&subjects)
+        .value(&kinds)
         .value(&owner.retention_class_id)
         .finish();
-    let row = one_row(query_in(tx, log, &bound, deadline).await?, &ARRIVE_AT_LIMIT)?;
-    let status: String = column(&row, &ARRIVE_AT_LIMIT, "status")?;
-    let due_at: Option<DateTime<Utc>> = column(&row, &ARRIVE_AT_LIMIT, "due_at")?;
-    let wait_seq: Option<i64> = column(&row, &ARRIVE_AT_LIMIT, "wait_seq")?;
-    match (status.as_str(), wait_seq) {
-        ("REFUSED", _) => Ok(LimitArrival::Refused),
-        ("WAITING", Some(wait_seq)) => Ok(LimitArrival::Placed {
-            key,
-            place: EntryPlace::WaitsForLimitPlace { wait_seq },
-        }),
-        ("HELD", _) => Ok(LimitArrival::Placed {
-            key,
-            place: EntryPlace::Waiting {
-                due_at: due_at.map_or(now, |due| due.max(now)),
-            },
-        }),
-        (other, found_seq) => panic!(
-            "end hook limit arrival of {subject_id}: horsies_arrive_at_limit answered status \
-             {other:?} with wait seq {found_seq:?}, outside its answers"
-        ),
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    for row in &rows {
+        let subject: Uuid = column(row, &ARRIVE_AT_LIMITS, "subject_id")?;
+        let status: String = column(row, &ARRIVE_AT_LIMITS, "status")?;
+        let due_at: Option<DateTime<Utc>> = column(row, &ARRIVE_AT_LIMITS, "due_at")?;
+        let wait_seq: Option<i64> = column(row, &ARRIVE_AT_LIMITS, "wait_seq")?;
+        let arrival = match (status.as_str(), wait_seq) {
+            ("REFUSED", _) => LimitArrival::Refused,
+            ("WAITING", Some(wait_seq)) => {
+                LimitArrival::Placed(EntryPlace::WaitsForLimitPlace { wait_seq })
+            }
+            ("HELD", _) => LimitArrival::Placed(EntryPlace::Waiting {
+                due_at: due_at.map_or(batch.now, |due| due.max(batch.now)),
+            }),
+            (other, found_seq) => {
+                return Err(ContractBreach::impossible(
+                    format!("the arrival of end hook run {subject} at its run limit"),
+                    format!("it answered {other:?} with the wait number {found_seq:?}"),
+                )
+                .into())
+            }
+        };
+        let _none_before = arrivals.insert(subject, arrival);
     }
-}
-
-/// The owner facts that a hook run stores, as this end expects them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ExpectedHookOwner {
-    owner_run_id: Uuid,
-    origin: i16,
-    step_seq: Option<i32>,
-    index: HookIndex,
-}
-
-impl ExpectedHookOwner {
-    fn of(input: &HookStartInput<'_>, origin: i16, index: HookIndex) -> Self {
-        Self {
-            owner_run_id: input.owner.run.workflow_run_id,
-            origin,
-            step_seq: input.subject.stored_step_seq(),
-            index,
-        }
-    }
-}
-
-/// Whether the hook run of `id` exists. When it does, its owner facts must be
-/// this end's: another owner at a fixed id is a defect.
-async fn hook_run_exists_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    probe: &'static TypedStatement,
-    (id, class): (Uuid, i16),
-    expected: ExpectedHookOwner,
-    deadline: WorkDeadline,
-) -> Result<bool, BrokerError> {
-    let bound = probe.bind().value(&id).value(&class).finish();
-    let Some(row) = first_row(query_in(tx, log, &bound, deadline).await?) else {
-        return Ok(false);
-    };
-    let found_owner: Option<Uuid> = column(&row, probe, "workflow_run_id")?;
-    let found_origin: i16 = column(&row, probe, "origin")?;
-    let found_step: Option<i32> = column(&row, probe, "step_seq")?;
-    let found_index: Option<i16> = column(&row, probe, "hook_index")?;
-    let same = found_owner == Some(expected.owner_run_id)
-        && found_origin == expected.origin
-        && found_step == expected.step_seq
-        && found_index == Some(expected.index.get());
-    assert!(
-        same,
-        "end hook run {id} exists with owner {found_owner:?}, origin {found_origin}, step \
-         {found_step:?}, hook {found_index:?}; this end expected {expected:?}: an engine-made id \
-         names one hook only"
-    );
-    Ok(true)
-}
-
-/// Inserts the route pairs `pairs` (route, priority) in ascending order. A pair
-/// that exists stays as it is.
-pub(crate) async fn insert_route_pairs_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    pairs: &[(i32, i16)],
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let mut sorted = pairs.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    for (route_id, priority) in sorted {
-        insert_route_pair_in(tx, log, route_id, priority, deadline).await?;
-    }
-    Ok(())
-}
-
-async fn insert_route_pair_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    route_id: i32,
-    priority: i16,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let bound = INSERT_ROUTE_PAIR
-        .bind()
-        .value(&route_id)
-        .value(&priority)
-        .finish();
-    let _inserted: u64 = execute_in(tx, log, &bound, deadline).await?;
-    Ok(())
-}
-
-async fn owe_route_notice_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    route_id: i32,
-    run_id: Uuid,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let channel = format!("horsies_route_{route_id}");
-    let payload = run_id.to_string();
-    let bound = OWE_ROUTE_NOTICE
-        .bind()
-        .value(&channel)
-        .value(&payload)
-        .finish();
-    let _rows = query_in(tx, log, &bound, deadline).await?;
-    Ok(())
+    Ok(arrivals)
 }
 
 /// The `origin` of a task run that the end of a workflow step starts (a step
@@ -491,355 +864,382 @@ pub(crate) const ORIGIN_STEP_END_HOOK: i16 = 5;
 /// end hook).
 pub(crate) const ORIGIN_RUN_END_HOOK: i16 = 6;
 
-const fn task_origin(subject: HookSubject) -> i16 {
-    match subject {
-        HookSubject::StepEnd { .. } => ORIGIN_STEP_END_HOOK,
-        HookSubject::RunEnd => ORIGIN_RUN_END_HOOK,
-    }
-}
+/// The `origin` of a workflow run that an end hook starts.
+const ORIGIN_HOOK_WORKFLOW_RUN: i16 = 6;
 
-async fn start_task_hook_in(
+/// Writes the runs of `placed`, in this order: the route pairs, the task runs
+/// with their entries, the workflow runs with their entries, one owed notice for
+/// each distinct route of an entry that is ready, and the move of the entries
+/// that got a limit place since their arrival.
+async fn write_hook_runs_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    input: &HookStartInput<'_>,
-    index: HookIndex,
-    target: &TaskHookTarget,
-    deadline: WorkDeadline,
-) -> Result<HookStart, BrokerError> {
-    let id = hook_task_run_id(input.owner, input.subject, index);
-    let run = HookRun::Task(id);
-    let origin = task_origin(input.subject);
-    let expected = ExpectedHookOwner::of(input, origin, index);
-    let class = input.owner.run.retention_class_id;
-    if hook_run_exists_in(
-        tx,
-        log,
-        &PROBE_HOOK_TASK_RUN,
-        (id, class),
-        expected,
-        deadline,
-    )
-    .await?
-    {
-        return Ok(HookStart::AlreadyStarted { index, run });
-    }
-    let subject = LimitArrivalSubject {
-        run_id: id,
-        kind: LIMIT_SUBJECT_TASK_RUN,
-    };
-    let arrival = arrive_in(tx, log, input, &target.limit, subject, deadline).await?;
-    if arrival == LimitArrival::Refused {
-        let cause = HookNotStartedCause::RunLimitFull;
-        write_hook_not_started_in(tx, log, input, index, cause, deadline).await?;
-        return Ok(HookStart::NotStarted { index, cause });
-    }
-    let priority = input.owner.wake_up_priority;
-    insert_route_pair_in(tx, log, target.attempt_route_id, priority, deadline).await?;
-    let rows = TaskRunRows::new(input, index, target, arrival, id);
-    insert_task_run_in(tx, log, &rows, deadline).await?;
-    insert_attempt_entry_in(tx, log, &rows, deadline).await?;
-    if let EntryPlace::Waiting { .. } = rows.place {
-        owe_route_notice_in(tx, log, target.attempt_route_id, id, deadline).await?;
-    }
-    Ok(HookStart::Started { index, run })
-}
-
-/// The column values of one hook task run and its attempt entry.
-struct TaskRunRows<'a> {
-    id: Uuid,
-    input: &'a HookStartInput<'a>,
-    index: HookIndex,
-    target: &'a TaskHookTarget,
-    limit: (Option<i32>, Option<Uuid>),
-    place: EntryPlace,
-    deadline_at: Option<DateTime<Utc>>,
-}
-
-impl<'a> TaskRunRows<'a> {
-    fn new(
-        input: &'a HookStartInput<'a>,
-        index: HookIndex,
-        target: &'a TaskHookTarget,
-        arrival: LimitArrival,
-        id: Uuid,
-    ) -> Self {
-        let deadline_at = target.deadline.instant_after(input.now);
-        Self {
-            id,
-            input,
-            index,
-            target,
-            limit: arrival.key(),
-            place: arrival.place(input.now),
-            deadline_at,
-        }
-    }
-
-    fn due_at(&self) -> DateTime<Utc> {
-        match self.place {
-            EntryPlace::Waiting { due_at } => due_at,
-            EntryPlace::WaitsForLimitPlace { .. } => self.input.now,
-        }
-    }
-
-    fn deadline_scope(&self) -> Option<i16> {
-        self.deadline_at.map(|_| DEADLINE_BEFORE_EVERY_ATTEMPT)
-    }
-
-    fn reference(&self) -> Vec<u8> {
-        EndHookReference {
-            owner: self.input.owner.run,
-            subject: self.input.subject,
-        }
-        .encode()
-    }
-}
-
-async fn insert_task_run_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    rows: &TaskRunRows<'_>,
+    batch: &HookStartBatch<'_>,
+    placed: &[PlacedHook<'_>],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let owner = rows.input.owner.run;
-    let reference = rows.reference();
-    let due_at = rows.due_at();
-    let step_seq = rows.input.subject.stored_step_seq();
-    let origin = task_origin(rows.input.subject);
-    let hook_index = rows.index.get();
-    let deadline_scope = rows.deadline_scope();
-    let bound = INSERT_HOOK_TASK_RUN
-        .bind()
-        .value(&rows.id)
-        .value(&owner.workflow_run_id)
-        .value(&rows.limit.1)
-        .value(&rows.input.now)
-        .value(&due_at)
-        .value(&rows.deadline_at)
-        .value(&rows.target.task_name_id)
-        .value(&rows.target.attempt_route_id)
-        .value(&rows.target.options_id)
-        .value(&step_seq)
-        .value(&rows.limit.0)
-        .value(&rows.input.owner.wake_up_priority)
-        .value(&rows.target.max_attempts)
-        .value(&owner.retention_class_id)
-        .value(&origin)
-        .value(&hook_index)
-        .value(&deadline_scope)
-        .value(&reference)
-        .finish();
-    let inserted = query_in(tx, log, &bound, deadline).await?;
-    assert!(
-        !inserted.is_empty(),
-        "end hook task run {} was written by another transaction after this end's probe; the \
-         locks of the end let one transaction write it",
-        rows.id
-    );
+    if placed.is_empty() {
+        return Ok(());
+    }
+    let owner_priority = batch.owner.wake_up_priority;
+    let pairs: Vec<(i32, i16)> = placed
+        .iter()
+        .map(|placed| placed.hook.route_pair(owner_priority))
+        .collect();
+    insert_route_pairs_in(tx, log, &pairs, deadline).await?;
+    let mut tasks: Vec<(PlacedHook<'_>, &TaskHookTarget)> = Vec::new();
+    let mut workflows: Vec<(PlacedHook<'_>, &WorkflowHookTarget)> = Vec::new();
+    for hook in placed {
+        match hook.hook.run {
+            RunToStart::Task(target) => tasks.push((*hook, target)),
+            RunToStart::Workflow(target) => workflows.push((*hook, target)),
+        }
+    }
+    for chunk in tasks.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
+        Box::pin(insert_task_runs_in(tx, log, batch, chunk, deadline)).await?;
+        Box::pin(insert_attempt_entries_in(tx, log, batch, chunk, deadline)).await?;
+    }
+    for chunk in workflows.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
+        Box::pin(insert_workflow_runs_in(tx, log, batch, chunk, deadline)).await?;
+        Box::pin(insert_wake_up_entries_in(tx, log, batch, chunk, deadline)).await?;
+    }
+    let ready_routes: Vec<i32> = placed
+        .iter()
+        .filter(|placed| matches!(placed.place, EntryPlace::Waiting { .. }))
+        .map(|placed| placed.hook.route_pair(owner_priority).0)
+        .collect();
+    owe_start_notices_on_routes_in(tx, log, &ready_routes, deadline).await?;
+    for arrived in hooks_that_wait(placed) {
+        let _promoted = move_promoted_entries_in(tx, log, &arrived, deadline).await?;
+    }
     Ok(())
 }
 
-async fn insert_attempt_entry_in(
+/// The hook runs of `placed` whose arrival answered that they wait for a place.
+/// Pure.
+fn hooks_that_wait(placed: &[PlacedHook<'_>]) -> [ArrivedWaiting; 2] {
+    let waiting = |tasks: bool| -> Vec<Uuid> {
+        placed
+            .iter()
+            .filter(|placed| {
+                matches!(placed.place, EntryPlace::WaitsForLimitPlace { .. })
+                    && placed.hook.is_task() == tasks
+            })
+            .map(|placed| placed.hook.id)
+            .collect()
+    };
+    [
+        ArrivedWaiting::TaskRuns(waiting(true)),
+        ArrivedWaiting::WorkflowRuns(waiting(false)),
+    ]
+}
+
+/// Inserts the distinct route pairs of `pairs` (route, priority) in ascending
+/// order. A pair that exists stays as it is.
+pub(crate) async fn insert_route_pairs_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    rows: &TaskRunRows<'_>,
+    pairs: &[(i32, i16)],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let (parked_at, wait_seq) = match rows.place {
-        EntryPlace::Waiting { .. } => (None, None),
-        EntryPlace::WaitsForLimitPlace { wait_seq } => (Some(rows.input.now), Some(wait_seq)),
-    };
-    let due_at = rows.due_at();
-    let state = rows.place.state();
-    let origin = task_origin(rows.input.subject);
-    let bound = INSERT_HOOK_ATTEMPT_ENTRY
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let distinct: BTreeSet<(i32, i16)> = pairs.iter().copied().collect();
+    let (routes, priorities): (Vec<i32>, Vec<i16>) = distinct.into_iter().unzip();
+    let bound = INSERT_ROUTE_PAIRS
         .bind()
-        .value(&rows.id)
-        .value(&rows.input.owner.run.workflow_run_id)
-        .value(&rows.limit.1)
-        .value(&due_at)
-        .value(&parked_at)
-        .value(&wait_seq)
-        .value(&rows.deadline_at)
-        .value(&rows.target.attempt_route_id)
-        .value(&rows.target.task_name_id)
-        .value(&rows.limit.0)
-        .value(&rows.input.owner.wake_up_priority)
-        .value(&state)
-        .value(&origin)
-        .value(&rows.input.owner.run.retention_class_id)
+        .value(&routes)
+        .value(&priorities)
         .finish();
     let _inserted: u64 = execute_in(tx, log, &bound, deadline).await?;
     Ok(())
 }
 
-async fn start_workflow_hook_in(
+/// Checks that the insert `statement` wrote every one of the `expected` runs of
+/// `owner`.
+///
+/// Errors: fewer runs ([`BrokerError::ReadContract`]). The probe found none of
+/// them, and the locks of the ends let one transaction write them.
+fn expect_every_run_inserted(
+    rows: Vec<crate::db::Row>,
+    statement: &TypedStatement,
+    owner: &HookOwnerRun,
+    expected: usize,
+) -> Result<(), BrokerError> {
+    let row = one_row(rows, statement)?;
+    let inserted: i64 = column(&row, statement, "inserted")?;
+    match usize::try_from(inserted).is_ok_and(|inserted| inserted == expected) {
+        true => Ok(()),
+        false => Err(ContractBreach::impossible(
+            format!(
+                "the insert of the end hook runs of workflow run {}",
+                owner.run.workflow_run_id
+            ),
+            format!("{inserted} of {expected} are new, and the probe before it found none"),
+        )
+        .into()),
+    }
+}
+
+/// Inserts the task runs of `hooks` with one feed group.
+async fn insert_task_runs_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    input: &HookStartInput<'_>,
-    index: HookIndex,
-    target: &WorkflowHookTarget,
-    deadline: WorkDeadline,
-) -> Result<HookStart, BrokerError> {
-    let depth = input.owner.depth.saturating_add(1);
-    let past_bound = usize::try_from(depth).map_or(true, |value| {
-        value > usize::from(WORKFLOW_TREE_DEPTH_MAXIMUM)
-    });
-    if past_bound {
-        let cause = HookNotStartedCause::DepthLimitReached;
-        write_hook_not_started_in(tx, log, input, index, cause, deadline).await?;
-        return Ok(HookStart::NotStarted { index, cause });
-    }
-    let id = hook_workflow_run_id(input.owner, input.subject, index);
-    let run = HookRun::Workflow(id);
-    let expected = ExpectedHookOwner::of(input, 6, index);
-    let class = input.owner.run.retention_class_id;
-    let probe = &PROBE_HOOK_WORKFLOW_RUN;
-    if hook_run_exists_in(tx, log, probe, (id, class), expected, deadline).await? {
-        return Ok(HookStart::AlreadyStarted { index, run });
-    }
-    let subject = LimitArrivalSubject {
-        run_id: id,
-        kind: LIMIT_SUBJECT_WORKFLOW_RUN,
-    };
-    let arrival = arrive_in(tx, log, input, &target.limit, subject, deadline).await?;
-    if arrival == LimitArrival::Refused {
-        let cause = HookNotStartedCause::RunLimitFull;
-        write_hook_not_started_in(tx, log, input, index, cause, deadline).await?;
-        return Ok(HookStart::NotStarted { index, cause });
-    }
-    let route = target.wake_up_route_id;
-    insert_route_pair_in(tx, log, route, target.wake_up_priority, deadline).await?;
-    let rows = WorkflowRunRows {
-        id,
-        input,
-        index,
-        target,
-        depth,
-        limit: arrival.key(),
-        place: arrival.place(input.now),
-    };
-    insert_workflow_run_in(tx, log, &rows, deadline).await?;
-    insert_wake_up_entry_in(tx, log, &rows, deadline).await?;
-    if let EntryPlace::Waiting { .. } = rows.place {
-        owe_route_notice_in(tx, log, route, id, deadline).await?;
-    }
-    Ok(HookStart::Started { index, run })
-}
-
-/// The column values of one hook workflow run and its first wake-up entry.
-struct WorkflowRunRows<'a> {
-    id: Uuid,
-    input: &'a HookStartInput<'a>,
-    index: HookIndex,
-    target: &'a WorkflowHookTarget,
-    depth: i16,
-    limit: (Option<i32>, Option<Uuid>),
-    place: EntryPlace,
-}
-
-impl WorkflowRunRows<'_> {
-    fn due_at(&self) -> DateTime<Utc> {
-        match self.place {
-            EntryPlace::Waiting { due_at } => due_at,
-            EntryPlace::WaitsForLimitPlace { .. } => self.input.now,
-        }
-    }
-
-    /// `(build_stage, segment, segment_first_seq)` of a new run of the form.
-    /// The run deadline: the version's run deadline after the run's due time.
-    fn run_deadline_at(&self) -> Option<DateTime<Utc>> {
-        self.target.run_deadline.instant_after(self.due_at())
-    }
-
-    const fn form_facts(&self) -> (Option<i16>, Option<i32>, Option<i32>) {
-        match self.target.form {
-            WorkflowForm::Graph => (Some(2), None, None),
-            WorkflowForm::DurableFunction => (None, Some(1), Some(0)),
-        }
-    }
-}
-
-async fn insert_workflow_run_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    rows: &WorkflowRunRows<'_>,
+    batch: &HookStartBatch<'_>,
+    hooks: &[(PlacedHook<'_>, &TaskHookTarget)],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let owner = rows.input.owner;
-    let reference = EndHookReference {
-        owner: owner.run,
-        subject: rows.input.subject,
-    }
-    .encode();
-    let target = rows.target;
-    let request_digest =
-        workflow_request_digest(&target.workflow_name, target.version, &reference, &[]);
-    let (build_stage, segment, segment_first_seq) = rows.form_facts();
-    let due_at = rows.due_at();
-    let step_seq = rows.input.subject.stored_step_seq();
-    let form = target.form.as_i16();
-    let hook_index = rows.index.get();
-    let run_deadline_at = rows.run_deadline_at();
-    let bound = INSERT_HOOK_WORKFLOW_RUN
+    let (owner, now) = (batch.owner, batch.now);
+    let ids: Vec<Uuid> = hooks.iter().map(|(h, _)| h.hook.id).collect();
+    let digests: Vec<Option<Uuid>> = hooks
+        .iter()
+        .map(|(h, _)| h.limit_key.map(|k| k.1))
+        .collect();
+    let limits: Vec<Option<i32>> = hooks
+        .iter()
+        .map(|(h, _)| h.limit_key.map(|k| k.0))
+        .collect();
+    // The run is due at its end, as a send is due at its asked time. The time of its limit
+    // place stands on its entry only: the deadline of the hook can come before that time.
+    let due_ats: Vec<DateTime<Utc>> = vec![now; hooks.len()];
+    let deadlines = task_deadlines(hooks, now);
+    let scopes: Vec<Option<i16>> = deadlines
+        .iter()
+        .map(|deadline| deadline.map(|_| DEADLINE_BEFORE_EVERY_ATTEMPT))
+        .collect();
+    let task_names: Vec<i32> = hooks.iter().map(|(_, t)| t.task_name_id).collect();
+    let routes: Vec<i32> = hooks.iter().map(|(_, t)| t.attempt_route_id).collect();
+    let options: Vec<i32> = hooks.iter().map(|(_, t)| t.options_id).collect();
+    let attempts: Vec<i16> = hooks.iter().map(|(_, t)| t.max_attempts).collect();
+    let steps: Vec<Option<i32>> = hooks
+        .iter()
+        .map(|(h, _)| h.hook.subject.stored_step_seq())
+        .collect();
+    let origins: Vec<i16> = hooks.iter().map(|(h, _)| h.hook.origin()).collect();
+    let indexes: Vec<i16> = hooks.iter().map(|(h, _)| h.hook.index.get()).collect();
+    let inputs: Vec<Vec<u8>> = hooks.iter().map(|(h, _)| h.hook.reference(owner)).collect();
+    let bound = INSERT_HOOK_TASK_RUNS
         .bind()
-        .value(&rows.id)
-        .value(&owner.root_workflow_run_id)
-        .value(&request_digest)
-        .value(&rows.limit.1)
         .value(&owner.run.workflow_run_id)
-        .value(&rows.input.now)
-        .value(&due_at)
-        .value(&target.workflow_version_id)
-        .value(&segment)
-        .value(&segment_first_seq)
-        .value(&rows.limit.0)
-        .value(&step_seq)
-        .value(&form)
-        .value(&rows.depth)
-        .value(&build_stage)
-        .value(&hook_index)
+        .value(&now)
+        .value(&owner.wake_up_priority)
         .value(&owner.run.retention_class_id)
-        .value(&reference)
-        .value(&run_deadline_at)
+        .value(&ids)
+        .value(&digests)
+        .value(&due_ats)
+        .value(&deadlines)
+        .value(&task_names)
+        .value(&routes)
+        .value(&options)
+        .value(&steps)
+        .value(&limits)
+        .value(&attempts)
+        .value(&origins)
+        .value(&indexes)
+        .value(&scopes)
+        .value(&inputs)
         .finish();
-    let inserted = query_in(tx, log, &bound, deadline).await?;
-    assert!(
-        !inserted.is_empty(),
-        "end hook workflow run {} was written by another transaction after this end's probe; the \
-         locks of the end let one transaction write it",
-        rows.id
-    );
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    expect_every_run_inserted(rows, &INSERT_HOOK_TASK_RUNS, owner, hooks.len())
+}
+
+/// The written deadline of each hook task run, from the time of the end. Pure.
+fn task_deadlines(
+    hooks: &[(PlacedHook<'_>, &TaskHookTarget)],
+    now: DateTime<Utc>,
+) -> Vec<Option<DateTime<Utc>>> {
+    hooks
+        .iter()
+        .map(|(_, target)| target.deadline.instant_after(now))
+        .collect()
+}
+
+/// Inserts the first attempt entries of the task runs of `hooks`.
+async fn insert_attempt_entries_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    batch: &HookStartBatch<'_>,
+    hooks: &[(PlacedHook<'_>, &TaskHookTarget)],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let (owner, now) = (batch.owner, batch.now);
+    let ids: Vec<Uuid> = hooks.iter().map(|(h, _)| h.hook.id).collect();
+    let digests: Vec<Option<Uuid>> = hooks
+        .iter()
+        .map(|(h, _)| h.limit_key.map(|k| k.1))
+        .collect();
+    let limits: Vec<Option<i32>> = hooks
+        .iter()
+        .map(|(h, _)| h.limit_key.map(|k| k.0))
+        .collect();
+    let due_ats: Vec<DateTime<Utc>> = hooks.iter().map(|(h, _)| h.due_at(now)).collect();
+    let (parked_ats, wait_seqs): (Vec<Option<DateTime<Utc>>>, Vec<Option<i64>>) =
+        hooks.iter().map(|(h, _)| h.wait_columns(now)).unzip();
+    let deadlines = task_deadlines(hooks, now);
+    let routes: Vec<i32> = hooks.iter().map(|(_, t)| t.attempt_route_id).collect();
+    let task_names: Vec<i32> = hooks.iter().map(|(_, t)| t.task_name_id).collect();
+    let states: Vec<i16> = hooks.iter().map(|(h, _)| h.place.state()).collect();
+    let origins: Vec<i16> = hooks.iter().map(|(h, _)| h.hook.origin()).collect();
+    let bound = INSERT_HOOK_ATTEMPT_ENTRIES
+        .bind()
+        .value(&owner.run.workflow_run_id)
+        .value(&owner.wake_up_priority)
+        .value(&owner.run.retention_class_id)
+        .value(&ids)
+        .value(&digests)
+        .value(&due_ats)
+        .value(&parked_ats)
+        .value(&wait_seqs)
+        .value(&deadlines)
+        .value(&routes)
+        .value(&task_names)
+        .value(&limits)
+        .value(&states)
+        .value(&origins)
+        .finish();
+    let _inserted: u64 = execute_in(tx, log, &bound, deadline).await?;
     Ok(())
 }
 
-async fn insert_wake_up_entry_in(
+/// `(build_stage, segment, segment_first_seq)` of a new run of `form`. Pure.
+const fn first_stage_of(form: WorkflowForm) -> (Option<i16>, Option<i32>, Option<i32>) {
+    match form {
+        WorkflowForm::Graph => (Some(2), None, None),
+        WorkflowForm::DurableFunction => (None, Some(1), Some(0)),
+    }
+}
+
+/// Inserts the workflow runs of `hooks` with one feed group.
+async fn insert_workflow_runs_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    rows: &WorkflowRunRows<'_>,
+    batch: &HookStartBatch<'_>,
+    hooks: &[(PlacedHook<'_>, &WorkflowHookTarget)],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let (parked_at, wait_seq, entry_deadline) = match rows.place {
-        EntryPlace::Waiting { .. } => (None, None, None),
-        EntryPlace::WaitsForLimitPlace { wait_seq } => {
-            (Some(rows.input.now), Some(wait_seq), rows.run_deadline_at())
-        }
-    };
-    let due_at = rows.due_at();
-    let state = rows.place.state();
-    let bound = INSERT_HOOK_WAKE_UP_ENTRY
+    let (owner, now) = (batch.owner, batch.now);
+    let depth = owner.depth.saturating_add(1);
+    let ids: Vec<Uuid> = hooks.iter().map(|(h, _)| h.hook.id).collect();
+    let inputs: Vec<Vec<u8>> = hooks.iter().map(|(h, _)| h.hook.reference(owner)).collect();
+    let requests: Vec<Uuid> = hooks
+        .iter()
+        .zip(&inputs)
+        .map(|((_, t), input)| workflow_request_digest(&t.workflow_name, t.version, input, &[]))
+        .collect();
+    let digests: Vec<Option<Uuid>> = hooks
+        .iter()
+        .map(|(h, _)| h.limit_key.map(|k| k.1))
+        .collect();
+    let limits: Vec<Option<i32>> = hooks
+        .iter()
+        .map(|(h, _)| h.limit_key.map(|k| k.0))
+        .collect();
+    let due_ats: Vec<DateTime<Utc>> = hooks.iter().map(|(h, _)| h.due_at(now)).collect();
+    let versions: Vec<i32> = hooks.iter().map(|(_, t)| t.workflow_version_id).collect();
+    let forms: Vec<i16> = hooks.iter().map(|(_, t)| t.form.as_i16()).collect();
+    let stages: Vec<Option<i16>> = hooks
+        .iter()
+        .map(|(_, t)| first_stage_of(t.form).0)
+        .collect();
+    let segments: Vec<Option<i32>> = hooks
+        .iter()
+        .map(|(_, t)| first_stage_of(t.form).1)
+        .collect();
+    let first_seqs: Vec<Option<i32>> = hooks
+        .iter()
+        .map(|(_, t)| first_stage_of(t.form).2)
+        .collect();
+    let steps: Vec<Option<i32>> = hooks
+        .iter()
+        .map(|(h, _)| h.hook.subject.stored_step_seq())
+        .collect();
+    let indexes: Vec<i16> = hooks.iter().map(|(h, _)| h.hook.index.get()).collect();
+    let run_deadlines = run_deadlines(hooks, now);
+    let bound = INSERT_HOOK_WORKFLOW_RUNS
         .bind()
-        .value(&rows.id)
-        .value(&rows.limit.1)
-        .value(&due_at)
-        .value(&parked_at)
-        .value(&wait_seq)
-        .value(&rows.target.wake_up_route_id)
-        .value(&rows.limit.0)
-        .value(&rows.target.wake_up_priority)
-        .value(&state)
-        .value(&rows.input.owner.run.retention_class_id)
-        .value(&entry_deadline)
+        .value(&owner.root_workflow_run_id)
+        .value(&owner.run.workflow_run_id)
+        .value(&now)
+        .value(&depth)
+        .value(&owner.run.retention_class_id)
+        .value(&ids)
+        .value(&requests)
+        .value(&digests)
+        .value(&due_ats)
+        .value(&versions)
+        .value(&segments)
+        .value(&first_seqs)
+        .value(&limits)
+        .value(&steps)
+        .value(&forms)
+        .value(&stages)
+        .value(&indexes)
+        .value(&inputs)
+        .value(&run_deadlines)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    expect_every_run_inserted(rows, &INSERT_HOOK_WORKFLOW_RUNS, owner, hooks.len())
+}
+
+/// The run deadline of each hook workflow run: the version's run deadline after
+/// the due time of the run. Pure.
+fn run_deadlines(
+    hooks: &[(PlacedHook<'_>, &WorkflowHookTarget)],
+    now: DateTime<Utc>,
+) -> Vec<Option<DateTime<Utc>>> {
+    hooks
+        .iter()
+        .map(|(hook, target)| target.run_deadline.instant_after(hook.due_at(now)))
+        .collect()
+}
+
+/// Inserts the first wake-up entries of the workflow runs of `hooks`. An entry
+/// that waits for a limit place holds the deadline of its run.
+async fn insert_wake_up_entries_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    batch: &HookStartBatch<'_>,
+    hooks: &[(PlacedHook<'_>, &WorkflowHookTarget)],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let (owner, now) = (batch.owner, batch.now);
+    let ids: Vec<Uuid> = hooks.iter().map(|(h, _)| h.hook.id).collect();
+    let digests: Vec<Option<Uuid>> = hooks
+        .iter()
+        .map(|(h, _)| h.limit_key.map(|k| k.1))
+        .collect();
+    let limits: Vec<Option<i32>> = hooks
+        .iter()
+        .map(|(h, _)| h.limit_key.map(|k| k.0))
+        .collect();
+    let due_ats: Vec<DateTime<Utc>> = hooks.iter().map(|(h, _)| h.due_at(now)).collect();
+    let (parked_ats, wait_seqs): (Vec<Option<DateTime<Utc>>>, Vec<Option<i64>>) =
+        hooks.iter().map(|(h, _)| h.wait_columns(now)).unzip();
+    let routes: Vec<i32> = hooks.iter().map(|(_, t)| t.wake_up_route_id).collect();
+    let priorities: Vec<i16> = hooks.iter().map(|(_, t)| t.wake_up_priority).collect();
+    let states: Vec<i16> = hooks.iter().map(|(h, _)| h.place.state()).collect();
+    let entry_deadlines: Vec<Option<DateTime<Utc>>> = hooks
+        .iter()
+        .zip(run_deadlines(hooks, now))
+        .map(|((h, _), run_deadline)| match h.place {
+            EntryPlace::Waiting { .. } => None,
+            EntryPlace::WaitsForLimitPlace { .. } => run_deadline,
+        })
+        .collect();
+    let bound = INSERT_HOOK_WAKE_UP_ENTRIES
+        .bind()
+        .value(&owner.run.retention_class_id)
+        .value(&ids)
+        .value(&digests)
+        .value(&due_ats)
+        .value(&parked_ats)
+        .value(&wait_seqs)
+        .value(&routes)
+        .value(&limits)
+        .value(&priorities)
+        .value(&states)
+        .value(&entry_deadlines)
         .finish();
     let _inserted: u64 = execute_in(tx, log, &bound, deadline).await?;
     Ok(())

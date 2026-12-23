@@ -84,8 +84,15 @@ pub const RETENTION_PERIOD_MAXIMUM_DAYS: u16 =
 /// Target number of leaf partitions per retention period (`leaf_days = max(1, ceil(days / 16))`).
 pub const LEAVES_PER_PERIOD: u16 = 16;
 
-/// Number of future leaf widths pre-created ahead of the current instant.
-pub const LEAF_LEAD_TIME_LEAVES: u16 = 2;
+/// Number of whole future leaves that each retention class needs ahead of the
+/// current one: the health check `FUTURE_ID_RANGES` fails below it.
+pub const LEAF_LEAD_TIME_REQUIRED_LEAVES: u16 = 2;
+
+/// Number of future leaf widths pre-created ahead of the current instant: one
+/// more than [`LEAF_LEAD_TIME_REQUIRED_LEAVES`]. At a leaf boundary the first
+/// leaf ahead becomes the current leaf, and the required count is still ahead
+/// until the next coverage pass creates the last leaf.
+pub const LEAF_LEAD_TIME_LEAVES: u16 = LEAF_LEAD_TIME_REQUIRED_LEAVES + 1;
 
 /// Maximum tolerated client clock skew in seconds (5 minutes).
 pub const MAX_CLIENT_CLOCK_SKEW_SECS: i64 = 300;
@@ -129,6 +136,13 @@ pub const PURGE_MAX_BATCHES_PER_PASS: u32 = 32;
 
 /// Per-transaction `statement_timeout` applied to purge batches in seconds.
 pub const PURGE_TX_STATEMENT_TIMEOUT_SECS: u64 = 10;
+
+/// Maximum rows of one ended run deleted per purge transaction, once the server
+/// cancelled the delete of the whole run. Engine tuning: a larger count needs
+/// fewer transactions for a run with many rows. A count that does not fit
+/// [`PURGE_TX_STATEMENT_TIMEOUT_SECS`] is cancelled and halved, so every run is
+/// deleted whatever the value is.
+pub const PURGE_ROWS_PER_DELETE: u32 = 100_000;
 
 /// Deleted-row threshold that triggers a non-blocking `VACUUM (TRUNCATE ON)` on a pinned leaf.
 pub const PURGE_VACUUM_ROW_THRESHOLD: u64 = 10_000;
@@ -182,9 +196,9 @@ pub const RUN_LIMIT_MAXIMUM: u32 = crate::broker::registries::RUN_LIMIT_MAXIMUM.
 /// Maximum run-limit keys processed per grow-pass transaction.
 pub const GROW_BATCH: usize = 64;
 
-/// Caller commands or app-DB outbox rows answered per relay pass (a pass
-/// passes over the commands that fail, so they never count), and the rows of
-/// one outbox page read.
+/// The most caller commands or app-DB outbox rows that one relay pass tries,
+/// and the rows of one outbox page read. The next pass goes on behind them.
+/// Engine tuning: a larger value reads fewer pages, and no call depends on it.
 pub const RELAY_BATCH: usize = 64;
 
 /// Connections of the relay pool of one separate app database on a worker.
@@ -200,7 +214,8 @@ pub const RELAY_NOTICE_CHANNEL: &str = "horsies_relay";
 pub const RELAY_NOTICE_PAYLOAD: &str = "command";
 
 /// Owed-notice channel that wakes the workers for the runs that wait for a
-/// pass: the waiters of a changed run, and a due run of a run limit.
+/// pass: the waiters of a changed run, and a run that arrives at its run
+/// limit when it is due.
 pub const WAITING_RUNS_NOTICE_CHANNEL: &str = "horsies_waiting_runs";
 
 /// Owed-notice payload written on [`WAITING_RUNS_NOTICE_CHANNEL`] with the
@@ -208,7 +223,8 @@ pub const WAITING_RUNS_NOTICE_CHANNEL: &str = "horsies_waiting_runs";
 pub const RUN_CHANGED_NOTICE_PAYLOAD: &str = "change";
 
 /// Owed-notice payload written on [`WAITING_RUNS_NOTICE_CHANNEL`] with a
-/// limited run of a caller's transaction that is due at once.
+/// limited run that a worker arrives at its limit: a run of a caller's
+/// transaction, or a delayed run.
 pub const RUN_TO_ARRIVE_NOTICE_PAYLOAD: &str = "arrival";
 
 // ---------------------------------------------------------------------------
@@ -246,8 +262,17 @@ pub const SIGNAL_BUFFER_LIMIT_MAXIMUM: u32 =
 /// Maximum number of end hooks attached to one run or step.
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
 
-/// Maximum distinct target runs locked in a single frontier transaction.
+/// Maximum distinct target runs locked in a single frontier transaction. A wait
+/// on more other runs opens first, and the wake-ups that follow settle its
+/// members in groups of this size.
 pub const FRONTIER_TARGETS_MAXIMUM: usize = 64;
+
+/// Maximum target runs that one statement confirms for a wait on many other
+/// runs. Engine tuning: the statement holds a share lock on the row of each
+/// target until it ends, so a larger value makes the writers of these rows wait
+/// longer, and a smaller value takes more round trips. The members are settled
+/// the same way for every value.
+pub const TARGETS_CONFIRMED_AT_ONCE: usize = 1_000;
 
 /// Maximum retry attempts on key-transition races in `signal_or_start`.
 pub const SIGNAL_OR_START_TRIES: u32 = 8;
@@ -450,6 +475,13 @@ pub const LOCK_NS_PARTITION_DDL: i32 = 1_213_354_833;
 /// later schema migrations (exclusive over the live-worker check and commit)
 /// (`0x48525352`); second key is `0`. Worker beats never take this lock.
 pub const LOCK_NS_SCHEMA_REGISTRATION: i32 = 1_213_354_834;
+
+/// Advisory lock namespace of the open database step of a workflow run
+/// (`0x48525353`); second key: `horsies_workflow_run_lock_key(run)`. Only a
+/// database step takes it, from the open of its attempt to its commit. It keeps
+/// the body of a step apart from the body of the same run on a session that a
+/// lost worker left open.
+pub const LOCK_NS_DATABASE_STEP: i32 = 1_213_354_835;
 
 #[cfg(test)]
 mod tests {

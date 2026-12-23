@@ -12,8 +12,8 @@ use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use crate::catalog::{
-    EndingTaskPolicy, PauseReason, QuarantineReason, WorkflowEventKind, WorkflowRunState,
-    WorkflowStateChangeCause,
+    ChildProcessExitKind, EndingTaskPolicy, PauseReason, QuarantineReason, SeatEndCode,
+    WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
 };
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::workflow_engine::graph_runtime::{
@@ -27,7 +27,9 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::start::WorkflowStartDue;
 use crate::workflow_engine::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+    begin_wake_up, record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BeginWakeUpRequest,
+    BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind,
+    WakeUpReleaseOutcome,
 };
 
 const STOP: EndingTaskPolicy = EndingTaskPolicy::IncludeRunning;
@@ -160,7 +162,7 @@ pub(crate) async fn quarantine_by_wake_up(
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: 0,
+        steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
@@ -991,6 +993,62 @@ async fn a_cancel_or_a_fail_of_a_run_stopped_at_the_crash_limit_sets_the_crash_c
     assert_eq!(
         h.read_run(run, None).await.run.state,
         WorkflowRunState::Cancelled
+    );
+    h.teardown().await;
+}
+
+/// Records that the worker killed the child process of `begun` as stuck, under a
+/// crash limit of one wake-up.
+async fn killed_as_stuck(h: &GraphTestHarness, begun: &BegunWakeUp) -> WakeUpReleaseOutcome {
+    let killed = WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(9))
+        .expect("an exit by a signal carries its number");
+    let request = WakeUpCrashRecordRequest {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        crash_limit: 1,
+        failure: WakeUpFailureKind::BlamedCrash {
+            ended_how: SeatEndCode::StuckChildKilled,
+            exit: Some(killed),
+            steps_recorded: StepsRecorded::CountFromJournal,
+            next_due_at: None,
+            next_route_id: None,
+        },
+    };
+    record_wake_up_crash_or_quarantine(&h.pool, StatementLog::Off, &request)
+        .await
+        .expect("record the crash")
+}
+
+/// The code of a run does not stop at its cancel, and the worker kills the child
+/// process. That wake-up began before the ending, so its crash does not stop the
+/// ending, also under a crash limit of one. A crash of a wake-up of the ending
+/// itself counts.
+#[tokio::test]
+async fn a_crash_of_the_wake_up_that_a_cancel_met_does_not_stop_the_ending() {
+    let h = harness().await;
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    let met_by_the_cancel = begin_for(&h, run).await;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: STOP,
+    };
+    h.command_applies(run, cancel).await;
+
+    assert_eq!(
+        killed_as_stuck(&h, &met_by_the_cancel).await,
+        WakeUpReleaseOutcome::Released
+    );
+    assert_eq!(count(&h, CRASH_COUNT, run).await, 0);
+
+    let of_the_ending = begin_for(&h, run).await;
+    assert_eq!(
+        killed_as_stuck(&h, &of_the_ending).await,
+        WakeUpReleaseOutcome::Quarantined
+    );
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::QuarantinedWhileEnding
     );
     h.teardown().await;
 }

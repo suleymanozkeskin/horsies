@@ -51,7 +51,10 @@ const STEPS_OF_TWO_BATCHES: usize = END_BATCH_MAXIMUM + 1;
 const SHORT_WAKE_UP: Duration = Duration::from_secs(2);
 
 /// Runs the due wake-up of the parent with `code`.
-async fn turn<F>(fx: &DurableFixture, code: F) -> Result<DurableWakeUpReport, BrokerError>
+pub(super) async fn turn<F>(
+    fx: &DurableFixture,
+    code: F,
+) -> Result<DurableWakeUpReport, BrokerError>
 where
     F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
 {
@@ -70,7 +73,7 @@ where
     turn_with(fx, options, code).await
 }
 
-async fn turn_with<F>(
+pub(super) async fn turn_with<F>(
     fx: &DurableFixture,
     options: DurableRunOptions,
     code: F,
@@ -130,7 +133,7 @@ fn stops_steps(
 }
 
 /// The code of one inline step whose body ends with `end`.
-fn runs_an_inline_step(
+pub(super) fn runs_an_inline_step(
     end: Result<Vec<u8>, InlineStepBodyError>,
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
     move |ctx| {
@@ -304,7 +307,7 @@ async fn a_refused_cancel_of_an_ending_may_clear() {
 
 /// The code of one inline step that fails with `failure` and may run once
 /// more.
-fn fails_an_inline_step_with_a_retry(
+pub(super) fn fails_an_inline_step_with_a_retry(
     failure: InlineStepBodyError,
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
     move |ctx| {
@@ -470,7 +473,7 @@ async fn wait_until_a_statement_waits(observer: &tokio_postgres::Client) {
 
 /// The phase of `turn` while one of its statements waits for the lock that
 /// `holder` has, and the end of the turn after `holder` gave the lock back.
-async fn phase_at_the_lock<T>(
+pub(super) async fn phase_at_the_lock<T>(
     fx: &DurableFixture,
     holder: &tokio_postgres::Client,
     phase: &WakeUpPhaseTracker,
@@ -490,7 +493,7 @@ async fn phase_at_the_lock<T>(
 }
 
 /// The options of a turn whose phase the test reads.
-fn options_with(fx: &DurableFixture, phase: &WakeUpPhaseTracker) -> DurableRunOptions {
+pub(super) fn options_with(fx: &DurableFixture, phase: &WakeUpPhaseTracker) -> DurableRunOptions {
     DurableRunOptions {
         phase: phase.clone(),
         ..DurableRunOptions::for_test_url(fx.db.url())

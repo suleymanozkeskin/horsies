@@ -8,8 +8,8 @@
 //! outside its subject's lifecycle: no lock of the subject run, no state check
 //! of it, no inbox item and no wake.
 //!
-//! - [`start::start_end_hooks_in`]: the writes of one end's hooks, in the
-//!   transaction that writes the end.
+//! - [`start::start_hooks_of_ends_in`]: the writes of the hooks of every end
+//!   that a transaction writes, with set statements.
 //! - [`run_end::end_workflow_run_in`]: the end of a run with its run hooks.
 //! - [`steps::StepHookPlan`]: the step hooks of the steps that a transaction
 //!   may end, read before its first in-flight write so it can take their limit
@@ -35,6 +35,8 @@
     clippy::unused_result_ok
 )]
 
+#[cfg(test)]
+mod broken_row_tests;
 pub mod cycle;
 pub mod end_cause;
 #[cfg(test)]
@@ -62,6 +64,8 @@ pub mod resolve;
 #[cfg(test)]
 pub(crate) mod run_by_id_tests;
 pub(crate) mod run_end;
+#[cfg(test)]
+mod set_start_tests;
 pub(crate) mod start;
 pub(crate) mod steps;
 pub mod target_ids;

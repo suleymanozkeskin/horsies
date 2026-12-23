@@ -60,7 +60,7 @@ enum ProbePhase {
     Starting,
     /// The claim loop runs.
     Claiming(ServingFacts),
-    /// The claim loop ended; the stop drains.
+    /// The serve stop was raised: the loops end, then the stop drains.
     Stopping,
 }
 
@@ -188,7 +188,8 @@ impl WorkerProbes {
         self.set_phase(ProbePhase::Claiming(facts));
     }
 
-    /// The claim loop ended.
+    /// The worker stops: the claim loop turns no more, so its deadline counts
+    /// no longer, and the worker is not ready.
     pub(crate) fn stopping(&self) {
         self.set_phase(ProbePhase::Stopping);
     }

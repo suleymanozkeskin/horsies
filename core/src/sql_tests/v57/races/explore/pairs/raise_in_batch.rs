@@ -162,6 +162,9 @@ impl Pair for RaiseInBatch {
 /// its steps once and runs the other one there.
 #[tokio::test]
 async fn a_raise_between_two_arrivals_of_a_batch_leaves_no_run_that_waits_in_no_line() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let observer = connect(fx.pool.url()).await;
     let (holder, _holds) = sent(&fx, &limited_item(&fx, "holder")).await;

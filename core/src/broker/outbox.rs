@@ -42,6 +42,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
@@ -79,8 +80,8 @@ use crate::core::history::rerun::caller::{
 };
 use crate::core::width::item_index_i32;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
-    WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, StatementFailure, Transaction,
+    TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer, SignalSender};
 use crate::workflow_engine::start_statement::{StartLineage, StartWorkflowError};
@@ -89,10 +90,14 @@ pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as
 
 mod app_outbox;
 pub(crate) mod call_names;
+#[cfg(test)]
+mod caller_timing_tests;
 mod held_signal_answers;
 mod held_signal_calls;
 mod held_workflow_calls;
 mod held_workflow_reruns;
+#[cfg(test)]
+mod install_tests;
 #[cfg(test)]
 mod names_test_rows;
 #[cfg(test)]
@@ -385,9 +390,19 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
 );
 
 /// The status of one caller's transaction, as `pg_xact_status` reads it.
+///
+/// `pg_xact_status` refuses an id that the server did not come to. A standby
+/// that is behind did not come to a transaction that the primary has, so there
+/// the id reads as in progress. A server that is not in recovery gives out the
+/// ids itself, so its refusal is a proof that it never gave this one.
 static CALLER_TRANSACTION_STATUS: TypedStatement = TypedStatement::new(
     "outbox_caller_transaction_status",
-    "SELECT pg_xact_status(($1::text)::xid8) AS status",
+    "SELECT CASE \
+         WHEN pg_is_in_recovery() \
+              AND ($1::text)::xid8 >= pg_snapshot_xmax(pg_current_snapshot()) \
+         THEN 'in progress' \
+         ELSE pg_xact_status(($1::text)::xid8) \
+     END AS status",
     &[ParameterType::Int8],
 );
 
@@ -895,8 +910,8 @@ pub enum OutcomeUnknowableReason {
     /// `pg_xact_status` gave no status for the caller transaction id: it is
     /// older than the commit log that the server keeps.
     CallerTransactionStatusUnknown { transaction: CallerTransactionId },
-    /// The caller transaction committed, and its held command row is absent
-    /// from the open range that still covers the call id.
+    /// The caller transaction committed, its held command row is absent, and
+    /// the sweep of the applied commands can have deleted it.
     CallerTransactionCommittedRecordAbsent { transaction: CallerTransactionId },
 }
 
@@ -913,7 +928,9 @@ pub enum CallAnswerOutcome {
     /// Caller's transaction may still be open (shared range lock or app-DB
     /// advisory call lock is still held, or period range is still open).
     NotCommittedYet,
-    /// Caller's transaction definitely did not commit.
+    /// The database has no commit of the call, and none can come: the caller's
+    /// transaction rolled back, the caller rolled the call back to a savepoint
+    /// and committed the rest, or a failover lost the commit.
     NotCommitted,
     /// Retention swept or detached/dropped/purged the call's record before the
     /// answer was read.
@@ -1683,8 +1700,41 @@ pub(crate) struct AppDatabaseInstallationCheck {
     pub(crate) outcome: AppDatabaseInstallationOutcome,
 }
 
+/// Takes the lock of the installs of the outbox table `$1` until the end of the
+/// transaction. PostgreSQL lets two transactions run `CREATE TABLE IF NOT
+/// EXISTS` for one name at one time, and refuses the second one with a unique
+/// violation of its catalog when the first one commits.
+static LOCK_OUTBOX_INSTALL: TypedStatement = TypedStatement::new(
+    "lock_app_outbox_install",
+    "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+    &[ParameterType::Text],
+);
+
+/// Whether the schema `$1` holds an outbox table. It reads the catalog rows, so
+/// it finds the table of an install that committed before this statement.
+static OUTBOX_TABLE_IS_PRESENT: TypedStatement = TypedStatement::new(
+    "app_outbox_table_is_present",
+    "SELECT EXISTS ( \
+         SELECT 1 FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1::text AND c.relname = 'horsies_app_outbox' \
+     ) AS present",
+    &[ParameterType::Text],
+);
+
+/// What an install found, under its lock, at the place of the outbox table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutboxTableBefore {
+    /// No table: the install created it.
+    Missing,
+    /// The table of an earlier install.
+    Present,
+}
+
 /// Idempotently creates [`APP_OUTBOX_TABLE`] and its ordered queue index in
-/// the schema of `outbox` on a separate app database, in one transaction.
+/// the schema of `outbox` on a separate app database, in one transaction, and
+/// answers what it found before. Two installs at one time run one after the
+/// other ([`LOCK_OUTBOX_INSTALL`]).
 /// The schema must exist: the install does not create it (a role without
 /// `CREATE` on the database cannot run `CREATE SCHEMA IF NOT EXISTS` even
 /// for a schema that exists).
@@ -1699,22 +1749,56 @@ pub(crate) async fn ensure_app_outbox_schema(
     app_pool: &CorePool,
     outbox: &AppOutbox,
     log: StatementLog,
-) -> Result<(), OutboxError> {
-    let statements = outbox.statements();
+) -> Result<OutboxTableBefore, OutboxError> {
     let deadline = app_pool.caller_work_deadline();
-    let mut conn = checkout_batch(app_pool, &statements.create_table, deadline).await?;
+    let mut conn = checkout_batch(app_pool, &LOCK_OUTBOX_INSTALL, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    for statement in [&statements.create_table, &statements.create_queued_index] {
-        if let Err(failure) = execute_in(&mut tx, log, &statement.bind().finish(), deadline).await {
+    match create_app_outbox_in(&mut tx, outbox, log, deadline).await {
+        Ok(before) => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(before)
+        }
+        Err(error) => {
             let _rolled_back = roll_back(tx, deadline).await;
-            return Err(BrokerError::from(failure).into());
+            Err(error.into())
         }
     }
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    Ok(())
+}
+
+/// The statements of [`ensure_app_outbox_schema`] in its transaction `tx`: the
+/// lock of the installs, the look for a table, then the two creations.
+async fn create_app_outbox_in(
+    tx: &mut Transaction<'_>,
+    outbox: &AppOutbox,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<OutboxTableBefore, BrokerError> {
+    let table = outbox_table_name(outbox);
+    let lock = LOCK_OUTBOX_INSTALL.bind().value(&table).finish();
+    let _locked = query_in(tx, log, &lock, deadline).await?;
+    let schema = outbox.schema().as_str();
+    let look = OUTBOX_TABLE_IS_PRESENT.bind().value(&schema).finish();
+    let row = one_row(
+        query_in(tx, log, &look, deadline).await?,
+        &OUTBOX_TABLE_IS_PRESENT,
+    )?;
+    let before = match column::<bool>(&row, &OUTBOX_TABLE_IS_PRESENT, "present")? {
+        true => OutboxTableBefore::Present,
+        false => OutboxTableBefore::Missing,
+    };
+    let statements = outbox.statements();
+    for statement in [&statements.create_table, &statements.create_queued_index] {
+        let _rows = execute_in(tx, log, &statement.bind().finish(), deadline).await?;
+    }
+    Ok(before)
+}
+
+/// The name of the outbox table of `outbox`, with its quoted schema. Pure.
+fn outbox_table_name(outbox: &AppOutbox) -> String {
+    format!("{}.{APP_OUTBOX_TABLE}", outbox.schema().quoted())
 }
 
 /// The columns of the outbox table of this build, in order.
@@ -1777,7 +1861,7 @@ pub(crate) async fn read_outbox_schema(
     log: StatementLog,
 ) -> Result<OutboxSchemaFacts, BrokerError> {
     let statement = outbox_schema_statement();
-    let table = format!("{}.horsies_app_outbox", outbox.schema().quoted());
+    let table = outbox_table_name(outbox);
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &statement, deadline).await?;
     let rows = query_on(
@@ -1843,8 +1927,11 @@ pub(crate) async fn install_app_outbox(
         return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { installation_id });
     }
     if !app_outbox_table_exists(app_pool, outbox, log).await? {
-        ensure_app_outbox_schema(app_pool, outbox, log).await?;
-        return Ok(OutboxInstallState::Installed);
+        match ensure_app_outbox_schema(app_pool, outbox, log).await? {
+            OutboxTableBefore::Missing => return Ok(OutboxInstallState::Installed),
+            // Another install created the table after the look above.
+            OutboxTableBefore::Present => {}
+        }
     }
     let (columns, kind_check, payload_check) = read_outbox_schema(app_pool, outbox, log).await?;
     match outbox_schema_difference(
@@ -1854,7 +1941,7 @@ pub(crate) async fn install_app_outbox(
     ) {
         None => Ok(OutboxInstallState::AlreadyCurrent),
         Some(difference) => {
-            let table = format!("{}.horsies_app_outbox", outbox.schema().quoted());
+            let table = outbox_table_name(outbox);
             Err(OutboxError::AppOutboxSchemaOld {
                 detail: format!(
                     "{table} is not the outbox table of this build ({difference}); pre-1.0 has no \
@@ -2948,6 +3035,12 @@ async fn insert_into_app_outbox(
 /// Resolves the outcome of a same-database caller-transaction call (either
 /// inline or held in `horsies_caller_commands`).
 ///
+/// With no committed record, a held call that names its caller transaction is
+/// answered by the status of that transaction. An open transaction goes on with
+/// the order below. So does a transaction id that the server never gave, and
+/// its [`CallAnswerOutcome::NotCommittedYet`] is
+/// [`CallAnswerOutcome::NotCommitted`], because no open transaction has the id.
+///
 /// Classification order when no committed record is found:
 /// 1. Any period partition range in state `3` (detaching), `4` (dropped), `5`
 ///    (pinned), or closed with `purged_at IS NOT NULL` ->
@@ -3109,20 +3202,23 @@ async fn call_answer_horsies_inline(
     classify_absent_partition_ranges(&rows, &PROBE_HORSIES_INLINE_CALL, None)
 }
 
-async fn call_answer_horsies_held(
-    horsies_pool: &CorePool,
+/// Reads the command row of the held call `call`, with the ranges of its runs:
+/// one row for each run, each with the columns of the command row.
+///
+/// Errors: [`OutboxError::Broker`] for a failed statement, and
+/// [`OutboxError::CorruptCommandRecord`] for a call whose runs have no class.
+async fn probe_held_call(
+    conn: &mut PooledConnection,
     log: StatementLog,
     call: &DeferredCallRecord,
-) -> Result<CallAnswerOutcome, OutboxError> {
+    deadline: WorkDeadline,
+) -> Result<Vec<tokio_postgres::Row>, OutboxError> {
     let entries = call.located_entries()?;
     let item_indexes: Vec<i32> = (0..entries.len()).map(item_index_i32).collect();
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
-
-    let deadline = horsies_pool.caller_work_deadline();
-    let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_HELD_CALL, deadline).await?;
     let rows = query_on(
-        &mut conn,
+        conn,
         log,
         &PROBE_HORSIES_HELD_CALL
             .bind()
@@ -3136,73 +3232,138 @@ async fn call_answer_horsies_held(
     )
     .await
     .map_err(BrokerError::from)?;
+    Ok(rows)
+}
 
-    let Some(first_row) = rows.first() else {
-        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+/// The first row of a held call probe: the columns of the command row.
+fn first_probe_row(rows: &[tokio_postgres::Row]) -> Result<&tokio_postgres::Row, OutboxError> {
+    rows.first().ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
             statement: PROBE_HORSIES_HELD_CALL.name(),
             reason: "held call probe returned zero rows".to_owned(),
         })
-        .into());
-    };
+        .into()
+    })
+}
 
+/// The answer that the command row of the held call `call` gives, from a probe
+/// row of [`probe_held_call`]; `None` when the probe found no command row.
+///
+/// Errors: a row that breaks its table's rules
+/// ([`OutboxError::CorruptCommandRecord`]), a failed statement.
+async fn answer_of_command_row(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+    first_row: &tokio_postgres::Row,
+    deadline: WorkDeadline,
+) -> Result<Option<CallAnswerOutcome>, OutboxError> {
     let found_id: Option<Uuid> = column(first_row, &PROBE_HORSIES_HELD_CALL, "found_command_id")
         .map_err(BrokerError::from)?;
-    if found_id.is_some() {
-        let cmd_kind_raw: Option<i16> =
-            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_kind").map_err(BrokerError::from)?;
-        let cmd_state: Option<i16> =
-            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_state").map_err(BrokerError::from)?;
-        let cmd_answer: Option<i16> =
-            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer").map_err(BrokerError::from)?;
-        let cmd_detail: Option<Vec<u8>> =
-            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer_detail")
-                .map_err(BrokerError::from)?;
+    if found_id.is_none() {
+        return Ok(None);
+    }
+    let cmd_kind_raw: Option<i16> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_kind").map_err(BrokerError::from)?;
+    let cmd_state: Option<i16> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_state").map_err(BrokerError::from)?;
+    let cmd_answer: Option<i16> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer").map_err(BrokerError::from)?;
+    let cmd_detail: Option<Vec<u8>> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer_detail")
+            .map_err(BrokerError::from)?;
 
-        let stored_kind = cmd_kind_raw
-            .and_then(CallerCommandKind::from_db_code)
-            .ok_or_else(|| OutboxError::CorruptCommandRecord {
-                reason: format!("unknown stored command kind {cmd_kind_raw:?}"),
-            })?;
-        if stored_kind != call.verb.kind() {
-            return Err(OutboxError::CorruptCommandRecord {
-                reason: format!(
-                    "stored command kind {stored_kind:?} disagrees with call kind {:?}",
-                    call.verb.kind()
-                ),
-            });
-        }
-
-        return match cmd_state {
-            Some(1) => Ok(CallAnswerOutcome::NotYetApplied),
-            Some(2) => {
-                wait_for_replication_on(&mut conn, log, deadline).await?;
-                let answer_code = cmd_answer.ok_or_else(|| OutboxError::CorruptCommandRecord {
-                    reason: "state-2 caller command missing answer code".to_owned(),
-                })?;
-                decode_command_answer(stored_kind, answer_code, cmd_detail.as_deref())
-            }
-            other => Err(OutboxError::CorruptCommandRecord {
-                reason: format!("unknown caller command state {other:?}"),
-            }),
-        };
+    let stored_kind = cmd_kind_raw
+        .and_then(CallerCommandKind::from_db_code)
+        .ok_or_else(|| OutboxError::CorruptCommandRecord {
+            reason: format!("unknown stored command kind {cmd_kind_raw:?}"),
+        })?;
+    if stored_kind != call.verb.kind() {
+        return Err(OutboxError::CorruptCommandRecord {
+            reason: format!(
+                "stored command kind {stored_kind:?} disagrees with call kind {:?}",
+                call.verb.kind()
+            ),
+        });
     }
 
-    let lost_to_sweep: bool = column(first_row, &PROBE_HORSIES_HELD_CALL, "lost_to_sweep_mark")
-        .map_err(BrokerError::from)?;
+    match cmd_state {
+        Some(1) => Ok(Some(CallAnswerOutcome::NotYetApplied)),
+        Some(2) => {
+            wait_for_replication_on(conn, log, deadline).await?;
+            let answer_code = cmd_answer.ok_or_else(|| OutboxError::CorruptCommandRecord {
+                reason: "state-2 caller command missing answer code".to_owned(),
+            })?;
+            decode_command_answer(stored_kind, answer_code, cmd_detail.as_deref()).map(Some)
+        }
+        other => Err(OutboxError::CorruptCommandRecord {
+            reason: format!("unknown caller command state {other:?}"),
+        }),
+    }
+}
+
+/// The mark of the sweep of the applied commands when that sweep can have
+/// deleted the record of the call of `first_row`, a row of [`probe_held_call`];
+/// `None` when the call is above the mark. Pure.
+///
+/// Errors: a column that does not decode.
+fn sweep_loss_of(first_row: &tokio_postgres::Row) -> Result<Option<DateTime<Utc>>, OutboxError> {
+    let statement = &PROBE_HORSIES_HELD_CALL;
+    let lost_to_sweep: bool =
+        column(first_row, statement, "lost_to_sweep_mark").map_err(BrokerError::from)?;
+    if !lost_to_sweep {
+        return Ok(None);
+    }
     let deleted_below: Option<DateTime<Utc>> =
-        column(first_row, &PROBE_HORSIES_HELD_CALL, "deleted_below").map_err(BrokerError::from)?;
-    let sweep_loss = if lost_to_sweep {
-        Some(
-            required_column(
-                PROBE_HORSIES_HELD_CALL.name(),
-                "deleted_below",
-                deleted_below,
-            )
-            .map_err(BrokerError::RowDecode)?,
-        )
-    } else {
-        None
-    };
+        column(first_row, statement, "deleted_below").map_err(BrokerError::from)?;
+    required_column(statement.name(), "deleted_below", deleted_below)
+        .map(Some)
+        .map_err(|decode| BrokerError::RowDecode(decode).into())
+}
+
+/// The answer of a held call whose caller transaction committed after a probe
+/// that found no command row: a caller commits its transaction and the command
+/// row at one moment, so a second probe finds the row of a commit that came
+/// between the two reads.
+///
+/// With no row at the second probe, the caller rolled the call back to a
+/// savepoint of its transaction, or the sweep deleted the record of the applied
+/// call. The sweep moves its mark past each record that it deletes, so a call
+/// above the mark never committed.
+async fn answer_after_the_commit(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+    transaction: CallerTransactionId,
+    deadline: WorkDeadline,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let rows = probe_held_call(conn, log, call, deadline).await?;
+    let first_row = first_probe_row(&rows)?;
+    if let Some(answer) = answer_of_command_row(conn, log, call, first_row, deadline).await? {
+        return Ok(answer);
+    }
+    Ok(match sweep_loss_of(first_row)? {
+        Some(_deleted_below) => CallAnswerOutcome::OutcomeUnknowable(
+            OutcomeUnknowableReason::CallerTransactionCommittedRecordAbsent { transaction },
+        ),
+        None => CallAnswerOutcome::NotCommitted,
+    })
+}
+
+async fn call_answer_horsies_held(
+    horsies_pool: &CorePool,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let deadline = horsies_pool.caller_work_deadline();
+    let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_HELD_CALL, deadline).await?;
+    let rows = probe_held_call(&mut conn, log, call, deadline).await?;
+    let first_row = first_probe_row(&rows)?;
+    if let Some(answer) = answer_of_command_row(&mut conn, log, call, first_row, deadline).await? {
+        return Ok(answer);
+    }
+
+    let sweep_loss = sweep_loss_of(first_row)?;
 
     if let Some(transaction) = call.caller_transaction {
         let status = caller_transaction_status(&mut conn, log, transaction, deadline).await?;
@@ -3214,9 +3375,12 @@ async fn call_answer_horsies_held(
                 ))
             }
             CallerTransactionStatus::Committed => {
-                return Ok(CallAnswerOutcome::OutcomeUnknowable(
-                    OutcomeUnknowableReason::CallerTransactionCommittedRecordAbsent { transaction },
-                ))
+                return answer_after_the_commit(&mut conn, log, call, transaction, deadline).await
+            }
+            CallerTransactionStatus::NeverGiven => {
+                let absence =
+                    classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)?;
+                return Ok(answer_of_a_transaction_never_given(absence));
             }
             CallerTransactionStatus::InProgress => {}
         }
@@ -3224,14 +3388,36 @@ async fn call_answer_horsies_held(
     classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)
 }
 
+/// The answer of a held call with no command row whose caller transaction the
+/// server never gave. `absence` is what the retention says about the missing
+/// row: a row that it may have deleted stays unknowable, because a database that
+/// was restored into another server has none of its old transaction ids. Pure.
+fn answer_of_a_transaction_never_given(absence: CallAnswerOutcome) -> CallAnswerOutcome {
+    match absence {
+        CallAnswerOutcome::NotCommittedYet => CallAnswerOutcome::NotCommitted,
+        answer @ (CallAnswerOutcome::NotCommitted
+        | CallAnswerOutcome::OutcomeUnknowable(_)
+        | CallAnswerOutcome::Applied(_)
+        | CallAnswerOutcome::RefusedAtApply(_)
+        | CallAnswerOutcome::NotYetApplied) => answer,
+    }
+}
+
 /// The status that `pg_xact_status` gives for one caller transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallerTransactionStatus {
     Committed,
     Aborted,
+    /// The transaction is open, or the server is a standby that has not received
+    /// its end.
     InProgress,
     /// NULL: the transaction is older than the commit log that the server keeps.
     Unknown,
+    /// The refusal of an id in the future: the server gives out ids in order and
+    /// did not come to this one. The app got it from the server before a
+    /// failover to a standby that had not received the transaction, or from
+    /// another server that had the database.
+    NeverGiven,
 }
 
 /// Reads the status of `transaction` with `pg_xact_status`. Reads only.
@@ -3250,9 +3436,16 @@ async fn caller_transaction_status(
         .bind()
         .value(&transaction_id)
         .finish();
-    let rows = query_on(conn, log, &bound, deadline)
-        .await
-        .map_err(BrokerError::from)?;
+    let rows = match query_on(conn, log, &bound, deadline).await {
+        Ok(rows) => rows,
+        // `pg_xact_status` has this code for an id in the future only.
+        Err(StatementFailure::StatementRefused { cause, .. })
+            if *cause.server_error().code() == SqlState::INVALID_PARAMETER_VALUE =>
+        {
+            return Ok(CallerTransactionStatus::NeverGiven);
+        }
+        Err(failure) => return Err(BrokerError::from(failure).into()),
+    };
     let row = one_row(rows, &CALLER_TRANSACTION_STATUS).map_err(BrokerError::from)?;
     let status: Option<String> =
         column(&row, &CALLER_TRANSACTION_STATUS, "status").map_err(BrokerError::from)?;
@@ -4655,6 +4848,53 @@ mod tests {
             ) => assert_eq!(transaction.as_i64(), 3),
             other => panic!("expected CallerTransactionStatusUnknown, got {other:?}"),
         }
+    }
+
+    /// The app kept a held call of a transaction that committed, and the server
+    /// that has the database after a failover did not receive the commit: the
+    /// next transaction id of this server is below the id of the call.
+    #[tokio::test]
+    async fn a_held_call_whose_commit_a_failover_lost_reads_not_committed() {
+        let fx = TaskSendFixture::new().await;
+        let db_name = AppDatabaseName::parse("main").expect("valid db name");
+        let command_id = fx.mint_id_at_db_now().await;
+        let call = DeferredCallRecord {
+            app_database: db_name.clone(),
+            storage: DeferredCallStorage::SameDbHeld,
+            verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Keyed),
+            command_id,
+            caller_transaction: Some(CallerTransactionId::for_test(i64::MAX / 2)),
+            run_entries: vec![DeferredRunEntry::in_class(command_id, fx.period_14d_class)],
+            definition: RunDefinition::Task {
+                task_name: "plain_task".to_owned(),
+            },
+        };
+
+        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call).await;
+        assert!(
+            matches!(answer, Ok(CallAnswerOutcome::NotCommitted)),
+            "got {answer:?}"
+        );
+
+        // A record that the retention may have deleted: the call can have applied before the
+        // database came to this server.
+        let _ = sql::query(
+            "UPDATE horsies.horsies_sweep_marks \
+             SET deleted_below = horsies.horsies_now() + interval '2 hours' WHERE record_kind = 1",
+        )
+        .execute(&fx.pool)
+        .await
+        .expect("raise the sweep mark of the caller commands");
+        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call).await;
+        assert!(
+            matches!(
+                answer,
+                Ok(CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::SweptPastMark { .. }
+                ))
+            ),
+            "got {answer:?}"
+        );
     }
 
     #[tokio::test]

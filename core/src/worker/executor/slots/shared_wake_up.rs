@@ -45,9 +45,8 @@ use crate::worker::cancel_router::{
     CancelBell, HeldChildControl, HeldWakeUp, LiveWakeUps, RegistryClosed, WakeUpFenceKey,
 };
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, DispatchNumber, LoopBlockedFrame, LoopCulprit, ParentFrame, ProcessId,
-    RssReading, WakeUpCancelCause, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame,
-    WakeUpStuckFrame,
+    ChildAfterFrame, DispatchNumber, ParentFrame, ProcessId, RssReading, WakeUpCancelCause,
+    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpStuckFrame,
 };
 use crate::worker::executor::supervisor::{ChildChannel, SendFailure};
 
@@ -73,6 +72,9 @@ pub(super) struct SeatWakeUp {
     time_limit_at: Instant,
     /// The worker's bound of its report, from the send of its frame.
     report_by: Instant,
+    /// The part of that bound after its time limit: its cancel grace and
+    /// [`WAKE_UP_REPORT_MARGIN`].
+    stop_window: Duration,
     on_seat: OnSeat,
 }
 
@@ -204,28 +206,6 @@ impl SeatWakeUps {
         self.bell.clone()
     }
 
-    /// `frame` with a wake-up culprit that no held wake-up matches (its
-    /// dispatch number and its workflow run) given as an unknown culprit:
-    /// the wake-up ended before its report was read. Pure.
-    pub(super) fn held_culprit(&self, frame: LoopBlockedFrame) -> LoopBlockedFrame {
-        let held = match frame.culprit {
-            LoopCulprit::WakeUp {
-                dispatch,
-                workflow_run_id,
-            } => self.wake_ups.iter().any(|wake_up| {
-                wake_up.dispatch == dispatch && wake_up.key.workflow_run_id == workflow_run_id
-            }),
-            LoopCulprit::Run(_) | LoopCulprit::Unknown => return frame,
-        };
-        match held {
-            true => frame,
-            false => LoopBlockedFrame {
-                culprit: LoopCulprit::Unknown,
-                ..frame
-            },
-        }
-    }
-
     /// How many wake-ups are stuck.
     pub(super) fn stuck_count(&self) -> usize {
         self.wake_ups
@@ -287,6 +267,7 @@ impl SeatWakeUps {
             held: Some(held),
             time_limit_at: sent_at + Duration::from_micros(frame.wake_up_time_limit_micros),
             report_by: sent_at + report_bound(&frame),
+            stop_window: stop_window(&frame),
             on_seat: OnSeat::Running,
         });
         Ok(ParentFrame::SharedRunWakeUp {
@@ -341,6 +322,15 @@ impl SeatWakeUps {
                 self.wake_ups[at].on_seat = OnSeat::Stuck;
                 Ok(WakeUpStep::Stuck { key })
             }
+        }
+    }
+
+    /// This process stood still until `now`, and the child stood still too: a
+    /// time limit that passed meanwhile fires now in the child. So each running
+    /// wake-up has its whole stop window from now to report its end.
+    pub(super) fn after_stand_still(&mut self, now: Instant) {
+        for wake_up in &mut self.wake_ups {
+            wake_up.report_by = wake_up.report_by.max(now + wake_up.stop_window);
         }
     }
 
@@ -426,9 +416,13 @@ impl SeatWakeUps {
 /// of its frame: its time limit, its cancel grace and
 /// [`WAKE_UP_REPORT_MARGIN`]. Pure.
 fn report_bound(frame: &WakeUpFrame) -> Duration {
-    Duration::from_micros(frame.wake_up_time_limit_micros)
-        .saturating_add(Duration::from_micros(frame.cancel_grace_micros))
-        .saturating_add(WAKE_UP_REPORT_MARGIN)
+    Duration::from_micros(frame.wake_up_time_limit_micros).saturating_add(stop_window(frame))
+}
+
+/// The time that a wake-up of `frame` has for its report after its time
+/// limit: its cancel grace and [`WAKE_UP_REPORT_MARGIN`]. Pure.
+fn stop_window(frame: &WakeUpFrame) -> Duration {
+    Duration::from_micros(frame.cancel_grace_micros).saturating_add(WAKE_UP_REPORT_MARGIN)
 }
 
 /// Answers each wake-up of `wake_ups` with its share of `report`, the one
@@ -557,6 +551,34 @@ mod tests {
                 vec![WakeUpFenceKey::new(Uuid::from_u128(7), 3)]
             );
             assert_eq!(wake_ups.next_bound(), None);
+        });
+    }
+
+    /// The worker stood still past the report bound of a wake-up, and its child
+    /// with it: the wake-up is not stuck. It has its cancel grace and the
+    /// report margin from the time that the worker went on.
+    #[test]
+    fn a_wake_up_past_its_report_bound_in_a_stand_still_is_not_stuck() {
+        let live = LiveWakeUps::default();
+        let mut wake_ups = SeatWakeUps::new();
+        let (first, _end) = queued(7, 4);
+        let grace = Duration::from_micros(first.frame.cancel_grace_micros);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            assert!(wake_ups.hold(&live, seat(), first).is_ok());
+            let bound = wake_ups.next_bound().expect("a running wake-up");
+            let went_on = bound + Duration::from_secs(60);
+
+            wake_ups.after_stand_still(went_on);
+
+            assert!(wake_ups.note_bounds(went_on).is_empty());
+            assert_eq!(
+                wake_ups.next_bound(),
+                Some(went_on + grace + WAKE_UP_REPORT_MARGIN)
+            );
         });
     }
 }

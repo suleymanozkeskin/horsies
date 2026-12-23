@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
     query_unnamed_in, roll_back, RowDecodeError, StatementLog,
@@ -42,12 +43,12 @@ use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTa
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, DeadlineCause, EndingTaskPolicy, QuarantineReason,
-    WorkflowEventKind,
 };
-use crate::catalog::{DeployCode, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
+use crate::catalog::{WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::{
-    DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
-    MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
+    DEFAULT_STORED_VALUE_LIMIT_BYTES, FRONTIER_TARGETS_MAXIMUM, LOCK_NS_LIMIT_KEY,
+    LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM,
+    WORKFLOW_TREE_DEPTH_MAXIMUM,
 };
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
@@ -68,7 +69,7 @@ use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
-    SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
+    PhaseGuard, SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::child_cascade::{
@@ -79,7 +80,7 @@ use crate::workflow_engine::durable::body_panic::{
 };
 use crate::workflow_engine::durable::database_step::{
     execute_database_step, DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig,
-    DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx,
+    DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx, StepPool,
 };
 use crate::workflow_engine::durable::inline_step::{
     execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineAttemptFacts,
@@ -106,6 +107,7 @@ use crate::workflow_engine::durable::step_deadline::{
     NoTimeToBegin,
 };
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
+use crate::workflow_engine::durable::step_ends::{write_step_ends_in, StepEnd};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
 };
@@ -117,27 +119,28 @@ use crate::workflow_engine::durable::version_move::{
     end_wake_up_of_unsettled_move, settle_move_replay, MoveReplay, UnsettledMove,
 };
 use crate::workflow_engine::durable::waits::{
-    delete_member_answers_in_tx, lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1,
-    Phase1Counters, Phase1Wait, WaitInboxItem,
+    delete_member_answers_in_tx, lock_open_wait_targets_in_phase1, look_before_phase1_on,
+    settle_open_wait_in_phase1, EarlyLook, EarlyLookCause, Phase1Counters, Phase1Wait,
+    WaitInboxItem,
 };
 use crate::workflow_engine::durable::{
-    insert_durable_workflow_event_in, lookup_engine_error_code_id_in, lookup_error_code_id_in,
-    persist_durable_publish_in_tx, refuse_undeclarable_end_code, stored_error_code_of,
-    DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
-    DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
-    DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
-    DurableWorkflowEvent, HeldRunNotActive, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
-    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
-    ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+    lookup_engine_error_code_id_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
+    refuse_undeclarable_end_code, stored_error_code_of, DurableBodyError, DurableBodyResult,
+    DurableHandle, DurablePublishOutcome, DurablePublishWrite, DurableRecordSubtype,
+    DurableStepKind, DurableStepMetadata, DurableStepOutcome, DurableStepState,
+    DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome, HeldRunNotActive,
+    ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
+    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 use crate::workflow_engine::engine_clock::{
     read_clock_and_stored_value_limit_in, READ_ENGINE_CLOCK,
 };
+use crate::workflow_engine::engine_failure::StoppedEngine;
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd, GraphTimerTarget,
 };
-use crate::workflow_engine::hooks::model::DeclaredEndHooks;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
+use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookRun};
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
@@ -145,30 +148,44 @@ use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan
 use crate::workflow_engine::hooks::target_ids::HookTargetCache;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, ScopeKey, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
-    self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
+    self, commit_quarantine, CodePlace, DetailTarget, LastWriteQuarantine, QuarantineDetail,
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
 use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
 use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::start_statement::broken_run_deadline;
 use crate::workflow_engine::step_events::{
     record_durable_step_change_in, record_step_changes_in, step_change_has_own_event,
     StepEventScope, StepStateChange,
 };
 use crate::workflow_engine::steps::child_entry_deadline;
-use crate::workflow_engine::stop_notices::owe_stop_notices_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
     suspend_before_inline_retry, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome,
-    SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    StepsRecorded, SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
+mod after_phase1;
+mod cancel_causes;
 mod changed_input;
+mod deferred_call;
+mod drain;
 pub(crate) mod dry_replay;
+mod inbox_slice;
 mod phase1;
+#[cfg(test)]
+mod work_after_stop_tests;
+use after_phase1::{end_after_phase1, TurnAfterPhase1};
+pub(crate) use cancel_causes::{cancel_causes_of_steps_in, CancelledStep};
+use deferred_call::end_wake_up_of_deferred_call;
+use drain::drive_ending_drain;
 use phase1::{
-    phase1_reconcile_in_tx, start_phase1_step_hooks_in, Phase1Input, Phase1Output, Phase1Result,
+    phase1_reconcile_in_tx, start_phase1_step_hooks_in, AfterPhase1, BodyJournal, Phase1Input,
+    Phase1Output, Phase1Result,
 };
-pub(crate) use phase1::{resolve_step_cancel_cause_in, CancelledStepSubject};
+mod step_task;
+mod task_stops;
+use task_stops::{BegunAttempts, StartedTaskStep, StopBound, TaskStop, TaskStopper};
 
 // ---------------------------------------------------------------------------
 // Prepared SQL Statements
@@ -209,14 +226,24 @@ static LOAD_VERSION_META: TypedStatement = TypedStatement::new(
 
 /// The claim time of the wake-up entry of a run, when the entry is claimed by
 /// the worker and the generation of the begun wake-up (`claimed_at` is
-/// present in state 2: CHECK `horsies_wake_up_queue_claimed_at_by_state`).
+/// present in state 2: CHECK `horsies_wake_up_queue_claimed_at_by_state`),
+/// whether the inbox of the run holds more than `$4` change items (kind 5), and
+/// whether the time of its open wait for first or for all has passed.
 static READ_WAKE_UP_CLAIMED_AT: TypedStatement = TypedStatement::new(
     "durable_frontier_read_wake_up_claimed_at",
-    "SELECT claimed_at FROM horsies.horsies_wake_up_queue \
-     WHERE workflow_run_id = $1 AND state = 2 AND worker_id = $2 AND claim_generation = $3",
+    "SELECT q.claimed_at, \
+            EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+                    WHERE i.workflow_run_id = $1 AND i.kind = 5 OFFSET $4) AS many_changes, \
+            EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_open_waits w \
+                    WHERE w.workflow_run_id = $1 AND w.kind IN (13, 14) \
+                      AND w.due_at <= horsies.horsies_now()) AS time_passed \
+     FROM horsies.horsies_wake_up_queue q \
+     WHERE q.workflow_run_id = $1 AND q.state = 2 AND q.worker_id = $2 \
+       AND q.claim_generation = $3",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
+        ParameterType::Int8,
         ParameterType::Int8,
     ],
 );
@@ -295,42 +322,6 @@ static DELETE_OPEN_WAITS: TypedStatement = TypedStatement::new(
      WHERE workflow_run_id = $1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
-);
-
-static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
-    "durable_frontier_lookup_task_meta",
-    "SELECT \
-         tn.task_name_id, \
-         tn.kind, \
-         tn.queue_id, \
-         tn.execution_mode, \
-         tn.options_id, \
-         o.options AS task_options, \
-         tn.run_limit_id, \
-         tn.run_limit_scope, \
-         rl.name AS run_limit_name, \
-         rl.key_field AS run_limit_key_field, \
-         q.priority AS queue_priority \
-     FROM horsies.horsies_task_names tn \
-     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
-     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
-     LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
-     WHERE tn.name = $1",
-    &[ParameterType::Text],
-);
-
-static LOOKUP_QUEUE_BY_NAME: TypedStatement = TypedStatement::new(
-    "durable_frontier_lookup_queue_by_name",
-    "SELECT queue_id, priority FROM horsies.horsies_queues WHERE name = $1",
-    &[ParameterType::Text],
-);
-
-static LOOKUP_ATTEMPT_ROUTE: TypedStatement = TypedStatement::new(
-    "durable_frontier_lookup_attempt_route",
-    "SELECT route_id \
-     FROM horsies.horsies_claim_routes \
-     WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
-    &[ParameterType::Int2, ParameterType::Int2],
 );
 
 static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
@@ -602,21 +593,6 @@ static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
     &[ParameterType::UuidArray],
 );
 
-static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
-    "durable_frontier_mark_running_tasks_stop_requested",
-    "UPDATE horsies.horsies_attempt_queue \
-     SET state = 5::smallint, \
-         stop_cause = $3, \
-         stop_requested_at = greatest($2, begun_at) \
-     WHERE task_run_id = ANY($1::uuid[]) \
-       AND state = 3",
-    &[
-        ParameterType::UuidArray,
-        ParameterType::Timestamptz,
-        ParameterType::Int2,
-    ],
-);
-
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "durable_frontier_park_waiting_step_tasks",
     "UPDATE horsies.horsies_attempt_queue \
@@ -719,6 +695,9 @@ pub struct DurableRunOptions {
     /// Shared cache of retention class ids and published value name ids for
     /// durable context wire calls.
     pub(crate) registry_cache: Arc<DurableRegistryCache>,
+    /// The pool that the hosted database steps of the wake-up take their
+    /// connection from.
+    pub(crate) step_pool: StepPool,
     /// Until when a suspend at awaited steps in flight keeps the claim
     /// ([`LingerWindow::OpenUntil`]). With [`LingerWindow::Closed`] it commits.
     pub linger: LingerWindow,
@@ -747,6 +726,7 @@ impl DurableRunOptions {
             notice_pump: crate::broker::pools::open_pools_with_held_pump_for_test_url(url),
             hook_targets: Arc::new(HookTargetCache::new()),
             registry_cache: Arc::new(DurableRegistryCache::new()),
+            step_pool: StepPool::SameAsWakeUp,
             linger: LingerWindow::Closed,
             steps_recorded_before: 0,
             run_end: RunEndNote::default(),
@@ -1043,8 +1023,19 @@ impl DurableRunRow {
             && self.wake_up_generation == Some(begun.claim_generation)
     }
 
+    /// Counts the end of one open step, and gives its place among the ended steps
+    /// of the run. The caller writes the counters to the row.
+    pub(super) fn count_step_end(&mut self) -> i32 {
+        let ended_rank = self.next_ended_rank;
+        self.next_ended_rank += 1;
+        self.open_steps = (self.open_steps - 1).max(0);
+        ended_rank
+    }
+
     /// The origin of the run, from its row. Pure.
-    fn run_origin(&self) -> WorkflowRunOrigin {
+    ///
+    /// Errors: as [`OriginFacts::origin`].
+    fn run_origin(&self) -> Result<WorkflowRunOrigin, ContractBreach> {
         OriginFacts {
             run: self.id,
             origin: self.origin,
@@ -1267,6 +1258,7 @@ impl ContextWakeUp {
 /// during one begun wake-up turn.
 pub struct DurableContext {
     pub(super) pool: Arc<CorePool>,
+    pub(super) step_pool: StepPool,
     pub(super) log: StatementLog,
     pub(super) codec: Arc<dyn ValueCodec>,
     pub(super) leaves: LeafNames,
@@ -1315,6 +1307,21 @@ impl DurableContext {
         Arc::clone(&self.pool)
     }
 
+    /// The pool that a hosted database step of the wake-up takes its
+    /// connection from.
+    pub(crate) fn step_pool(&self) -> Arc<CorePool> {
+        match &self.step_pool {
+            StepPool::SameAsWakeUp => Arc::clone(&self.pool),
+            StepPool::Separate { pool } => Arc::clone(pool),
+        }
+    }
+
+    /// Puts the wake-up in the phase of a database call of horsies until the
+    /// guard drops: a time limit that passes then is not blamed on the run.
+    pub(crate) fn enter_database_call(&self) -> PhaseGuard {
+        self.phase.enter(WakeUpPhase::HorsiesDbCall)
+    }
+
     /// The statement log of the wake-up.
     pub(crate) fn statement_log(&self) -> StatementLog {
         self.log
@@ -1338,8 +1345,13 @@ impl DurableContext {
     /// The last step number that the cursor gave, when nothing holds it: no
     /// step row of the journal, no refusal of `new_segment` that waits for its
     /// record, and no recorded value that waits for its end. `None`: the
-    /// journal has no hole at its end. Pure.
+    /// journal has no hole at its end. A dry replay writes no journal: a call after
+    /// the recorded steps takes a number there and leaves no record. Pure.
     pub(crate) fn step_without_record(&self) -> Option<i32> {
+        match self.wake_up {
+            ContextWakeUp::DryReplay { .. } => return None,
+            ContextWakeUp::Claimed { .. } => {}
+        }
         let last = self.cursor.next_seq() - 1;
         let held = last == self.cursor.segment_first_seq()
             || self.cursor.step(last).is_some()
@@ -1356,9 +1368,11 @@ impl DurableContext {
         Arc::clone(&self.work)
     }
 
-    /// The step sequence number that the next newly written step will take.
+    /// The step number that the next recorded call of the body takes: the
+    /// number after the last call of this wake-up, also inside the replay of
+    /// the recorded steps.
     pub(crate) fn next_step_seq(&self) -> i32 {
-        self.cursor.last_recorded_seq().saturating_add(1)
+        self.cursor.next_seq()
     }
 }
 
@@ -1503,124 +1517,27 @@ impl DurableContext {
         );
 
         let result = async {
+            // The registry rows need no lock of the run, so they are read before
+            // it. A refusal of the registry waits for the fence: a paused run,
+            // or a run that this wake-up lost, gets the answer of the fence.
+            let registered = self
+                .registered_step_task_in(&mut tx, step_seq, &req, deadline)
+                .await;
+            let registered = match registered {
+                Ok(registered) => Ok(registered),
+                Err(DurableBodyError::Quarantine(refusal)) => Err(refusal),
+                Err(failed) => return Err(failed),
+            };
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
-            let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
-
-            // Resolve task metadata.
-            let tn_rows = query_in(
-                &mut tx,
-                self.log,
-                &LOOKUP_TASK_DISPATCH_META
-                    .bind()
-                    .value(&req.task_name)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            let Some(tn_row) = tn_rows.first() else {
-                return Err(DurableBodyError::Quarantine(
-                    QuarantineDetail::StepNotInDefinitions {
-                        step_seq,
-                        target: DetailTarget::task(&req.task_name),
-                        miss: StepDefinitionMiss::NotRegistered,
-                    },
-                ));
-            };
-            let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "task_name_id")?;
-            let task_options: Vec<u8> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "task_options")?;
-            let max_attempts =
-                crate::operations::wire::families::sends::resolve::max_attempts_of_options(
-                    &task_options,
-                )
-                .map_err(|failure| {
-                    BrokerError::HistoryReadContract(format!(
-                        "task {:?} stored options do not give its attempts: {failure:?}",
-                        req.task_name
-                    ))
-                })?;
-            require_step_listed_in(
-                &mut tx,
-                self.log,
-                self.version_meta.workflow_version_id,
-                step_seq,
-                StepDefinition::Task {
-                    task_name_id,
-                    name: &req.task_name,
-                },
-                deadline,
-            )
-            .await?;
-            let default_queue_id: Option<i16> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "queue_id")?;
-            let execution_mode: i16 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "execution_mode")?;
-            let options_id: i32 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "options_id")?;
-            let run_limit_id: Option<i32> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_id")?;
-            let run_limit_scope: Option<i16> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_scope")?;
-            let run_limit_name: Option<String> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_name")?;
-            let run_limit_key_field: Option<String> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_key_field")?;
-            let queue_priority: Option<i16> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "queue_priority")?;
-
-            let (queue_id, base_prio) = if let Some(qname) = &req.queue_override {
-                let qrows = query_in(
-                    &mut tx,
-                    self.log,
-                    &LOOKUP_QUEUE_BY_NAME.bind().value(qname).finish(),
-                    deadline,
-                )
-                .await?;
-                let Some(qrow) = qrows.first() else {
-                    return Err(step_start_deployment_problem(
-                        step_seq,
-                        DeployCode::QueueNotRegistered,
-                    ));
-                };
-                (
-                    column(qrow, &LOOKUP_QUEUE_BY_NAME, "queue_id")?,
-                    column(qrow, &LOOKUP_QUEUE_BY_NAME, "priority")?,
-                )
-            } else {
-                match (default_queue_id, queue_priority) {
-                    (Some(qid), Some(priority)) => (qid, priority),
-                    (None, _) => {
-                        return Err(step_start_deployment_problem(
-                            step_seq,
-                            DeployCode::QueueNotRegistered,
-                        ));
-                    }
-                    (Some(qid), None) => {
-                        panic!(
-                            "task {:?} has queue id {qid} and no queue priority: a task row and its queue row come together",
-                            req.task_name
-                        );
-                    }
-                }
-            };
-            let priority = req.priority_override.unwrap_or(base_prio);
-
-            let route_rows = query_in(
-                &mut tx,
-                self.log,
-                &LOOKUP_ATTEMPT_ROUTE
-                    .bind()
-                    .value(&queue_id)
-                    .value(&execution_mode)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            let Some(rrow) = route_rows.first() else {
-                return Err(step_start_deployment_problem(
-                    step_seq,
-                    DeployCode::QueueNotServedForTaskMode,
-                ));
-            };
-            let route_id: i32 = column(rrow, &LOOKUP_ATTEMPT_ROUTE, "route_id")?;
+            let (db_now, _) =
+                read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
+            let registered = registered.map_err(DurableBodyError::Quarantine)?;
+            let task_name_id = registered.task_name_id;
+            let options_id = registered.options_id;
+            let max_attempts = registered.max_attempts;
+            let priority = registered.priority;
+            let route_id = registered.route_id;
+            let run_limit_id = registered.run_limit_id;
 
             // Run-limit arrival if the task carries a run limit.
             let mut limit_key_digest: Option<Uuid> = None;
@@ -1657,12 +1574,7 @@ impl DurableContext {
 
             let target_limit = TargetRunLimit::of_columns(
                 &format!("task {:?}", req.task_name),
-                RegisteredLimitColumns {
-                    run_limit_id,
-                    scope: run_limit_scope,
-                    name: run_limit_name.as_deref(),
-                    key_field: run_limit_key_field.as_deref(),
-                },
+                registered.limit_columns(),
             )?;
             if let Some(target_limit) = target_limit {
                 let lim_id = target_limit.run_limit_id;
@@ -1699,9 +1611,10 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
-                let arr_row = arr_rows.first().ok_or_else(|| {
-                    BrokerError::HistoryReadContract("run limit arrive returned no row".to_owned())
-                })?;
+                let arrival = format!("the arrival of task run {task_run_id} at run limit {lim_id}");
+                let arr_row = arr_rows
+                    .first()
+                    .ok_or_else(|| ContractBreach::impossible(&arrival, "it answered no row"))?;
                 let status: String = column(arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "status")?;
                 match status.as_str() {
                     "HELD" => {
@@ -1776,9 +1689,8 @@ impl DurableContext {
                         ));
                     }
                     other => {
-                        return Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
-                            format!("unexpected run limit status {other:?}"),
-                        )));
+                        let what = format!("it answered the status {other:?}");
+                        return Err(ContractBreach::impossible(arrival, what).into());
                     }
                 }
             }
@@ -2299,7 +2211,7 @@ impl DurableContext {
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_kind")?,
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_micros")?,
             )
-            .unwrap_or_else(|cause| panic!("child version {child_version_id}: {cause}"));
+            .map_err(|cause| BrokerError::from(broken_run_deadline(child_version_id, cause)))?;
             let priority = req.priority_override.unwrap_or(wake_up_priority);
 
             let child_run_id = mint_child_workflow_run_id(
@@ -2364,11 +2276,11 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
-                let arr_row = arr_rows.first().ok_or_else(|| {
-                    BrokerError::HistoryReadContract(
-                        "child run limit arrive returned no row".to_owned(),
-                    )
-                })?;
+                let arrival =
+                    format!("the arrival of child run {child_run_id} at run limit {lim_id}");
+                let arr_row = arr_rows
+                    .first()
+                    .ok_or_else(|| ContractBreach::impossible(&arrival, "it answered no row"))?;
                 let status: String = column(arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "status")?;
                 match status.as_str() {
                     "HELD" => {
@@ -2442,9 +2354,8 @@ impl DurableContext {
                         ));
                     }
                     other => {
-                        return Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
-                            format!("unexpected child run limit status {other:?}"),
-                        )));
+                        let what = format!("it answered the status {other:?}");
+                        return Err(ContractBreach::impossible(arrival, what).into());
                     }
                 }
             }
@@ -3074,7 +2985,7 @@ impl DurableContext {
             let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
 
             // Collect currently open task and child members from cursor view.
-            let mut open_task_members: Vec<(i32, Uuid)> = Vec::new();
+            let mut open_task_members: Vec<StartedTaskStep> = Vec::new();
             let mut open_child_members: Vec<(i32, Uuid)> = Vec::new();
             let mut open_sleep_members: Vec<i32> = Vec::new();
 
@@ -3100,7 +3011,10 @@ impl DurableContext {
                             )
                             .into());
                         };
-                        open_task_members.push((mseq, tid));
+                        open_task_members.push(StartedTaskStep {
+                            step_seq: mseq,
+                            task_run_id: tid,
+                        });
                     }
                     DurableStepKind::ChildWorkflow => {
                         let Some(cid) = mstep.child_workflow_run_id else {
@@ -3137,7 +3051,8 @@ impl DurableContext {
             }
 
             // The task members that this transaction may end, with their hooks.
-            let stop_open: BTreeSet<i32> = open_task_members.iter().map(|(seq, _)| *seq).collect();
+            let stop_open: BTreeSet<i32> =
+                open_task_members.iter().map(|step| step.step_seq).collect();
             let own_run = WorkflowRunLocation {
                 workflow_run_id: self.wake_up.workflow_run_id(),
                 retention_class_id: self.wake_up.retention_class_id(),
@@ -3151,9 +3066,22 @@ impl DurableContext {
                 deadline,
             )
             .await?;
-            let hook_pairs = stop_hooks.limit_keys();
 
-            let mut remaining_members: i32 = 0;
+            // Cancel the queued attempts (`ended_by = 6`), and ask the begun ones to stop.
+            let stop = TaskStop {
+                log: self.log,
+                run: own_run,
+                codec: self.codec.as_ref(),
+                stopper: TaskStopper::WorkflowCode,
+                begun_attempts: BegunAttempts::AskedToStop,
+                at: db_now,
+                deadline,
+            };
+            let hook_keys = stop_hooks.limit_keys();
+            let stopped =
+                Box::pin(stop.stop_in(&mut tx, &open_task_members, &hook_keys, StopBound::EachStep))
+                    .await?;
+            owes_notices |= stopped.owes_notices;
 
             // Cancel open sleeps directly.
             if !open_sleep_members.is_empty() {
@@ -3168,235 +3096,50 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
-                for &sseq in &open_sleep_members {
-                    let rank = run.next_ended_rank;
-                    run.next_ended_rank += 1;
-                    run.open_steps = (run.open_steps - 1).max(0);
-                    let upd = format!(
-                        "UPDATE horsies.{} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
-                         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                           AND state = 3",
-                        self.leaves.steps_leaf
-                    );
-                    execute_unnamed_in(
-                        &mut tx,
-                        self.log,
-                        "durable_stop_steps_cancel_sleep",
-                        &upd,
-                        &[
-                            ParameterType::Uuid,
-                            ParameterType::Int4,
-                            ParameterType::Int2,
-                            ParameterType::Timestamptz,
-                            ParameterType::Int4,
-                        ],
-                        &[
-                            &self.wake_up.workflow_run_id(),
-                            &sseq,
-                            &self.wake_up.retention_class_id(),
-                            &db_now,
-                            &rank,
-                        ],
-                        deadline,
-                    )
-                    .await?;
-                    self.record_step_change_in(
-                        &mut tx,
-                        DurableStepKind::Sleep,
-                        sseq,
-                        DurableStepState::Cancelled,
-                        db_now,
-                        deadline,
-                    )
-                    .await?;
-                    newly_cancelled_members.push((sseq, db_now, rank));
-                }
             }
-
-            // Cancel queued/waiting/claimed/parked/limit-waiting task steps via
-            // `horsies_end_task_run_batch` (`ended_by = 6`), and stop-request begun tasks.
-            if !open_task_members.is_empty() {
-                let task_ids: Vec<Uuid> = open_task_members.iter().map(|(_, tid)| *tid).collect();
-                let by_tid: HashMap<Uuid, i32> = open_task_members
-                    .iter()
-                    .map(|&(s, tid)| (tid, s))
-                    .collect();
-
-                let qrows = query_in(
-                    &mut tx,
-                    self.log,
-                    &PEEK_OPEN_TASK_ATTEMPTS.bind().value(&task_ids).finish(),
-                    deadline,
-                )
+            let mut member_ends: Vec<StepEnd> =
+                Vec::with_capacity(open_sleep_members.len() + stopped.cancelled.len());
+            for step_seq in open_sleep_members {
+                member_ends.push(StepEnd {
+                    step_seq,
+                    kind: DurableStepKind::Sleep,
+                    task_run_id: None,
+                    state: DurableStepState::Cancelled,
+                    ended_rank: run.count_step_end(),
+                });
+            }
+            for step in &stopped.cancelled {
+                member_ends.push(step.cancelled_at(run.count_step_end()));
+            }
+            let scope = self.leaves.step_event_scope_of(
+                own_run,
+                self.wake_up
+                    .claimed_generation("record a step change event"),
+            );
+            let steps_leaf = &self.leaves.steps_leaf;
+            write_step_ends_in(
+                &mut tx,
+                self.log,
+                steps_leaf,
+                scope,
+                &member_ends,
+                db_now,
+                deadline,
+            )
+            .await?;
+            newly_cancelled_members = member_ends
+                .iter()
+                .map(|end| (end.step_seq, db_now, end.ended_rank))
+                .collect();
+            let ended_seqs: Vec<i32> = member_ends.iter().map(|end| end.step_seq).collect();
+            let _hook_reports = stop_hooks
+                .start_for_ended_in(&mut tx, self.log, &ended_seqs, db_now, deadline)
                 .await?;
 
-                let mut cancel_items: Vec<EndTaskRunItem> = Vec::new();
-                let mut cancel_step_seqs: Vec<i32> = Vec::new();
-                let mut running_tids: Vec<Uuid> = Vec::new();
-                let mut limit_ids: Vec<i32> = Vec::new();
-                let mut limit_keys: Vec<Uuid> = Vec::new();
-
-                let stop_code = ERROR_CODE_STOPPED_BY_WORKFLOW_CODE;
-                let _ = lookup_engine_error_code_id_in(&mut tx, self.log, stop_code, deadline).await?;
-
-                for row in &qrows {
-                    let tid: Uuid = column(row, &PEEK_OPEN_TASK_ATTEMPTS, "task_run_id")?;
-                    let st: i16 = column(row, &PEEK_OPEN_TASK_ATTEMPTS, "state")?;
-                    let lim_id: Option<i32> =
-                        column(row, &PEEK_OPEN_TASK_ATTEMPTS, "run_limit_id")?;
-                    let lim_key: Option<Uuid> =
-                        column(row, &PEEK_OPEN_TASK_ATTEMPTS, "limit_key_digest")?;
-                    if matches!(st, 1 | 2 | 4 | 6 | 7) {
-                        if let (Some(lid), Some(lk)) = (lim_id, lim_key) {
-                            limit_ids.push(lid);
-                            limit_keys.push(lk);
-                        }
-                        cancel_items.push(
-                            EndTaskRunItem::cancelled(
-                                tid,
-                                self.wake_up.retention_class_id(),
-                                AttemptEndedBy::StoppedByWorkflowCode,
-                                stop_code,
-                            )
-                            .with_known_key_digest(None),
-                        );
-                        if let Some(&mseq) = by_tid.get(&tid) {
-                            cancel_step_seqs.push(mseq);
-                        }
-                    } else if st == 3 {
-                        running_tids.push(tid);
-                    }
-                }
-
-                for &(hook_limit_id, hook_key) in &hook_pairs {
-                    limit_ids.push(hook_limit_id);
-                    limit_keys.push(hook_key);
-                }
-                if !limit_ids.is_empty() {
-                    let _ = query_in(
-                        &mut tx,
-                        self.log,
-                        &LOCK_LIMIT_KEYS_EXCL_ASC
-                            .bind()
-                            .value(&LOCK_NS_LIMIT_KEY)
-                            .value(&limit_ids)
-                            .value(&limit_keys)
-                            .finish(),
-                        deadline,
-                    )
-                    .await?;
-                }
-
-                if !cancel_items.is_empty() {
-                    let batch_out = end_task_runs_in_tx(
-                        &mut tx,
-                        self.log,
-                        Some(self.codec.as_ref()),
-                        &cancel_items,
-                        EndBatchOptions::of_run_locked_at(db_now),
-                        deadline,
-                    )
-                    .await
-                    .map_err(BrokerError::from)?;
-
-                    let mut applied_seqs: Vec<i32> = Vec::new();
-                    owes_notices |= batch_out.emitted_notices;
-                    for (tid, item_out) in &batch_out.results {
-                        if matches!(
-                            item_out,
-                            crate::broker::terminalization::EndTaskRunItemOutcome::Applied { .. }
-                                | crate::broker::terminalization::EndTaskRunItemOutcome::AlreadyApplied { .. }
-                        ) {
-                            if let Some(&mseq) = by_tid.get(tid) {
-                                applied_seqs.push(mseq);
-                            }
-                        }
-                    }
-
-                    if !applied_seqs.is_empty() {
-                        // Delete inbox kind=1 items just written by end_task_run_batch so
-                        // we apply cancellation directly in this transaction.
-                        let _ = execute_in(
-                            &mut tx,
-                            self.log,
-                            &DELETE_INBOX_BY_STEPS
-                                .bind()
-                                .value(&self.wake_up.workflow_run_id())
-                                .value(&applied_seqs)
-                                .finish(),
-                            deadline,
-                        )
-                        .await?;
-
-                        for &mseq in &applied_seqs {
-                            let rank = run.next_ended_rank;
-                            run.next_ended_rank += 1;
-                            run.open_steps = (run.open_steps - 1).max(0);
-                            let upd = format!(
-                                "UPDATE horsies.{} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
-                                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                                   AND state = 3",
-                                self.leaves.steps_leaf
-                            );
-                            execute_unnamed_in(
-                                &mut tx,
-                                self.log,
-                                "durable_stop_steps_mark_task_cancelled",
-                                &upd,
-                                &[
-                                    ParameterType::Uuid,
-                                    ParameterType::Int4,
-                                    ParameterType::Int2,
-                                    ParameterType::Timestamptz,
-                                    ParameterType::Int4,
-                                ],
-                                &[
-                                    &self.wake_up.workflow_run_id(),
-                                    &mseq,
-                                    &self.wake_up.retention_class_id(),
-                                    &db_now,
-                                    &rank,
-                                ],
-                                deadline,
-                            )
-                            .await?;
-                            newly_cancelled_members.push((mseq, db_now, rank));
-                        }
-                        let _hook_reports = stop_hooks
-                            .start_for_ended_in(&mut tx, self.log, &applied_seqs, db_now, deadline)
-                            .await?;
-                    }
-                }
-
-                if !running_tids.is_empty() {
-                    let _ = execute_in(
-                        &mut tx,
-                        self.log,
-                        &MARK_RUNNING_TASKS_STOP_REQUESTED
-                            .bind()
-                            .value(&running_tids)
-                            .value(&db_now)
-                            .value(&AttemptEndedBy::StoppedByWorkflowCode.to_db_code())
-                            .finish(),
-                        deadline,
-                    )
-                    .await?;
-                    owe_stop_notices_in(&mut tx, self.log, &running_tids, deadline).await?;
-                    owes_notices = true;
-                }
-
-                // A task member that this call did not end stays open in the journal: its
-                // attempt runs, or its end waits in the inbox for the next wake-up.
-                let ended_now: BTreeSet<i32> = newly_cancelled_members
-                    .iter()
-                    .map(|(mseq, _, _)| *mseq)
-                    .collect();
-                for (mseq, _) in &open_task_members {
-                    if !ended_now.contains(mseq) {
-                        remaining_members += 1;
-                    }
-                }
-            }
+            // A task member that this call did not end stays open in the journal: its
+            // attempt runs, or its end waits in the inbox for the next wake-up.
+            let still_open = open_task_members.len() - stopped.cancelled.len();
+            let mut remaining_members = i32::try_from(still_open).unwrap_or(i32::MAX);
 
             // Open child workflows: queue cancel cascades; each stays remaining until inbox kind=3 arrives.
             for &(_mseq, cid) in &open_child_members {
@@ -3907,8 +3650,9 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
-        let id = mint_task_id().map_err(|err| {
-            DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
+        let id = mint_task_id().map_err(|cause| {
+            let id = format!("the new id of step {step_seq}");
+            ContractBreach::does_not_encode(id, cause)
         })?;
         let plain = encode_recorded_id(id);
         let meta = DurableStepMetadata::for_record("new_id", DurableRecordSubtype::NewId);
@@ -4570,31 +4314,27 @@ impl DurableContext {
     }
 
     /// Takes the step of a refusal of `new_segment` that met `open_steps`
-    /// open steps, and keeps it for the record. A wake-up that replays a
-    /// pending version move, and a replay test, take no step: the refusal
-    /// is not recorded there.
+    /// open steps, and keeps it for the record. Every wake-up takes the step,
+    /// also one that replays a pending version move: the calls after the
+    /// refusal have the same step numbers in each replay. A replay test takes
+    /// the step and keeps nothing, because it writes no record.
     ///
     /// Errors: a journal that holds another step at the cursor, or a full
-    /// segment, quarantines the run.
+    /// segment: it quarantines the run, or refuses the version move that the
+    /// wake-up replays ([`DurableContext::new_segment_mismatch_error`]).
     fn stage_segment_refusal(&mut self, open_steps: i32) -> Result<(), DurableBodyError> {
-        let recorded = !self.wake_up.is_dry_replay()
-            && match self.version_move {
-                MoveReplay::OwnVersion | MoveReplay::Moved => true,
-                MoveReplay::Replaying(_) => false,
-            };
-        if !recorded {
-            return Ok(());
-        }
         match self.cursor.advance(&DurableReplayOp::SegmentRefusal) {
             Ok(ReplayDecision::NewStep { step_seq }) => {
-                self.staged_segment_refusals.push(StagedSegmentRefusal {
-                    step_seq,
-                    open_steps,
-                });
+                if !self.wake_up.is_dry_replay() {
+                    self.staged_segment_refusals.push(StagedSegmentRefusal {
+                        step_seq,
+                        open_steps,
+                    });
+                }
                 Ok(())
             }
             Ok(ReplayDecision::Replayed(row)) => Err(unreadable_segment_refusal(row.step_seq)),
-            Err(mismatch) => Err(self.replay_mismatch_error(mismatch)),
+            Err(mismatch) => Err(self.new_segment_mismatch_error(mismatch)),
         }
     }
 
@@ -4634,12 +4374,21 @@ impl DurableContext {
 
     /// Writes the records of the refusals that `new_segment` gave and no
     /// record holds yet, each at the step that its call took. It runs before
-    /// the next call writes its own step, and when the body ends.
+    /// the next call writes its own step, and when the body ends. A wake-up
+    /// that replays a version move moves the run before the first record: the
+    /// refusal is a call that the recorded steps do not hold.
     ///
-    /// Errors: as [`Self::record`]. A refusal that was not written stays
-    /// staged.
+    /// Errors: as [`Self::record`], and those of
+    /// [`DurableContext::move_before_work`]. A refusal that was not written
+    /// stays staged.
     pub(super) async fn write_staged_segment_refusals(&mut self) -> Result<(), DurableBodyError> {
         while let Some(refusal) = self.staged_segment_refusals.first().copied() {
+            match self.version_move {
+                MoveReplay::Replaying(pair) => {
+                    self.move_before_work(pair, refusal.step_seq).await?;
+                }
+                MoveReplay::OwnVersion | MoveReplay::Moved => {}
+            }
             let meta = DurableStepMetadata::for_record(
                 SEGMENT_REFUSAL_NAME,
                 DurableRecordSubtype::SegmentRefusal,
@@ -4723,24 +4472,25 @@ impl DurableContext {
         if self.wake_up.is_dry_replay() {
             return self.advance_dry_replay(advanced);
         }
-        match self.version_move {
-            MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await,
+        let decision = match self.version_move {
+            MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await?,
             MoveReplay::OwnVersion | MoveReplay::Moved => {
-                let decision = advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
-                self.refuse_new_step_after_stop(decision).await
+                advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?
             }
-        }
+        };
+        self.refuse_work_after_stop(decision).await
     }
 
-    /// A new recorded call of a run that accepted a cancel, a fail or its
-    /// deadline creates nothing: the call suspends the body, and the next
+    /// A call that starts work (a new step, or the next attempt of an open
+    /// inline or database step) of a run that accepted a cancel, a fail or its
+    /// deadline starts nothing: the call suspends the body, and the next
     /// wake-up (due at once: the stop is in the inbox) applies the stop. A
-    /// replayed step passes.
-    async fn refuse_new_step_after_stop(
+    /// call that only reads its record passes.
+    async fn refuse_work_after_stop(
         &mut self,
         decision: ReplayDecision,
     ) -> Result<ReplayDecision, DurableBodyError> {
-        let ReplayDecision::NewStep { step_seq } = decision else {
+        let Some(step_seq) = decision.starts_work_at() else {
             return Ok(decision);
         };
         let deadline = self.pool.worker_parent_work_deadline();
@@ -4765,17 +4515,18 @@ impl DurableContext {
         }
     }
 
-    /// The advance of a replay test: a recorded step is replayed, a
-    /// mismatch is the difference, and the first call beyond the journal
-    /// suspends the body before anything is written.
+    /// The advance of a replay test: a call that only reads its record is
+    /// replayed, a mismatch is the difference, and the first call that starts
+    /// work (a call beyond the journal, or the next attempt of an open inline
+    /// or database step) suspends the body before anything runs or is written.
     fn advance_dry_replay(
         &mut self,
         advanced: Result<ReplayDecision, ReplayMismatch>,
     ) -> Result<ReplayDecision, DurableBodyError> {
-        match advanced {
-            Ok(ReplayDecision::NewStep { step_seq }) => Err(self.stop_dry_replay_at(step_seq)),
-            Ok(replayed @ ReplayDecision::Replayed(_)) => Ok(replayed),
-            Err(mismatch) => Err(self.replay_mismatch_error(mismatch)),
+        let decision = advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
+        match decision.starts_work_at() {
+            Some(step_seq) => Err(self.stop_dry_replay_at(step_seq)),
+            None => Ok(decision),
         }
     }
 
@@ -5421,7 +5172,7 @@ where
         Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>,
     >,
 {
-    run_driven_wake_up(
+    let driven = run_driven_wake_up(
         pool,
         log,
         begun,
@@ -5432,12 +5183,31 @@ where
             body(&mut context).await
         },
     )
-    .await
+    .await;
+    after_the_left_work(driven, options).await
 }
 
-/// Runs the wake-up of `begun` over the body of the host code `body`: the body
-/// gets the handle of the wake-up's context, and its end is settled by the
-/// one rule of the engine (`settle_body_end`).
+/// The answer of `driven` when nothing of the code of the body runs any more:
+/// for a caller that writes no end after a failure of the engine.
+///
+/// Errors: the error of the engine.
+async fn after_the_left_work(
+    driven: Result<DurableWakeUpReport, StoppedEngine>,
+    options: &DurableRunOptions,
+) -> Result<DurableWakeUpReport, BrokerError> {
+    match driven {
+        Ok(report) => Ok(report),
+        Err(StoppedEngine { error, left_work }) => {
+            // A time limit that passes in this wait passed in the code of the run.
+            let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
+            left_work.all_ended().await;
+            Err(error)
+        }
+    }
+}
+
+/// [`drive_hosted_wake_up`] for a caller that writes no end after a failure of
+/// the engine: the error comes when the left work ended too.
 ///
 /// Errors: as [`run_durable_wake_up`].
 pub(crate) async fn run_hosted_wake_up(
@@ -5448,6 +5218,23 @@ pub(crate) async fn run_hosted_wake_up(
     hosted: HostedCode,
     body: &dyn DurableBody,
 ) -> Result<DurableWakeUpReport, BrokerError> {
+    let driven = drive_hosted_wake_up(pool, log, begun, options, hosted, body).await;
+    after_the_left_work(driven, options).await
+}
+
+/// Runs the wake-up of `begun` over the body of the host code `body`: the body
+/// gets the handle of the wake-up's context, and its end is settled by the
+/// one rule of the engine (`settle_body_end`).
+///
+/// Errors: [`StoppedEngine`], before the work that the code left ended.
+pub(crate) async fn drive_hosted_wake_up(
+    pool: Arc<CorePool>,
+    log: StatementLog,
+    begun: &BegunWakeUp,
+    options: &DurableRunOptions,
+    hosted: HostedCode,
+    body: &dyn DurableBody,
+) -> Result<DurableWakeUpReport, StoppedEngine> {
     run_driven_wake_up(
         pool,
         log,
@@ -5464,6 +5251,9 @@ pub(crate) async fn run_hosted_wake_up(
 ///
 /// It gives its report when nothing of the code of the body runs any more, nor
 /// the work that this code left: the caller gives the seat to another run then.
+///
+/// Errors: [`StoppedEngine`], when the cancel rounds of that work are over. The
+/// caller writes the end of the wake-up and waits for the rest of the work.
 async fn run_driven_wake_up<F, Body>(
     pool: Arc<CorePool>,
     log: StatementLog,
@@ -5471,7 +5261,7 @@ async fn run_driven_wake_up<F, Body>(
     options: &DurableRunOptions,
     code: CodeAccess,
     drive: F,
-) -> Result<DurableWakeUpReport, BrokerError>
+) -> Result<DurableWakeUpReport, StoppedEngine>
 where
     F: FnOnce(DurableContextHandle) -> Body,
     Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
@@ -5487,17 +5277,24 @@ where
     let written = Box::pin(run_and_write_end(
         pool, log, begun, options, code, drive, &work,
     ));
-    let report = written.await;
-    let run_has_its_end = report
-        .as_ref()
-        .is_ok_and(|report| report.outcome.is_the_end_of_the_run());
-    if run_has_its_end {
-        options.run_end.tell();
-    }
+    let written = written.await;
     // A time limit that passes in this wait passed in the code of the run.
     let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
+    let report = match written {
+        Ok(report) => report,
+        Err(error) => {
+            work.rounds_over().await;
+            return Err(StoppedEngine {
+                error,
+                left_work: work,
+            });
+        }
+    };
+    if report.outcome.is_the_end_of_the_run() {
+        options.run_end.tell();
+    }
     work.all_ended().await;
-    report
+    Ok(report)
 }
 
 /// When the end of a wake-up is written, beside the work that its body left. An
@@ -5527,7 +5324,8 @@ enum EndOrder {
     /// operator can let a quarantined run go on, so the end waits; but work that
     /// does not stop must not hide the cause of the quarantine. The rest: an
     /// operator who lets the run go on before the worker ended the child of such
-    /// work starts the next wake-up beside it.
+    /// work starts the next wake-up beside it. An engine that stopped with an error
+    /// can quarantine the run too ([`StoppedEngine`]).
     AfterTheRounds,
     /// When the work ended: the next wake-up of the run can start at once, on
     /// each worker, or the end is the one of a run that a command stopped.
@@ -5548,7 +5346,8 @@ impl EndOrder {
                 DurableBodyError::Quarantine(_)
                 | DurableBodyError::NewSegment(_)
                 | DurableBodyError::InvalidCall(_)
-                | DurableBodyError::DatabaseFailureOfCall { .. },
+                | DurableBodyError::DatabaseFailureOfCall { .. }
+                | DurableBodyError::Broker(_),
             ) => Self::AfterTheRounds,
             Ok(DurableBodyResult::NewSegment { .. } | DurableBodyResult::Yield)
             | Err(
@@ -5561,8 +5360,7 @@ impl EndOrder {
                 | DurableBodyError::RunAbsent
                 | DurableBodyError::CallDeferred { .. }
                 | DurableBodyError::VersionMoveRefused(_)
-                | DurableBodyError::VersionMoveSuperseded
-                | DurableBodyError::Broker(_),
+                | DurableBodyError::VersionMoveSuperseded,
             ) => Self::AfterTheWorkEnded,
         }
     }
@@ -5695,6 +5493,7 @@ where
     // The claim time of the wake-up's entry (for inline and database step
     // attempt rows). No claimed entry of this wake-up: its claim is gone, and
     // the wake-up writes nothing.
+    let targets_of_one_transaction = i64::try_from(FRONTIER_TARGETS_MAXIMUM).unwrap_or(i64::MAX);
     let q_rows = query_on(
         &mut conn,
         log,
@@ -5703,6 +5502,7 @@ where
             .value(&begun.workflow_run_id)
             .value(&begun.worker_id)
             .value(&begun.claim_generation)
+            .value(&targets_of_one_transaction)
             .finish(),
         deadline,
     )
@@ -5715,6 +5515,25 @@ where
     };
     let wake_up_claimed_at: DateTime<Utc> =
         column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "claimed_at")?;
+    // The other runs of the open wait that phase 1 need not read, or must read
+    // before the time of the wait answers: found first, outside its transaction.
+    let cause = EarlyLookCause {
+        many_changes: column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "many_changes")?,
+        time_passed: column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "time_passed")?,
+    };
+    let look = match cause.many_changes || cause.time_passed {
+        true => {
+            let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+            let own_location = WorkflowRunLocation {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+            };
+            let look =
+                look_before_phase1_on(&mut conn, log, &leaves, own_location, cause, deadline);
+            Box::pin(look).await?
+        }
+        false => EarlyLook::default(),
+    };
 
     // Phase 1: atomic reconciliation of inbox, due timers, stop_steps, and lost inline attempts.
     let phase1 = {
@@ -5732,6 +5551,7 @@ where
                 task_runs_leaf: &task_runs_leaf,
                 sup_leaf: &sup_leaf,
                 begun,
+                look: &look,
                 deadline,
             },
         )
@@ -5757,11 +5577,9 @@ where
         version_meta,
         stored_value_limit,
         steps,
-        outcomes,
-        cancelled_step_causes,
         child_cascades,
         emitted_notices,
-        quarantine_defect,
+        after,
         phase1_steps_recorded,
         step_hooks: _,
         open_with_work: _,
@@ -5798,7 +5616,7 @@ where
         ))
         .await?;
     }
-    let origin = run.run_origin();
+    let origin = run.run_origin()?;
     let root_origin = match run.root_workflow_run_id == run.id {
         true => origin.clone(),
         false => {
@@ -5820,87 +5638,28 @@ where
         loaded_steps: steps.len(),
     };
     let end_window_ends_at = run.end_window_ends_at;
-    let open_wait_due = steps
-        .iter()
-        .filter(|step| !step.state.is_ended())
-        .filter_map(|step| step.due_at)
-        .min();
-
-    // Quarantine immediately if Phase 1 detected an unrecorded older wake-up defect (code 15).
-    if let Some(detail) = quarantine_defect {
-        let written = quarantine_durable_run(
-            &pool,
-            log,
-            begun,
-            &detail,
-            phase1_steps_recorded,
-            Some(&options.notice_pump),
-        )
-        .await?;
-        if let QuarantineWrite::StateKept(state) = written {
-            panic!(
-                "phase-1 quarantine of {:?} kept state {state:?}",
-                detail.reason()
-            );
+    let BodyJournal {
+        outcomes,
+        cancelled_step_causes,
+    } = match after {
+        AfterPhase1::RunsTheBody(journal) => journal,
+        AfterPhase1::Ends(end) => {
+            let turn = TurnAfterPhase1 {
+                pool: &pool,
+                log,
+                leaves: &leaves,
+                begun,
+                options,
+                run: &run,
+                steps: &steps,
+                steps_recorded: phase1_steps_recorded,
+            };
+            return Ok(DurableWakeUpReport {
+                outcome: Box::pin(end_after_phase1(&turn, end)).await?,
+                segment: loaded_segment,
+            });
         }
-        return Ok(DurableWakeUpReport {
-            outcome: DurableTurnOutcome::Quarantined {
-                reason: detail.reason(),
-                steps_recorded: phase1_steps_recorded,
-            },
-            segment: loaded_segment,
-        });
-    }
-
-    // If run is Paused (state 2), suspend cleanly without running body.
-    if run.state == 2 {
-        let released = suspend_wake_up(
-            &pool,
-            log,
-            &SuspendWakeUpRequest {
-                workflow_run_id: begun.workflow_run_id,
-                retention_class_id: begun.retention_class_id,
-                worker_id: begun.worker_id,
-                claim_generation: begun.claim_generation,
-                steps_recorded: phase1_steps_recorded,
-                next_due_at: earliest_due(open_wait_due, end_window_ends_at),
-                next_route_id: None,
-            },
-        )
-        .await?;
-        let outcome = turn_outcome_of_release(
-            begun,
-            released,
-            DurableTurnOutcome::Suspend {
-                steps_recorded: phase1_steps_recorded,
-                next_due_at: earliest_due(open_wait_due, end_window_ends_at),
-            },
-        )?;
-        return Ok(DurableWakeUpReport {
-            outcome,
-            segment: loaded_segment,
-        });
-    }
-
-    // If run is ENDING (state 4), drain open steps & children, and finish if open_steps == 0.
-    if run.state == 4 {
-        let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let outcome = drive_ending_drain(
-            &pool,
-            log,
-            &leaves,
-            begun,
-            &steps,
-            options.codec.as_ref(),
-            phase1_steps_recorded,
-            Some(&options.notice_pump),
-        )
-        .await?;
-        return Ok(DurableWakeUpReport {
-            outcome,
-            segment: loaded_segment,
-        });
-    }
+    };
 
     // Decode active-segment input bytes through ValueCodec.
     let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
@@ -5950,6 +5709,7 @@ where
 
     let context = DurableContext {
         pool: Arc::clone(&pool),
+        step_pool: options.step_pool.clone(),
         log,
         codec: Arc::clone(&options.codec),
         leaves: leaves.clone(),
@@ -6064,33 +5824,11 @@ where
             },
             segment: loaded_segment,
         }),
-        Err(DurableBodyError::CallDeferred { .. }) => {
-            // Nothing of the call is recorded: the wake-up yields, and the
-            // next wake-up replays to the call and makes it again.
-            let released = yield_wake_up(
-                &pool,
-                log,
-                &YieldWakeUpRequest {
-                    workflow_run_id: begun.workflow_run_id,
-                    retention_class_id: begun.retention_class_id,
-                    worker_id: begun.worker_id,
-                    claim_generation: begun.claim_generation,
-                    steps_recorded: total_steps_recorded,
-                    next_route_id: None,
-                },
-            )
-            .await?;
-            Ok(DurableWakeUpReport {
-                outcome: turn_outcome_of_release(
-                    begun,
-                    released,
-                    DurableTurnOutcome::Yield {
-                        steps_recorded: total_steps_recorded,
-                    },
-                )?,
-                segment: loaded_segment,
-            })
-        }
+        Err(DurableBodyError::CallDeferred { cause, .. }) => Ok(DurableWakeUpReport {
+            outcome: end_wake_up_of_deferred_call(&pool, log, begun, cause, total_steps_recorded)
+                .await?,
+            segment: loaded_segment,
+        }),
         Err(DurableBodyError::RunNotActive { state }) => Ok(DurableWakeUpReport {
             outcome: settle_run_not_active(&ctx, state, total_steps_recorded).await?,
             segment: loaded_segment,
@@ -6505,12 +6243,70 @@ fn result_exceeds_limit(ctx: &DurableContext, plain_output: &[u8]) -> bool {
 }
 
 /// The declared error that ends a durable run as failed: its code, message and plain error data.
+#[derive(Clone, Copy)]
 struct DeclaredEndError<'a> {
     code: &'a str,
     message: Option<&'a str>,
     data_plain: Option<&'a [u8]>,
 }
 
+/// The stored form of the end that a body returned: its result, or its failure with the
+/// code, the message and the error data. `None`: the end has no value. Error data above
+/// the stored value limit is left out, as the end of a task run leaves it out
+/// (`broker::terminalization`). Calls the codec; writes nothing.
+///
+/// Errors: the quarantine of a run whose value the codec does not encode for another cause
+/// than its size.
+fn stored_end_of_return(
+    ctx: &DurableContext,
+    intended_end: i16,
+    plain_output: Option<&[u8]>,
+    error_spec: Option<DeclaredEndError<'_>>,
+) -> Result<Option<Vec<u8>>, QuarantineDetail> {
+    let encode = |plain: &[u8], role: CodecRole| {
+        let context = CodecContext {
+            root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
+            role,
+        };
+        let limit = Some(ctx.stored_value_limit);
+        encode_stored_bytes(Some(ctx.codec.as_ref()), plain, &context, limit)
+    };
+    let refused = |value: &str, cause: ValueCodecError| {
+        QuarantineDetail::record_unreadable(
+            UnreadableRecord::ValueToStore,
+            &format!("failed to encode {value} of the run: {cause}"),
+        )
+    };
+    if intended_end == WorkflowRunState::Completed.to_db_code() {
+        return plain_output
+            .map(|plain| encode(plain, CodecRole::Output))
+            .transpose()
+            .map_err(|cause| refused("the output", cause));
+    }
+    let Some(DeclaredEndError {
+        code,
+        message,
+        data_plain,
+    }) = error_spec
+    else {
+        return Ok(None);
+    };
+    let data_stored = match data_plain.map(|plain| encode(plain, CodecRole::ErrorData)) {
+        None | Some(Err(ValueCodecError::StoredSizeExceeded { .. })) => None,
+        Some(Ok(stored)) => Some(stored),
+        Some(Err(cause)) => return Err(refused("the error data", cause)),
+    };
+    Ok(Some(encode_step_error_envelope(
+        code,
+        message,
+        data_stored.as_deref(),
+    )))
+}
+
+/// Writes what the body returned as the end of its run. With an open step the run enters
+/// its ending, which drains the step first. An open run whose codec does not encode the
+/// value is quarantined: an unblock replays the body, which returns the value again. A run
+/// that a command moved into its ending drops the return, and needs no value of it.
 #[allow(clippy::too_many_arguments)]
 async fn settle_durable_terminal_return(
     pool: &CorePool,
@@ -6524,65 +6320,12 @@ async fn settle_durable_terminal_return(
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let payload: Option<Vec<u8>> = if intended_end == 7 {
-        match plain_output {
-            Some(plain) => Some(
-                encode_stored_bytes(
-                    Some(ctx.codec.as_ref()),
-                    plain,
-                    &CodecContext {
-                        root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
-                        role: CodecRole::Output,
-                    },
-                    Some(ctx.stored_value_limit),
-                )
-                .map_err(|err| {
-                    BrokerError::HistoryReadContract(format!(
-                        "failed to encode durable workflow output: {err}"
-                    ))
-                })?,
-            ),
-            None => None,
-        }
-    } else if let Some(DeclaredEndError {
-        code,
-        message: msg,
-        data_plain,
-    }) = error_spec
-    {
-        // Error data above the stored value limit is dropped, as the end of a
-        // task run drops it (`broker::terminalization`); any other encode
-        // failure is an error, never data that silently disappears.
-        let encoded_data = match data_plain {
-            Some(plain) => match encode_stored_bytes(
-                Some(ctx.codec.as_ref()),
-                plain,
-                &CodecContext {
-                    root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
-                    role: CodecRole::ErrorData,
-                },
-                Some(ctx.stored_value_limit),
-            ) {
-                Ok(encoded) => Some(encoded),
-                Err(ValueCodecError::StoredSizeExceeded { .. }) => None,
-                Err(err) => {
-                    return Err(BrokerError::HistoryReadContract(format!(
-                        "failed to encode the error data of durable workflow run {}: {err}",
-                        begun.workflow_run_id
-                    )))
-                }
-            },
-            None => None,
-        };
-        Some(encode_step_error_envelope(
-            code,
-            msg,
-            encoded_data.as_deref(),
-        ))
-    } else {
-        None
-    };
-
+    let stored_end = stored_end_of_return(ctx, intended_end, plain_output, error_spec);
+    if stored_end.is_err() {
+        // The refused value quarantines the run, and a quarantine waits for the rounds.
+        let _user_phase = ctx.phase.enter(WakeUpPhase::ReplayOrUserCode);
+        EndOrder::AfterTheRounds.wait_for(&ctx.body_work()).await;
+    }
     let return_cause = return_end_cause(intended_end).to_db_code();
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
@@ -6597,6 +6340,29 @@ async fn settle_durable_terminal_return(
             let _ = roll_back(tx, deadline).await;
             return Err(err);
         }
+    };
+    let payload = match stored_end {
+        Ok(payload) => payload,
+        Err(detail) if meets == ReturnMeets::OpenRun => {
+            let quarantine = LastWriteQuarantine {
+                begun,
+                detail: &detail,
+                steps_recorded: StepsRecorded::Known(steps_recorded),
+                notice_pump,
+            };
+            let written = Box::pin(commit_quarantine(tx, log, &quarantine, deadline)).await?;
+            drop(conn);
+            let reason = detail.reason();
+            return Box::pin(settle_quarantine_write(
+                ctx,
+                written,
+                reason,
+                steps_recorded,
+            ))
+            .await;
+        }
+        // The run is not open: it drops the return, and with it the value.
+        Err(_) => None,
     };
     let steps_vec: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
     match meets {
@@ -6782,9 +6548,12 @@ pub(super) fn held_run_state(
             | WorkflowRunState::Cancelled
             | WorkflowRunState::Expired,
         )
-        | None => Err(BrokerError::ClaimContract(format!(
-            "durable run {workflow_run_id} is in state {state} while its wake-up of generation \
-             {generation} holds the claim: the writer of that state ends or replaces the claim"
+        | None => Err(BrokerError::ClaimContract(ContractBreach::impossible(
+            format!("durable run {workflow_run_id}"),
+            format!(
+                "it is in state {state} while its wake-up of generation {generation} holds the \
+                 claim: the writer of that state ends or replaces the claim"
+            ),
         ))),
     }
 }
@@ -6844,622 +6613,6 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
             .await
         }
     }
-}
-
-/// Drains the ending of the run of `begun`: ends or stops its open steps
-/// by the ending's task policy, and ends the run with the ending's end and
-/// stored result once no step is open; else suspends the wake-up. The end,
-/// the policy and the result are the facts of the locked run row, never of a
-/// copy that the turn read earlier.
-///
-/// A run that is gone answers `RunAbsent` and a wake-up that lost its claim
-/// answers `LostClaim`; both write nothing.
-#[allow(clippy::too_many_arguments)]
-async fn drive_ending_drain(
-    pool: &CorePool,
-    log: StatementLog,
-    leaves: &LeafNames,
-    begun: &BegunWakeUp,
-    steps_snapshot: &[RecordedStepRow],
-    codec: &dyn ValueCodec,
-    steps_recorded: i32,
-    notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<DurableTurnOutcome, BrokerError> {
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
-
-    let (remaining_open, cascades, emitted_notices, end_state, end_policy, result_or_error) = {
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
-        tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
-
-        let res = async {
-            let Some(mut run) = load_durable_run_row_in(
-                &mut tx,
-                log,
-                &leaves.run_leaf,
-                begun.workflow_run_id,
-                begun.retention_class_id,
-                true,
-                deadline,
-            )
-            .await?
-            else {
-                return Ok::<_, BrokerError>(DrainLock::RunAbsent);
-            };
-            if !run.is_claimed_by(begun) {
-                return Ok(DrainLock::LostClaim);
-            }
-            let _ = query_in(
-                &mut tx,
-                log,
-                &LOCK_WORKFLOW_RUN_EXCL
-                    .bind()
-                    .value(&LOCK_NS_WORKFLOW_RUN)
-                    .value(&begun.workflow_run_id)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-
-            let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, log, deadline).await?;
-            // The steps with work that the drain may end, with their hooks.
-            let drain_open = open_steps_with_work(steps_snapshot);
-            let own_run = WorkflowRunLocation {
-                workflow_run_id: begun.workflow_run_id,
-                retention_class_id: begun.retention_class_id,
-            };
-            let drain_hooks = read_step_hook_plan_in(
-                &mut tx,
-                log,
-                &leaves.steps_leaf,
-                own_run,
-                &drain_open,
-                deadline,
-            )
-            .await?;
-            let hook_pairs = drain_hooks.limit_keys();
-            let mut drain_ended: Vec<i32> = Vec::new();
-            let ending = EndingFacts::of_run(
-                LOAD_DURABLE_RUN_ROW,
-                run.id,
-                run.state,
-                run.intended_end,
-                run.ending_task_policy,
-            )?;
-            let pol = ending.task_policy().to_db_code();
-            let mut cascades = ChildCascades::default();
-            let mut emitted_notices = false;
-            let mut open_wait_seqs_to_delete: Vec<i32> = Vec::new();
-            let mut open_task_steps: Vec<(i32, Uuid)> = Vec::new();
-            let mut steps_between_attempts: Vec<StepBetweenAttempts> = Vec::new();
-
-            for step in steps_snapshot {
-                if step.state.is_ended() {
-                    continue;
-                }
-                match step.kind {
-                    DurableStepKind::Sleep
-                    | DurableStepKind::StopSteps
-                    | DurableStepKind::WaitFirst
-                    | DurableStepKind::WaitAll => {
-                        open_wait_seqs_to_delete.push(step.step_seq);
-                        let rank = run.next_ended_rank;
-                        run.next_ended_rank += 1;
-                        run.open_steps = (run.open_steps - 1).max(0);
-                        let upd = format!(
-                            "UPDATE horsies.{} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
-                             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                               AND state = 3",
-                            leaves.steps_leaf
-                        );
-                        execute_unnamed_in(
-                            &mut tx,
-                            log,
-                            "durable_ending_cancel_wait_step",
-                            &upd,
-                            &[
-                                ParameterType::Uuid,
-                                ParameterType::Int4,
-                                ParameterType::Int2,
-                                ParameterType::Timestamptz,
-                                ParameterType::Int4,
-                            ],
-                            &[
-                                &begun.workflow_run_id,
-                                &step.step_seq,
-                                &begun.retention_class_id,
-                                &db_now,
-                                &rank,
-                            ],
-                            deadline,
-                        )
-                        .await?;
-                        record_durable_step_change_in(
-                            &mut tx,
-                            log,
-                            leaves.step_event_scope(begun),
-                            step.kind,
-                            step.step_seq,
-                            DurableStepState::Cancelled,
-                            db_now,
-                            deadline,
-                        )
-                        .await?;
-                    }
-                    DurableStepKind::QueuedTask => {
-                        let Some(tid) = step.task_run_id else {
-                            return Err(started_step_without_work(
-                                begun.workflow_run_id,
-                                step,
-                                "task_run_id",
-                            ));
-                        };
-                        open_task_steps.push((step.step_seq, tid));
-                    }
-                    DurableStepKind::ChildWorkflow => {
-                        let Some(cid) = step.child_workflow_run_id else {
-                            return Err(started_step_without_work(
-                                begun.workflow_run_id,
-                                step,
-                                "child_workflow_run_id",
-                            ));
-                        };
-                        // `start_child` writes the metadata of every child step.
-                        let Some(meta) = step.metadata.as_ref() else {
-                            return Err(BrokerError::HistoryReadContract(format!(
-                                "child step {} of durable workflow run {} has no metadata: \
-                                 its policy at the parent's end is not known",
-                                step.step_seq, begun.workflow_run_id
-                            )));
-                        };
-                        let child_policy = meta.when_parent_ends;
-                        match child_policy {
-                            ChildAtParentEnd::Cancel => {
-                                cascades.send(cid, ChildCommand::Cancel(ending.task_policy()));
-                            }
-                            ChildAtParentEnd::KeepRunning => {
-                                // Release the detached child step (`state = 8`)!
-                                let rank = run.next_ended_rank;
-                                run.next_ended_rank += 1;
-                                run.open_steps = (run.open_steps - 1).max(0);
-                                let upd = format!(
-                                    "UPDATE horsies.{} SET state = 8::smallint, ended_at = $4, ended_rank = $5 \
-                                     WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                                       AND state = 3 RETURNING step_seq",
-                                    leaves.steps_leaf
-                                );
-                                let released_rows = query_unnamed_in(
-                                    &mut tx,
-                                    log,
-                                    "durable_ending_release_child_step",
-                                    &upd,
-                                    &[
-                                        ParameterType::Uuid,
-                                        ParameterType::Int4,
-                                        ParameterType::Int2,
-                                        ParameterType::Timestamptz,
-                                        ParameterType::Int4,
-                                    ],
-                                    &[
-                                        &begun.workflow_run_id,
-                                        &step.step_seq,
-                                        &begun.retention_class_id,
-                                        &db_now,
-                                        &rank,
-                                    ],
-                                    deadline,
-                                )
-                                .await?;
-                                if !released_rows.is_empty() {
-                                    drain_ended.push(step.step_seq);
-                                    record_durable_step_change_in(
-                                        &mut tx,
-                                        log,
-                                        leaves.step_event_scope(begun),
-                                        DurableStepKind::ChildWorkflow,
-                                        step.step_seq,
-                                        DurableStepState::Released,
-                                        db_now,
-                                        deadline,
-                                    )
-                                    .await?;
-                                }
-                                let _ = insert_durable_workflow_event_in(
-                                    &mut tx,
-                                    log,
-                                    &leaves.events_leaf,
-                                    (begun.workflow_run_id, begun.retention_class_id),
-                                    &DurableWorkflowEvent {
-                                        at: db_now,
-                                        kind: WorkflowEventKind::ReleasedChildStep,
-                                        code: None,
-                                        step_seq: Some(step.step_seq),
-                                        data: Some(cid.as_bytes()),
-                                        state_after: None,
-                                    },
-                                    deadline,
-                                )
-                                .await?;
-                            }
-                        }
-                    }
-                    // Its attempts run inside a wake-up of this run, and this
-                    // wake-up drains: no attempt is in flight.
-                    DurableStepKind::InlineTask | DurableStepKind::DatabaseTask => {
-                        let Some(task_run_id) = step.task_run_id else {
-                            return Err(started_step_without_work(
-                                begun.workflow_run_id,
-                                step,
-                                "task_run_id",
-                            ));
-                        };
-                        steps_between_attempts.push(StepBetweenAttempts {
-                            step_seq: step.step_seq,
-                            task_run_id,
-                        });
-                    }
-                    // No open work of these kinds is ended by the drain here.
-                    DurableStepKind::SignalWait
-                    | DurableStepKind::RecordedCommand
-                    | DurableStepKind::PublishedValue
-                    | DurableStepKind::RecordedValue
-                    | DurableStepKind::SignalReply
-                    | DurableStepKind::RecordedRead
-                    | DurableStepKind::SignalOrStart
-                    | DurableStepKind::Signal
-                    | DurableStepKind::JoinNode
-                    | DurableStepKind::Send
-                    | DurableStepKind::Start => {}
-                }
-            }
-
-            if !open_wait_seqs_to_delete.is_empty() {
-                let _ = execute_in(
-                    &mut tx,
-                    log,
-                    &DELETE_OPEN_WAITS
-                        .bind()
-                        .value(&begun.workflow_run_id)
-                        .value(&open_wait_seqs_to_delete)
-                        .finish(),
-                    deadline,
-                )
-                .await?;
-                delete_member_answers_in_tx(
-                    &mut tx,
-                    log,
-                    begun.workflow_run_id,
-                    &open_wait_seqs_to_delete,
-                    deadline,
-                )
-                .await?;
-            }
-            // The ending ends every wait: the run waits on no other run any more.
-            let _deleted_waiters = execute_in(
-                &mut tx,
-                log,
-                &DELETE_OWN_CHANGE_WAITERS
-                    .bind()
-                    .value(&begun.workflow_run_id)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-
-            if open_task_steps.is_empty() {
-                lock_limit_key_pairs_in(&mut tx, log, &hook_pairs, deadline).await?;
-            }
-            if !open_task_steps.is_empty() {
-                let tids: Vec<Uuid> = open_task_steps.iter().map(|(_, tid)| *tid).collect();
-                let by_tid: HashMap<Uuid, i32> =
-                    open_task_steps.iter().map(|&(s, tid)| (tid, s)).collect();
-                let qrows = query_in(
-                    &mut tx,
-                    log,
-                    &PEEK_OPEN_TASK_ATTEMPTS.bind().value(&tids).finish(),
-                    deadline,
-                )
-                .await?;
-
-                let mut cancel_items: Vec<EndTaskRunItem> = Vec::new();
-                let mut running_tids: Vec<Uuid> = Vec::new();
-                let mut limit_ids: Vec<i32> = Vec::new();
-                let mut limit_keys: Vec<Uuid> = Vec::new();
-                let cancel_code = ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING;
-                let _ = lookup_engine_error_code_id_in(&mut tx, log, cancel_code, deadline).await?;
-
-                for row in &qrows {
-                    let tid: Uuid = column(row, &PEEK_OPEN_TASK_ATTEMPTS, "task_run_id")?;
-                    let st: i16 = column(row, &PEEK_OPEN_TASK_ATTEMPTS, "state")?;
-                    let lim_id: Option<i32> =
-                        column(row, &PEEK_OPEN_TASK_ATTEMPTS, "run_limit_id")?;
-                    let lim_key: Option<Uuid> =
-                        column(row, &PEEK_OPEN_TASK_ATTEMPTS, "limit_key_digest")?;
-                    if matches!(st, 1 | 2 | 4 | 6 | 7) {
-                        if let (Some(lid), Some(lk)) = (lim_id, lim_key) {
-                            limit_ids.push(lid);
-                            limit_keys.push(lk);
-                        }
-                        cancel_items.push(
-                            EndTaskRunItem::cancelled(
-                                tid,
-                                begun.retention_class_id,
-                                AttemptEndedBy::WorkflowRunEnding,
-                                cancel_code,
-                            )
-                            .with_known_key_digest(None),
-                        );
-                    } else if st == 3 && pol == 2 {
-                        running_tids.push(tid);
-                    }
-                }
-
-                for &(hook_limit_id, hook_key) in &hook_pairs {
-                    limit_ids.push(hook_limit_id);
-                    limit_keys.push(hook_key);
-                }
-                if !limit_ids.is_empty() {
-                    let _ = query_in(
-                        &mut tx,
-                        log,
-                        &LOCK_LIMIT_KEYS_EXCL_ASC
-                            .bind()
-                            .value(&LOCK_NS_LIMIT_KEY)
-                            .value(&limit_ids)
-                            .value(&limit_keys)
-                            .finish(),
-                        deadline,
-                    )
-                    .await?;
-                }
-
-                if !cancel_items.is_empty() {
-                    let batch_out = end_task_runs_in_tx(
-                        &mut tx,
-                        log,
-                        Some(codec),
-                        &cancel_items,
-                        EndBatchOptions::of_run_locked_at(db_now),
-                        deadline,
-                    )
-                    .await?;
-                    emitted_notices |= batch_out.emitted_notices;
-
-                    let mut applied_seqs: Vec<i32> = Vec::new();
-                    for (tid, item_out) in &batch_out.results {
-                        if matches!(
-                            item_out,
-                            crate::broker::terminalization::EndTaskRunItemOutcome::Applied { .. }
-                                | crate::broker::terminalization::EndTaskRunItemOutcome::AlreadyApplied { .. }
-                        ) {
-                            if let Some(&sseq) = by_tid.get(tid) {
-                                applied_seqs.push(sseq);
-                            }
-                        }
-                    }
-
-                    if !applied_seqs.is_empty() {
-                        let _ = execute_in(
-                            &mut tx,
-                            log,
-                            &DELETE_INBOX_BY_STEPS
-                                .bind()
-                                .value(&begun.workflow_run_id)
-                                .value(&applied_seqs)
-                                .finish(),
-                            deadline,
-                        )
-                        .await?;
-                        for &sseq in &applied_seqs {
-                            let rank = run.next_ended_rank;
-                            run.next_ended_rank += 1;
-                            run.open_steps = (run.open_steps - 1).max(0);
-                            let upd = format!(
-                                "UPDATE horsies.{} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
-                                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                                   AND state = 3 RETURNING step_seq",
-                                leaves.steps_leaf
-                            );
-                            let cancelled_rows = query_unnamed_in(
-                                &mut tx,
-                                log,
-                                "durable_ending_mark_task_cancelled",
-                                &upd,
-                                &[
-                                    ParameterType::Uuid,
-                                    ParameterType::Int4,
-                                    ParameterType::Int2,
-                                    ParameterType::Timestamptz,
-                                    ParameterType::Int4,
-                                ],
-                                &[
-                                    &begun.workflow_run_id,
-                                    &sseq,
-                                    &begun.retention_class_id,
-                                    &db_now,
-                                    &rank,
-                                ],
-                                deadline,
-                            )
-                            .await?;
-                            if !cancelled_rows.is_empty() {
-                                drain_ended.push(sseq);
-                            }
-                        }
-                    }
-                }
-
-                if !running_tids.is_empty() {
-                    let _ = execute_in(
-                        &mut tx,
-                        log,
-                        &MARK_RUNNING_TASKS_STOP_REQUESTED
-                            .bind()
-                            .value(&running_tids)
-                            .value(&db_now)
-                            .value(&AttemptEndedBy::WorkflowRunEnding.to_db_code())
-                            .finish(),
-                        deadline,
-                    )
-                    .await?;
-                    owe_stop_notices_in(&mut tx, log, &running_tids, deadline).await?;
-                    emitted_notices = true;
-                }
-            }
-
-            // The limit key locks of the hooks are held in both branches above.
-            for step in steps_between_attempts {
-                end_step_between_attempts_in(
-                    &mut tx,
-                    log,
-                    own_run,
-                    &leaves.steps_leaf,
-                    step,
-                    EndByWakeUp {
-                        run_locked_at: db_now,
-                        ended_rank: run.next_ended_rank,
-                    },
-                    deadline,
-                )
-                .await?;
-                run.next_ended_rank += 1;
-                run.open_steps = (run.open_steps - 1).max(0);
-                drain_ended.push(step.step_seq);
-                emitted_notices = true;
-            }
-
-            let upd_run_sql = format!(
-                "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 \
-                 WHERE id = $1 AND retention_class_id = $2",
-                leaves.run_leaf
-            );
-            execute_unnamed_in(
-                &mut tx,
-                log,
-                "durable_ending_update_run",
-                &upd_run_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Int2,
-                    ParameterType::Int4,
-                    ParameterType::Int4,
-                ],
-                &[
-                    &begun.workflow_run_id,
-                    &begun.retention_class_id,
-                    &run.open_steps,
-                    &run.next_ended_rank,
-                ],
-                deadline,
-            )
-            .await?;
-
-            let _hook_reports = drain_hooks
-                .start_for_ended_in(&mut tx, log, &drain_ended, db_now, deadline)
-                .await?;
-
-            let end_state = ending.intended_end().to_db_code();
-            Ok(DrainLock::Drained((
-                run.open_steps,
-                cascades,
-                emitted_notices,
-                end_state,
-                pol,
-                run.result_or_error,
-            )))
-        }
-        .await;
-
-        match res {
-            Ok(DrainLock::Drained(tuple)) => {
-                tx.commit(deadline).await.map_err(BrokerError::from)?;
-                tuple
-            }
-            Ok(DrainLock::RunAbsent) => {
-                roll_back(tx, deadline).await?;
-                return Ok(DurableTurnOutcome::RunAbsent);
-            }
-            Ok(DrainLock::LostClaim) => {
-                roll_back(tx, deadline).await?;
-                return Ok(DurableTurnOutcome::LostClaim);
-            }
-            Err(err) => {
-                let _ = roll_back(tx, deadline).await;
-                return Err(err);
-            }
-        }
-    };
-
-    if !cascades.is_empty() {
-        Box::pin(deliver_child_cascades(
-            pool,
-            &mut conn,
-            log,
-            leaves.parent_run(begun),
-            &cascades,
-        ))
-        .await?;
-    }
-    drop(conn);
-
-    if emitted_notices || !cascades.is_empty() {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
-        }
-    }
-
-    if remaining_open <= 0 {
-        // The run went through its ending, whose event names the cause: the
-        // end event is 'ended'.
-        let cause = WorkflowStateChangeCause::Ended.to_db_code();
-        return finish_end_durable_run(
-            pool,
-            log,
-            begun,
-            end_state,
-            result_or_error.as_deref(),
-            Some(end_policy),
-            cause,
-            steps_recorded,
-            notice_pump,
-        )
-        .await;
-    }
-
-    let released = suspend_wake_up(
-        pool,
-        log,
-        &SuspendWakeUpRequest {
-            workflow_run_id: begun.workflow_run_id,
-            retention_class_id: begun.retention_class_id,
-            worker_id: begun.worker_id,
-            claim_generation: begun.claim_generation,
-            steps_recorded,
-            next_due_at: None,
-            next_route_id: None,
-        },
-    )
-    .await?;
-
-    turn_outcome_of_release(
-        begun,
-        released,
-        DurableTurnOutcome::Ending {
-            steps_recorded,
-            open_steps_remaining: remaining_open,
-        },
-    )
-}
-
-/// What the locked part of an ending drain found: the run gone, the claim
-/// lost (nothing written in either), or the drain's facts for the end.
-enum DrainLock<T> {
-    RunAbsent,
-    LostClaim,
-    Drained(T),
 }
 
 /// The outcome of the turn of `begun` after its clean release answered
@@ -7673,29 +6826,14 @@ async fn quarantine_durable_run(
 ) -> Result<QuarantineWrite, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    let request = QuarantineRequest {
-        run: WorkflowRunLocation {
-            workflow_run_id: begun.workflow_run_id,
-            retention_class_id: begun.retention_class_id,
-        },
+    let tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let quarantine = LastWriteQuarantine {
+        begun,
         detail,
-        fence: WakeUpFence {
-            worker_id: begun.worker_id,
-            claim_generation: begun.claim_generation,
-        },
-        steps_recorded,
+        steps_recorded: StepsRecorded::Known(steps_recorded),
+        notice_pump,
     };
-    let written = quarantine_run_in(&mut tx, log, &request, deadline).await?;
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    crash_site(CrashPoint::AfterQuarantineCommit);
-    if let Some(open_pools) = notice_pump {
-        NoticePump::poke(open_pools);
-    }
-    Ok(written)
+    commit_quarantine(tx, log, &quarantine, deadline).await
 }
 
 // ---------------------------------------------------------------------------
@@ -7775,10 +6913,7 @@ pub(super) async fn load_durable_run_row_in(
     let Some(row) = rows.first() else {
         return Ok(None);
     };
-    let origin_code: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "origin")?;
-    let Some(origin) = WorkflowOrigin::from_db_code(origin_code) else {
-        panic!("durable run {workflow_run_id} has origin {origin_code}, outside its CHECK");
-    };
+    let (origin, state) = origin_and_state_of(row, workflow_run_id)?;
     // A durable run (form 2) holds both (CHECK
     // `horsies_workflow_runs_graph_facts_by_form`); a graph run holds
     // neither, and its parent reads it with `load_child_run_row_in`.
@@ -7802,7 +6937,7 @@ pub(super) async fn load_durable_run_row_in(
         parent_workflow_run_id: get_col(row, LOAD_DURABLE_RUN_ROW, "parent_workflow_run_id")?,
         workflow_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "workflow_version_id")?,
         pending_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "pending_version_id")?,
-        state: get_col(row, LOAD_DURABLE_RUN_ROW, "state")?,
+        state,
         intended_end: get_col(row, LOAD_DURABLE_RUN_ROW, "intended_end")?,
         ending_task_policy: get_col(row, LOAD_DURABLE_RUN_ROW, "ending_task_policy")?,
         depth: get_col(row, LOAD_DURABLE_RUN_ROW, "depth")?,
@@ -7825,6 +6960,28 @@ pub(super) async fn load_durable_run_row_in(
         schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
         lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
     }))
+}
+
+/// The origin and the state code of the row of `workflow_run_id`: the state is
+/// one of [`WorkflowRunState`] for every reader of a [`DurableRunRow`]. Pure.
+///
+/// Errors: a column that does not decode; a code outside its CHECK
+/// ([`BrokerError::ReadContract`]).
+fn origin_and_state_of(
+    row: &tokio_postgres::Row,
+    workflow_run_id: Uuid,
+) -> Result<(WorkflowOrigin, i16), BrokerError> {
+    let outside = |column: &'static str, found: i16| {
+        ContractBreach::outside_its_set(format!("workflow run {workflow_run_id}"), column, found)
+    };
+    let origin_code: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "origin")?;
+    let origin =
+        WorkflowOrigin::from_db_code(origin_code).ok_or_else(|| outside("origin", origin_code))?;
+    let state: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "state")?;
+    match WorkflowRunState::from_db_code(state) {
+        Some(_known) => Ok((origin, state)),
+        None => Err(outside("state", state).into()),
+    }
 }
 
 /// The statement that reads a [`ChildRunRow`].
@@ -7898,9 +7055,13 @@ async fn durable_run_input(
         segment: Some(run.segment),
         schedule_name: run.schedule_name.as_deref(),
     };
-    match owner.input_form() {
+    match owner.input_form()? {
         StoredInputForm::SubjectReference => {
-            let text = resolve_end_hook_input_text(pool, log, &run.input, Some(codec)).await?;
+            let stored = StoredHookInput {
+                hook_run: HookRun::Workflow(run.id),
+                reference: &run.input,
+            };
+            let text = resolve_end_hook_input_text(pool, log, stored, Some(codec)).await?;
             Ok(text.map_err(|cause| cause.to_string()))
         }
         StoredInputForm::Value(context) => {
@@ -7957,13 +7118,15 @@ async fn load_active_segment_steps_in(
     for row in &rows {
         let kind_code: i16 = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "kind")?;
         let state_code: i16 = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "state")?;
-        let kind = DurableStepKind::from_db_code(kind_code).ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!("unknown step kind {kind_code}"))
-        })?;
-        let state = DurableStepState::from_db_code(state_code).ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!("unknown step state {state_code}"))
-        })?;
         let step_seq: i32 = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "step_seq")?;
+        let outside = |column: &'static str, code: i16| {
+            let step = format!("step {step_seq} of workflow run {workflow_run_id}");
+            ContractBreach::outside_its_set(step, column, code)
+        };
+        let kind =
+            DurableStepKind::from_db_code(kind_code).ok_or_else(|| outside("kind", kind_code))?;
+        let state = DurableStepState::from_db_code(state_code)
+            .ok_or_else(|| outside("state", state_code))?;
         // Every durable call writes its step with its segment.
         let segment: Option<i32> = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "segment")?;
         let Some(segment) = segment else {
@@ -8100,17 +7263,6 @@ async fn load_active_segment_outcomes_in(
     Ok(out)
 }
 
-/// The quarantine of a task step whose start meets the deployment cause
-/// `deploy_code`: no step is written, and the call is made again at the next
-/// wake-up after an unblock. Pure.
-fn step_start_deployment_problem(step_seq: i32, deploy_code: DeployCode) -> DurableBodyError {
-    DurableBodyError::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
-        step_seq,
-        call: StepCallKind::RunStep,
-        deploy_code,
-    })
-}
-
 /// The key of a run that the durable run `creating_run` starts as a step under
 /// the limit `limit`: the key that a send of the same input takes. For a
 /// limit keyed by an input field, `key_json` is the plain canonical JSON of
@@ -8165,6 +7317,9 @@ where
 /// run and a paused run apply it here; the run deadline and a window that was
 /// due at the begin of the wake-up are applied by `horsies_begin_wake_up`.
 /// Pure.
+///
+/// Panics (a defect): a code that is no run state. The load of the run row
+/// refuses it ([`origin_and_state_of`]).
 fn end_window_is_due(
     state: i16,
     end_window_ends_at: Option<DateTime<Utc>>,
@@ -8182,7 +7337,7 @@ fn end_window_is_due(
             | WorkflowRunState::Cancelled
             | WorkflowRunState::Expired,
         ) => false,
-        None => panic!("a durable run has the state {state}, outside its CHECK"),
+        None => panic!("the state {state} of a loaded durable run is no run state"),
     };
     applies && end_window_ends_at.is_some_and(|ends_at| ends_at <= db_now)
 }
@@ -8341,6 +7496,11 @@ mod end_order_tests {
             (
                 Err(DurableBodyError::LostClaim),
                 EndOrder::AfterTheWorkEnded,
+            ),
+            // A stopped engine can quarantine the run with its error.
+            (
+                Err(DurableBodyError::Broker(BrokerError::ListenerClosed)),
+                EndOrder::AfterTheRounds,
             ),
         ] {
             assert_eq!(EndOrder::of(&ended), order, "{ended:?}");

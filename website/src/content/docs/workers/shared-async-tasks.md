@@ -30,7 +30,7 @@ The worker needs the group `shared_async=SharedAsyncProcesses(count=..., seats_p
 | `count` | 1 to 1,024 | The number of shared async child processes. |
 | `seats_per_process` | 1 to 1,000 | The runs that one child serves at the same time. |
 | `max_drain_time` | required | The bound for a child with a stuck run. The child takes no new run. The worker kills it when only stuck runs remain, or this time after the first run got stuck. |
-| `database_step_connections` | default 0, at most `Database.pool_size` | A number that `horsies check --live` adds to the connections of each child. A [database step](/horsies/concepts/workflows/durable-functions/#database-steps) uses the pool of its child with every value, also with 0. |
+| `database_step_connections` | default 0, at most `Database.pool_size` | A number that `horsies check --live` adds to the connections of each child. A [database step](/horsies/concepts/workflows/durable-functions/#database-steps) uses these connections and holds none of the wake-ups. With 0 it uses the pool of its child. |
 | `recycle_after_count` | default none | The child retires after it served this number of runs. |
 | `recycle_above_memory_bytes` | default none | The child retires above this memory size. |
 
@@ -42,7 +42,7 @@ The coroutines of one child share one process, one event loop and one memory. On
 
 - A body must not block the event loop. Use `await` for I/O, or make the task a `def` task.
 - A `def` body in an `async` function (`time.sleep`, a blocking client) blocks the loop.
-- The loop of a child that does not turn for 5 seconds is blocked. The worker kills the child. The run that holds the loop ends `TASK_BLOCKED_EVENT_LOOP`, also when an asyncio task that its body started holds it. The runs beside it end `NEIGHBOUR_BLOCKED_LOOP`.
+- The loop of a child that does not turn for 5 seconds is blocked. The worker kills the child. A pause of the whole worker (a frozen container or host) does not count. The run that holds the loop ends `TASK_BLOCKED_EVENT_LOOP`, also when an asyncio task that its body started holds it. The runs beside it end `NEIGHBOUR_BLOCKED_LOOP`.
 - `sys.exit()` in a body is an exception of that body: only its attempt ends, with `UNHANDLED_EXCEPTION`. `os._exit()` ends the child and every run in it.
 - `asyncio.to_thread` uses the default executor of the loop. All seats of the child share its threads. Python gives it `min(32, CPUs + 4)` threads, whatever the number of seats. For more threads, call `asyncio.get_running_loop().set_default_executor(...)` in an `async def` [start hook](/horsies/workers/child-process-hooks/).
 - The codes that the runs of a killed child get are in [Choosing an Execution Mode](/horsies/workers/execution-modes/#what-a-crash-or-a-timeout-does-in-each-mode).

@@ -246,6 +246,9 @@ async fn walk(
 /// wake-up once.
 #[tokio::test]
 async fn a_wake_up_release_and_the_reap_of_its_dead_worker_end_in_every_order() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let bounds = WalkBounds {
         preemptions: 2,
         freezes: FreezeMoves::Off,
@@ -267,6 +270,9 @@ async fn a_wake_up_release_and_the_reap_of_its_dead_worker_end_in_every_order() 
 /// locks.
 #[tokio::test]
 async fn a_frozen_release_or_reap_does_not_stop_the_other_when_the_server_ends_idle_transactions() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let bounds = WalkBounds {
         preemptions: 0,
         freezes: FreezeMoves::AtMostOnePerOrder,
@@ -288,6 +294,9 @@ async fn a_frozen_release_or_reap_does_not_stop_the_other_when_the_server_ends_i
 /// stuck behind the frozen worker.
 #[tokio::test]
 async fn without_the_idle_transaction_timeout_the_reaper_waits_behind_a_frozen_release() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let bounds = WalkBounds {
         preemptions: 0,
         freezes: FreezeMoves::AtMostOnePerOrder,

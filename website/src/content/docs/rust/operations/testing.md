@@ -9,7 +9,8 @@ tags: [rust, testing, TestRuntime, TestSettings, CrashPoint, CallName, check]
 
 `TestRuntime::run(definitions, settings, async |rt| { .. }).await` runs the engine in the test process on a real
 PostgreSQL test database. It has a clock that the test moves and fault switches. The task bodies run in the test
-process, with no child process.
+process, with no child process. A body has the timeout, the stop request and the cancel grace that a worker gives it, and
+these times pass in real time, not on the test clock.
 
 ## A Test of a Task
 

@@ -38,6 +38,8 @@ use crate::db::{Transaction, WorkDeadline};
 use uuid::Uuid;
 
 #[cfg(test)]
+mod range_lifetime_tests;
+#[cfg(test)]
 mod tests;
 
 /// Runs one partition coverage pass on `pool` (aligned period leaves, forever

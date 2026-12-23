@@ -3,15 +3,17 @@
 //! The begin of the wake-up read `pending_version_id`, and the host runs the
 //! code of that version: the wake-up replays the current segment with it.
 //! - Every call matches and the code reaches the end of the recorded steps
-//!   (its first new call, or its end): one transaction under the wake-up's
-//!   fence moves the run (`workflow_version_id` set, the pending move cleared
-//!   by a compare-and-swap on the replayed version) and writes the event
-//!   "version moved"; the frontier goes on with the new code. That
+//!   (its first call that starts work, its first refused `new_segment` that
+//!   the journal does not hold, or its end): one transaction under the
+//!   wake-up's fence moves the run (`workflow_version_id` set, the pending
+//!   move cleared by a compare-and-swap on the replayed version) and writes
+//!   the event "version moved"; the frontier goes on with the new code. That
 //!   transaction first checks the buffered signals under lock X(R): the
 //!   oldest one whose name the replayed version does not accept (a signal
 //!   that arrived after the move was recorded) refuses the move as a
 //!   difference, and nothing of the replay is written.
-//! - The first difference (a journal mismatch, a changed step input, or the
+//! - The first difference (a journal mismatch, a changed step input, new work
+//!   at a step number that has no record while later steps have one, or the
 //!   code's end before the recorded steps end): the body unwinds with nothing
 //!   of the replay written; one transaction clears the pending move by the
 //!   same compare-and-swap and writes the event "version move refused" with
@@ -38,6 +40,7 @@ use super::{
     insert_version_move_event_in, read_signal_not_accepted_in, BufferedSignals, MoveDifference,
     VersionMoveEvent,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_in, roll_back};
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -138,7 +141,8 @@ pub(crate) const fn mismatch_in_replay(
         | QuarantineReason::EndHookTargetNotInDefinitions
         | QuarantineReason::StepStartDeploymentProblem
         | QuarantineReason::ObservedRunNotInDefinitions
-        | QuarantineReason::SentRunNotInDefinitions => {
+        | QuarantineReason::SentRunNotInDefinitions
+        | QuarantineReason::DatabaseStatementRefused => {
             if journal_replayed {
                 MismatchInReplay::AfterReplay
             } else {
@@ -230,19 +234,21 @@ pub(crate) async fn settle_move_replay(
 }
 
 impl DurableContext {
-    /// The cursor's answer while the wake-up replays a pending version: a
-    /// replayed step passes; the first new call moves the run first; a
-    /// mismatch inside the recorded steps refuses the move.
+    /// The cursor's answer while the wake-up replays a pending version: a call
+    /// that only reads its record passes; the first call that starts work (a
+    /// new step, or the next attempt of an open inline or database step) moves
+    /// the run first; a mismatch inside the recorded steps refuses the move.
     pub(in crate::workflow_engine::durable) async fn advance_move_replay(
         &mut self,
         advanced: Result<ReplayDecision, ReplayMismatch>,
         pair: VersionPair,
     ) -> Result<ReplayDecision, DurableBodyError> {
         match advanced {
-            Ok(ReplayDecision::Replayed(row)) => Ok(ReplayDecision::Replayed(row)),
-            Ok(ReplayDecision::NewStep { step_seq }) => {
-                self.commit_version_move(pair).await?;
-                Ok(ReplayDecision::NewStep { step_seq })
+            Ok(decision) => {
+                if let Some(step_seq) = decision.starts_work_at() {
+                    self.move_before_work(pair, step_seq).await?;
+                }
+                Ok(decision)
             }
             Err(mismatch) => match mismatch_in_replay(&mismatch, self.cursor.journal_replayed()) {
                 MismatchInReplay::Differs(difference) => {
@@ -253,6 +259,50 @@ impl DurableContext {
                     Err(self.replay_mismatch_error(mismatch))
                 }
             },
+        }
+    }
+
+    /// The body error of a mismatch that `new_segment` met: the call is
+    /// synchronous, so it moves no run itself. While the wake-up replays a
+    /// pending version, a mismatch inside the recorded steps refuses the move,
+    /// and one after them is the new version's own: the body's end moves the
+    /// run before its quarantine. Pure.
+    pub(in crate::workflow_engine::durable) fn new_segment_mismatch_error(
+        &self,
+        mismatch: ReplayMismatch,
+    ) -> DurableBodyError {
+        match self.version_move {
+            MoveReplay::Replaying(_) => {}
+            MoveReplay::OwnVersion | MoveReplay::Moved => {
+                return self.replay_mismatch_error(mismatch)
+            }
+        }
+        match mismatch_in_replay(&mismatch, self.cursor.journal_replayed()) {
+            MismatchInReplay::Differs(difference) => {
+                DurableBodyError::VersionMoveRefused(difference)
+            }
+            MismatchInReplay::AfterReplay => self.replay_mismatch_error(mismatch),
+        }
+    }
+
+    /// Moves the run to the replayed version before its code writes at the
+    /// step `step_seq`: what the code writes there belongs to the version that
+    /// the run then has.
+    ///
+    /// Errors: recorded steps after `step_seq` that the code did not replay
+    /// ([`DurableBodyError::VersionMoveRefused`] with
+    /// [`MoveDifference::JournalMismatch`], nothing written; the wake-up's end
+    /// refuses the move); those of [`Self::commit_version_move`].
+    pub(in crate::workflow_engine::durable) async fn move_before_work(
+        &mut self,
+        pair: VersionPair,
+        step_seq: i32,
+    ) -> Result<(), DurableBodyError> {
+        match self.cursor.journal_replayed() {
+            true => self.commit_version_move(pair).await,
+            false => Err(DurableBodyError::VersionMoveRefused(
+                MoveDifference::JournalMismatch { step_seq },
+            )),
         }
     }
 
@@ -392,7 +442,8 @@ enum Swap {
 
 /// Reads the facts of the version that the run moved to.
 ///
-/// Panics (a defect): no row of a version that the run's row names.
+/// Errors: a failed statement; no row of a version that the run's row names
+/// ([`BrokerError::ReadContract`]).
 async fn read_version_meta_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -403,9 +454,10 @@ async fn read_version_meta_in(
         .bind()
         .value(&workflow_version_id)
         .finish();
-    let row = first_row(query_in(tx, log, &statement, deadline).await?).unwrap_or_else(|| {
-        panic!("workflow version {workflow_version_id} that a run moved to has no registry row")
-    });
+    let row = first_row(query_in(tx, log, &statement, deadline).await?).ok_or_else(|| {
+        let subject = format!("workflow version {workflow_version_id}, which a run moved to,");
+        ContractBreach::row_missing(subject, "horsies_workflow_versions")
+    })?;
     Ok(VersionMeta {
         workflow_id: column(&row, &READ_VERSION_META, "workflow_id")?,
         workflow_version_id,
@@ -570,3 +622,6 @@ async fn write_refusal_in_tx(
     .await?;
     Ok(Swap::Changed)
 }
+
+#[cfg(test)]
+mod work_tests;

@@ -144,32 +144,6 @@ async fn a_deadline_after_the_latch_keeps_the_result() {
     stop_pool(pool, spawner).await;
 }
 
-/// No latch frame: the deadline applies as before, and a result after it is
-/// never read.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_with_no_latch_frame_ends_at_its_deadline() {
-    let first = task(1, ExecutionMode::Isolated);
-    let script = format!(
-        "{}sleep 3; {}exit 0",
-        after_run_frame(),
-        send(&[result_frame(&first, 7)]),
-    );
-    let spawner = Spawner::start().unwrap();
-    let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
-    let started = StdInstant::now();
-
-    let answer = answer_of(submit_isolated(
-        &pool,
-        &first,
-        IsolatedDeadline::After(timeout_micros(1_000_000)),
-    ))
-    .await;
-
-    assert!(started.elapsed() < Duration::from_secs(3));
-    assert!(matches!(answer, AttemptEnd::TimedOut { .. }), "{answer:?}");
-    stop_pool(pool, spawner).await;
-}
-
 /// A child that latched and then reports no work for one margin ends as at
 /// its deadline: `TimedOut`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

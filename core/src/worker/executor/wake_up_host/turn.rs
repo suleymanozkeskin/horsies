@@ -150,7 +150,7 @@ const fn steps_of(decision: &WakeUpBodyDecision) -> i32 {
         | WakeUpBodyDecision::WorkflowRunEnded { steps_recorded }
         | WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded }
         | WakeUpBodyDecision::NewSegment { steps_recorded }
-        | WakeUpBodyDecision::TransientDbFailure { steps_recorded, .. } => *steps_recorded,
+        | WakeUpBodyDecision::TransientDbFailure { steps_recorded } => *steps_recorded,
     }
 }
 
@@ -172,14 +172,11 @@ fn ends(
 
 /// The end of a wake-up whose body met a database failure that may clear:
 /// not blamed, and never a clean end. Pure.
-fn ends_by_database_failure(
-    retry_due_at: Option<DateTime<Utc>>,
-    body_dropped: Arc<AtomicBool>,
-) -> RunEnd {
+fn ends_by_database_failure(body_dropped: Arc<AtomicBool>) -> RunEnd {
     ends(
         SeatEndCode::DatabaseCallFailed,
         WakeUpPhase::HorsiesDbCall,
-        retry_due_at,
+        None,
         true,
         body_dropped,
     )
@@ -349,9 +346,7 @@ impl<'a> Turn<'a> {
             BodyEnd::Aborted => self.panic_at_an_abort_that_no_host_asked(),
         };
         match decision {
-            WakeUpBodyDecision::TransientDbFailure { retry_due_at, .. } => {
-                ends_by_database_failure(retry_due_at, body_dropped)
-            }
+            WakeUpBodyDecision::TransientDbFailure { .. } => ends_by_database_failure(body_dropped),
             WakeUpBodyDecision::Suspend { .. }
             | WakeUpBodyDecision::ReArm { .. }
             | WakeUpBodyDecision::Yield { .. }
@@ -480,9 +475,7 @@ impl<'a> Turn<'a> {
             | WakeUpBodyDecision::NewSegment { .. } => {
                 ends(ended_how, current, None, false, body_dropped)
             }
-            WakeUpBodyDecision::TransientDbFailure { retry_due_at, .. } => {
-                ends_by_database_failure(retry_due_at, body_dropped)
-            }
+            WakeUpBodyDecision::TransientDbFailure { .. } => ends_by_database_failure(body_dropped),
         }
     }
 

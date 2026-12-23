@@ -21,6 +21,7 @@ use crate::operations::commands::{
     RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule, ResumeWorkflowRun, SetMaxOpen,
     UnblockWorkflowRun,
 };
+use crate::operations::operation::EarlierCall;
 use crate::operations::ops::DrainWorker;
 use crate::operations::repeat::{
     FirstCall, LostCallUnreadable, Repeat, RepeatAnswer, RepeatedAnswer,
@@ -115,6 +116,10 @@ impl WireOperation for Repeat {
 
     fn target_of(request: &Self::Request) -> SubjectTarget {
         crate::operations::CoreOperation::target(&request.lost.repeat)
+    }
+
+    fn earlier_call_of(request: &Self::Request) -> EarlierCall {
+        crate::operations::CoreOperation::earlier_call(&request.lost.repeat)
     }
 
     fn build<'a>(request: RepeatRequest, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {

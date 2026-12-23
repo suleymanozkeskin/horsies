@@ -101,6 +101,33 @@ fn decode_parent_bytes(bytes: &[u8]) -> Result<ParentFrame, ParentFrameRefusal> 
     decode_parent_frame(&meta, body)
 }
 
+/// A frame that waited before its write carries the run lease that is left then,
+/// and 0 when the lease ended in the wait: the child never counts a longer lease
+/// than its worker has. `frame_with` makes the frame `kind` with a lease.
+fn assert_the_wait_is_taken_from_the_lease(
+    kind: &str,
+    frame_with: impl Fn(RunLease) -> ParentFrame,
+) {
+    let lease = |micros| RunLease::Until {
+        remaining_micros: RunLeaseMicros::new(micros).unwrap(),
+    };
+    let waited = std::time::Duration::from_millis(1_500);
+    for (given, left) in [
+        (lease(25_000_000), lease(23_500_000)),
+        (lease(1_000_000), lease(0)),
+        (RunLease::NotEnforced, RunLease::NotEnforced),
+    ] {
+        let bytes = encode_waited_parent_frame(&frame_with(given), waited)
+            .unwrap()
+            .to_bytes();
+        assert_eq!(
+            decode_parent_bytes(&bytes),
+            Ok(frame_with(left)),
+            "{kind}: {given:?}"
+        );
+    }
+}
+
 /// Encode, check the bytes, decode, check the frame.
 fn assert_child_bytes(frame: &ChildFrame, expected: &[u8]) {
     let bytes = encode_child_frame(frame).unwrap().to_bytes();

@@ -135,7 +135,8 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 pub enum OnStopRequest {
     /// The child process is killed after the cancel grace.
     KillAfterGrace,
-    /// The body reads `attempt.stop_request()` and stops itself; no kill.
+    /// The body reads `attempt.stop_request()` and stops itself. The child process is killed only when the body goes on
+    /// for 5 s after the timeout of the task.
     LeaveToBody,
 }
 
@@ -1152,7 +1153,10 @@ macro_rules! durable_function_spec {
             pub fn max_steps_per_segment(self, steps: u32) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            /// Declares a definition that the body waits on through dynamic dispatch, for the run-limit cycle check.
+            /// Declares a definition that the body scan cannot name: a step or a child that the body calls through a
+            /// helper or a variable (for the run-limit cycle check), and each run that the body reads (`ctx.state`,
+            /// `ctx.published`) or waits on (`ChangeOf`). A read or a wait of a run whose definition is not declared
+            /// quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
             pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> $spec<D> {
                 unimplemented!("API design crate")
             }

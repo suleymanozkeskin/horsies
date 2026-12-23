@@ -31,6 +31,9 @@
 //! 3. `pairs::walk_plan` (bounds, timeout, order limit, end), then
 //!    `database::WalkTemplate::seal` on the setup's database, then
 //!    `walk_pair::walk_pair`; the test asserts on the report.
+//! 4. The test returns at once when it does not run in the process of the
+//!    walks (`pairs::OWN_PROCESS`): a span sink that another test installs
+//!    changes the statements of a path.
 
 #![deny(
     clippy::too_many_lines,

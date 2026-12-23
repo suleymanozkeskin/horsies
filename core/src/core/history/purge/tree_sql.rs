@@ -28,22 +28,12 @@
     clippy::unused_result_ok
 )]
 
-use chrono::{DateTime, Utc};
-use uuid::Uuid;
-
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::WORKFLOW_RUNS_TABLE;
+use crate::core::history::periods::sql_days;
 use crate::core::history::purge::leaf_sql::{TASK_RUNS, TASK_RUN_ENDS};
+use crate::core::history::purge::places::PageCursor;
 use crate::core::history::purge::range::RangeLeaves;
-
-/// Where a page of roots starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PageCursor {
-    /// The first page: before every root.
-    Start,
-    /// The page after the root with this end time and id.
-    After { ended_at: DateTime<Utc>, id: Uuid },
-}
 
 /// The page statement of ended roots past the cutoff, oldest first. `$1`:
 /// the retention period in days; `$2`: the page size; with a cursor: `$3`
@@ -59,10 +49,11 @@ pub(super) fn root_page_statement(
         PageCursor::Start => "",
         PageCursor::After { .. } => " AND (ended_at, id) > ($3::timestamptz, $4::uuid)",
     };
+    let period = sql_days!("$1");
     Ok(format!(
         "SELECT id, ended_at FROM horsies.{workflow_runs} \
          WHERE depth = 0 AND ended_at IS NOT NULL \
-           AND ended_at <= horsies.horsies_now() - make_interval(days => $1::integer){after} \
+           AND ended_at <= horsies.horsies_now() - {period}{after} \
          ORDER BY ended_at, id LIMIT $2::bigint"
     ))
 }
@@ -107,9 +98,10 @@ pub(super) fn eligible_roots_statement(leaves: &RangeLeaves) -> Result<String, H
     let workflow_runs = leaves.leaf(WORKFLOW_RUNS_TABLE)?;
     let task_runs = leaves.leaf(TASK_RUNS)?;
     let ends = leaves.leaf(TASK_RUN_ENDS)?;
+    let period = sql_days!("$3");
     Ok(format!(
         "WITH cand AS (SELECT DISTINCT u.root_id FROM unnest($1::uuid[]) AS u(root_id)), \
-         cutoff AS (SELECT horsies.horsies_now() - make_interval(days => $3::integer) AS at), \
+         cutoff AS (SELECT horsies.horsies_now() - {period} AS at), \
          tree AS ( \
              SELECT c.root_id, w.id AS wf_id, w.ended_at, w.key_digest \
              FROM cand c JOIN horsies.{workflow_runs} w \

@@ -25,7 +25,8 @@ use super::{StartLimitDisposition, StartMode, StartWorkflowError};
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
-use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
+use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::width::item_index_i32;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
@@ -187,7 +188,7 @@ pub(super) fn stored_limit_of(registered: Option<i64>) -> Result<usize, StartWor
 /// [`StartWorkflowError::ClusterSettingsNotRegistered`].
 pub(crate) fn check_start_items(
     items: &[PreparedWorkflowStart],
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     registered_limit: Option<i64>,
 ) -> Result<(), StartWorkflowError> {
     let limit = stored_limit_of(registered_limit)?;
@@ -228,7 +229,7 @@ fn check_sizes(
 fn check_run_id_clock(
     index: usize,
     item: &PreparedWorkflowStart,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     mode: StartMode,
 ) -> Result<(), StartWorkflowError> {
     let Some(id_time) = uuid7_birth_at(item.workflow_run_id) else {
@@ -237,37 +238,37 @@ fn check_run_id_clock(
         }
         .into());
     };
-    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
-    let skewed = (id_time - db_now).abs() > max_skew;
-    match (mode, skewed) {
-        (StartMode::Fresh, true) => Err(StartWorkflowError::ClientClockSkewTooLarge {
-            item_index: index,
-            workflow_run_id: item.workflow_run_id,
-            id_time,
-            db_now,
-        }),
-        (StartMode::Fresh, false) | (StartMode::Repeat, _) => Ok(()),
+    match (mode, db_now.check_id_time(id_time)) {
+        (StartMode::Fresh, Err(IdTimeTooFar { from })) => {
+            Err(StartWorkflowError::ClientClockSkewTooLarge {
+                item_index: index,
+                workflow_run_id: item.workflow_run_id,
+                id_time,
+                db_now: from,
+            })
+        }
+        (StartMode::Fresh, Ok(())) | (StartMode::Repeat, _) => Ok(()),
     }
 }
 
-/// The due time of an item: never before the database clock, so the
-/// `due_at >= started_at` check of the row holds under a slow client clock.
+/// The due time of an item of a call at the database time `called_at`: never
+/// before the call, so the `due_at >= started_at` check of the row holds under
+/// a slow client clock.
 fn due_of(
     item: &PreparedWorkflowStart,
-    db_now: DateTime<Utc>,
+    called_at: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, StartWorkflowError> {
     let over_maximum =
         |delay_secs: u64| WorkflowStartValidationError::DueTimeOverMaximum { delay_secs };
     match item.due {
-        WorkflowStartDue::Immediate => Ok(db_now),
-        WorkflowStartDue::At(at) => Ok(at.max(db_now)),
+        WorkflowStartDue::Immediate => Ok(called_at),
+        WorkflowStartDue::At(at) => Ok(at.max(called_at)),
         WorkflowStartDue::AfterDelay(delay) => {
             let delta =
                 ChronoDuration::from_std(delay).map_err(|_| over_maximum(delay.as_secs()))?;
-            let due = db_now
+            called_at
                 .checked_add_signed(delta)
-                .ok_or_else(|| over_maximum(delay.as_secs()))?;
-            Ok(due.max(db_now))
+                .ok_or_else(|| over_maximum(delay.as_secs()).into())
         }
     }
 }
@@ -308,12 +309,14 @@ fn deadline_of(
 }
 
 /// The sizes, the run id clock and the timing of every item, at the database
-/// clock `db_now`.
+/// clock `db_now`. A run starts at the start of its transaction. Its due time
+/// and its delay count from the time of the call ([`CallClock::counts_from`]),
+/// which can be long after it.
 ///
 /// Errors: the refusal of the first item that breaks a bound.
 pub(super) fn resolve_timings(
     items: &[PreparedWorkflowStart],
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     limit: usize,
     mode: StartMode,
 ) -> Result<Vec<ResolvedTiming>, StartWorkflowError> {
@@ -322,11 +325,12 @@ pub(super) fn resolve_timings(
     for (index, item) in items.iter().enumerate() {
         check_sizes(index, item, limit, &mut total_bytes)?;
         check_run_id_clock(index, item, db_now, mode)?;
-        let due_at = due_of(item, db_now)?;
+        let called_at = db_now.counts_from();
+        let due_at = due_of(item, called_at)?;
         timings.push(ResolvedTiming {
-            started_at: db_now,
+            started_at: db_now.transaction_start,
             due_at,
-            is_delayed: due_at > db_now,
+            is_delayed: due_at > called_at,
             deadline: deadline_of(index, item, due_at)?,
         });
     }
@@ -383,6 +387,38 @@ pub(super) fn period_entries(
         }
     }
     Ok(entries)
+}
+
+/// The forever classes of `class_kinds`. Pure.
+pub(super) fn forever_classes(class_kinds: &ClassKinds) -> BTreeSet<i16> {
+    class_kinds
+        .iter()
+        .filter(|(_class, kind)| **kind == (WORKFLOW_FAMILY, FOREVER_KIND))
+        .map(|(class, _kind)| *class)
+        .collect()
+}
+
+/// Refuses the first item whose class is in `unopened`, the forever classes
+/// whose partitions do not exist yet. A forever class has no range, so the
+/// refusal names none: the next coverage pass opens the class. Pure.
+///
+/// Errors: [`StartWorkflowError::IdRangeNotOpen`].
+pub(super) fn refuse_unopened_classes(
+    items: &[PreparedWorkflowStart],
+    unopened: &BTreeSet<i16>,
+) -> Result<(), StartWorkflowError> {
+    let refused = items
+        .iter()
+        .enumerate()
+        .find(|(_index, item)| unopened.contains(&item.retention_class_id));
+    match refused {
+        Some((item_index, item)) => Err(StartWorkflowError::IdRangeNotOpen {
+            item_index,
+            retention_class_id: item.retention_class_id,
+            range_id: None,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The period range of each item that has one, and the distinct ranges, sorted.

@@ -5,7 +5,10 @@
 //!
 //! The answer is the value (completed), or a recorded failure: the target is
 //! gone, the run is of another definition than the caller's ref names, or the
-//! value is not published. A workflow run target is read under its lock S.
+//! value is not published. A workflow run target is read under its lock S. A
+//! task run has no lock that holds back its purge: the definition of the run
+//! and its published value come from one statement, and its state is read as
+//! [`read_stored_task_run_state_in_tx`] says.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,16 +29,17 @@ use super::{
     WorkflowRunTarget, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    checkout_batch, first_row, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::read_stored_task_run_state_in_tx;
 use crate::broker::workflow_reads::{
-    classify_absent_run_in, read_stored_workflow_run_state_in_tx, LeafPresence,
+    classify_absent_run_in, hold_leaf_in, read_stored_workflow_run_state_in_tx, LeafPresence,
     WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::db::{IsolationLevel, ParameterType, Row, Transaction, WorkDeadline};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::refusal::RegisteredName;
 use crate::worker::executor::protocol::WakeUpPhase;
@@ -59,12 +63,6 @@ use crate::workflow_engine::signals::target_run::{
 use crate::workflow_engine::signals::RunLockMode;
 
 const TASK_READ: &str = "durable_recorded_read_task";
-
-static LEAF_PRESENT: TypedStatement = TypedStatement::new(
-    "durable_recorded_read_leaf_present",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
-    &[ParameterType::Text],
-);
 
 /// The run that a recorded read names, with the definition name of the caller's ref.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,11 +212,9 @@ pub enum RecordedRead {
 }
 
 fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, DurableBodyError> {
-    let encoded = stored.encode().map_err(|detail| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "recorded read did not encode: {detail}"
-        )))
-    })?;
+    let encoded = stored
+        .encode()
+        .map_err(|cause| ContractBreach::does_not_encode("the record of a read", cause))?;
     let code = match stored {
         StoredRecordedRead::WorkflowState { .. }
         | StoredRecordedRead::TaskState { .. }
@@ -253,9 +249,10 @@ fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, D
 /// the history read.
 fn another_definition(found: &str) -> Result<StoredRecordedRead, DurableBodyError> {
     let found = RegisteredName::new(found.to_owned()).map_err(|cause| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "the stored definition name of a read target is no registered name: {cause}"
-        )))
+        ContractBreach::does_not_decode(
+            format!("the stored definition name {found:?} of a read target"),
+            cause,
+        )
     })?;
     Ok(StoredRecordedRead::Refused(
         RecordedReadRefusal::RunOfAnotherDefinition { found },
@@ -587,13 +584,16 @@ fn published_read(read: MemberFactRead) -> Result<StoredRecordedRead, DurableBod
     }
 }
 
-/// The leaf tables of one task run's facts; `None`: its leaves are gone.
+/// The leaf tables of one task run's facts.
 struct TaskLeaves {
     meta: RetentionClassMeta,
     runs: String,
     published: String,
 }
 
+/// The leaves of the task run `run`, whose run leaf `tx` holds from here on
+/// ([`hold_leaf_in`]): no later read of `tx` finds one of them gone. `None`:
+/// its class is not registered or its run leaf does not exist.
 async fn task_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -611,18 +611,10 @@ async fn task_leaves_in(
         runs: leaf("horsies_task_runs")?,
         published: leaf("horsies_task_run_published_values")?,
     };
-    let rows = query_in(
-        tx,
-        log,
-        &LEAF_PRESENT.bind().value(&leaves.runs).finish(),
-        deadline,
-    )
-    .await?;
-    let present = match first_row(rows) {
-        Some(row) => column::<bool>(&row, &LEAF_PRESENT, "present")?,
-        None => false,
-    };
-    Ok(present.then_some(leaves))
+    match hold_leaf_in(tx, log, &leaves.runs, deadline).await? {
+        LeafPresence::Present => Ok(Some(leaves)),
+        LeafPresence::Missing => Ok(None),
+    }
 }
 
 async fn read_task_run(
@@ -652,20 +644,17 @@ async fn read_task_run(
             })
         }
         ReadFact::PublishedValue { value_name_id } => {
-            let sql = format!(
-                "SELECT tn.name AS task_name \
-                 FROM horsies.{runs} t \
-                 JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-                 WHERE t.id = $1 AND t.retention_class_id = $2",
-                runs = leaves.runs
-            );
             let rows = query_unnamed_in(
                 tx,
                 log,
                 TASK_READ,
-                &sql,
-                &[ParameterType::Uuid, ParameterType::Int2],
-                &[&run.task_run_id, &run.retention_class_id],
+                &task_published_sql(&leaves),
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int2,
+                    ParameterType::Int4,
+                ],
+                &[&run.task_run_id, &run.retention_class_id, &value_name_id],
                 deadline,
             )
             .await
@@ -677,46 +666,46 @@ async fn read_task_run(
             if found != task_name {
                 return another_definition(&found);
             }
-            read_task_published(tx, log, &leaves, run, value_name_id, deadline).await
+            published_of_task_row(&row)
         }
     }
 }
 
-async fn read_task_published(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    leaves: &TaskLeaves,
-    run: TaskRunLocation,
-    value_name_id: i32,
-    deadline: WorkDeadline,
-) -> Result<StoredRecordedRead, DurableBodyError> {
-    let sql = format!(
-        "SELECT publish_count, value FROM horsies.{} \
-         WHERE task_run_id = $1 AND value_name_id = $2 AND retention_class_id = $3",
-        leaves.published
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        TASK_READ,
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int4,
-            ParameterType::Int2,
-        ],
-        &[&run.task_run_id, &value_name_id, &run.retention_class_id],
-        deadline,
+/// The definition name of a task run and its published value `$3`. One
+/// snapshot shows every row of a run or none: the purge deletes them in one
+/// transaction.
+fn task_published_sql(leaves: &TaskLeaves) -> String {
+    format!(
+        "SELECT tn.name AS task_name, pv.publish_count, pv.value \
+         FROM horsies.{runs} t \
+         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN horsies.{published} pv \
+           ON pv.task_run_id = t.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
+         WHERE t.id = $1 AND t.retention_class_id = $2",
+        runs = leaves.runs,
+        published = leaves.published,
     )
-    .await
-    .map_err(BrokerError::from)?;
-    let Some(row) = first_row(rows) else {
-        return Ok(StoredRecordedRead::NotPublished);
-    };
-    Ok(StoredRecordedRead::TaskPublished {
-        publish_count: task_value(&row, "publish_count")?,
-        stored_value: task_value(&row, "value")?,
-    })
+}
+
+/// The published value of `row` ([`task_published_sql`]): not published when
+/// the run has no row of that name.
+///
+/// Errors: a value with no count, or a count with no value.
+fn published_of_task_row(row: &Row) -> Result<StoredRecordedRead, DurableBodyError> {
+    let publish_count: Option<i32> = task_value(row, "publish_count")?;
+    let stored_value: Option<Vec<u8>> = task_value(row, "value")?;
+    match (publish_count, stored_value) {
+        (Some(publish_count), Some(stored_value)) => Ok(StoredRecordedRead::TaskPublished {
+            publish_count,
+            stored_value,
+        }),
+        (None, None) => Ok(StoredRecordedRead::NotPublished),
+        (Some(_), None) | (None, Some(_)) => Err(BrokerError::from(RowDecodeError::Shape {
+            statement: TASK_READ,
+            reason: "a published value has only one of its count and its value".to_owned(),
+        })
+        .into()),
+    }
 }
 
 fn task_value<'row, T: tokio_postgres::types::FromSql<'row>>(

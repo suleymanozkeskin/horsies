@@ -22,7 +22,8 @@ pub struct TaskInputRead {
 /// Result of probing a task run's terminal end status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskEndRead {
-    /// Run is still live in `horsies_attempt_queue`.
+    /// The run is open: an entry of `horsies_attempt_queue`, or the task run of
+    /// an inline or a database step, which runs inside a wake-up.
     Pending {
         retention_class_id: i16,
         state: LiveAttemptFacts,

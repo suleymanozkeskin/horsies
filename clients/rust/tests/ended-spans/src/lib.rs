@@ -14,9 +14,12 @@ use serde::{Deserialize, Serialize};
 
 pub mod otlp;
 
-/// The timeout of the tasks that outlive it: the worker kills the child of an isolated one at this time, and a shared
-/// child ends the attempt of a shared one at this time.
+/// The timeout of the tasks that outlive it. The worker kills the child of an isolated one [`CANCEL_GRACE`] after it, and
+/// a shared child ends the attempt of a shared one in that time.
 pub const TASK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The cancel grace of the tasks that outlive their timeout.
+const CANCEL_GRACE: Duration = Duration::from_secs(1);
 
 /// How long a body that outlives its timeout waits: far past [`TASK_TIMEOUT`].
 const BODY_WAIT: Duration = Duration::from_secs(60);
@@ -37,7 +40,7 @@ impl Task for HoldUntilTimeout {
     type Error = NoError;
 
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, TASK_TIMEOUT)
+        TaskSpec::new(Execution::Isolated, TASK_TIMEOUT).cancel_grace(CANCEL_GRACE)
     }
 
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
@@ -123,7 +126,7 @@ impl Task for SharedHolds {
     type Error = NoError;
 
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, TASK_TIMEOUT).cancel_grace(Duration::from_secs(1))
+        TaskSpec::new(Execution::Shared, TASK_TIMEOUT).cancel_grace(CANCEL_GRACE)
     }
 
     async fn run(_attempt: Attempt, input: u32) -> Result<u32, AttemptStop<NoError>> {

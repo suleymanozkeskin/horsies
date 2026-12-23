@@ -28,6 +28,7 @@
 
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::task::TaskRunOrigin;
@@ -62,23 +63,23 @@ pub(crate) enum StoredInputForm {
 impl StoredInputOwner<'_> {
     /// The form of the run's stored input. Pure.
     ///
-    /// Panics on a scheduled run in its first segment with no schedule name:
-    /// the run table's CHECK pairs origin 2 with its schedule.
-    pub(crate) fn input_form(&self) -> StoredInputForm {
+    /// Errors: a scheduled run in its first segment with no schedule name, which
+    /// the run table's CHECK pairs with origin 2.
+    pub(crate) fn input_form(&self) -> Result<StoredInputForm, ContractBreach> {
         let tree = CodecContext::new(
             CodecRole::Input,
             CodecRoot::workflow_run(self.root_workflow_run_id),
         );
         let first_segment = self.segment.is_none_or(|segment| segment == FIRST_SEGMENT);
         match (self.origin, first_segment, self.schedule_name) {
-            (WorkflowOrigin::ScheduleFire, true, Some(name)) => StoredInputForm::Value(
+            (WorkflowOrigin::ScheduleFire, true, Some(name)) => Ok(StoredInputForm::Value(
                 CodecContext::new(CodecRole::StoredScheduleInput, schedule_codec_root(name)),
-            ),
-            (WorkflowOrigin::ScheduleFire, true, None) => panic!(
-                "workflow run {} has origin 2 and no schedule name, outside its CHECK",
-                self.workflow_run_id
-            ),
-            (WorkflowOrigin::EndHook, true, _) => StoredInputForm::SubjectReference,
+            )),
+            (WorkflowOrigin::ScheduleFire, true, None) => {
+                let run = format!("the scheduled workflow run {}", self.workflow_run_id);
+                Err(ContractBreach::fact_missing(run, "schedule name"))
+            }
+            (WorkflowOrigin::EndHook, true, _) => Ok(StoredInputForm::SubjectReference),
             (WorkflowOrigin::ScheduleFire | WorkflowOrigin::EndHook, false, _)
             | (
                 WorkflowOrigin::CallerStart
@@ -88,7 +89,7 @@ impl StoredInputOwner<'_> {
                 | WorkflowOrigin::StartedByTaskRun,
                 _,
                 _,
-            ) => StoredInputForm::Value(tree),
+            ) => Ok(StoredInputForm::Value(tree)),
         }
     }
 }
@@ -109,30 +110,31 @@ pub(crate) struct StoredTaskInputOwner<'a> {
 impl StoredTaskInputOwner<'_> {
     /// The form of the task run's stored input. Pure.
     ///
-    /// Panics on a scheduled task run with no schedule name: the task run
-    /// table's CHECK pairs origin 2 with its schedule.
-    pub(crate) fn input_form(&self) -> StoredInputForm {
+    /// Errors: a scheduled task run with no schedule name, which the task run
+    /// table's CHECK pairs with origin 2.
+    pub(crate) fn input_form(&self) -> Result<StoredInputForm, ContractBreach> {
         match self.origin {
             TaskRunOrigin::ScheduleFire => {
-                let Some(name) = self.schedule_name else {
-                    panic!(
-                        "task run {} has origin 2 and no schedule name, outside its CHECK",
-                        self.task_run_id
-                    );
-                };
-                StoredInputForm::Value(CodecContext::new(
+                let name = self.schedule_name.ok_or_else(|| {
+                    let run = format!("the scheduled task run {}", self.task_run_id);
+                    ContractBreach::fact_missing(run, "schedule name")
+                })?;
+                Ok(StoredInputForm::Value(CodecContext::new(
                     CodecRole::StoredScheduleInput,
                     schedule_codec_root(name),
-                ))
+                )))
             }
             TaskRunOrigin::Send
             | TaskRunOrigin::Rerun
             | TaskRunOrigin::WorkflowStep
             | TaskRunOrigin::SentByDurableFunction
-            | TaskRunOrigin::SentByTaskRun => {
-                StoredInputForm::Value(CodecContext::new(CodecRole::Input, self.tree_root))
+            | TaskRunOrigin::SentByTaskRun => Ok(StoredInputForm::Value(CodecContext::new(
+                CodecRole::Input,
+                self.tree_root,
+            ))),
+            TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => {
+                Ok(StoredInputForm::SubjectReference)
             }
-            TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => StoredInputForm::SubjectReference,
         }
     }
 }
@@ -169,12 +171,12 @@ mod pure_tests {
         for segment in [None, Some(1)] {
             assert_eq!(
                 owner(WorkflowOrigin::ScheduleFire, segment, Some("nightly")).input_form(),
-                StoredInputForm::Value(schedule)
+                Ok(StoredInputForm::Value(schedule))
             );
         }
         assert_eq!(
             owner(WorkflowOrigin::ScheduleFire, Some(2), Some("nightly")).input_form(),
-            StoredInputForm::Value(tree),
+            Ok(StoredInputForm::Value(tree)),
             "a new segment's carry is encoded for the tree"
         );
         for origin in [
@@ -185,7 +187,7 @@ mod pure_tests {
         ] {
             assert_eq!(
                 owner(origin, Some(1), None).input_form(),
-                StoredInputForm::Value(tree)
+                Ok(StoredInputForm::Value(tree))
             );
         }
     }
@@ -196,15 +198,15 @@ mod pure_tests {
         for segment in [None, Some(1)] {
             assert_eq!(
                 owner(WorkflowOrigin::EndHook, segment, None).input_form(),
-                StoredInputForm::SubjectReference
+                Ok(StoredInputForm::SubjectReference)
             );
         }
         assert_eq!(
             owner(WorkflowOrigin::EndHook, Some(2), None).input_form(),
-            StoredInputForm::Value(CodecContext::new(
+            Ok(StoredInputForm::Value(CodecContext::new(
                 CodecRole::Input,
                 CodecRoot::workflow_run(Uuid::from_u128(2)),
-            )),
+            ))),
             "a new segment's carry replaced the reference"
         );
     }
@@ -229,10 +231,10 @@ mod pure_tests {
     fn a_scheduled_task_run_decodes_with_the_schedule_root_and_another_with_its_owner_or_itself() {
         assert_eq!(
             task_owner(TaskRunOrigin::ScheduleFire, None, Some("nightly")).input_form(),
-            StoredInputForm::Value(CodecContext::new(
+            Ok(StoredInputForm::Value(CodecContext::new(
                 CodecRole::StoredScheduleInput,
                 schedule_codec_root("nightly"),
-            ))
+            )))
         );
         for origin in [
             TaskRunOrigin::Send,
@@ -241,23 +243,39 @@ mod pure_tests {
         ] {
             assert_eq!(
                 task_owner(origin, None, None).input_form(),
-                StoredInputForm::Value(CodecContext::new(
+                Ok(StoredInputForm::Value(CodecContext::new(
                     CodecRole::Input,
                     CodecRoot::task_run(Uuid::from_u128(3)),
-                ))
+                )))
             );
         }
         assert_eq!(
             task_owner(TaskRunOrigin::WorkflowStep, Some(Uuid::from_u128(4)), None).input_form(),
-            StoredInputForm::Value(CodecContext::new(
+            Ok(StoredInputForm::Value(CodecContext::new(
                 CodecRole::Input,
                 CodecRoot::workflow_run(Uuid::from_u128(4)),
-            ))
+            )))
         );
         for origin in [TaskRunOrigin::StepHook, TaskRunOrigin::RunHook] {
             assert_eq!(
                 task_owner(origin, Some(Uuid::from_u128(4)), None).input_form(),
-                StoredInputForm::SubjectReference
+                Ok(StoredInputForm::SubjectReference)
+            );
+        }
+    }
+
+    #[test]
+    fn a_scheduled_run_with_no_schedule_name_is_refused_with_its_id() {
+        let workflow = owner(WorkflowOrigin::ScheduleFire, Some(1), None).input_form();
+        let task = task_owner(TaskRunOrigin::ScheduleFire, None, None).input_form();
+        for (form, run) in [
+            (workflow, format!("workflow run {}", Uuid::from_u128(1))),
+            (task, format!("task run {}", Uuid::from_u128(3))),
+        ] {
+            let refused = form.expect_err("no schedule name");
+            assert_eq!(
+                refused.to_string(),
+                format!("the scheduled {run} has no schedule name")
             );
         }
     }

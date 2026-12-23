@@ -21,8 +21,9 @@ use super::resolve::{
 use super::start::{start_end_hooks_in, HookStartInput};
 use super::targets::read_hook_targets_in;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::registries::{EndHookDeadline, WorkflowRunDeadline};
 use crate::broker::registries::{
@@ -170,7 +171,7 @@ pub(super) fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
 
 /// The registered id of one hook target, through the production path of a
 /// step's end hook (registered on first use).
-async fn step_hook_target(h: &GraphTestHarness, spec: &HookTargetSpec) -> HookTargetId {
+pub(super) async fn step_hook_target(h: &GraphTestHarness, spec: &HookTargetSpec) -> HookTargetId {
     let cache = HookTargetCache::new();
     let deadline = h.pool.caller_work_deadline();
     let declared = resolve_end_hook_targets(
@@ -237,7 +238,10 @@ pub(super) async fn hook_workflow_runs(
 }
 
 /// The 'end hook not started' events of `owner`: (step, code, hook index).
-async fn not_started_events(h: &GraphTestHarness, owner: Uuid) -> Vec<(Option<i32>, i16, i16)> {
+pub(super) async fn not_started_events(
+    h: &GraphTestHarness,
+    owner: Uuid,
+) -> Vec<(Option<i32>, i16, i16)> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
@@ -501,6 +505,18 @@ async fn start_once(
     subject: HookSubject,
     list: &EndHookList,
 ) -> Vec<HookStart> {
+    try_start_once(h, owner, subject, list)
+        .await
+        .expect("start")
+}
+
+/// As [`start_once`]; a refused start leaves nothing written.
+pub(super) async fn try_start_once(
+    h: &GraphTestHarness,
+    owner: &HookOwnerRun,
+    subject: HookSubject,
+    list: &EndHookList,
+) -> Result<Vec<HookStart>, BrokerError> {
     let deadline = h.pool.caller_work_deadline();
     let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
         .await
@@ -523,14 +539,19 @@ async fn start_once(
         targets: &targets,
         now: chrono::Utc::now(),
     };
-    let report = start_end_hooks_in(&mut tx, StatementLog::Off, input, deadline)
-        .await
-        .expect("start");
-    tx.commit(deadline).await.expect("commit");
-    report.starts
+    match start_end_hooks_in(&mut tx, StatementLog::Off, input, deadline).await {
+        Ok(report) => {
+            tx.commit(deadline).await.expect("commit");
+            Ok(report.starts)
+        }
+        Err(refused) => {
+            roll_back(tx, deadline).await.expect("roll back");
+            Err(refused)
+        }
+    }
 }
 
-fn owner_of(h: &GraphTestHarness, run: Uuid, depth: i16) -> HookOwnerRun {
+pub(super) fn owner_of(h: &GraphTestHarness, run: Uuid, depth: i16) -> HookOwnerRun {
     HookOwnerRun {
         run: at(h, run),
         root_workflow_run_id: run,
@@ -939,10 +960,22 @@ async fn an_absent_id_in_a_dropped_range_answers_dropped_by_retention_on_the_sig
     h.teardown().await;
 }
 
+/// The database time.
+async fn database_time(client: &tokio_postgres::Client) -> chrono::DateTime<chrono::Utc> {
+    client
+        .query_one("SELECT horsies.horsies_now()", &[])
+        .await
+        .expect("the database time")
+        .get(0)
+}
+
+/// The id range opens at a later pass of the partition maintenance, so the run
+/// is not due at once: a wake-up in between would only defer the call again.
 #[tokio::test]
-async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_the_wake_up_yields_with_nothing_recorded(
+async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_a_time_with_nothing_recorded(
 ) {
     use crate::core::history::enqueue::TaskSendItem;
+    use crate::worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY;
     use crate::workflow_engine::durable::DurableTurnOutcome;
     let h = harness().await;
     let run = h.start_graph("dur.main", 1, b"{}").await;
@@ -966,6 +999,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
             Ok(DurableBodyResult::Completed(b"null".to_vec()))
         })
     });
+    let before = database_time(&client).await;
     let report = run_durable_wake_up(
         Arc::clone(&h.pool),
         StatementLog::Off,
@@ -975,33 +1009,49 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
     )
     .await
     .expect("durable wake-up");
+    let after = database_time(&client).await;
+    let DurableTurnOutcome::Suspend {
+        steps_recorded: 0,
+        next_due_at: Some(next_due_at),
+    } = report.outcome
+    else {
+        panic!("the call is deferred for a time: {:?}", report.outcome);
+    };
     assert!(
-        matches!(
-            report.outcome,
-            DurableTurnOutcome::Yield { steps_recorded: 0 }
-        ),
-        "the call is deferred: {:?}",
-        report.outcome
+        next_due_at >= before + UNHOSTED_OR_CODEC_RELEASE_DELAY
+            && next_due_at <= after + UNHOSTED_OR_CODEC_RELEASE_DELAY,
+        "{next_due_at} is the release delay after a time between {before} and {after}"
     );
-    let steps: i64 = client
+    let entry_due_at: chrono::DateTime<chrono::Utc> = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            "SELECT due_at FROM horsies.horsies_wake_up_queue \
+             WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
         .await
-        .expect("steps")
+        .expect("the waiting wake-up entry")
         .get(0);
-    assert_eq!(steps, 0, "nothing of the call is recorded");
-    let sent: i64 = client
-        .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE sent_by_workflow_run_id = $1",
-            &[&run],
-        )
-        .await
-        .expect("task runs")
-        .get(0);
-    assert_eq!(sent, 0);
+    assert_eq!(entry_due_at, next_due_at);
+    assert_no_step_and_no_sent_task(&client, run).await;
     h.teardown().await;
+}
+
+/// Asserts that the record of `run` has no step, and that the run sent no task.
+async fn assert_no_step_and_no_sent_task(client: &tokio_postgres::Client, run: Uuid) {
+    for table_and_column in [
+        "horsies_workflow_run_steps WHERE workflow_run_id",
+        "horsies_task_runs WHERE sent_by_workflow_run_id",
+    ] {
+        let rows: i64 = client
+            .query_one(
+                &format!("SELECT count(*) FROM horsies.{table_and_column} = $1"),
+                &[&run],
+            )
+            .await
+            .expect("count the rows of the call")
+            .get(0);
+        assert_eq!(rows, 0, "{table_and_column}");
+    }
 }
 
 #[tokio::test]

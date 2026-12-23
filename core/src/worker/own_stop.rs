@@ -5,7 +5,10 @@
 //! claimed or begun attempt entry and no claimed wake-up entry (the same
 //! reads that the reaper makes before it marks a dead worker reaped). A
 //! stopped worker is not live: claims, the beat, the reaper and every reader
-//! of live workers pass it by.
+//! of live workers pass it by. The same statement deletes the
+//! `horsies_worker_workflow_versions` rows of the worker, as the reap of a dead
+//! worker does: the worker serves no version, so its versions are no source of a
+//! run limit wait cycle any more.
 //!
 //! The statement is a plain read-then-write under the statement snapshot of
 //! `READ COMMITTED`. A claim of this worker that reached the server after the
@@ -31,20 +34,28 @@ use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 
 static WRITE_OWN_STOP: TypedStatement = TypedStatement::new(
     "write_worker_own_stop",
-    "UPDATE horsies.horsies_workers \
-     SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
-     WHERE worker_id = $1 \
-       AND dead_at IS NULL \
-       AND stopped_at IS NULL \
-       AND NOT EXISTS ( \
-           SELECT 1 FROM horsies.horsies_attempt_queue \
-           WHERE claimed_at IS NOT NULL AND worker_id = $1 \
-       ) \
-       AND NOT EXISTS ( \
-           SELECT 1 FROM horsies.horsies_wake_up_queue \
-           WHERE worker_id = $1 \
-       ) \
-     RETURNING stopped_at",
+    "WITH stopped AS ( \
+         UPDATE horsies.horsies_workers \
+         SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+         WHERE worker_id = $1 \
+           AND dead_at IS NULL \
+           AND stopped_at IS NULL \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM horsies.horsies_attempt_queue \
+               WHERE claimed_at IS NOT NULL AND worker_id = $1 \
+           ) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM horsies.horsies_wake_up_queue \
+               WHERE worker_id = $1 \
+           ) \
+         RETURNING worker_id, stopped_at \
+     ), \
+     served AS ( \
+         DELETE FROM horsies.horsies_worker_workflow_versions v \
+         USING stopped s \
+         WHERE v.worker_id = s.worker_id \
+     ) \
+     SELECT stopped_at FROM stopped",
     &[ParameterType::Int4],
 );
 
@@ -67,8 +78,9 @@ pub enum OwnStopWrite {
 
 /// Writes the stop of worker `worker_id` in one statement.
 ///
-/// Writes `stopped_at` only; never ends, releases or deletes an entry. Does
-/// not retry: a failed write leaves the reaper path.
+/// Writes `stopped_at` and deletes the rows of the versions that the worker
+/// served; never ends, releases or deletes an entry. Does not retry: a failed
+/// write leaves the reaper path.
 pub async fn write_own_stop(pool: &CorePool, log: StatementLog, worker_id: i32) -> OwnStopWrite {
     let statement = &WRITE_OWN_STOP;
     let bound = statement.bind().value(&worker_id).finish();
@@ -180,7 +192,8 @@ mod tests {
         let written = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
         assert!(matches!(written, OwnStopWrite::NotMatched), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
-        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(100));
+        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         let first = declare_stalled_workers_dead(
             &fixture.core,
@@ -230,7 +243,8 @@ mod tests {
         let written = write_own_stop(&closed, StatementLog::Off, fixture.ids.worker_id).await;
         assert!(matches!(written, OwnStopWrite::Failed(_)), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
-        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(100));
+        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         let _first = declare_stalled_workers_dead(
             &fixture.core,
@@ -262,7 +276,8 @@ mod tests {
             matches!(written, OwnStopWrite::Written { .. }),
             "{written:?}"
         );
-        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(100));
+        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         for offset in [0_u64, 150, 300] {
             let declared = declare_stalled_workers_dead(

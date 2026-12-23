@@ -4,15 +4,15 @@
 //! - The baseline writes the one row with an id from `gen_random_uuid()`.
 //!   No later migration changes it; only the reset does
 //!   (`horsies_reset_installation`).
-//! - A handle reads the id once and keeps it
-//!   ([`PostgresBroker::installation`](crate::broker::PostgresBroker::installation)).
-//!   A statement in a caller's transaction compares it with the stored id,
-//!   so the statement proves that it runs on the database of the handle.
+//! - A client reads the id at its connect and keeps it. The first statement
+//!   of a call in a caller's transaction reads the id of the database that it
+//!   runs on (`CallerRun::read_clock`), so a call goes on only on the database
+//!   of its client.
 //! - Two databases restored from one dump share the id. The operator resets
-//!   the id of the copy. A process keeps the id it read until a statement in
-//!   a caller's transaction finds another id: the handle then reads the id
-//!   again
-//!   ([`PostgresBroker::recheck_installation`](crate::broker::PostgresBroker::recheck_installation)),
+//!   the id of the copy. A client keeps the id it read until a statement in a
+//!   caller's transaction finds another id: the client then reads the id of
+//!   its own database again
+//!   ([`Connected::caller_installation`](crate::client::Connected::caller_installation)),
 //!   and keeps the new id when its own database holds the id that the
 //!   statement found.
 
@@ -119,23 +119,22 @@ pub enum InstallationQueryFailure {
 }
 
 /// The answer of a second read of the stored id, after a statement in a
-/// caller's transaction found another id than the one that the handle keeps
-/// ([`PostgresBroker::recheck_installation`](crate::broker::PostgresBroker::recheck_installation)).
+/// caller's transaction found another id than the one that the client keeps
+/// ([`Connected::caller_installation`](crate::client::Connected::caller_installation)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallationRecheck {
-    /// The handle's own database holds the id that the statement found: the
-    /// id was reset after the handle read it. The handle keeps `current`
-    /// from now on. The same command can run once more, on `current`, in
-    /// the same caller's transaction.
+    /// The client's own database holds the id that the statement found: the
+    /// id was reset after the client read it. The client keeps `current` from
+    /// now on, and the call goes on in the same caller's transaction.
     Reset { current: InstallationId },
-    /// The handle's own database does not hold the id that the statement
-    /// found (it holds another id, no row, or no table), or the statement
-    /// found no row: the caller's transaction runs on another database. The
-    /// refusal of the statement stands, and the handle keeps its id.
+    /// The client's own database does not hold the id that the statement
+    /// found (it holds another id, no row, or no table): the caller's
+    /// transaction runs on another database. The call is refused, and the
+    /// client keeps its id.
     Differs,
 }
 
-/// The recheck answer of `stored`, the state of the handle's own database,
+/// The recheck answer of `stored`, the state of the client's own database,
 /// for the id `found` that a statement in a caller's transaction found.
 /// Pure.
 pub(crate) fn recheck_answer(

@@ -265,17 +265,15 @@ impl Link {
         self.form
     }
 
-    /// Builds the operation `O` from its request and runs it. The refusal is the core refusal of the call.
+    /// Runs the operation `O` of `request`. The refusal is the core refusal of the call.
     pub(crate) async fn run<O: WireOperation>(
         &self,
         request: O::Request,
     ) -> Result<O::Answer, CoreRefusal> {
-        with_defects(async {
-            let operation = self.core().build::<O>(request, self.form).await?;
+        with_defects(
             self.core()
-                .run_within(operation, self.form, self.give_up)
-                .await
-        })
+                .run_request::<O>(request, self.form, self.give_up),
+        )
         .await
     }
 

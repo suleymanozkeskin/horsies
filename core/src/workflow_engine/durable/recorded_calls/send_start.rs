@@ -34,6 +34,7 @@ use super::{
     decode_record, encode_record, RecordedOutcome, RecordedRefusalCode, RecordedStepWrite,
     RECORDED_CALL_CHECKOUT,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::checkout_batch;
 use crate::broker::enqueue_task::{
     apply_send_items_with_lineage_on_tx, DurableSendLineage, ReplayedRunEnd, SendItemOutcome,
@@ -697,10 +698,9 @@ fn send_answer(item: Option<&SendItemOutcome>) -> Result<RecordedSend, DurableBo
             task_run_id: *task_run_id,
             run: ReplayedRunState::of_replayed(*end_kind, *kept_until),
         }),
-        None => Err(BrokerError::HistoryReadContract(
-            "a recorded send produced no item outcome".to_owned(),
-        )
-        .into()),
+        None => Err(
+            ContractBreach::impossible("the answer of a recorded send", "it has no item").into(),
+        ),
     }
 }
 
@@ -724,10 +724,9 @@ fn start_answer(
             workflow_run_id: *workflow_run_id,
             run: ReplayedRunState::of_replayed(*end_kind, *kept_until),
         }),
-        None => Err(BrokerError::HistoryReadContract(
-            "a recorded start produced no item outcome".to_owned(),
-        )
-        .into()),
+        None => Err(
+            ContractBreach::impossible("the answer of a recorded start", "it has no item").into(),
+        ),
     }
 }
 
@@ -851,10 +850,8 @@ fn send_refusal(
         SendTaskError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
         SendTaskError::Broker(broker) => Err(broker.into()),
         SendTaskError::TaskRunIdConflict { task_run_id } => {
-            Err(BrokerError::HistoryReadContract(format!(
-                "step {step_seq}: the frontier-minted task run id {task_run_id} already exists"
-            ))
-            .into())
+            let run = format!("task run {task_run_id}, which step {step_seq} sends,");
+            Err(ContractBreach::impossible(run, "it exists before its send").into())
         }
     }
 }
@@ -962,10 +959,8 @@ pub(super) fn start_refusal(
         StartWorkflowError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
         StartWorkflowError::Broker(broker) => Err(broker.into()),
         StartWorkflowError::WorkflowRunIdConflict { workflow_run_id } => {
-            Err(BrokerError::HistoryReadContract(format!(
-                "step {step_seq}: the frontier-minted workflow run id {workflow_run_id} already exists"
-            ))
-            .into())
+            let run = format!("workflow run {workflow_run_id}, which step {step_seq} starts,");
+            Err(ContractBreach::impossible(run, "it exists before its start").into())
         }
     }
 }

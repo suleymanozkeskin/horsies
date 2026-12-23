@@ -1457,7 +1457,7 @@ promise = "Library errors are sorted into families. Retries and the metrics foll
 id = "L1"
 area = "Worker liveness"
 status = "released"
-promise = "A recovery pass judges a worker gone only when two reads of one reaper find its liveness lock free at least 75 s apart, at the same generation, with no hold between."
+promise = "A reaper declares a worker dead only when its own reads show the same beat count of that worker for at least the death span of that worker."
 
 [[promises]]
 id = "L2"
@@ -2605,7 +2605,7 @@ promise = "Each slot has a fixed task id: a UUIDv7 from the slot time and a hash
 id = "SC5"
 area = "Scheduler"
 status = "released"
-promise = "A slot whose task exists with another command is counted fired, with one warning. The existing task keeps its command."
+promise = "A slot whose task id another run holds is a refused fire with the cause FIRE_TIME_TAKEN_BY_ANOTHER_RUN. The run that holds the id stays as it is, and the schedule goes on to its next slot."
 
 [[promises]]
 id = "SC6"

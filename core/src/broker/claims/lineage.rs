@@ -23,9 +23,10 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::{
-    decode_unnamed_col, is_undefined_table, retention_leaf_name, RetentionClassMeta,
-    TaskRunInputReadOutcome,
+    decode_unnamed_col, is_undefined_table, registered_class, retention_leaf_name,
+    RetentionClassMeta, TaskRunInputReadOutcome,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
@@ -88,10 +89,8 @@ pub(super) struct ReadLineage {
 }
 
 /// A fact that the CHECKs of the stored row require, and the row lacks.
-fn missing_fact(task_run_id: Uuid, origin: i16, fact: &str) -> BrokerError {
-    BrokerError::HistoryReadContract(format!(
-        "task run {task_run_id} of origin {origin} has no {fact}, outside its CHECK"
-    ))
+fn missing_fact(task_run_id: Uuid, origin: i16, fact: &str) -> ContractBreach {
+    ContractBreach::fact_missing(format!("task run {task_run_id} of origin {origin}"), fact)
 }
 
 fn column<'a, T: tokio_postgres::types::FromSql<'a>>(
@@ -104,9 +103,9 @@ fn column<'a, T: tokio_postgres::types::FromSql<'a>>(
 /// The lineage of the row `row` of the task run `task_run_id`.
 ///
 /// Errors: a column that cannot be read; a row that breaks the CHECKs of its
-/// origin (no schedule name for a fire, no workflow run for a step, and the
-/// like); a stored rerun epoch outside its CHECK. Pure beyond the reads of
-/// the row.
+/// origin (no schedule name for a fire, no workflow run for a step, a step
+/// below 1, and the like); a stored rerun epoch outside its CHECK. Pure beyond
+/// the reads of the row.
 pub(super) fn read_lineage(
     row: &Row,
     task_run_id: Uuid,
@@ -120,8 +119,9 @@ pub(super) fn read_lineage(
     let stored_epoch: Option<i32> = column(row, "rerun_epoch")?;
     let sent_by: Option<Uuid> = column(row, "sent_by_workflow_run_id")?;
     let sent_by_step: Option<i32> = column(row, "sent_by_step_seq")?;
-    let rerun_epoch = RerunEpoch::of_stored(stored_epoch)
-        .map_err(|outside| BrokerError::HistoryReadContract(outside.to_string()))?;
+    let rerun_epoch = RerunEpoch::of_stored(stored_epoch).map_err(|outside| {
+        ContractBreach::does_not_decode(format!("task run {task_run_id}"), outside)
+    })?;
     let facts = TaskOriginFacts {
         task_run_id,
         code,
@@ -133,13 +133,17 @@ pub(super) fn read_lineage(
         sent_by_step,
     };
     let origin = facts.origin()?;
+    facts.check_owner_and_step()?;
     let pending = match code {
         1 | 2 | 3 | 7 | 8 => PendingRoot::Known(RootOrigin::Known(origin.clone())),
         4..=6 => owner_root_of(row, task_run_id, code, workflow_run_id, owner_root)?,
         other => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "task run {task_run_id} has origin {other}, outside its CHECK"
-            )))
+            return Err(ContractBreach::outside_its_set(
+                format!("task run {task_run_id}"),
+                "origin",
+                other,
+            )
+            .into())
         }
     };
     Ok(ReadLineage {
@@ -165,9 +169,12 @@ fn owner_root_of(
     }
     let owner_code: i16 = column(row, "owner_origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(owner_code) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "workflow run {owner} has origin {owner_code}, outside its CHECK"
-        )));
+        return Err(ContractBreach::outside_its_set(
+            format!("workflow run {owner}"),
+            "origin",
+            owner_code,
+        )
+        .into());
     };
     let schedule: Option<String> = column(row, "owner_schedule_name")?;
     let facts = OriginFacts {
@@ -185,7 +192,7 @@ fn owner_root_of(
         },
     };
     Ok(PendingRoot::Known(RootOrigin::Known(attempt_origin_of(
-        facts.origin(),
+        facts.origin()?,
     ))))
 }
 
@@ -202,11 +209,30 @@ struct TaskOriginFacts<'a> {
 }
 
 impl TaskOriginFacts<'_> {
+    /// Checks the workflow run and the step that the row names: a step run and a
+    /// step hook name both, a run hook names the run, and every other task run
+    /// names none (`horsies_task_runs_owner_by_origin`,
+    /// `horsies_task_runs_step_by_origin`). The first step has the number 1.
+    /// Pure.
+    ///
+    /// Errors: the row names less or more than its origin has, or a step below 1.
+    fn check_owner_and_step(&self) -> Result<(), ContractBreach> {
+        match (self.code, self.workflow_run_id, self.step_seq) {
+            (4 | 5, Some(_), Some(1..)) | (6, Some(_), None) | (1 | 2 | 3 | 7 | 8, None, None) => {
+                Ok(())
+            }
+            (code, owner, step) => Err(ContractBreach::impossible(
+                format!("task run {} of origin {code}", self.task_run_id),
+                format!("it names the workflow run {owner:?} and the step {step:?}"),
+            )),
+        }
+    }
+
     /// The origin of the task run.
     ///
     /// Errors: a fact that the CHECKs of the origin require and the row
-    /// lacks, and an origin code outside 1 to 7.
-    fn origin(&self) -> Result<AttemptOrigin, BrokerError> {
+    /// lacks, and an origin code outside 1 to 8.
+    fn origin(&self) -> Result<AttemptOrigin, ContractBreach> {
         let (id, code) = (self.task_run_id, self.code);
         let missing = |fact: &str| missing_fact(id, code, fact);
         match code {
@@ -253,9 +279,11 @@ impl TaskOriginFacts<'_> {
                 )),
                 step: None,
             }),
-            other => Err(BrokerError::HistoryReadContract(format!(
-                "task run {id} has origin {other}, outside its CHECK"
-            ))),
+            other => Err(ContractBreach::outside_its_set(
+                format!("task run {id}"),
+                "origin",
+                other,
+            )),
         }
     }
 }
@@ -350,11 +378,7 @@ async fn workflow_root_origin(
     root: Uuid,
     deadline: WorkDeadline,
 ) -> Result<RootOrigin, BrokerError> {
-    let meta = class_meta.get(&class).copied().ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "retention_class_id {class} not registered in horsies_retention_classes"
-        ))
-    })?;
+    let meta = registered_class(class_meta, class, format_args!("workflow run {root}"))?;
     let leaf = retention_leaf_name("horsies_workflow_runs", root, class, meta)?;
     let sql = format!(
         "SELECT r.origin, r.parent_workflow_run_id, r.parent_step_seq, \
@@ -384,9 +408,12 @@ async fn workflow_root_origin(
     };
     let code: i16 = decode_named(&row, READ_WORKFLOW_ROOT, "origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(code) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "workflow run {root} has origin {code}, outside its CHECK"
-        )));
+        return Err(ContractBreach::outside_its_set(
+            format!("workflow run {root}"),
+            "origin",
+            code,
+        )
+        .into());
     };
     let schedule: Option<String> = decode_named(&row, READ_WORKFLOW_ROOT, "schedule_name")?;
     let facts = OriginFacts {
@@ -415,7 +442,7 @@ async fn workflow_root_origin(
             hook_of_step_seq: decode_named(&row, READ_WORKFLOW_ROOT, "hook_of_step_seq")?,
         },
     };
-    Ok(RootOrigin::Known(attempt_origin_of(facts.origin())))
+    Ok(RootOrigin::Known(attempt_origin_of(facts.origin()?)))
 }
 
 fn decode_named<'a, T: tokio_postgres::types::FromSql<'a>>(
@@ -493,6 +520,39 @@ mod tests {
                 step: Some(6)
             }
         );
+    }
+
+    #[test]
+    fn a_row_that_names_another_workflow_run_or_step_than_its_origin_has_is_refused() {
+        let of = |code, workflow_run_id: Option<u128>, step_seq| TaskOriginFacts {
+            workflow_run_id: workflow_run_id.map(Uuid::from_u128),
+            step_seq,
+            ..facts(code)
+        };
+        for whole in [
+            of(1, None, None),
+            of(4, Some(2), Some(1)),
+            of(5, Some(2), Some(3)),
+            of(6, Some(2), None),
+            of(8, None, None),
+        ] {
+            assert_eq!(whole.check_owner_and_step(), Ok(()));
+        }
+        for broken in [
+            of(4, Some(2), Some(0)),
+            of(5, Some(2), Some(-1)),
+            of(6, Some(2), Some(3)),
+            of(1, Some(2), None),
+            of(3, None, Some(3)),
+        ] {
+            let refused = broken
+                .check_owner_and_step()
+                .expect_err("the row does not fit its origin");
+            assert_eq!(
+                refused.subject(),
+                format!("task run {} of origin {}", broken.task_run_id, broken.code)
+            );
+        }
     }
 
     #[test]
@@ -586,7 +646,7 @@ mod tests {
         for (code, broken) in missing_origin_cases() {
             let refused = broken.origin();
             assert!(
-                matches!(&refused, Err(BrokerError::HistoryReadContract(text)) if text.contains(&format!("origin {code}"))),
+                matches!(&refused, Err(breach) if breach.to_string().contains(&format!("origin {code}"))),
                 "{code}: {refused:?}"
             );
         }

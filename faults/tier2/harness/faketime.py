@@ -22,6 +22,13 @@ from faults.tier1.harness.metrics import WorkerMetricsClient, parse_recovery_tas
 FAKETIME_RC_FILENAME: Final = 'l19_faketime.rc'
 REINIT_FAKETIME_MARKER: Final = '.tier2_reinit_faketime'
 L19_SCHEDULE_INTERVAL_S: Final = 5
+ONE_DAY_S: Final = 86_400
+# core/src/core/defaults.rs LEAF_LEAD_TIME_LEAVES: the leaves that a coverage
+# pass keeps ahead of the current leaf of each retention class.
+LEAVES_AHEAD: Final = 3
+# core/src/core/defaults.rs LEAF_LEAD_TIME_REQUIRED_LEAVES: the health check
+# FUTURE_ID_RANGES fails below this count of leaves ahead.
+LEAVES_AHEAD_REQUIRED: Final = 2
 
 _FAILED_OR_ABORTED_STATUSES: Final[frozenset[str]] = frozenset(
     {'FAILED', 'CANCELLED', 'EXPIRED'},

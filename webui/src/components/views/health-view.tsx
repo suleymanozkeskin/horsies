@@ -1,4 +1,4 @@
-// Health: the seven checks of the health read, each as one tile. A tile is a
+// Health: the eight checks of the health read, each as one tile. A tile is a
 // dot (passing or failing), the name of the check, and what the check saw.
 // A failing check shows its words at once; a passing one shows them on hover.
 
@@ -40,6 +40,10 @@ export const CHECK_WORDS: Record<HealthCheckName, { title: string; meaning: stri
   ENDING_RUNS: {
     title: 'Ending runs',
     meaning: 'No run stays in its ending state or past its end window for long.',
+  },
+  UNSERVED_ROUTES: {
+    title: 'Unserved routes',
+    meaning: 'A live worker serves each queue and execution mode with due work.',
   },
 };
 

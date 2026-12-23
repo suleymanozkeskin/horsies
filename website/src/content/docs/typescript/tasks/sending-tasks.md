@@ -276,6 +276,7 @@ A database call can lose its reply: the write may have committed. The call then 
 - With a key, `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
 - Without a key, `reason.retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
 - `maybe.toText()` stores the outcome, and `task.parseLostSend(text)` reads it back. The text holds the input: treat it as private data.
+- While the database does not answer, `app.repeat` gives `MAYBE_SENT` again: the first call may still have written the run. Call `app.repeat` again later.
 - `app.repeat` can give `MAYBE_SENT` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
 
 Never answer `MAYBE_SENT` by sending again with no key. That can write the run twice.

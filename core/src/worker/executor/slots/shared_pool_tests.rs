@@ -22,6 +22,7 @@ use crate::worker::executor::protocol::{
     RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame,
     SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskTimeoutMicros, ThreadSeats,
 };
+use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
     CHILD_KILL_WAIT,
@@ -107,15 +108,15 @@ fn the_restart_rules_see_the_class_of_the_serving_child() {
 fn the_first_failure_fails_every_pool_and_wins() {
     let board = PoolBoard::new(layout(1, 1, 1));
     assert_eq!(board.health(), PoolHealth::Serving);
-    board.fail(PoolFailure::ChildHookFailed);
+    let hook_failed = PoolFailure::ChildHookFailed {
+        detail: BootFailureDetail::cut("it panicked: no cache"),
+    };
+    board.fail(hook_failed.clone());
     board.fail(PoolFailure::BootAttemptsExhausted {
         attempts: 3,
         last: BootFailure::new(BootFailureCause::NotReadyInTime, "late"),
     });
-    assert_eq!(
-        board.health(),
-        PoolHealth::Failed(PoolFailure::ChildHookFailed)
-    );
+    assert_eq!(board.health(), PoolHealth::Failed(hook_failed));
     assert!(board.not_serving());
 }
 

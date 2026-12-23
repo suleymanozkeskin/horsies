@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowCommand;
@@ -220,8 +221,8 @@ pub(crate) enum CommandProbe {
 /// Probes the command id after the command's locks, with the sweep mark in the
 /// same statement.
 ///
-/// Panics (a defect): a stored answer outside the answers of its kind; a lost
-/// row with no mark time.
+/// Errors: a failed statement; a stored answer outside the answers of its kind,
+/// or a lost row with no mark time ([`BrokerError::ReadContract`]).
 pub(crate) async fn probe_command_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -247,12 +248,10 @@ pub(crate) async fn probe_command_id_in(
             }));
         }
         let code: i16 = column(&row, &PROBE_COMMAND_ID, "answer")?;
-        let answer = StoredAnswer::from_db_code(code).unwrap_or_else(|| {
-            panic!(
-                "command {} of kind {kind}: stored answer {code} is outside the answers of its kind",
-                command.command_id
-            )
-        });
+        let answer = StoredAnswer::from_db_code(code).ok_or_else(|| {
+            let subject = format!("command {} of kind {kind}", command.command_id);
+            ContractBreach::outside_its_set(subject, "answer", code)
+        })?;
         return Ok(CommandProbe::AlreadyApplied {
             applied_at: column(&row, &PROBE_COMMAND_ID, "applied_at")?,
             answer,
@@ -262,12 +261,9 @@ pub(crate) async fn probe_command_id_in(
     if lost && sweep_mark_applies(command.issuer) {
         let deleted_below: Option<DateTime<Utc>> =
             column(&row, &PROBE_COMMAND_ID, "deleted_below")?;
-        let deleted_below = deleted_below.unwrap_or_else(|| {
-            panic!(
-                "command id {} lost to retention with no finite sweep mark time",
-                command.command_id
-            )
-        });
+        let deleted_below = deleted_below.ok_or_else(|| {
+            ContractBreach::fact_missing("the sweep mark of the operator commands", "finite time")
+        })?;
         return Ok(CommandProbe::LostToRetention { deleted_below });
     }
     Ok(CommandProbe::NotRecorded)

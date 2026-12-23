@@ -583,7 +583,7 @@ async fn a_held_signal_or_start_encodes_its_payload_for_the_new_run_or_for_the_o
 }
 
 #[tokio::test]
-async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_codec_answers_the_codec_refusal(
+async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_codec_leaves_the_calls_queued(
 ) {
     let h = held_fixture().await;
     let codec = RecordingCodec::new();
@@ -610,14 +610,14 @@ async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_code
     let item = keyed_item(&h, "dur.peer", "unreadable-1");
     let start_call = signal_or_start_call(&item, b"2", SignalDedup::ByRequestId);
     let unreadable_start = hold_signal_or_start(&h, with(&codec), &start_call).await;
-    assert_eq!(relay(&h, None).await.refused, 2);
+    let without_codec = relay(&h, None).await;
+    assert_eq!((without_codec.applied, without_codec.refused), (0, 0));
+    assert_eq!(without_codec.failed.len(), 2, "{without_codec:?}");
     for call in [&unreadable, &unreadable_start] {
         assert_eq!(
             answer_of(&h, call).await,
-            refused(CallRefusedAtApply::DeployRefused {
-                item_index: 0,
-                code: DeployCode::ValueCodecRefused,
-            })
+            CallAnswerOutcome::NotYetApplied,
+            "the call stays queued"
         );
     }
     let signals =
@@ -626,6 +626,10 @@ async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_code
     let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1";
     assert_eq!(count(&h, runs, erased_start.command_id).await, 0);
     assert_eq!(count(&h, runs, unreadable_start.command_id).await, 0);
+
+    assert_eq!(relay(&h, with(&codec)).await.applied, 2);
+    assert_eq!(count(&h, signals, run).await, 1);
+    assert_eq!(count(&h, runs, unreadable_start.command_id).await, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -811,24 +815,25 @@ async fn a_held_signal_or_start_stores_the_refusals_of_the_open_runs_signal_and_
         answer_of(&h, &limited).await,
         CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunLimitFull { .. })
     ));
-    id_range_closed_before_the_apply_is_stored(&h).await;
+    id_range_purged_before_the_apply_is_stored(&h).await;
 }
 
-/// A held signal-or-start whose id range closed after the caller's commit and
-/// before the apply stores `IdRangeClosed`.
-async fn id_range_closed_before_the_apply_is_stored(h: &GraphTestHarness) {
+/// A held signal-or-start whose id range a purge marked after the caller's
+/// commit and before the apply stores `IdRangeClosed`.
+async fn id_range_purged_before_the_apply_is_stored(h: &GraphTestHarness) {
     let item = keyed_item(h, "dur.peer", "closed-1");
     let call = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
     let held = hold_signal_or_start(h, None, &call).await;
     let client = crate::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() \
+            "UPDATE horsies.horsies_partition_ranges \
+             SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &held.command_id],
         )
         .await
-        .expect("close the range");
+        .expect("close and purge the range");
     assert_eq!(closed, 1);
     assert_eq!(relay(h, None).await.refused, 1);
     assert!(matches!(

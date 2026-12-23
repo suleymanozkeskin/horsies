@@ -17,9 +17,9 @@ use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
-    FleetWorkerState, HeldEndBound, LabelName, LabelValue, LabelValues, ListenerEvent,
-    LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact,
-    ReaperAction, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome,
+    FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
+    LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact, ReaperAction,
+    RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome,
     WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
@@ -584,7 +584,7 @@ static END_PATH_HELD_BYTES: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
-    help: "Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.",
+    help: "Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.",
     labels: &[],
 };
 
@@ -593,7 +593,7 @@ static END_PATH_HELD_ENDS: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.",
+    help: "Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.",
     labels: &[],
 };
 
@@ -602,13 +602,8 @@ static END_PATH_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.",
-    labels: &[
-        LabelSpec {
-            name: LabelName::Bound,
-            values: <HeldEndBound as LabelValue>::VALUES,
-        },
-    ],
+    help: "Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.",
+    labels: &[],
 };
 
 static END_PATH_SPAN_ENDED: MetricSpec = MetricSpec {
@@ -1125,7 +1120,7 @@ static WORKFLOW_WAKE_UPS_WAITING: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.",
+    help: "Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.",
     labels: &[QUEUE, EXECUTION],
 };
 
@@ -1182,7 +1177,7 @@ static FLEET_UNSERVED_CLASSES: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.",
+    help: "1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.",
     labels: &[QUEUE, EXECUTION],
 };
 
@@ -1242,7 +1237,7 @@ static FLEET_QUERY_FAILED: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.",
+    help: "1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.",
     labels: &[QUERY],
 };
 

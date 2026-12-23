@@ -207,7 +207,12 @@ async fn a_failed_start_hook_of_a_replacement_fails_the_pool_with_no_restart_loo
         "the pool failed",
         STATE_WAIT,
         &[Shown::Board(&board)],
-        || board.health() == PoolHealth::Failed(PoolFailure::ChildHookFailed),
+        || {
+            matches!(
+                board.health(),
+                PoolHealth::Failed(PoolFailure::ChildHookFailed { .. })
+            )
+        },
     )
     .await;
     // A restart loop would boot more children while the test waits.

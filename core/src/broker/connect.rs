@@ -1,7 +1,7 @@
 //! The connection of one process to its horsies database: the steps that a
 //! worker parent and an app handle run once, before their first operation.
 //!
-//! [`connect_process`] runs, in order, and stops at the first failure:
+//! [`connect_until_stopped`] runs, in order, and stops at the first failure:
 //!
 //! 1. the core pools ([`CoreHandle`]) of the settings that the caller parsed
 //!    ([`ConnectInputs`]): no connection opens; the password, the TLS files
@@ -413,6 +413,16 @@ pub(crate) fn family_error(error: FamilyCheckError) -> ProcessConnectError {
     }
 }
 
+/// How a connect that a stop token can end ended.
+pub(crate) enum ConnectEnd {
+    /// The connect ran to its end.
+    Connected(Box<ProcessConnection>),
+    /// The stop token fired during the connect. The pools that the connect
+    /// built are closed (`pools` is what their close found); nothing else
+    /// was kept.
+    Stopped { pools: CloseOutcome },
+}
+
 /// Connects the process `process` of client family `family` with the parsed
 /// settings `inputs`: the five steps of the module, in order. Writes only
 /// through the install of an installing process (the baseline, its
@@ -427,6 +437,9 @@ pub(crate) fn family_error(error: FamilyCheckError) -> ProcessConnectError {
 /// worker start, and the app handle with [`ConnectingProcess::App`] at its
 /// first operation.
 ///
+/// `stop` ends the connect between two statements, and closes the pools that it
+/// built, as a failure does.
+///
 /// Errors: [`ProcessConnectError`]; the pools are closed.
 ///
 /// # Panics
@@ -435,36 +448,6 @@ pub(crate) fn family_error(error: FamilyCheckError) -> ProcessConnectError {
 /// uses, or when the family row holds a value that its table CHECK
 /// refuses: defects, not refusals
 /// ([`crate::broker::client_family::recorded_family_from`]).
-pub(crate) async fn connect_process(
-    inputs: &ConnectInputs,
-    family: ClientFamily,
-    process: ConnectingProcess,
-) -> Result<ProcessConnection, ProcessConnectError> {
-    let never_stopped = CancellationToken::new();
-    match connect_until_stopped(inputs, family, process, &never_stopped).await? {
-        ConnectEnd::Connected(connection) => Ok(*connection),
-        ConnectEnd::Stopped { .. } => unreachable!("a token that nobody holds is never cancelled"),
-    }
-}
-
-/// How a connect that a stop token can end ended.
-pub(crate) enum ConnectEnd {
-    /// The connect ran to its end.
-    Connected(Box<ProcessConnection>),
-    /// The stop token fired during the connect. The pools that the connect
-    /// built are closed (`pools` is what their close found); nothing else
-    /// was kept.
-    Stopped { pools: CloseOutcome },
-}
-
-/// [`connect_process`] that `stop` can end between two statements. A stop
-/// closes the pools that the connect built, as a failure does.
-///
-/// Errors: as [`connect_process`].
-///
-/// # Panics
-///
-/// As [`connect_process`].
 pub(crate) async fn connect_until_stopped(
     inputs: &ConnectInputs,
     family: ClientFamily,
@@ -504,6 +487,20 @@ pub(crate) async fn connect_until_stopped(
             let _closed: CloseOutcome = core.close().await;
             Err(error)
         }
+    }
+}
+
+/// [`connect_until_stopped`] with no stop, for the tests.
+#[cfg(test)]
+pub(crate) async fn connect_process(
+    inputs: &ConnectInputs,
+    family: ClientFamily,
+    process: ConnectingProcess,
+) -> Result<ProcessConnection, ProcessConnectError> {
+    let never_stopped = CancellationToken::new();
+    match connect_until_stopped(inputs, family, process, &never_stopped).await? {
+        ConnectEnd::Connected(connection) => Ok(*connection),
+        ConnectEnd::Stopped { .. } => unreachable!("a token that nobody holds is never cancelled"),
     }
 }
 

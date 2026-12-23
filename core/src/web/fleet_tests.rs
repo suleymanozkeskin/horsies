@@ -8,6 +8,7 @@ use crate::telemetry::fleet::FleetReading;
 use crate::telemetry::fleet::{failed_queries, read_fleet, QueryOutcome, WaitingCount};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::web::WebHandler;
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
 /// The text of `GET /metrics` as `grant`, with its status and content type.
 async fn scrape(handler: &WebHandler, grant: AccessGrant) -> (StatusCode, String, String) {
@@ -707,8 +708,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     let w1 = fx.ids.worker_id;
     let w2: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -716,8 +717,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     .expect("insert w2");
     let w_dead: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -829,6 +830,53 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
         ),
         "{text}"
     );
+}
+
+/// The waiting wake-ups and the unserved gauge of one read, for the class of the
+/// workflow `wf.main`.
+async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, String) {
+    use crate::core::task::ExecutionMode;
+    use crate::telemetry::fleet::{render_fleet, FleetErrors};
+
+    let reading = read_fleet(&harness.pool).await;
+    let (_class, waiting) = answered(&reading.wake_up_backlog)
+        .waiting
+        .iter()
+        .find(|(class, _)| {
+            class.queue == "default" && class.execution == ExecutionMode::SharedAsync
+        })
+        .expect("the class has a wake-up route");
+    let text = render_fleet(&reading, &FleetErrors::default()).expect("render");
+    let unserved: String = text
+        .lines()
+        .filter(|line| line.starts_with("horsies_fleet_unserved_classes{"))
+        .collect();
+    (*waiting, unserved)
+}
+
+/// A run that sleeps keeps its entry in the wake-up queue until its time. The
+/// entry waits for no worker: it is not counted, and it makes no class unserved.
+#[tokio::test]
+async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
+    let harness = GraphTestHarness::default_harness().await;
+    let _run = harness.start_graph("wf.main", 1, b"{}").await;
+
+    let due = wake_ups_of_the_class(&harness).await;
+    let moved = crate::test_support::connect(harness.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 day'",
+            &[],
+        )
+        .await
+        .expect("the run sleeps for a day");
+    let asleep = wake_ups_of_the_class(&harness).await;
+
+    assert_eq!(moved, 1);
+    let series = "horsies_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 1";
+    assert_eq!(due, (WaitingCount::Exactly(1), series.to_owned()));
+    assert_eq!(asleep, (WaitingCount::Exactly(0), String::new()));
+    harness.teardown().await;
 }
 
 #[tokio::test]
@@ -1038,8 +1086,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     let w_down_1 = fx.ids.worker_id;
     let w_down_2: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1047,8 +1095,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     .expect("w_down_2");
     let w_recovered: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1056,8 +1104,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     .expect("w_recovered");
     let w_dead: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)

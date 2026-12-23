@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::registries::WorkflowForm;
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableTurnOutcome,
 };
@@ -383,6 +384,76 @@ async fn a_keyed_rerun_answers_its_first_run_and_a_copy_of_a_command_answers_alr
         );
     }
     h.teardown().await;
+}
+
+/// A stored fact of the source, or of its version, is broken. The rerun is refused
+/// with an error that names the source.
+#[tokio::test]
+async fn a_source_whose_stored_facts_are_broken_refuses_its_rerun_with_the_run() {
+    let h = fixture().await;
+    let source = failed_run(&h, b"{}").await;
+    let version = h.ids.workflow_versions[&("dur.rr".to_owned(), 1)];
+    let client = h.db.client();
+    let of_a_run = [
+        "horsies_workflow_runs_origin_shape",
+        "horsies_workflow_runs_state_known",
+        "horsies_workflow_runs_end_time_by_state",
+        "horsies_workflow_runs_outcome_by_state",
+    ];
+    lift_checks(client, "horsies_workflow_runs", &of_a_run).await;
+    let of_a_version = ["horsies_workflow_versions_run_limit_shape"];
+    lift_checks(client, "horsies_workflow_versions", &of_a_version).await;
+    let limit = "UPDATE horsies.horsies_workflow_versions SET run_limit_scope = 1 \
+                 WHERE workflow_version_id = $1";
+    let state = "UPDATE horsies.horsies_workflow_runs SET state = 99 WHERE id = $1";
+    let origin = "UPDATE horsies.horsies_workflow_runs SET origin = 99 WHERE id = $1";
+
+    // The decode reads the run limit first, then the origin, then the state: each
+    // break hides the ones that it follows.
+    for (change, text) in [
+        (state, "has the state 99, outside its CHECK"),
+        (origin, "has the origin 99, outside its CHECK"),
+        (
+            limit,
+            "breaks its contract: it has the run limit None with the scope Some(1) and the key \
+             None",
+        ),
+    ] {
+        match change == limit {
+            true => change_one_row(client, change, &[&version]).await,
+            false => change_one_row(client, change, &[&source]).await,
+        }
+        let refused = rerun(
+            &h,
+            &request(&h, source, RerunKey::Unkeyed),
+            StartMode::Fresh,
+        )
+        .await
+        .expect_err(text);
+        let WorkflowRerunError::Broker(refused) = &refused else {
+            panic!("{text}: {refused:?}");
+        };
+        assert_eq!(
+            breach_text(refused),
+            format!("workflow run {source} {text}")
+        );
+    }
+    h.teardown().await;
+}
+
+#[test]
+fn a_run_limit_whose_stored_keying_is_broken_is_refused_with_its_run() {
+    let run = "workflow run 7";
+    for (scope, text) in [
+        (9, "has the scope 9, outside its CHECK"),
+        (2, "has no key field, and it is keyed by an input field"),
+    ] {
+        let refused = source_keying(run, "lim", scope, None).expect_err(text);
+        assert_eq!(
+            refused.to_string(),
+            format!("run limit \"lim\" of workflow run 7 {text}")
+        );
+    }
 }
 
 #[test]

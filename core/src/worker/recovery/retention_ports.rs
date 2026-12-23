@@ -28,6 +28,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
 };
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -51,6 +52,8 @@ fn declaring_nothing() -> RegistrationRequest {
             hostname: "retention-host".to_owned(),
             process_name: "declares-nothing".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],
@@ -170,7 +173,7 @@ async fn the_pass_opens_the_leaves_of_the_declared_periods() {
         .fetch_one(&fx.pool)
         .await
         .expect("count the ranges");
-        assert_eq!(leaves, 3, "today and two leaves ahead of class {class}");
+        assert_eq!(leaves, 4, "today and three leaves ahead of class {class}");
     }
     let declared: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_retention_classes")
         .fetch_one(&fx.pool)
@@ -271,7 +274,7 @@ async fn full_reaper_pass(fx: &TaskSendFixture) {
             relay_inputs: ReaperRelayInputs { codec: None },
             stop: &CancellationToken::new(),
         },
-        &mut ReaperPassMemory::new(Duration::from_secs(75)),
+        &mut ReaperPassMemory::new(),
         Instant::now(),
         &ReaperPassOptions::default(),
     )

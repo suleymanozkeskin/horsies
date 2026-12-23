@@ -24,6 +24,7 @@ use super::values::{
     build_refused, named, new_command_id, tag_of, tagged_object, CatchUp, DeadlineAfter, NameArgs,
     NamedCommandArgs, TAG,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
@@ -45,6 +46,9 @@ use crate::operations::commands::{
     ResumeSchedule, ScheduleCreated, ScheduleDefinition, ScheduleFired, ScheduleStateRead,
 };
 use crate::operations::wire::families::sends::answers::u32_of;
+use crate::operations::wire::families::sends::resolve::{
+    task_not_registered, workflow_version_not_registered,
+};
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
@@ -524,10 +528,7 @@ async fn task_target_retention_class_id<O: CoreOperation>(
     .await
     .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
-            &format!("task {task_name} is not registered"),
-        ));
+        return Err(task_not_registered(task_name));
     };
     let kind: i16 = column(&row, &TASK_TARGET_RETENTION, "kind")
         .map_err(|error| BrokerError::from(error).failure(&site))?;
@@ -539,15 +540,9 @@ async fn task_target_retention_class_id<O: CoreOperation>(
     }
     let class_id: Option<i16> = column(&row, &TASK_TARGET_RETENTION, "retention_class_id")
         .map_err(|error| BrokerError::from(error).failure(&site))?;
-    assert!(
-        class_id.is_some(),
-        "queued task {task_name} has no retention_class_id"
-    );
     class_id.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "queued task {task_name} has no retention_class_id"
-        ))
-        .failure(&site)
+        let task = format!("queued task {task_name:?}");
+        BrokerError::from(ContractBreach::fact_missing(task, "retention class")).failure(&site)
     })
 }
 
@@ -575,10 +570,7 @@ async fn workflow_target_retention_class_id<O: CoreOperation>(
     .await
     .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
-            &format!("workflow {workflow_name} version {version} is not registered"),
-        ));
+        return Err(workflow_version_not_registered(workflow_name, version));
     };
     column(&row, &WORKFLOW_TARGET_RETENTION, "retention_class_id")
         .map_err(|error| BrokerError::from(error).failure(&site))

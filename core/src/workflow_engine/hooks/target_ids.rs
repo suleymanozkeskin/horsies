@@ -30,6 +30,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, query_on, StatementLog,
 };
@@ -471,9 +472,13 @@ fn decode_task_lookup(
     let task_kind: i16 = column(row, &READ_TASK_HOOK_TARGET, "task_kind")?;
     let scope: Option<i16> = column(row, &READ_TASK_HOOK_TARGET, "run_limit_scope")?;
     let id: Option<i32> = column(row, &READ_TASK_HOOK_TARGET, "hook_target_id")?;
+    let task_name = || format!("task name {task_name_id}");
     let kind = TaskKind::from_i16(task_kind)
-        .unwrap_or_else(|cause| panic!("task name {task_name_id}: {cause}, outside its CHECK"));
-    match (kind, scope.map(stored_run_limit_scope)) {
+        .map_err(|_outside| ContractBreach::outside_its_set(task_name(), "kind", task_kind))?;
+    let scope = scope
+        .map(|code| stored_run_limit_scope(task_name(), code))
+        .transpose()?;
+    match (kind, scope) {
         (TaskKind::DatabaseStep, _) => Ok(TargetLookup::TaskNotQueued),
         (TaskKind::Queued, Some(RunLimitScope::InputField)) => {
             Ok(TargetLookup::RunLimitKeyedByInputField)
@@ -481,17 +486,19 @@ fn decode_task_lookup(
         (TaskKind::Queued, None | Some(RunLimitScope::WholeLimit | RunLimitScope::CreatingRun)) => {
             Ok(TargetLookup::Registered {
                 key: HookTargetKey::task(task_name_id, stored),
-                id: id.map(stored_target_id),
+                id: id.map(stored_target_id).transpose()?,
             })
         }
     }
 }
 
-/// The run limit scope of a stored `run_limit_scope`, which its CHECK keeps
-/// at 1 to 3.
-pub(crate) fn stored_run_limit_scope(code: i16) -> RunLimitScope {
+/// The scope of the run limit of `owner` (a task name or a workflow version)
+/// from its stored `run_limit_scope`. Pure.
+///
+/// Errors: a code outside 1 to 3.
+fn stored_run_limit_scope(owner: String, code: i16) -> Result<RunLimitScope, ContractBreach> {
     RunLimitScope::from_i16(code)
-        .unwrap_or_else(|cause| panic!("stored run limit scope: {cause}, outside its CHECK"))
+        .map_err(|_outside| ContractBreach::outside_its_set(owner, "run limit scope", code))
 }
 
 fn decode_workflow_lookup(row: Option<&Row>) -> Result<TargetLookup, BrokerError> {
@@ -501,19 +508,23 @@ fn decode_workflow_lookup(row: Option<&Row>) -> Result<TargetLookup, BrokerError
     let version_id: i32 = column(row, &READ_WORKFLOW_HOOK_TARGET, "workflow_version_id")?;
     let scope: Option<i16> = column(row, &READ_WORKFLOW_HOOK_TARGET, "run_limit_scope")?;
     let id: Option<i32> = column(row, &READ_WORKFLOW_HOOK_TARGET, "hook_target_id")?;
-    match scope.map(stored_run_limit_scope) {
+    let scope = scope
+        .map(|code| stored_run_limit_scope(format!("workflow version {version_id}"), code))
+        .transpose()?;
+    match scope {
         Some(RunLimitScope::InputField) => Ok(TargetLookup::RunLimitKeyedByInputField),
         None | Some(RunLimitScope::WholeLimit | RunLimitScope::CreatingRun) => {
             Ok(TargetLookup::Registered {
                 key: HookTargetKey::workflow_version(version_id),
-                id: id.map(stored_target_id),
+                id: id.map(stored_target_id).transpose()?,
             })
         }
     }
 }
 
-fn stored_target_id(id: i32) -> HookTargetId {
-    HookTargetId::new(id).unwrap_or_else(|cause| panic!("stored hook target id {id}: {cause}"))
+fn stored_target_id(id: i32) -> Result<HookTargetId, ContractBreach> {
+    HookTargetId::new(id)
+        .map_err(|cause| ContractBreach::does_not_decode(format!("end hook target {id}"), cause))
 }
 
 /// Refuses the first hook, in hook index order, whose target cannot be named.
@@ -602,6 +613,10 @@ async fn write_missing_targets_on<'a>(
     Ok(Ok(written))
 }
 
+/// The id of the target of `spec`, whose row the insert of this call wrote.
+///
+/// Errors: a failed statement; no row of the target, although its insert
+/// committed ([`BrokerError::ReadContract`]).
 async fn read_written_id_on(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -613,10 +628,11 @@ async fn read_written_id_on(
         other @ (TargetLookup::Registered { id: None, .. }
         | TargetLookup::NotRegistered
         | TargetLookup::TaskNotQueued
-        | TargetLookup::RunLimitKeyedByInputField) => panic!(
-            "end hook target {spec:?} has no row after its insert committed; the read found \
-             {other:?}"
-        ),
+        | TargetLookup::RunLimitKeyedByInputField) => Err(ContractBreach::impossible(
+            format!("end hook target {spec:?}"),
+            format!("its insert committed, and the read after it found {other:?}"),
+        )
+        .into()),
     }
 }
 
@@ -643,7 +659,7 @@ async fn insert_targets_on(
         }
         Err(cause) => {
             roll_back_targets(tx, deadline).await;
-            Err(BrokerError::from(cause))
+            Err(cause)
         }
     }
 }
@@ -654,7 +670,7 @@ async fn insert_and_count_in(
     log: StatementLog,
     keys: &[HookTargetKey],
     deadline: WorkDeadline,
-) -> Result<i64, crate::db::StatementFailure> {
+) -> Result<i64, BrokerError> {
     let lock = TAKE_REGISTRY_ORDER_LOCK
         .bind()
         .value(&REGISTRY_ORDER_LOCK_KEY1)
@@ -673,11 +689,8 @@ async fn insert_and_count_in(
         let _inserted = execute_in(tx, log, &bound, deadline).await?;
     }
     let rows = query_in(tx, log, &COUNT_HOOK_TARGETS.bind().finish(), deadline).await?;
-    let row = one_row(rows, &COUNT_HOOK_TARGETS).unwrap_or_else(|cause| {
-        panic!("the count of the end hook target rows returned no row: {cause}")
-    });
-    Ok(column(&row, &COUNT_HOOK_TARGETS, "target_rows")
-        .unwrap_or_else(|cause| panic!("the count of the end hook target rows: {cause}")))
+    let row = one_row(rows, &COUNT_HOOK_TARGETS)?;
+    Ok(column(&row, &COUNT_HOOK_TARGETS, "target_rows")?)
 }
 
 /// Ends the insert transaction with nothing written. A connection that cannot

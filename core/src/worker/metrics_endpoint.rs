@@ -16,6 +16,7 @@
 //! address is bound. The thread stops after the stop of the worker drained,
 //! so the last scrape sees the attempts of the drain.
 
+use std::future::{poll_fn, Future};
 use std::time::Duration;
 
 #[cfg(feature = "metrics-endpoint")]
@@ -54,6 +55,27 @@ impl WorkerEndpoint {
         }
     }
 
+    /// Runs `step`, a step of the claim loop, and sets the deadline of the
+    /// next turn each time that the step goes on: at its start, and after each
+    /// of its waits. No wait of the step takes longer than `longest_wait`. So a
+    /// step of many database steps keeps the loop live however long they take
+    /// together, and one of them that passes its bound makes the loop late. The
+    /// step is on the heap: the returned future is small.
+    pub(crate) fn turning_while<'step, F>(
+        &'step self,
+        longest_wait: Duration,
+        step: F,
+    ) -> impl Future<Output = F::Output> + 'step
+    where
+        F: Future + 'step,
+    {
+        let mut step = Box::pin(step);
+        poll_fn(move |context| {
+            self.claim_turn_within(longest_wait);
+            step.as_mut().poll(context)
+        })
+    }
+
     /// The claim loop starts: the probes read `facts` from now on. `facts`
     /// is built only for an endpoint.
     #[cfg(feature = "metrics-endpoint")]
@@ -64,7 +86,7 @@ impl WorkerEndpoint {
         }
     }
 
-    /// The claim loop ended; the stop drains.
+    /// The worker stops: the claim loop turns no more.
     pub(crate) fn stopping(&self) {
         match self {
             Self::NoMetricsEndpoint => {}

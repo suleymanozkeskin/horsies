@@ -23,7 +23,8 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
@@ -305,6 +306,8 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
             hostname: "liveness-fault-host".to_owned(),
             process_name: name.to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],
@@ -344,6 +347,8 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
             hostname: "liveness-fault-host".to_owned(),
             process_name: name.to_owned(),
             capabilities: vec![1, 2],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![
@@ -631,7 +636,8 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     // Cut beat channel via silent TCP blackhole and begin peer liveness tracking.
     proxy.set_mode(ProxyMode::Blackhole);
-    let mut tracker = OwnerDeathTracker::new(death_span);
+    crate::test_support::set_death_spans(db.url(), death_span).await;
+    let mut tracker = OwnerDeathTracker::new();
     let t_obs0 = Instant::now();
     let initial_declared = declare_stalled_workers_dead(
         &direct_pool,
@@ -870,7 +876,8 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
     let _ = wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
 
     // Peer reaper records initial live observation before the table lock lands.
-    let mut tracker = OwnerDeathTracker::new(death_span);
+    crate::test_support::set_death_spans(db.url(), death_span).await;
+    let mut tracker = OwnerDeathTracker::new();
     let t_obs0 = Instant::now();
     let init = declare_stalled_workers_dead(
         &direct_pool,
@@ -1239,7 +1246,8 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     // Flip proxy to ResetPeer: drops active sockets and closes reconnects immediately.
     proxy.set_mode(ProxyMode::ResetPeer);
-    let mut tracker = OwnerDeathTracker::new(death_span);
+    crate::test_support::set_death_spans(db.url(), death_span).await;
+    let mut tracker = OwnerDeathTracker::new();
     let t_obs0 = Instant::now();
     assert!(declare_stalled_workers_dead(
         &direct_pool,
@@ -1616,7 +1624,8 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
         wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
 
     // Use a short death span (500ms) on the peer tracker and step DB time +2 hours.
-    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(500));
+    crate::test_support::set_death_spans(db.url(), Duration::from_millis(500)).await;
+    let mut tracker = OwnerDeathTracker::new();
     let init = declare_stalled_workers_dead(
         &direct_pool,
         StatementLog::Off,

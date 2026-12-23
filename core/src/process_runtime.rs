@@ -254,7 +254,7 @@ fn start() -> Result<&'static ProcessRuntime, ProcessRuntimeRefusal> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
         .unwrap_or_else(RuntimeShape::producer);
-    let runtime = build(&shape)?;
+    let runtime = build_runtime(&shape)?;
     // The start lock is held and the cell is empty, so this stores `runtime`.
     Ok(RUNTIME.get_or_init(|| ProcessRuntime {
         pid: std::process::id(),
@@ -262,7 +262,11 @@ fn start() -> Result<&'static ProcessRuntime, ProcessRuntimeRefusal> {
     }))
 }
 
-fn build(shape: &RuntimeShape) -> Result<Runtime, ProcessRuntimeRefusal> {
+/// Builds a runtime of `shape`: the one of the process, or the one of a task
+/// child that lives in the process of its parent.
+///
+/// Errors: [`ProcessRuntimeRefusal::StartFailed`]; no runtime runs then.
+pub(crate) fn build_runtime(shape: &RuntimeShape) -> Result<Runtime, ProcessRuntimeRefusal> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     let _configured = builder
         .worker_threads(shape.worker_threads.get())

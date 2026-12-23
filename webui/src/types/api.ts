@@ -805,7 +805,8 @@ export type HealthCheckName =
   | 'TASK_BODY_MISSING'
   | 'FEED_SEQUENCER_LAG'
   | 'PINNED_RANGES'
-  | 'ENDING_RUNS';
+  | 'ENDING_RUNS'
+  | 'UNSERVED_ROUTES';
 
 export interface HealthCheck {
   name: HealthCheckName;

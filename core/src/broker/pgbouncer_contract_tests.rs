@@ -36,7 +36,8 @@ use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN,
 };
 use crate::core::config::PostgresConfig;
 use crate::core::history::commands::CoverageOptions;
@@ -228,6 +229,8 @@ fn probe_registration() -> RegistrationRequest {
             hostname: "pgbouncer-contract".to_owned(),
             process_name: "pgbouncer-contract".to_owned(),
             capabilities: vec![1, 2, 3],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![forever_class()],

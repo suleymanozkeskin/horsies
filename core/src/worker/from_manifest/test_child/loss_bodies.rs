@@ -10,7 +10,9 @@
     clippy::unused_result_ok
 )]
 
+use std::fs::OpenOptions;
 use std::future::Future;
+use std::io::Write;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::host::WorkflowCode;
 use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle, InlineStepCall};
+use crate::worker::executor::child_host::{run_cancel_signal, run_cancel_state, RunCancelState};
 use crate::worker::from_manifest::test_child::register_test_durable;
 use crate::workflow_engine::durable::{
     DurableBodyResult, DurableStepOutcome, DurableTaskRequest, InlineStepConfig, StepRetry,
@@ -48,6 +51,12 @@ pub(in crate::worker::from_manifest) const NEIGHBOUR_BLOCKING_TASK: &str =
 /// names exists (`{"micros": n, "timeout_flag": "<path>"}`), it removes the
 /// file and pauses for `ms`; else it returns its input at once.
 pub(in crate::worker::from_manifest) const TIMEOUT_ONCE_TASK: &str = "app.tasks.timeout_once";
+
+/// The task that shows the stop request of its run. With the input
+/// `{"seen_file": "<path>", "waits": true}` it waits for that request. Then it
+/// appends its process id and the cancel state of its run to the file, and
+/// returns the request; with no request it returns its input.
+pub(in crate::worker::from_manifest) const SHOWS_ITS_STOP_TASK: &str = "app.tasks.shows_its_stop";
 
 /// The durable function that runs a [`TIMEOUT_ONCE_TASK`] step with its own
 /// input and returns [`FLOW_OUTPUT`] when the step succeeded.
@@ -118,15 +127,21 @@ pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut WorkflowCode
             )
             .expect("the blocking task registers");
     }
-    registry
-        .register(
-            TIMEOUT_ONCE_TASK,
-            RegisteredTask::Async {
-                task: Arc::new(TimeoutOnce),
-                metadata: TaskMetadata::default(),
-            },
-        )
-        .expect("the timeout-once task registers");
+    let on_the_loop: [(&str, Arc<dyn AsyncTaskFn>); 2] = [
+        (TIMEOUT_ONCE_TASK, Arc::new(TimeoutOnce)),
+        (SHOWS_ITS_STOP_TASK, Arc::new(ShowsItsStop)),
+    ];
+    for (name, task) in on_the_loop {
+        registry
+            .register(
+                name,
+                RegisteredTask::Async {
+                    task,
+                    metadata: TaskMetadata::default(),
+                },
+            )
+            .expect("the async task registers");
+    }
     let bodies = [
         (BLOCKING_STEP_FLOW, blocking_step_flow()),
         (TIMEOUT_ONCE_STEP_FLOW, retried_step_flow(TIMEOUT_ONCE_TASK)),
@@ -176,6 +191,36 @@ impl AsyncTaskFn for TimeoutOnce {
                 }
             }
             RawTaskResult::Ok(ResultBlocks::from_vec(output))
+        })
+    }
+}
+
+/// The task of [`SHOWS_ITS_STOP_TASK`].
+struct ShowsItsStop;
+
+impl AsyncTaskFn for ShowsItsStop {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input = args.to_vec();
+        Box::pin(async move {
+            let waits = input_value(&input).get("waits").and_then(Value::as_bool);
+            if waits == Some(true) {
+                let signal = run_cancel_signal().expect("the body runs in a run");
+                signal.cancelled().await;
+            }
+            let state = run_cancel_state();
+            let seen_file = flag_of(&input, "seen_file").expect("the input names a file");
+            let mut seen = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(seen_file)
+                .expect("open the file of the test");
+            writeln!(seen, "{} {state:?}", std::process::id()).expect("write what the body saw");
+            match state {
+                RunCancelState::Requested { .. } => RawTaskResult::StopRequested,
+                RunCancelState::NotRequested | RunCancelState::NotInARun => {
+                    RawTaskResult::Ok(ResultBlocks::from_vec(input))
+                }
+            }
         })
     }
 }

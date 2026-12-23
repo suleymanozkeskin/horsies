@@ -35,19 +35,28 @@
 //! hold `bound` frames; a progress entry never waits. The relay lane has a
 //! bound of its own (the same number), so a relay frame never takes room that a
 //! control frame needs.
+//!
+//! A child without its writer thread would live on, and no result and no report
+//! of its runs would reach the parent. So the thread ends the process: with the
+//! parent-gone code when a write fails, and with the core-stopped code when the
+//! thread panics.
 
+use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use tokio::sync::{oneshot, Notify};
 
 use super::link::write_frame;
+use crate::caught_future::Panicked;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    ChildFrame, DispatchNumber, EndProgressFrame, IsolatedEndPathFrame, PARENT_GONE_EXIT_CODE,
+    ChildFrame, DispatchNumber, EndProgressFrame, IsolatedEndPathFrame, CORE_STOPPED_EXIT_CODE,
+    PARENT_GONE_EXIT_CODE,
 };
 
 const WRITER_THREAD_NAME: &str = "horsies-child-writer";
@@ -368,7 +377,8 @@ struct Shared {
     room_for_thread: Condvar,
     /// A sender in async code waits here for room in the lanes.
     room_for_task: Notify,
-    /// Woken at each queued frame, for the test queue.
+    /// Woken at each queued frame, for a reader of the lanes
+    /// ([`QueuedFrames`]).
     queued: Notify,
 }
 
@@ -493,10 +503,45 @@ impl Drop for WriterEndedGuard {
     }
 }
 
+/// The body of the writer thread: writes with `write` what the lanes of
+/// `shared` give, until every sender is gone. A failed write ends the process
+/// through `exit`.
+fn write_frames(
+    shared: &Shared,
+    exit: &ProcessExit,
+    mut write: impl FnMut(&ChildFrame) -> io::Result<()>,
+) {
+    while let Some(next) = shared.wait_for_next() {
+        match next {
+            Next::Frame(frame) => {
+                if write(&frame).is_err() {
+                    exit.end(PARENT_GONE_EXIT_CODE);
+                }
+            }
+            Next::Flush(written) => {
+                // The flush caller may have stopped waiting.
+                let _answered = written.send(());
+            }
+        }
+    }
+}
+
+/// Ends the process of a child whose writer thread panicked with `payload`.
+/// The writer is a part of the core of the child.
+fn end_after_panic(payload: &(dyn Any + Send), exit: &ProcessExit) -> ! {
+    let Panicked(cause) = Panicked::of_payload(payload);
+    tracing::error!(
+        exit_code = CORE_STOPPED_EXIT_CODE,
+        "the frame writer of this child panicked ({cause}): the child can send nothing, so it \
+         ends itself with exit code {CORE_STOPPED_EXIT_CODE}",
+    );
+    exit.end(CORE_STOPPED_EXIT_CODE)
+}
+
 /// The sender of child frames. One writer thread writes them in the order
 /// of the module docs; a failed write means the parent is gone, and the
 /// process ends through the writer's [`ProcessExit`] with the parent-gone
-/// code.
+/// code. A panic of that thread ends the process with the core-stopped code.
 #[derive(Clone)]
 pub(super) struct FrameWriter {
     shared: Arc<Shared>,
@@ -505,9 +550,18 @@ pub(super) struct FrameWriter {
 }
 
 impl FrameWriter {
-    /// Start the writer thread. `bound` is the most frames that the two
-    /// lanes hold together; it is at least 1.
+    /// Start the writer thread on `socket`. `bound` is the most frames that the
+    /// two lanes hold together; it is at least 1.
     pub(super) fn start(socket: UnixStream, bound: usize, exit: ProcessExit) -> io::Result<Self> {
+        Self::start_writing(bound, exit, move |frame| write_frame(&socket, frame))
+    }
+
+    /// [`Self::start`] for a thread that writes each frame with `write`.
+    pub(super) fn start_writing(
+        bound: usize,
+        exit: ProcessExit,
+        write: impl FnMut(&ChildFrame) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
         let writer = Self::build(bound);
         let shared = Arc::clone(&writer.shared);
         thread::Builder::new()
@@ -516,18 +570,10 @@ impl FrameWriter {
                 let _ended = WriterEndedGuard {
                     shared: Arc::clone(&shared),
                 };
-                while let Some(next) = shared.wait_for_next() {
-                    match next {
-                        Next::Frame(frame) => {
-                            if write_frame(&socket, &frame).is_err() {
-                                exit.end(PARENT_GONE_EXIT_CODE);
-                            }
-                        }
-                        Next::Flush(written) => {
-                            // The flush caller may have stopped waiting.
-                            let _answered = written.send(());
-                        }
-                    }
+                let written =
+                    catch_unwind(AssertUnwindSafe(|| write_frames(&shared, &exit, write)));
+                if let Err(payload) = written {
+                    end_after_panic(payload.as_ref(), &exit);
                 }
             })?;
         Ok(writer)
@@ -609,9 +655,8 @@ impl FrameWriter {
     }
 
     /// A writer with no writer thread: its frames stay in the lanes until
-    /// the test takes them from [`QueuedFrames`], in the order the writer
+    /// the reader takes them from [`QueuedFrames`], in the order the writer
     /// thread writes them. A send waits while `bound` frames are queued.
-    #[cfg(test)]
     pub(super) fn without_thread(bound: usize) -> (Self, QueuedFrames) {
         let writer = Self::build(bound);
         let queued = QueuedFrames {
@@ -621,21 +666,27 @@ impl FrameWriter {
     }
 }
 
-/// The lanes of a [`FrameWriter`] with no writer thread.
-#[cfg(test)]
+/// The lanes of a [`FrameWriter`] with no writer thread. Its drop is the end
+/// of the writer: a send that waits, and each later send, drops its frame.
 pub(super) struct QueuedFrames {
     shared: Arc<Shared>,
 }
 
-/// A frame that a test took and keeps "in write": while it lives, a control
-/// frame of the frame's run goes to the body lane, as for a writer thread
-/// that is in the middle of the frame.
-#[cfg(test)]
+impl Drop for QueuedFrames {
+    fn drop(&mut self) {
+        drop(WriterEndedGuard {
+            shared: Arc::clone(&self.shared),
+        });
+    }
+}
+
+/// A frame that the reader took and keeps "in write": while it lives, a
+/// control frame of the frame's run goes to the body lane, as for a writer
+/// thread that is in the middle of the frame.
 pub(super) struct HeldWrite {
     shared: Arc<Shared>,
 }
 
-#[cfg(test)]
 impl Drop for HeldWrite {
     fn drop(&mut self) {
         self.shared.lock().in_write = InWrite::Nothing;
@@ -655,9 +706,12 @@ impl QueuedFrames {
         let state = self.shared.lock();
         state.body.len() + state.control.len()
     }
+}
 
+impl QueuedFrames {
     /// Take the next frame in the order of the writer thread, and end its
-    /// write at once. A test of the queued frames sends no flush.
+    /// write at once. Cancel safe: a frame leaves the lanes only when this
+    /// call gives it.
     pub(super) async fn take(&mut self) -> ChildFrame {
         let (frame, held) = self.take_held().await;
         drop(held);
@@ -665,7 +719,8 @@ impl QueuedFrames {
     }
 
     /// Take the next frame in the order of the writer thread, and keep it in
-    /// write until the returned guard drops.
+    /// write until the returned guard drops. A flush that waits before it is
+    /// answered: each frame before the flush was taken.
     pub(super) async fn take_held(&mut self) -> (ChildFrame, HeldWrite) {
         loop {
             let queued = self.shared.queued.notified();
@@ -682,7 +737,11 @@ impl QueuedFrames {
                         },
                     );
                 }
-                Some(Next::Flush(_)) => panic!("a test of the queued frames got a flush"),
+                Some(Next::Flush(taken)) => {
+                    // The flush caller may have stopped waiting.
+                    let _answered = taken.send(());
+                    self.shared.after_take();
+                }
                 None => queued.await,
             }
         }

@@ -68,7 +68,7 @@ impl BodyScope {
     /// exporter starts on the Tokio runtime that is entered.
     ///
     /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
-    /// cannot be built. The cause repeats, so the boot of the child fails.
+    /// cannot be built. The child then boots with [`BodyScope::NoScope`].
     pub fn from_manifest(spans: &WorkerEndedSpans) -> Result<Self, OtlpTraceError> {
         match spans {
             WorkerEndedSpans::NoSpans => Ok(Self::NoScope),

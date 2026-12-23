@@ -56,6 +56,7 @@ A worker gives a run more isolation than it asked for, never less.
 - A worker with a group for the mode of a run claims the run into the seats of that group.
 - A worker with no shared group, but with an isolated group, claims shared runs into its isolated seats. Each such run is the only run in its child process at that time.
 - A run of an isolated task is never claimed into a shared seat.
+- A run keeps the mode that its task had when the run was sent. A deploy can change the mode of a task while runs of it wait (in Python: from `async def` to `def`). When a worker of the new build claims such a run and the seats of the old mode do not run the new body, the run goes to an isolated seat. A worker with no isolated group releases the run, and the health read lists its task under `tasks_without_body`.
 - `AsyncHorsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
@@ -216,10 +217,10 @@ hash_blocking: TASK_STUCK
 | A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
+| An isolated body is still running at its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace` (5 seconds with `LEAVE_TO_BODY`). Then the worker kills the child. |
 | A thread body runs past its timeout | `TASK_STUCK` or `TASK_TIMEOUT` | A thread cannot be cancelled. The child takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. A body that still runs then ends `TASK_STUCK`. A body that returns before that ends `TASK_TIMEOUT`. |
 | An `async def` body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace`. Then Python cancels the coroutine, and Rust drops the future. |
 | An `async def` body on a shared seat goes on after that cancel | `TASK_STUCK` | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. |
-| An isolated body runs past its timeout | `TASK_TIMEOUT` | The worker kills the child process at the timeout. The body gets no stop request and no grace. |
 
 A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 

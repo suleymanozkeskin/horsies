@@ -36,6 +36,7 @@ use crate::core::defaults::{
 use crate::test_runtime::{crash_site, CrashPoint};
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
@@ -352,9 +353,12 @@ impl WakeUpExitFacts {
         exit_value: Option<i32>,
     ) -> Result<Self, BrokerError> {
         if exit_kind.requires_exit_value() != exit_value.is_some() {
-            return Err(BrokerError::ClaimContract(format!(
-                "invalid exit_value {exit_value:?} for exit_kind {}",
-                exit_kind.as_str()
+            return Err(BrokerError::ClaimContract(ContractBreach::impossible(
+                "the exit of a wake-up",
+                format!(
+                    "it names the exit kind {} with the exit value {exit_value:?}",
+                    exit_kind.as_str()
+                ),
             )));
         }
         Ok(Self {
@@ -414,7 +418,7 @@ impl StepsRecorded {
 
     /// The parameter `p_steps_recorded` of the statements that write a wake-up
     /// record: none asks the server to count. Pure.
-    fn parameter(self) -> Option<i32> {
+    pub(crate) fn parameter(self) -> Option<i32> {
         match self {
             Self::Known(steps) => Some(steps.max(0)),
             Self::CountFromJournal => None,
@@ -494,22 +498,28 @@ impl CleanReleaseOutcome {
         claim_generation: i64,
         released: WakeUpReleaseOutcome,
     ) -> Result<Self, BrokerError> {
+        let never_answers = |what: &str| {
+            let release = format!(
+                "the clean release of the wake-up of workflow run {workflow_run_id} generation \
+                 {claim_generation}"
+            );
+            Err(BrokerError::ClaimContract(ContractBreach::impossible(
+                release, what,
+            )))
+        };
         match released {
             WakeUpReleaseOutcome::Suspended | WakeUpReleaseOutcome::Released => Ok(Self::Applied),
             WakeUpReleaseOutcome::LostClaim => Ok(Self::LostClaim),
             WakeUpReleaseOutcome::WakeUpAbsent => Ok(Self::WakeUpAbsent),
             WakeUpReleaseOutcome::RunAbsent => Ok(Self::RunAbsent),
             WakeUpReleaseOutcome::AlreadyEnded => Ok(Self::RunEnded),
-            WakeUpReleaseOutcome::Quarantined => Err(BrokerError::ClaimContract(format!(
-                "the clean release of the wake-up of workflow run {workflow_run_id} generation \
-                 {claim_generation} answered QUARANTINED, which only a crash end under a crash \
-                 limit answers"
-            ))),
-            WakeUpReleaseOutcome::Defect => Err(BrokerError::ClaimContract(format!(
-                "the clean release of the wake-up of workflow run {workflow_run_id} generation \
-                 {claim_generation} answered DEFECT: a newer generation began or another worker \
-                 holds this generation while this wake-up held its claim"
-            ))),
+            WakeUpReleaseOutcome::Quarantined => never_answers(
+                "it answered QUARANTINED, which only a crash end under a crash limit answers",
+            ),
+            WakeUpReleaseOutcome::Defect => never_answers(
+                "it answered DEFECT: a newer generation began or another worker holds this \
+                 generation while this wake-up held its claim",
+            ),
         }
     }
 }
@@ -580,7 +590,9 @@ pub enum FreshConfirmationOutcome {
 pub enum WakeUpFailureKind {
     /// Certain culprit crash (`8`, `9`, `13`, `14`): increments
     /// `wake_up_crash_count`, latches `wake_up_placement = 2`, and quarantines
-    /// once `wake_up_crash_count >= crash_limit`.
+    /// once `wake_up_crash_count >= crash_limit`. A wake-up that began before
+    /// the ending of its run ran the body, which the ending does not run: its
+    /// crash leaves the count.
     BlamedCrash {
         ended_how: SeatEndCode,
         exit: Option<WakeUpExitFacts>,
@@ -599,12 +611,10 @@ pub enum WakeUpFailureKind {
     },
     /// Transient database, connection, lock, or statement-timeout failure:
     /// recorded as unblamed `SeatEndCode::DatabaseCallFailed` (`26`) and
-    /// NEVER increments `wake_up_crash_count`. A time limit that fires inside
-    /// a database call is an unblamed seat end of its own (`18`).
-    TransientDatabaseError {
-        steps_recorded: StepsRecorded,
-        retry_due_at: Option<DateTime<Utc>>,
-    },
+    /// NEVER increments `wake_up_crash_count`. The next wake-up is due after
+    /// the delay of `horsies_database_failure_delay`. A time limit that fires
+    /// inside a database call is an unblamed seat end of its own (`18`).
+    TransientDatabaseError { steps_recorded: StepsRecorded },
 }
 
 /// Parameters for [`record_wake_up_crash_or_quarantine`].
@@ -660,17 +670,6 @@ pub struct ReconciledWorkerWakeUps {
     /// The claims of the rows in `released_unhosted`. One that had begun has a
     /// wake-up record, whose steps the server counted.
     pub(crate) released: Vec<WakeUpRecordKey>,
-}
-
-// ---------------------------------------------------------------------------
-// Transient DB error classification
-// ---------------------------------------------------------------------------
-
-/// Returns `true` when `err` is a transient database, connection, lock-wait,
-/// serialization, or statement-timeout failure that MUST NOT increment
-/// `wake_up_crash_count`.
-pub fn is_transient_wake_up_db_error(err: &BrokerError) -> bool {
-    err.is_retryable()
 }
 
 // ---------------------------------------------------------------------------
@@ -753,23 +752,25 @@ async fn invoke_release_wake_up(
     next_route_id: Option<i32>,
     crash_count: CrashCountRule,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
-    if !ended_how.is_wake_up_code() {
-        return Err(BrokerError::ClaimContract(format!(
-            "seat end code {} is not valid for workflow wake-ups",
+    let refused = |what: &str| {
+        let release = format!(
+            "the release of the wake-up of workflow run {workflow_run_id} with the seat end {}",
             ended_how.as_str()
-        )));
+        );
+        BrokerError::ClaimContract(ContractBreach::impossible(release, what))
+    };
+    if !ended_how.is_wake_up_code() {
+        return Err(refused("this seat end is none of a wake-up"));
     }
     if ended_how.requires_exit_facts() && exit.is_none() {
-        return Err(BrokerError::ClaimContract(format!(
-            "seat end code {} requires child exit facts",
-            ended_how.as_str()
-        )));
+        return Err(refused(
+            "this seat end has exit facts, and the call has none",
+        ));
     }
     if !ended_how.allows_exit_facts() && exit.is_some() {
-        return Err(BrokerError::ClaimContract(format!(
-            "seat end code {} forbids child exit facts",
-            ended_how.as_str()
-        )));
+        return Err(refused(
+            "this seat end has no exit facts, and the call has them",
+        ));
     }
     if let Some(facts) = exit {
         let _ = WakeUpExitFacts::new(facts.exit_kind, facts.exit_value)?;
@@ -1306,11 +1307,16 @@ pub async fn record_wake_up_crash_or_quarantine(
     log: StatementLog,
     request: &WakeUpCrashRecordRequest,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let refused = |what: String| {
+        let end = format!(
+            "the abnormal end of the wake-up of workflow run {}",
+            request.workflow_run_id
+        );
+        BrokerError::ClaimContract(ContractBreach::impossible(end, what))
+    };
     if request.crash_limit < 1 {
-        return Err(BrokerError::ClaimContract(format!(
-            "wake_up_crash_limit must be at least 1, got {}",
-            request.crash_limit
-        )));
+        let limit = request.crash_limit;
+        return Err(refused(format!("its crash limit is {limit}, below 1")));
     }
 
     match &request.failure {
@@ -1322,9 +1328,9 @@ pub async fn record_wake_up_crash_or_quarantine(
             next_route_id,
         } => {
             if !ended_how.is_blamed() {
-                return Err(BrokerError::ClaimContract(format!(
-                    "BlamedCrash requires a blamed seat end code (8, 9, 13, 14), got {}",
-                    ended_how.as_str()
+                let code = ended_how.as_str();
+                return Err(refused(format!(
+                    "it is a blamed crash with the seat end {code}, which blames no run"
                 )));
             }
             invoke_release_wake_up(
@@ -1351,9 +1357,9 @@ pub async fn record_wake_up_crash_or_quarantine(
             next_route_id,
         } => {
             if ended_how.is_blamed() {
-                return Err(BrokerError::ClaimContract(format!(
-                    "UnblamedSeatEnd forbids blamed seat end code {}",
-                    ended_how.as_str()
+                let code = ended_how.as_str();
+                return Err(refused(format!(
+                    "it blames no run with the seat end {code}, which blames its run"
                 )));
             }
             invoke_release_wake_up(
@@ -1372,10 +1378,7 @@ pub async fn record_wake_up_crash_or_quarantine(
             )
             .await
         }
-        WakeUpFailureKind::TransientDatabaseError {
-            steps_recorded,
-            retry_due_at,
-        } => {
+        WakeUpFailureKind::TransientDatabaseError { steps_recorded } => {
             // Transient DB / connection / lock / timeout failures are NEVER
             // blamed and NEVER increment `wake_up_crash_count`.
             invoke_release_wake_up(
@@ -1388,7 +1391,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 SeatEndCode::DatabaseCallFailed,
                 None,
                 *steps_recorded,
-                *retry_due_at,
+                None,
                 None,
                 CrashCountRule::ByTheEnd,
             )
@@ -1756,7 +1759,7 @@ mod tests {
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
         RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
         WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-        TEST_DURABLE_SEGMENT_STEPS,
+        TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1822,6 +1825,8 @@ mod tests {
                 hostname: "wu-host".to_owned(),
                 process_name: name.to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![period_rc],
@@ -2796,7 +2801,7 @@ mod tests {
                 cause: RefusalCause::Server(Box::new(db_err)),
             });
             assert!(
-                is_transient_wake_up_db_error(&broker_err),
+                broker_err.is_retryable(),
                 "SQLSTATE {code} must be classified as transient"
             );
         }
@@ -2869,13 +2874,24 @@ mod tests {
                     crash_limit: 2,
                     failure: WakeUpFailureKind::TransientDatabaseError {
                         steps_recorded: StepsRecorded::Known(0),
-                        retry_due_at: None,
                     },
                 },
             )
             .await
             .unwrap();
             assert_eq!(res, WakeUpReleaseOutcome::Released);
+            // The wake-up after a database failure waits: its delay passes.
+            let moved = fx
+                .db
+                .client()
+                .execute(
+                    "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
+                     WHERE workflow_run_id = $1 AND state = 1",
+                    &[&run_id],
+                )
+                .await
+                .unwrap();
+            assert_eq!(moved, 1);
         }
 
         let row = fx
@@ -3409,6 +3425,138 @@ mod tests {
         fx.db.drop().await;
     }
 
+    /// The state of the entry of `run`.
+    async fn entry_state(fx: &WakeUpFixture, run: Uuid) -> i16 {
+        fx.db
+            .client()
+            .query_one(
+                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the entry")
+            .get(0)
+    }
+
+    /// Moves the claim of the wake-up of `run` and the last beat of its worker `ago`
+    /// seconds into the past, and runs one lease expiry pass.
+    async fn lease_pass_after(fx: &WakeUpFixture, run: Uuid, claimed_ago: i32, beat_ago: i32) {
+        let client = fx.db.client();
+        let aged = client
+            .execute(
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET claimed_at = horsies.horsies_now() - $2::integer * interval '1 second' \
+                 WHERE workflow_run_id = $1 AND state = 2",
+                &[&run, &claimed_ago],
+            )
+            .await
+            .expect("age the claim");
+        assert_eq!(aged, 1);
+        let _workers = client
+            .execute(
+                "UPDATE horsies.horsies_workers SET \
+                     booted_at = horsies.horsies_now() - interval '1 day', \
+                     alive_at = horsies.horsies_now() - $1::integer * interval '1 second'",
+                &[&beat_ago],
+            )
+            .await
+            .expect("age the last beat");
+        let batch = crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64);
+        let _returned = crate::broker::expiry_and_orphans::run_lease_expiry_pass(
+            &fx.pool,
+            StatementLog::Off,
+            batch,
+        )
+        .await
+        .expect("the lease expiry pass");
+    }
+
+    /// A run whose wake-up worker A claimed and did not begin.
+    async fn claimed_run(fx: &WakeUpFixture) -> (Uuid, crate::broker::claims::ClaimedWakeUp) {
+        let run = start_run(fx, "wu.unlimited", WorkflowForm::Graph, None, None, None).await;
+        let route = WakeUpClaimRouteInput {
+            route_id: fx.route_unlimited_shared,
+            workflow_version_id: fx.v_unlimited_id,
+            queue_id: fx.unlimited_queue_id,
+            queue_priority: 30,
+            execution_mode: ExecutionMode::SharedAsync,
+        };
+        let mut claimed = claim_wake_ups(
+            &fx.pool,
+            StatementLog::Off,
+            &ClaimWakeUpsRequest {
+                worker_id: fx.worker_a,
+                routes: vec![route],
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
+            },
+        )
+        .await
+        .expect("claim the wake-up");
+        (run, claimed.claimed.pop().expect("one wake-up is claimed"))
+    }
+
+    /// A worker that dies between the claim of a wake-up and its begin started
+    /// no code of the run. The claim ends with the claim lease, as the claim of
+    /// an attempt does, and not with the death span of the worker.
+    #[tokio::test]
+    async fn a_wake_up_claim_that_never_began_goes_back_when_the_claim_lease_ended() {
+        let fx = setup_wake_up_fixture().await;
+        let (run, _claimed) = claimed_run(&fx).await;
+
+        lease_pass_after(&fx, run, 61, 59).await;
+        assert_eq!(entry_state(&fx, run).await, 2, "its worker gave a beat");
+        lease_pass_after(&fx, run, 61, 61).await;
+        assert_eq!(entry_state(&fx, run).await, 1, "the lease ended");
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    /// The begin of `claimed` by worker A.
+    async fn begin_of(
+        fx: &WakeUpFixture,
+        claimed: &crate::broker::claims::ClaimedWakeUp,
+    ) -> BeginWakeUpOutcome {
+        let request = BeginWakeUpRequest {
+            workflow_run_id: claimed.workflow_run_id,
+            retention_class_id: claimed.retention_class_id,
+            worker_id: fx.worker_a,
+            claim_generation: claimed.claim_generation,
+            served_version_ids: None,
+            crash_limit: None,
+        };
+        begin_wake_up(&fx.pool, StatementLog::Off, &request)
+            .await
+            .expect("the begin answers")
+    }
+
+    /// The child process of a begun wake-up can still run, so its claim lasts while its
+    /// worker lives. A begin that comes after the end of the lease is refused.
+    #[tokio::test]
+    async fn the_lease_pass_leaves_a_begun_wake_up_and_a_late_begin_has_lost_its_claim() {
+        let fx = setup_wake_up_fixture().await;
+        let (begun, claimed) = claimed_run(&fx).await;
+        assert!(matches!(
+            begin_of(&fx, &claimed).await,
+            BeginWakeUpOutcome::Begun(_)
+        ));
+        lease_pass_after(&fx, begun, 3600, 3600).await;
+        assert_eq!(entry_state(&fx, begun).await, 2, "the wake-up began");
+
+        let (late, claimed) = claimed_run(&fx).await;
+        lease_pass_after(&fx, late, 61, 61).await;
+        let refused = begin_of(&fx, &claimed).await;
+        assert!(
+            matches!(refused, BeginWakeUpOutcome::LostClaim),
+            "{refused:?}"
+        );
+        assert_eq!(entry_state(&fx, late).await, 1);
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
     #[tokio::test]
     async fn state6_wake_up_deadline_pass_and_state7_arrival_pass() {
         let fx = setup_wake_up_fixture().await;
@@ -3606,7 +3754,8 @@ mod clean_release_tests {
             (WakeUpReleaseOutcome::Quarantined, "QUARANTINED"),
         ] {
             match of(released).expect_err("refused") {
-                BrokerError::ClaimContract(text) => {
+                BrokerError::ClaimContract(breach) => {
+                    let text = breach.to_string();
                     assert!(text.contains(word), "{text}");
                     assert!(text.contains(&run().to_string()), "{text}");
                     assert!(text.contains("generation 41"), "{text}");

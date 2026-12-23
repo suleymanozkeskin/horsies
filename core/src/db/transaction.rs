@@ -30,8 +30,8 @@ use super::ddl::PartitionDdl;
 use super::deadline::WorkDeadline;
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
-use super::pool::PooledConnection;
-use super::statement::{BoundStatement, CountedRows, ParameterType, SqlScript};
+use super::pool::{CancelTarget, LateCancel, PooledConnection};
+use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::core::history::rerun::SqlStateOf;
@@ -86,6 +86,10 @@ impl FailedTransactionOutcome {
         }
     }
 }
+
+/// The feed groups that a transaction wrote, and the tap that keeps them when
+/// it commits.
+type OwnFeedGroups = (Arc<FeedTap>, Vec<TappedGroup>);
 
 /// A transaction-control command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +207,24 @@ impl Transaction<'_> {
         self.connection.retention_class_cache()
     }
 
+    /// Where a cancel request for the statements of this transaction goes.
+    pub(crate) fn cancel_target(&self) -> CancelTarget {
+        self.connection.cancel_target()
+    }
+
+    /// Records that another task sent a cancel request to the
+    /// [`Transaction::cancel_target`] of this transaction
+    /// ([`LateCancel::Possible`]): the connection serves no later checkout.
+    pub(crate) fn expect_late_cancel(&mut self) {
+        self.connection.expect_late_cancel();
+    }
+
+    /// Whether a cancel request of another task can still end a statement of
+    /// this transaction.
+    pub(crate) fn late_cancel(&self) -> LateCancel {
+        self.connection.late_cancel()
+    }
+
     /// Runs one statement in the transaction and reads every row.
     ///
     /// A failure aborts the transaction (`StatementRefused`) or breaks it
@@ -248,6 +270,26 @@ impl Transaction<'_> {
         let result = self
             .connection
             .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await;
+        self.observe(name, &result);
+        result
+    }
+
+    /// Runs a statement in the transaction as [`Transaction::query_unnamed`]
+    /// and keeps the first `most` rows of its answer. It reads the answer to
+    /// its end and counts every row, so the transaction stays open.
+    pub(crate) async fn query_first_rows_unnamed(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameters: &[(ParameterType, &(dyn tokio_postgres::types::ToSql + Sync))],
+        most: usize,
+        deadline: WorkDeadline,
+    ) -> Result<CountedFirstRows, StatementFailure> {
+        self.ensure_open(name)?;
+        let result = self
+            .connection
+            .query_first_rows_unnamed(name, sql, parameters, most, deadline)
             .await;
         self.observe(name, &result);
         result
@@ -390,10 +432,20 @@ impl Transaction<'_> {
 
     /// Commits the transaction within `deadline`. The outcomes are in the
     /// module documentation; a `COMMIT` with no reply at its deadline and its
-    /// cancel grace is `OutcomeUnknown`.
+    /// cancel grace is `OutcomeUnknown`. The failure of the read of a feed tap
+    /// is the failure of the commit: nothing committed, and the cause of the
+    /// read says whether it may clear.
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = TransactionCommand::Commit.name();
-        let tapped = self.read_feed_groups(deadline).await;
+        let tapped = match self.read_feed_groups(deadline).await {
+            Ok(tapped) => tapped,
+            Err(failure) => {
+                // A failed ROLLBACK discards the connection, and the server
+                // ends the transaction when the socket closes.
+                let _rollback = self.rollback(deadline).await;
+                return Err(failure);
+            }
+        };
         let span_rows = self.read_span_rows(deadline).await;
         match self.state {
             TransactionState::Open => {
@@ -476,22 +528,23 @@ impl Transaction<'_> {
     /// With a feed tap on the connection, reads the feed groups that this
     /// transaction wrote, in the transaction, for the tap to keep when the
     /// `COMMIT` succeeds. Without a tap, or when the transaction is not open,
-    /// it reads nothing. A failed read fails the transaction like any other
-    /// statement of it.
+    /// it reads nothing.
+    ///
+    /// Errors: the failure of the read, which failed the transaction like any
+    /// other statement of it.
     async fn read_feed_groups(
         &mut self,
         deadline: WorkDeadline,
-    ) -> Option<(Arc<FeedTap>, Vec<TappedGroup>)> {
-        let tap = self.connection.feed_tap.clone()?;
+    ) -> Result<Option<OwnFeedGroups>, StatementFailure> {
+        let Some(tap) = self.connection.feed_tap.clone() else {
+            return Ok(None);
+        };
         let TransactionState::Open = self.state else {
-            return None;
+            return Ok(None);
         };
-        let rows = match self.query(&READ_OWN_GROUPS.bind().finish(), deadline).await {
-            Ok(rows) => rows,
-            // The failure is in the state of the transaction: the commit
-            // that follows reports it.
-            Err(_recorded_in_state) => return None,
-        };
+        let rows = self
+            .query(&READ_OWN_GROUPS.bind().finish(), deadline)
+            .await?;
         let mut groups = Vec::with_capacity(rows.len());
         for row in &rows {
             match (
@@ -510,7 +563,7 @@ impl Transaction<'_> {
                 }
             }
         }
-        Some((tap, groups))
+        Ok(Some((tap, groups)))
     }
 
     /// Rolls the transaction back within `deadline`. Nothing of it commits in

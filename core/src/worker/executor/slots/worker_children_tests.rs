@@ -499,6 +499,65 @@ async fn a_run_that_needs_a_fresh_child_starts_on_a_new_process_of_the_isolated_
     ended(pids[1]).await;
 }
 
+/// One slot boots a fresh child for a run that needs one. The other slot
+/// keeps its used child and runs the next task on it: the pool starts one
+/// process for the fresh run, not one for each slot.
+#[tokio::test]
+async fn one_slot_boots_a_fresh_child_for_a_run_and_the_other_slot_serves_on() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let pids = dir.file("pids");
+    let [first, second, fresh, next] = [1, 2, 3, 4].map(|n| task(n, ExecutionMode::Isolated));
+    // The first two runs wait for each other, so each child runs one.
+    let beside = |own: &str, other: &str, frame: ChildFrame| {
+        format!(
+            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; {}",
+            dir.file(own),
+            dir.file(other),
+            send(&[frame])
+        )
+    };
+    let answers = [
+        (&first, beside("first", "second", result_frame(&first, 1))),
+        (&second, beside("second", "first", result_frame(&second, 2))),
+        (&fresh, send(&[result_frame(&fresh, 3)])),
+        (&next, send(&[result_frame(&next, 4)])),
+    ];
+    let script = format!(
+        "echo $$ >> '{pids}'; {}{}",
+        boot_any_kind(),
+        act_on_runs(&answers, 2)
+    );
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 2}
+    }));
+    let children = start(&profile, shell(&script), &spawner);
+    let end_of = |submitted: Submitted| async move {
+        tokio::time::timeout(ANSWER_WAIT, attempt_end(submitted))
+            .await
+            .expect("the run ends within the bound")
+    };
+
+    let both_used = [submit(&children, &first), submit(&children, &second)];
+    for (submitted, value) in both_used.into_iter().zip([1, 2]) {
+        assert_eq!(end_of(submitted).await, reported(value));
+    }
+    let on_a_fresh_child = submit_on(&children, &fresh, ChildOfRun::FreshChild);
+    let behind_it = submit(&children, &next);
+    assert_eq!(end_of(behind_it).await, reported(4));
+    assert_eq!(end_of(on_a_fresh_child).await, reported(3));
+
+    assert_eq!(
+        dir.lines("pids").len(),
+        3,
+        "two first children and one fresh child"
+    );
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
+}
+
 /// The wait of a serving worker for a failure of its children ends when the
 /// first ready child of a kind that was down at the start is over the memory
 /// limit of its kind: the shared async slot is down at the start (its child is

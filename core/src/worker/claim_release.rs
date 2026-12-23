@@ -59,8 +59,8 @@ pub enum EndOfSends {
     /// No send got a reply for the self-stop bound `T_self`: the worker stops
     /// by the liveness rule.
     HeldForSelfStop,
-    /// It did not fit the held end store: the worker stops by the liveness
-    /// rule.
+    /// The held end store could not keep it for a resend: the worker stops by
+    /// the liveness rule.
     StoreAtBound,
 }
 

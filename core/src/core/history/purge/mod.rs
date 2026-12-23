@@ -6,15 +6,19 @@
 //! and the ended plain task runs (task family) of such a leaf once their own
 //! retention period has passed, without touching the run that pins it.
 //!
-//! One pass ([`run_purge_pass`]) walks the qualifying ranges oldest first
-//! and stops after the first range that did work. For a range it:
+//! One pass ([`run_purge_pass`]) walks every qualifying range, oldest first,
+//! and gives each a bounded count of deletes, so no range waits for the work of
+//! another. A range that fails is recorded, and the pass goes on with the next
+//! one. A range whose bound is spent goes on behind its last handled run at the
+//! next pass ([`places`]). For a range the pass:
 //! 1. checks that every leaf is attached;
 //! 2. seals it ([`seal`]): open to pinned with `purged_at` set, under the
 //!    tried id range lock, before the first delete;
 //! 3. builds the leaf-local indexes and sets the leaf autovacuum
 //!    ([`leaf_upkeep`]);
 //! 4. deletes pages of ended trees ([`family_two`]) or ended plain task runs
-//!    ([`family_one`]) in bounded transactions that wait for no lock;
+//!    ([`family_one`]) in bounded transactions that wait for no lock, smaller
+//!    ones after a refusal of the server ([`walk`]);
 //! 5. runs `VACUUM (TRUNCATE ON)` on the leaves when enough rows went.
 //!
 //! The purge writes no feed event: `DROP TABLE` writes none either. It never
@@ -31,77 +35,180 @@
     clippy::unused_result_ok
 )]
 
+mod deletes;
 mod family_one;
 mod family_two;
 mod leaf_sql;
 mod leaf_upkeep;
 mod options;
 mod pinned;
+mod places;
 mod range;
 mod report;
 mod seal;
 mod tree_sql;
 mod trees;
+mod walk;
 
 #[cfg(test)]
 mod fault_tests;
+#[cfg(test)]
+mod pass_tests;
 #[cfg(test)]
 mod pinned_tests;
 #[cfg(test)]
 pub(crate) mod test_fixture;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upkeep_tests;
 
 pub use options::PurgeOptions;
 #[cfg(test)]
 pub use pinned::PinnedRangeAdmission;
-pub use pinned::{read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange};
-pub use report::{PurgeEnd, PurgePassReport, RangePurgeOutcome, RangePurged};
+pub use pinned::{
+    read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange, ReadyPartitions,
+};
+pub use places::PurgePlaces;
 #[cfg(test)]
-pub use report::{PurgedCounts, SealOutcome};
+pub use report::PurgedCounts;
+pub use report::{PurgeEnd, PurgePassReport, RangePurgeOutcome, RangePurged, SealOutcome};
+
+use std::collections::BTreeSet;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::errors::HistoryError;
+use crate::core::history::outcomes::{contain_unit, PartitionUnit, PartitionUnitFailure};
 use crate::core::history::purge::family_one::purge_task_family;
-use crate::core::history::purge::family_two::{purge_workflow_family, FamilyOutcome};
+use crate::core::history::purge::family_two::purge_workflow_family;
 use crate::core::history::purge::leaf_upkeep::{
     ensure_leaf_indexes, first_unattached_leaf, tune_leaf_autovacuum, vacuum_leaves, LeafIndexes,
 };
 use crate::core::history::purge::range::{list_purge_ranges, PurgeRange, RangeJob, RangeLeaves};
 use crate::core::history::purge::seal::{seal_range, SealStep};
+use crate::core::history::purge::walk::FamilyOutcome;
 use crate::db::CorePool;
 
 /// Runs one purge pass on `pool`, a pool of session connections.
 ///
-/// The pass examines at most `options.max_ranges_examined_per_pass` ranges,
-/// oldest first, and stops after the first one that changed the database
-/// (a seal, an index, a delete). Each range gets at most
-/// `options.max_batches_per_pass` delete transactions.
+/// The pass handles every range that qualifies, oldest first. Each range gets
+/// at most `options.max_batches_per_pass` delete transactions and pages of
+/// candidates, from its place in `places`; the pass writes the new place back,
+/// so the next pass with the same `places` goes on behind it.
 ///
 /// Effects: seals, builds indexes, deletes rows and runs `VACUUM`, each as
-/// its own committed unit. It does not close, detach or drop a range.
+/// its own committed unit. It does not close, detach or drop a range. A range
+/// or a run that fails is recorded in [`PurgePassReport::failures`], and the
+/// pass goes on with the others: the unit that failed rolled back, so no tree
+/// is deleted partly (except between the parts of a tree or a run larger than
+/// one transaction, whose root goes last).
 ///
-/// Errors: a statement failed ([`HistoryError::Statement`]). The units
-/// before it are committed; the unit that failed rolled back, so no tree is
-/// deleted partly (except between chunks of a tree larger than one
-/// transaction, whose root goes last). The next pass continues.
+/// Errors: the ranges cannot be read, or the pool is closed
+/// ([`HistoryError::Statement`]). A caller that drops the pass leaves each
+/// committed unit; the server cancels a running index build or `VACUUM`, and
+/// rolls an open delete back.
 pub async fn run_purge_pass(
     pool: &CorePool,
     log: StatementLog,
     options: &PurgeOptions,
+    places: &mut PurgePlaces,
 ) -> Result<PurgePassReport, HistoryError> {
-    let ranges = list_purge_ranges(pool, log, options.max_ranges_examined_per_pass.get()).await?;
+    let ranges = list_purge_ranges(pool, log).await?;
+    let qualifying: BTreeSet<i32> = ranges.iter().map(|range| range.range_id).collect();
+    places.keep_only(&qualifying);
     let mut report = PurgePassReport::default();
     for range in &ranges {
-        let outcome = purge_one_range(pool, log, range, options).await?;
-        let did_work = outcome.did_work();
-        report.ranges.push(outcome);
-        if did_work {
-            break;
+        let failures = &mut report.failures;
+        let purge = purge_one_range(pool, log, range, options, places, failures);
+        // Boxed: the pass is a step of the recovery turn, which holds the future of each step.
+        let purged = Box::pin(purge).await;
+        if let Some(outcome) = contain_unit(&mut report.failures, unit_of(range), purged)? {
+            report.ranges.push(outcome);
         }
     }
     Ok(report)
+}
+
+/// The unit that a failure of `range` is recorded for. Pure.
+fn unit_of(range: &PurgeRange) -> PartitionUnit {
+    PartitionUnit::Range {
+        range_id: range.range_id,
+        retention_class_id: range.retention_class_id,
+    }
+}
+
+/// How the steps before the first delete of a range ended.
+enum Prepared {
+    /// The range is sealed and every index is valid.
+    Ready {
+        seal: SealOutcome,
+        indexes_built: usize,
+    },
+    /// The pass over the range ends before a delete.
+    Ended(RangePurgeOutcome),
+}
+
+/// Checks that the leaves are attached, seals the range, builds the indexes
+/// and tunes the autovacuum of the leaves.
+async fn prepare_range(
+    pool: &CorePool,
+    log: StatementLog,
+    range: &PurgeRange,
+    leaves: &RangeLeaves,
+    options: &PurgeOptions,
+) -> Result<Prepared, HistoryError> {
+    let range_id = range.range_id;
+    if let Some(leaf) = first_unattached_leaf(pool, log, leaves).await? {
+        return Ok(Prepared::Ended(RangePurgeOutcome::LeafNotAttached {
+            range_id,
+            leaf,
+        }));
+    }
+    let seal = match seal_range(pool, log, range, leaves).await? {
+        SealStep::Ready(seal) => seal,
+        SealStep::Closed => {
+            return Ok(Prepared::Ended(RangePurgeOutcome::ClosedWithoutLiveWork {
+                range_id,
+            }));
+        }
+        SealStep::LockHeldByAnotherSession => {
+            return Ok(Prepared::Ended(
+                RangePurgeOutcome::SealLockHeldByAnotherSession { range_id },
+            ));
+        }
+        SealStep::NoLongerEligible => {
+            return Ok(Prepared::Ended(RangePurgeOutcome::NoLongerEligible {
+                range_id,
+            }));
+        }
+    };
+    let indexes_built = match ensure_leaf_indexes(pool, log, range, leaves, options).await? {
+        LeafIndexes::Ready { built } => built,
+        LeafIndexes::WaitingForOlderTransactions { built } => {
+            return Ok(Prepared::Ended(
+                RangePurgeOutcome::IndexBuildWaitedForOlderTransactions {
+                    range_id,
+                    seal,
+                    indexes_built: built,
+                },
+            ));
+        }
+        LeafIndexes::HeldByAnotherWorker { built } => {
+            return Ok(Prepared::Ended(
+                RangePurgeOutcome::IndexWorkHeldByAnotherWorker {
+                    range_id,
+                    seal,
+                    indexes_built: built,
+                },
+            ));
+        }
+    };
+    tune_leaf_autovacuum(pool, log, leaves, options).await?;
+    Ok(Prepared::Ready {
+        seal,
+        indexes_built,
+    })
 }
 
 async fn purge_one_range(
@@ -109,45 +216,17 @@ async fn purge_one_range(
     log: StatementLog,
     range: &PurgeRange,
     options: &PurgeOptions,
+    places: &mut PurgePlaces,
+    failures: &mut Vec<PartitionUnitFailure>,
 ) -> Result<RangePurgeOutcome, HistoryError> {
     let leaves = RangeLeaves::of(range)?;
-    if let Some(leaf) = first_unattached_leaf(pool, log, &leaves).await? {
-        return Ok(RangePurgeOutcome::LeafNotAttached {
-            range_id: range.range_id,
-            leaf,
-        });
-    }
-    let seal = match seal_range(pool, log, range, &leaves).await? {
-        SealStep::Ready(seal) => seal,
-        SealStep::Closed => {
-            return Ok(RangePurgeOutcome::ClosedWithoutLiveWork {
-                range_id: range.range_id,
-            });
-        }
-        SealStep::LockHeldByAnotherSession => {
-            return Ok(RangePurgeOutcome::SealLockHeldByAnotherSession {
-                range_id: range.range_id,
-            });
-        }
-        SealStep::NoLongerEligible => {
-            return Ok(RangePurgeOutcome::NoLongerEligible {
-                range_id: range.range_id,
-            });
-        }
+    let (seal, indexes_built) = match prepare_range(pool, log, range, &leaves, options).await? {
+        Prepared::Ready {
+            seal,
+            indexes_built,
+        } => (seal, indexes_built),
+        Prepared::Ended(outcome) => return Ok(outcome),
     };
-
-    let indexes_built = match ensure_leaf_indexes(pool, log, range, &leaves, options).await? {
-        LeafIndexes::Ready { built } => built,
-        LeafIndexes::WaitingForOlderTransactions { built } => {
-            return Ok(RangePurgeOutcome::IndexBuildWaitedForOlderTransactions {
-                range_id: range.range_id,
-                seal,
-                indexes_built: built,
-            });
-        }
-    };
-    tune_leaf_autovacuum(pool, log, &leaves, options.leaf_upkeep_bound).await?;
-
     let job = RangeJob {
         pool,
         log,
@@ -156,10 +235,12 @@ async fn purge_one_range(
         options,
     };
     let family = match range.family {
-        RetentionFamily::Workflow => purge_workflow_family(job).await?,
-        RetentionFamily::Task => purge_task_family(job).await?,
+        RetentionFamily::Workflow => purge_workflow_family(job, places, failures).await?,
+        RetentionFamily::Task => purge_task_family(job, places, failures).await?,
     };
-    let leaves_vacuumed = vacuum_when_due(job, &family).await?;
+    // The deletes are committed: a failed `VACUUM` does not take their report.
+    let vacuumed = vacuum_when_due(job, &family).await;
+    let leaves_vacuumed = contain_unit(failures, unit_of(range), vacuumed)?.unwrap_or(0);
 
     Ok(RangePurgeOutcome::Purged(RangePurged {
         range_id: range.range_id,
@@ -174,13 +255,13 @@ async fn purge_one_range(
 }
 
 /// Vacuums the leaves when the pass deleted at least the row threshold, or
-/// read every candidate and deleted something. Returns the leaves vacuumed.
+/// read the last candidate and deleted something. Returns the leaves vacuumed.
 async fn vacuum_when_due(job: RangeJob<'_>, family: &FamilyOutcome) -> Result<usize, HistoryError> {
     let rows = family.counts.rows;
     let threshold_reached = rows >= job.options.vacuum_row_threshold.get();
     let exhausted_with_deletes = family.end == PurgeEnd::CandidatesExhausted && rows > 0;
     match threshold_reached || exhausted_with_deletes {
-        true => vacuum_leaves(job.pool, job.log, job.leaves, job.options.leaf_upkeep_bound).await,
+        true => vacuum_leaves(job.pool, job.log, job.leaves, job.options).await,
         false => Ok(0),
     }
 }

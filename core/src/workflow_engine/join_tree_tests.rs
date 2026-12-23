@@ -1,6 +1,7 @@
 //! Unit tests for nested [`GraphJoinTree`] bounds, validation, pigeonhole
-//! guaranteed-succeeded deduction, 3-valued evaluation, unsatisfied-member
-//! collection, JSON blueprint v2 parsing, and shape encode/decode round-trips.
+//! guaranteed-succeeded deduction, 3-valued evaluation, the progress of a join
+//! while its steps end, unsatisfied-member collection, JSON blueprint v2 parsing,
+//! and shape encode/decode round-trips.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +12,7 @@ use uuid::Uuid;
 use super::*;
 use crate::check::rules::{route_of, BlueprintProblemRoute};
 use crate::check::CheckProblemCode;
+use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_blueprint_data::parse_graph_blueprint_data;
 use crate::workflow_engine::graph_runtime::{
@@ -492,6 +494,136 @@ fn a_layered_graph_of_any_of_join_nodes_does_not_guarantee_the_step_that_a_bindi
             ..
         }
     )));
+}
+
+/// The consumer waits for one of two Join nodes. The second one waits for the first
+/// one, so step 1 has succeeded whichever of them holds.
+#[test]
+fn a_step_that_each_member_needs_through_the_join_node_of_the_other_is_guaranteed() {
+    let either = GraphJoinTree::any_of(vec![GraphEdge::succeeded(2), GraphEdge::succeeded(3)]);
+    let after = |step| vec![GraphEdge::succeeded(step)];
+    let blueprint = GraphBlueprint {
+        nodes: vec![
+            plain_task(1, "a"),
+            GraphNodeSpec::join(2, "first", GraphJoinRule::AllOf, after(1)),
+            GraphNodeSpec::join(3, "second", GraphJoinRule::AllOf, after(2)),
+            consumer_of_step_one(4, 3).with_waits_for(either),
+        ],
+        end: GraphEndRule::all_of(Some(4), after(4)),
+    };
+    assert_eq!(validate_graph_blueprint(&blueprint), Ok(()));
+}
+
+/// The nodes of each side of the wide graph. A validation that walks the join of a
+/// node for each value that the node takes visits this many members to the power of
+/// three.
+const WIDE_GRAPH_SIDE: i32 = 500;
+
+/// Each task of the second side waits for every task of the first side and takes the
+/// value of each.
+fn wide_graph() -> GraphBlueprint {
+    let first: Vec<i32> = (1..=WIDE_GRAPH_SIDE).collect();
+    let second: Vec<i32> = (WIDE_GRAPH_SIDE + 1..=2 * WIDE_GRAPH_SIDE).collect();
+    let succeeded = |steps: &[i32]| steps.iter().copied().map(GraphEdge::succeeded).collect();
+    let mut nodes: Vec<GraphNodeSpec> = first
+        .iter()
+        .map(|step| plain_task(*step, &format!("a{step}")))
+        .collect();
+    for step in &second {
+        let mut spec = GraphTaskNodeSpec::new("t.a");
+        spec.input_bindings.push(NodeInputBinding::ValuesOf {
+            field: "values".to_owned(),
+            source_step_seqs: first.clone(),
+        });
+        let node_id = format!("b{step}");
+        nodes.push(GraphNodeSpec::task(*step, node_id, spec, succeeded(&first)));
+    }
+    GraphBlueprint {
+        nodes,
+        end: GraphEndRule::all_of(None, succeeded(&second)),
+    }
+}
+
+/// The validation of a build is one poll of the wake-up, and a poll that is longer
+/// than [`LOOP_BLOCK_LIMIT`] ends the process of a shared child.
+#[test]
+fn a_wide_graph_validates_inside_the_time_of_one_poll() {
+    let blueprint = wide_graph();
+    let started = std::time::Instant::now();
+    let validated = validate_graph_blueprint(&blueprint);
+    let elapsed = started.elapsed();
+    assert_eq!(validated, Ok(()));
+    assert!(
+        elapsed < LOOP_BLOCK_LIMIT,
+        "{WIDE_GRAPH_SIDE} nodes that take {WIDE_GRAPH_SIDE} values took {elapsed:?}"
+    );
+}
+
+/// The ends of the steps 1 to 4, each succeeded (4) or failed (5), in every order.
+fn every_order_of_four_ends() -> Vec<Vec<(i32, i16)>> {
+    let mut orders: Vec<Vec<(i32, i16)>> = vec![Vec::new()];
+    for _ended in 0..4 {
+        let mut longer = Vec::new();
+        for order in &orders {
+            for step in (1..=4).filter(|step| order.iter().all(|(ended, _)| ended != step)) {
+                for state in [4, 5] {
+                    let mut next = order.clone();
+                    next.push((step, state));
+                    longer.push(next);
+                }
+            }
+        }
+        orders = longer;
+    }
+    orders
+}
+
+/// Trees over the steps 1 to 4: every rule, joins in joins, and steps that two
+/// members name with another edge each.
+fn trees_over_four_steps() -> Vec<GraphJoinTree> {
+    let step = GraphEdge::succeeded;
+    let join = GraphJoinMember::join;
+    let either = GraphJoinTree::any_of(vec![step(1), GraphEdge::ended(2)]);
+    let both = GraphJoinTree::all_of(vec![step(4), step(1)]);
+    vec![
+        GraphJoinTree::all_of(vec![step(1), GraphEdge::ended(2), step(3), step(4)]),
+        GraphJoinTree::any_of(vec![step(1), step(2), step(3), step(4)]),
+        GraphJoinTree::quorum_of(2, vec![step(1), step(2), GraphEdge::ended(3), step(4)]),
+        GraphJoinTree::any_of_members(vec![join(both.clone()), GraphJoinMember::succeeded(3)]),
+        GraphJoinTree::quorum_of_members(
+            2,
+            vec![
+                join(either.clone()),
+                GraphJoinMember::succeeded(3),
+                join(GraphJoinTree::all_of_members(vec![
+                    join(both),
+                    join(either),
+                    GraphJoinMember::succeeded(2),
+                ])),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn the_progress_of_a_join_gives_the_evaluation_of_its_tree_after_each_end() {
+    for tree in trees_over_four_steps() {
+        for order in every_order_of_four_ends() {
+            let mut progress = JoinProgress::of(&tree, &|_step| None);
+            for (index, (step, state)) in order.iter().enumerate() {
+                let ends = &order[..=index];
+                let expected = evaluate_join_tree(&tree, &state_fn(ends));
+                let after_the_end = progress.record_end(*step, *state);
+                let after_its_repeat = progress.record_end(*step, *state);
+                let from_the_states = JoinProgress::of(&tree, &state_fn(ends)).eval();
+                assert_eq!(
+                    [after_the_end, after_its_repeat, from_the_states],
+                    [expected; 3],
+                    "{tree:?} after {ends:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

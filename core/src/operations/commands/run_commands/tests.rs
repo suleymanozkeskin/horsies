@@ -21,14 +21,16 @@ use super::convert::{absence_failure, cancel_outcome, CancelDone, OnRun};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{CancelTaskRunError, CancelTaskRunOutcome};
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{
-    EndingTaskPolicy, RunEndKind, TransientCode, WorkflowRunState, WorkflowRunStateCode,
+    DeployCode, EndingTaskPolicy, RunEndKind, TransientCode, WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::core::lifecycle::{AttemptFence, AttemptQueueState};
+use crate::core::value_codec::ValueCodecError;
 use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use crate::operations::commands::test_kit::{
     app_on, refusal_of, repeat_failure, run_first, run_from, run_repeat, run_under, seam_of,
@@ -44,7 +46,9 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
-use crate::workflow_engine::signals::{EndRequestAnswer, EndRequestError, EndRequestRefusal};
+use crate::workflow_engine::signals::{
+    EndRequestAnswer, EndRequestError, EndRequestRefusal, SignalRefusal, SignalSendError,
+};
 
 const REASON: &str = "a test command";
 
@@ -575,7 +579,6 @@ fn site() -> crate::operations::CallSite {
 
 #[test]
 fn every_refusal_of_the_state_of_a_workflow_run_has_its_class() {
-    use crate::catalog::DeployCode;
     let ended_at = DateTime::<Utc>::UNIX_EPOCH;
     let cases = vec![
         (
@@ -740,6 +743,56 @@ fn every_refusal_of_an_end_request_has_its_class() {
             run: run(),
         };
         assert_eq!(failure_kind(error.failure(&site())), expected);
+    }
+}
+
+#[test]
+fn an_end_request_whose_signal_was_not_written_has_the_class_of_its_cause() {
+    let cases = vec![
+        (
+            EndRequestError::Signal(SignalSendError::NotEncodable(
+                ValueCodecError::MalformedHeader { header: None },
+            )),
+            RefusalKind::Deploy(DeployCode::ValueCodecRefused),
+        ),
+        (
+            EndRequestError::Signal(SignalSendError::ClusterSettingsNotRegistered),
+            RefusalKind::Deploy(DeployCode::ClusterSettingsNotRegistered),
+        ),
+        (
+            EndRequestError::Signal(SignalSendError::Broker(BrokerError::ConnectionFailed(
+                "down".to_owned(),
+            ))),
+            RefusalKind::Transient(TransientCode::DatabaseUnreachable),
+        ),
+        (
+            EndRequestError::SignalRefused(SignalRefusal::PayloadOverLimit {
+                stored_bytes: 1_100,
+                limit_bytes: 1_024,
+            }),
+            RefusalKind::Deploy(DeployCode::ValueOverRegisteredLimit),
+        ),
+    ];
+    for (error, expected) in cases {
+        let error = OnRun { error, run: run() };
+        assert_eq!(failure_kind(error.failure(&site())), expected);
+    }
+}
+
+#[test]
+fn a_refusal_that_the_signal_of_an_end_request_cannot_get_is_a_defect() {
+    let error = OnRun {
+        error: EndRequestError::SignalRefused(SignalRefusal::RunEnding),
+        run: run(),
+    };
+    match error.failure(&site()) {
+        Failure::Defect(HorsiesDefect { cause, .. }) => assert_eq!(
+            cause,
+            crate::refusal::DefectCause::ContractBroken {
+                what: crate::refusal::ContractDefect::EndRequestSignalRefused
+            }
+        ),
+        Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
     }
 }
 
