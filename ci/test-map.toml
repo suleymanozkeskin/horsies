@@ -577,6 +577,7 @@ targets = ["broker::claims::tests"]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib sql_tests::state_events:: -- --test-threads 14"
 timeout_seconds = 600
 runner = "cargo"
+lane = "live"
 targets = ["sql_tests::state_events::"]
 
 [groups.core-broker-outbox]
