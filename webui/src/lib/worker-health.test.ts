@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest';
+
+import { groupMarks, healthMarks, memoryText, stuckOf, wholeSeconds } from '@/lib/worker-health';
+import { workerFacts } from '@/test/server-views';
+import type { ChildFacts, Worker, WorkerLiveness, WorkerSnapshot } from '@/types/api';
+
+const NOW = Date.parse('2026-12-23T10:01:00Z');
+const base: Worker = workerFacts.workers.find(each => each.snapshot !== null)!;
+const serving: ChildFacts = { pid: 11, mode: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0, drain: { kind: 'no_drain_clock' } };
+const stuck: ChildFacts = { ...serving, pid: 12, state: 'DRAINING', stuck: 1, drain: { kind: 'running', started_at: '2026-12-23T10:00:00Z', deadline: '2026-12-23T10:01:25Z' } };
+const closing: ChildFacts = { ...serving, pid: 13, mode: 'ISOLATED', state: 'CLOSING' };
+
+const worker = (children: ChildFacts[], changes: { liveness?: WorkerLiveness; snapshot?: Partial<WorkerSnapshot>; down?: number } = {}): Worker => ({
+  ...base,
+  liveness: changes.liveness ?? { kind: 'live' },
+  snapshot: { ...base.snapshot!, children, ...changes.snapshot, seats: { ...base.snapshot!.seats, down: changes.down ?? 0 } },
+});
+
+describe('the marks of a worker', () => {
+  it('are none for a worker that serves', () => {
+    expect(healthMarks(worker([serving]), NOW)).toEqual([]);
+    expect(healthMarks({ ...base, liveness: { kind: 'live' }, snapshot: null }, NOW)).toEqual([]);
+  });
+
+  it('name its drain, its stuck and its closing child, and its seats down', () => {
+    const liveness: WorkerLiveness = { kind: 'draining', requested_at: '2026-12-23T10:00:20Z' };
+    const marks = healthMarks(worker([serving, stuck, closing], { liveness, down: 20 }), NOW);
+    expect(marks.map(({ tone, words }) => [tone, words])).toEqual([
+      ['warning', 'draining for 40s'],
+      ['error', 'async 12: 1 stuck, killed in 25s'],
+      ['warning', 'isolated 13: closing'],
+      ['warning', '20 seats down'],
+    ]);
+    expect(new Set(marks.map(({ key }) => key)).size).toBe(marks.length);
+  });
+
+  it('are counted once for each worker of a group', () => {
+    const group = [worker([stuck, { ...stuck, pid: 14 }]), worker([serving]), worker([], { liveness: { kind: 'draining', requested_at: '2026-12-23T10:00:20Z' } })];
+    expect(groupMarks(group, NOW).map(({ words }) => words)).toEqual(['1 draining', '1 with a child in trouble']);
+  });
+});
+
+describe('the numbers of a card', () => {
+  it('has the memory of the worker with its children, and none when a part was not measured', () => {
+    expect(memoryText(worker([], { snapshot: { memory_bytes: 168_140_800, children_memory_bytes: 786_952_192 } }))).toBe('911 MiB');
+    expect(memoryText(worker([], { snapshot: { memory_bytes: 168_140_800, children_memory_bytes: null } }))).toBeNull();
+  });
+
+  it('has the stuck occupants of each mode', () => {
+    expect([stuckOf(worker([stuck, serving]), 'SHARED_ASYNC'), stuckOf(worker([stuck]), 'ISOLATED')]).toEqual([1, 0]);
+  });
+
+  it('has a time in whole seconds, never below zero', () => {
+    expect([72_400, 400, -3_000].map(wholeSeconds)).toEqual(['1m 12s', '0s', '0s']);
+  });
+});

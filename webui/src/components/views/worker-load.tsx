@@ -6,9 +6,8 @@ import { useState, type PointerEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { Hint } from '@/components/ui/hint';
 import { ReadPart } from '@/components/views/read-states';
-import { Key, type KeyItem } from '@/components/views/shared';
+import { Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
 import { areaPath, axisTop, linePath, linesOf, middleMs, nearestPoint, sinceStart, xOf } from '@/lib/load-chart';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
@@ -162,7 +161,7 @@ function Lines({ chart, load, top }: { chart: Chart; load: WorkerLoad; top: numb
 }
 
 /** The values under the pointer, at their time. */
-function Reading({ chart, load, point }: { chart: Chart; load: WorkerLoad; point: LoadPoint }): ReactNode {
+function Reading({ load, point, words }: { load: WorkerLoad; point: LoadPoint; words: readonly string[] }): ReactNode {
   const x = xOf(load, middleMs(load, point));
   return (
     <>
@@ -173,26 +172,32 @@ function Reading({ chart, load, point }: { chart: Chart; load: WorkerLoad; point
         role="status"
       >
         <span className="font-mono">{clockSecondTextFrom(instantMs(load.until), instantMs(point.from))}</span>
-        {pointWords(chart, point).map(words => (
-          <span key={words}>{words}</span>
+        {words.map(each => (
+          <span key={each}>{each}</span>
         ))}
       </span>
     </>
   );
 }
 
-export function LoadChart({ chart, load }: { chart: Chart; load: WorkerLoad }): ReactNode {
+/** The place of the pointer over a chart, 0 to 100; `null` while it is not there. */
+function usePointerPlace(): { x: number | null; follow: (event: PointerEvent<HTMLElement>) => void; leave: () => void } {
   const [x, setX] = useState<number | null>(null);
+  const follow = (event: PointerEvent<HTMLElement>): void => {
+    const box = event.currentTarget.getBoundingClientRect();
+    setX(box.width === 0 ? null : ((event.clientX - box.left) / box.width) * 100);
+  };
+  return { x, follow, leave: () => setX(null) };
+}
+
+export function LoadChart({ chart, load }: { chart: Chart; load: WorkerLoad }): ReactNode {
+  const { x, follow, leave } = usePointerPlace();
   const most = mostOf(chart, load);
   if (most === null) {
     return null;
   }
   const top = axisTop(most);
   const point = x === null ? null : nearestPoint(load, x);
-  const follow = (event: PointerEvent<HTMLElement>): void => {
-    const box = event.currentTarget.getBoundingClientRect();
-    setX(box.width === 0 ? null : ((event.clientX - box.left) / box.width) * 100);
-  };
   const latest = load.points.at(-1)!;
   return (
     <figure className="flex flex-col gap-1">
@@ -205,29 +210,60 @@ export function LoadChart({ chart, load }: { chart: Chart; load: WorkerLoad }): 
         role="img"
         aria-label={`${chart.title}, latest: ${pointWords(chart, latest).join(', ')}`}
         onPointerMove={follow}
-        onPointerLeave={() => setX(null)}
+        onPointerLeave={leave}
       >
         <Lines chart={chart} load={load} top={top} />
-        {point !== null && <Reading chart={chart} load={load} point={point} />}
+        {point !== null && <Reading load={load} point={point} words={pointWords(chart, point)} />}
       </div>
       <Key items={chart.series} />
     </figure>
   );
 }
 
-/** The busy seats of a worker over time, small, under a line at all its seats. */
-export function LoadSpark({ load }: { load: WorkerLoad }): ReactNode {
-  const top = Math.max(1, ...load.points.map(point => point.seats));
+const BUSY_SEATS: KeyItem = { label: 'busy seats', color: 'var(--info)', style: 'line', hint: 'The most seats that were busy at once in the time under a point.' };
+const ALL_SEATS: KeyItem = { label: 'all', color: 'var(--muted-foreground)', style: 'dashed line', hint: 'The seats that the worker has.' };
+
+/** The busy seats of one worker over the last hour or since its start, on an
+ * axis that ends at all its seats. */
+export function BusyChart({ load }: { load: WorkerLoad }): ReactNode {
+  const { x, follow, leave } = usePointerPlace();
   const latest = load.points.at(-1);
-  const words = latest === undefined ? 'no snapshot in the last hour' : `busy seats in the last hour, now ${latest.seats_busy} of ${latest.seats}`;
+  if (latest === undefined) {
+    return <p className="text-11 text-muted-foreground">no load in the last hour</p>;
+  }
+  const top = Math.max(1, ...load.points.map(point => point.seats));
+  const point = x === null ? null : nearestPoint(load, x);
+  const untilMs = instantMs(load.until);
   return (
-    <Hint text={words} className="block size-full border-y border-hairline">
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="size-full overflow-visible" role="img" aria-label={words}>
-        {linesOf(load, point => point.seats_busy).map((line, at) => (
-          <path key={at} d={linePath(line, top)} fill="none" stroke="var(--info)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-        ))}
-      </svg>
-    </Hint>
+    <figure className="flex flex-col gap-0.5 text-10 text-muted-foreground">
+      <Key items={[BUSY_SEATS, ALL_SEATS]} />
+      <div className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-1.5 font-mono tabular-nums">
+        <span className="flex flex-col justify-between text-right leading-none" aria-hidden>
+          <span>{top.toLocaleString('en-US')}</span>
+          <span>0</span>
+        </span>
+        <div
+          className="relative h-12 border-b border-hairline-strong"
+          role="img"
+          aria-label={`busy seats, latest: ${latest.seats_busy} of ${latest.seats}`}
+          onPointerMove={follow}
+          onPointerLeave={leave}
+        >
+          <span className="absolute inset-x-0 top-0 h-0.5" style={markStyle(ALL_SEATS)} aria-hidden />
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible" aria-hidden>
+            {linesOf(load, each => each.seats_busy).map((line, at) => (
+              <path key={at} d={linePath(line, top)} fill="none" stroke={BUSY_SEATS.color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+            ))}
+          </svg>
+          {point !== null && <Reading load={load} point={point} words={[`${point.seats_busy} of ${point.seats} busy`]} />}
+        </div>
+        <span />
+        <span className="flex justify-between pt-0.5" aria-hidden>
+          <span>{clockSecondTextFrom(untilMs, instantMs(load.from))}</span>
+          <span>{clockSecondTextFrom(untilMs, untilMs)}</span>
+        </span>
+      </div>
+    </figure>
   );
 }
 
