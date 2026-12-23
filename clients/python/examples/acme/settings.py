@@ -46,7 +46,7 @@ class DatabaseSettings:
     """Every connection string Acme Clothing needs, derived from one URL."""
 
     url: str
-    """``postgresql://`` URL handed to :class:`horsies.PostgresConfig`."""
+    """``postgresql://`` URL handed to :class:`horsies.Database`."""
 
     psycopg_dsn: str
     """Same target, plain libpq form, used by ``store`` for domain tables."""
@@ -158,7 +158,7 @@ def _validate_url(url: str, source: str) -> str:
     if not url.startswith(f'{PSYCOPG_SCHEME}://'):
         raise SettingsError(
             f'{source} must start with "{PSYCOPG_SCHEME}://" — got "{url}". '
-            'horsies takes a postgresql:// URL that names no driver (HRS-203).',
+            'horsies takes a postgresql:// URL that names no driver.',
         )
     database_name = urlsplit(url).path.lstrip('/')
     if not database_name:

@@ -24,7 +24,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import DictRow, dict_row
 
-from horsies import Err, Ok, Result
+from horsies import Err, Ok
 
 from .domain import (
     CatalogEntry,
@@ -130,7 +130,7 @@ class StoreError:
     exception: BaseException | None = None
 
 
-type StoreResult[T] = Result[T, StoreError]
+type StoreResult[T] = Ok[T] | Err[StoreError]
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +140,7 @@ class ReservationOutcome:
     reserved: bool
     replayed: bool
     known_sku: bool
+    order_open: bool
     available: int
 
 
@@ -446,12 +447,28 @@ def reserve_line(
 ) -> StoreResult[ReservationOutcome]:
     """Reserve one order line against real stock, idempotently.
 
+    An order that is missing, or past the reservation step, gives
+    `order_open=False` and reserves nothing.
+
     A line already marked reserved returns `replayed=True` without touching
     stock, so a crash-recovery re-run never double-reserves.
     """
 
     def work(connection: psycopg.Connection[DictRow]) -> ReservationOutcome:
         with connection.cursor() as cursor:
+            cursor.execute(
+                'SELECT status FROM acme_orders WHERE order_id = %s FOR UPDATE',
+                (order_id,),
+            )
+            order = cursor.fetchone()
+            if order is None or order['status'] not in ('placed', 'validated'):
+                return ReservationOutcome(
+                    reserved=False,
+                    replayed=False,
+                    known_sku=True,
+                    order_open=False,
+                    available=_read_available(cursor, sku) or 0,
+                )
             cursor.execute(
                 """
                 SELECT reserved
@@ -468,6 +485,7 @@ def reserve_line(
                     reserved=True,
                     replayed=True,
                     known_sku=available is not None,
+                    order_open=True,
                     available=available or 0,
                 )
             cursor.execute(
@@ -485,6 +503,7 @@ def reserve_line(
                     reserved=False,
                     replayed=False,
                     known_sku=available is not None,
+                    order_open=True,
                     available=available or 0,
                 )
             cursor.execute(
@@ -499,10 +518,65 @@ def reserve_line(
                 reserved=True,
                 replayed=False,
                 known_sku=True,
+                order_open=True,
                 available=int(updated['available']),
             )
 
     return _run('reserve_line', work)
+
+
+def fail_order_and_release_reservations(order_id: str) -> StoreResult[int]:
+    """Mark an open order failed and release its unconsumed reservations.
+
+    Returns the released units. A second call releases nothing.
+    """
+
+    def work(connection: psycopg.Connection[DictRow]) -> int:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'SELECT status FROM acme_orders WHERE order_id = %s FOR UPDATE',
+                (order_id,),
+            )
+            order = cursor.fetchone()
+            if order is None:
+                return 0
+            if order['status'] in ('placed', 'validated', 'reserved', 'authorized'):
+                cursor.execute(
+                    """
+                    UPDATE acme_orders SET status = 'failed', updated_at = now()
+                    WHERE order_id = %s
+                    """,
+                    (order_id,),
+                )
+            cursor.execute(
+                """
+                SELECT sku, quantity FROM acme_order_lines
+                WHERE order_id = %s AND reserved AND NOT consumed
+                ORDER BY sku, line_no
+                FOR UPDATE
+                """,
+                (order_id,),
+            )
+            lines = cursor.fetchall()
+            for line in lines:
+                cursor.execute(
+                    """
+                    UPDATE acme_stock
+                    SET reserved = greatest(0, reserved - %s), updated_at = now()
+                    WHERE sku = %s
+                    """,
+                    (line['quantity'], line['sku']),
+                )
+            cursor.execute(
+                """
+                UPDATE acme_order_lines SET reserved = false
+                WHERE order_id = %s AND reserved AND NOT consumed
+                """,
+                (order_id,),
+            )
+            return sum(int(line['quantity']) for line in lines)
+
+    return _run('fail_order_and_release_reservations', work)
 
 
 def _read_available(cursor: psycopg.Cursor[DictRow], sku: str) -> int | None:

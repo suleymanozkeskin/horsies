@@ -2,9 +2,9 @@
 """Deterministic simulation of everything outside the database.
 
 Nothing here is random. Every draw is a stable hash of domain identifiers,
-so one order id always draws the same outcome — in any process, on any
-machine, across restarts. That is what makes "retry the declined payment
-from the dashboard" decline again, and what makes a demo run reproducible.
+so one order id always draws the same outcome in any process, on any machine,
+and after a restart. A declined payment declines again, and a demo run can be
+repeated.
 
 `time.sleep` is the only side effect: it stands in for the payment provider,
 the courier API, the label printer, and the invoice renderer.

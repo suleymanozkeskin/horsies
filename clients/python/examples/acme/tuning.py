@@ -12,6 +12,7 @@ order always draws the same faults.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Final
 
 from .simulate import WorkEnvelope
@@ -40,10 +41,7 @@ MAX_PRICE_CENTS: Final[int] = 14_900
 STEADY_MIN_INTERARRIVAL_SECONDS: Final[int] = 4
 STEADY_MAX_INTERARRIVAL_SECONDS: Final[int] = 8
 """Pace at the daily demand peak. Off-peak the draw is divided by the
-demand factor below, so the effective inter-arrival stretches to ~30-60 s
-in the night trough. Peak pace is sized for the two-worker showcase fleet
-(14 children, caps notifications=6/analytics=4); a single 6-child worker
-accrued backlog at ~30 rows/min at this pace."""
+demand factor below, so orders arrive further apart."""
 
 STEADY_TIMEZONE: Final[str] = 'Europe/Berlin'
 """Shop-local clock for the demand curve — warehouses and couriers are EU."""
@@ -75,13 +73,13 @@ PSP_FAILING_ATTEMPTS: Final[int] = 2
 the retry policy below must allow at least this many."""
 
 CARD_DECLINE_RATE: Final[float] = 0.08
-"""Orders the issuer declines. Permanent: a dashboard retry declines again."""
+"""Orders the issuer declines. Permanent: each attempt declines."""
 
 STOCK_SHORTFALL_RATE: Final[float] = 0.05
 """Orders that include a discontinued SKU, so the reservation genuinely fails."""
 
 INVOICE_HANG_RATE: Final[float] = 0.03
-"""Orders whose invoice render stalls past `INVOICE_TIMEOUT_MS`."""
+"""Orders whose invoice render stalls past `INVOICE_TIMEOUT`."""
 
 COURIER_FLAKE_RATE: Final[float] = 0.10
 """Orders whose first courier booking attempt hits a flaking carrier API."""
@@ -89,24 +87,22 @@ COURIER_FLAKE_RATE: Final[float] = 0.10
 COURIER_FAILING_ATTEMPTS: Final[int] = 1
 
 PROMOTION_BUNDLE_BUG_RATE: Final[float] = 0.04
-"""Orders that trip the bundle-pricing division bug — an unmapped
-ZeroDivisionError, wrapped as UNHANDLED_EXCEPTION."""
+"""Orders that reach the bundle-pricing division bug: a ZeroDivisionError
+that the task does not catch, recorded as UNHANDLED_EXCEPTION."""
 
 PROMOTION_SIZE_CODE_BUG_RATE: Final[float] = 0.04
-"""Orders whose size code is missing — a KeyError the GLOBAL mapper turns
-into DATA_CORRUPTION."""
+"""Orders whose size code is missing. The task returns DATA_CORRUPTION."""
 
 LOYALTY_ENGINE_BUG_RATE: Final[float] = 0.02
-"""Customers that trip the loyalty tier bug — an AttributeError surfaced
-under the task's own `default_unhandled_error_code`."""
+"""Customers that reach the loyalty tier bug. The task returns
+LOYALTY_ENGINE_BUG."""
 
 SUPPLIER_TIMEOUT_RATE: Final[float] = 0.25
-"""Supplier feed pulls that time out; retried on a fixed schedule."""
+"""Supplier feed pulls that time out. The retry policy starts them again."""
 
 STOCKTAKE_CEILING_UNITS: Final[int] = 5_000
 """Nightly stocktake caps `on_hand` here: supplier restocks only ever add,
-so without a ceiling the 15 supplier-covered SKUs accumulate without bound
-(observed: ~480k units across the catalog after 1.5 days always-on)."""
+so without a ceiling the supplier-covered SKUs grow without bound."""
 
 REPLENISH_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=4_000)
 
@@ -121,9 +117,8 @@ COURIER_MAX_RETRIES: Final[int] = 3
 SUPPLIER_RETRY_INTERVALS_SECONDS: Final[list[int]] = [10, 30, 60]
 
 CRASH_RETRY_INTERVALS_SECONDS: Final[list[int]] = [3, 10]
-"""Backoff for tasks re-run after a worker crash. A task that loses its child
-is reported WORKER_CRASHED; each task is idempotent on replay and comes back
-through this policy."""
+"""Delays for a task that lost its process through no fault of its own
+(`PROCESS_LOSS_CODES`). Each task that writes is safe to run again."""
 
 # --- Work envelopes -----------------------------------------------------
 # 2-6 s per node: long enough that RUNNING is catchable in the dashboard.
@@ -146,11 +141,11 @@ LOYALTY_POINTS_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=3_
 SUPPLIER_FEED_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=3_000, high_ms=6_000)
 UPDATE_STOCK_LEVELS_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=4_000)
 
-INVOICE_TIMEOUT_MS: Final[int] = 8_000
-"""`timeout_ms` on generate_invoice. Over-deadline renders are SIGKILLed."""
+INVOICE_TIMEOUT: Final[timedelta] = timedelta(seconds=8)
+"""`timeout` of generate_invoice. A render that runs past it is stopped."""
 
 INVOICE_HANG_MS: Final[int] = 20_000
-"""How long a stuck render would sleep — it never gets there."""
+"""How long a stuck render sleeps. Longer than the timeout and its grace."""
 
 # --- Returns ------------------------------------------------------------
 
@@ -158,8 +153,7 @@ RETURN_SPAWN_EVERY: Final[int] = 6
 """Steady mode opens a return for one order in this many."""
 
 RETURN_DAMAGE_RATE: Final[float] = 0.30
-"""Returns whose inspection finds damage. `returns_review` runs under
-`OnError.PAUSE`, so each one pauses its workflow for a human decision."""
+"""Returns whose inspection finds damage. The workflow writes these off."""
 
 RECEIVE_RETURN_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=3_500)
 INSPECT_ITEM_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_500, high_ms=5_000)
@@ -172,7 +166,7 @@ RESTOCK_SPAWN_EVERY: Final[int] = 20
 join is exercised without a scenario of its own."""
 
 RESTOCK_MIN_SUCCESSFUL_FEEDS: Final[int] = 2
-"""`min_success` on the aggregate node: two of three suppliers is enough."""
+"""Quorum of the stock update node: two of three suppliers is enough."""
 
 RESTOCK_UNITS_PER_SUPPLIER: Final[int] = 40
 RESTOCK_SKUS_PER_SUPPLIER: Final[int] = 5
@@ -184,19 +178,16 @@ FLASH_SALE_DISCOUNT_PERCENT: Final[int] = 30
 
 CDN_REJECT_RATE: Final[float] = 0.35
 ORIGIN_REJECT_RATE: Final[float] = 0.35
-"""Publish targets fail independently; the SuccessPolicy treats either one
-landing as success. The `flash-sale` scenario runs a second sale with a
-campaign id engineered to miss both, which reports
-RUN_SUCCESS_CASE_NOT_MET."""
+"""Publish targets fail independently. One success is enough for a sale."""
 
 SEARCH_PREWARM_FAIL_RATE: Final[float] = 0.50
-"""No case of the SuccessPolicy requires `prewarm_search`, so this rate never
-affects whether the sale succeeded."""
+"""The sale only waits for `prewarm_search` to end, so this rate never changes
+the result of the sale."""
 
 EXPIRING_PRICE_SENDS: Final[int] = 80
 PRICE_GOOD_UNTIL_SECONDS: Final[int] = 45
-"""`update_price` is sent with `with_options(good_until=...)` into a queue that
-cannot drain 80 sends in 45 s, so the tail expires rather than running late."""
+"""`update_price` is sent with a deadline for its first attempt. Sends that
+the queue does not start in time end with `DeadlinePassed`."""
 
 PUBLISH_CDN_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_500, high_ms=4_500)
 PUBLISH_ORIGIN_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_500, high_ms=4_500)
@@ -210,8 +201,8 @@ CATALOG_IMPORT_CHUNKS: Final[int] = 40
 CATALOG_IMPORT_CHUNK_WORK: Final[WorkEnvelope] = WorkEnvelope(
     low_ms=7_000, high_ms=9_000,
 )
-"""40 chunks at ~8 s on a queue capped at 2: long enough to cancel mid-run and
-watch pending nodes go SKIPPED while running ones drain."""
+"""The chunks share the capped `analytics` queue, so the run lasts long enough
+to cancel it while chunks wait."""
 
 CATALOG_IMPORT_ROWS_PER_CHUNK: Final[int] = 500
 
@@ -225,14 +216,13 @@ FLAKY_EXPORT_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=4_00
 ABANDONED_CART_AGE_MINUTES: Final[int] = 15
 
 CHAOS_EXPORT_CRASH_RATE: Final[float] = 0.50
-"""`flaky_export` calls os._exit(1) in the child for this share of export ids.
-The task never returns, so the worker reports WORKER_CRASHED and the retry
-policy brings it back — a different export id on the retry would defeat the
-demo, so the id is what the crash draw hashes."""
+"""`flaky_export` calls os._exit(1) in its child for this share of export ids.
+The attempt ends ATTEMPT_CRASHED_ITS_CHILD_PROCESS and the retry policy starts
+a new one. The draw hashes the export id, so each attempt crashes."""
 
 CHAOS_EXPORT_SPACING_SECONDS: Final[int] = 30
 CHAOS_EXPORT_RETRY_INTERVALS_SECONDS: Final[list[int]] = [30, 60]
-"""Chaos is spaced out so that each crash is easy to watch on the dashboard.
+"""The exports are spaced out so that each crash is easy to watch.
 
 A child that kills itself costs only its own task, and the worker starts a new
 child in that slot. The spacing and the longer retry backoff are for the viewer:
@@ -244,8 +234,7 @@ SEND_SHIPPING_SMS_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms
 MARKETING_BLAST_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=4_000, high_ms=7_000)
 
 MARKETING_BLAST_SEGMENTS: Final[int] = 40
-"""Sent in one burst onto a queue capped at 3, which is what builds the deep
-PENDING backlog the queue pivot and the task-cancel action are demonstrated on."""
+"""Sends of one marketing burst onto the capped `notifications` queue."""
 
 MARKETING_SEGMENT_SIZE: Final[int] = 2_500
 
@@ -263,14 +252,14 @@ CHAOS_EXPORT_COUNT: Final[int] = 4
 
 SUPPLIER_FEED_INTERVAL_SECONDS: Final[int] = 90
 ABANDONED_CART_MINUTE: Final[int] = 5
-"""HourlySchedule: every hour at :05."""
+"""Hourly schedule: every hour at :05."""
 
 SALES_ROLLUP_HOUR: Final[int] = 3
-"""DailySchedule: 03:00, so it will not fire during a demo."""
+"""Daily schedule at 03:00."""
 
 RECONCILE_HOUR_STEP: Final[int] = 4
 RECONCILE_MINUTE: Final[int] = 15
-"""CronSchedule: every 4 hours at :15, expressed with CronStep + CronValues."""
+"""Cron schedule: every 4 hours at :15."""
 
 REGIONS: Final[list[str]] = ['eu-central', 'uk', 'turkiye', 'nordics']
 """Regions with their own rollup and cache-warm schedules."""

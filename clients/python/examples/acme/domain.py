@@ -1,72 +1,173 @@
 # clients/python/examples/acme/domain.py
-"""Acme Clothing's domain vocabulary: error codes, entities, and task payloads.
+"""Acme Clothing's domain vocabulary: declared errors, entities, and payloads.
 
 Entities mirror rows in the `acme_*` tables. Payload models are what tasks
-return inside `Ok(...)`; they are the typed contract the dashboard
-renders and downstream nodes consume through `args_from`.
+return inside `Ok(...)`. A later graph node reads them as the outcome of the
+node before it.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from enum import Enum
-from typing import Final, Literal
+from typing import Literal
 
 from pydantic import BaseModel
 
-# --- Domain error codes -------------------------------------------------
-# Plain `str`, never `str, Enum`: custom codes must survive a JSON round trip
-# as strings, and none of them may collide with a reserved built-in code.
+from horsies import Error
 
-CARD_DECLINED: Final[str] = 'CARD_DECLINED'
-PSP_UNAVAILABLE: Final[str] = 'PSP_UNAVAILABLE'
-PAYMENT_ALREADY_CAPTURED: Final[str] = 'PAYMENT_ALREADY_CAPTURED'
-INSUFFICIENT_STOCK: Final[str] = 'INSUFFICIENT_STOCK'
-UNKNOWN_SKU: Final[str] = 'UNKNOWN_SKU'
-ORDER_NOT_FOUND: Final[str] = 'ORDER_NOT_FOUND'
-SHIPMENT_NOT_FOUND: Final[str] = 'SHIPMENT_NOT_FOUND'
-RETURN_NOT_FOUND: Final[str] = 'RETURN_NOT_FOUND'
-DAMAGED_ITEM: Final[str] = 'DAMAGED_ITEM'
-NO_WORKFLOW_CONTEXT: Final[str] = 'NO_WORKFLOW_CONTEXT'
-QUORUM_NOT_MET: Final[str] = 'QUORUM_NOT_MET'
-CDN_REJECTED: Final[str] = 'CDN_REJECTED'
-ORIGIN_REJECTED: Final[str] = 'ORIGIN_REJECTED'
-SEARCH_INDEX_STALE: Final[str] = 'SEARCH_INDEX_STALE'
-RECONCILIATION_MISMATCH: Final[str] = 'RECONCILIATION_MISMATCH'
-COURIER_UNAVAILABLE: Final[str] = 'COURIER_UNAVAILABLE'
-SUPPLIER_TIMEOUT: Final[str] = 'SUPPLIER_TIMEOUT'
-DATA_CORRUPTION: Final[str] = 'DATA_CORRUPTION'
-LOYALTY_ENGINE_BUG: Final[str] = 'LOYALTY_ENGINE_BUG'
-STORE_UNAVAILABLE: Final[str] = 'STORE_UNAVAILABLE'
+# --- Declared errors ----------------------------------------------------
+# One class for each failure that a caller, a retry policy or a workflow node
+# branches on. The `code` is stored with the run: do not rename it.
 
 
-# --- Retryable code classes ---------------------------------------------
-# `auto_retry_for` takes code members, not text. A task that retries on one of
-# its own codes declares the Enum class with `error_codes=`; the bodies keep
-# returning the plain text constants above, which are the member values.
+class CardDeclined(Error, code='CARD_DECLINED'):
+    """The issuer declined the card. A second attempt declines again."""
+
+    order_id: str
+    amount_cents: int
+    attempt: int
 
 
-class PaymentRetryCode(str, Enum):
-    """The code of `authorize_payment` that its retry policy follows."""
+class PspUnavailable(Error, code='PSP_UNAVAILABLE'):
+    """The payment provider did not answer. A retry can succeed."""
 
-    PSP_UNAVAILABLE = PSP_UNAVAILABLE
-
-
-class ShippingRetryCode(str, Enum):
-    """The code of `book_courier` that its retry policy follows."""
-
-    COURIER_UNAVAILABLE = COURIER_UNAVAILABLE
+    order_id: str
+    attempt: int
 
 
-class SupplierRetryCode(str, Enum):
-    """The code of `sync_supplier_feed` that its retry policy follows."""
+class PaymentAlreadyCaptured(Error, code='PAYMENT_ALREADY_CAPTURED'):
+    """The order has a capture under another authorization."""
 
-    SUPPLIER_TIMEOUT = SUPPLIER_TIMEOUT
+    order_id: str
 
-# Plain assignments, not PEP 695 `type` aliases: strict-serde inspects the
-# annotations of every model that appears in the `Ok` value of a task, and a
-# `TypeAliasType` is not on its allow list (HRS-105). An implicit alias *is*
-# the Literal at runtime, so it resolves.
+
+class InsufficientStock(Error, code='INSUFFICIENT_STOCK'):
+    """The stock row has fewer units than the order line needs."""
+
+    order_id: str
+    sku: str
+    requested: int
+    available: int
+
+
+class UnknownSku(Error, code='UNKNOWN_SKU'):
+    """The catalog has no such SKU."""
+
+    sku: str
+
+
+class OrderClosed(Error, code='ORDER_CLOSED'):
+    """The order failed or passed the reservation step before this line."""
+
+    order_id: str
+
+
+class OrderNotFound(Error, code='ORDER_NOT_FOUND'):
+    """The store has no order (with lines or with a capture) under this id."""
+
+    order_id: str
+
+
+class ShipmentNotFound(Error, code='SHIPMENT_NOT_FOUND'):
+    """The order has no shipment row."""
+
+    order_id: str
+
+
+class ReturnNotFound(Error, code='RETURN_NOT_FOUND'):
+    """The store has no return under this id."""
+
+    return_id: str
+
+
+class DamagedItem(Error, code='DAMAGED_ITEM'):
+    """The inspection found damage. The item cannot be sold again."""
+
+    return_id: str
+    sku: str
+    quantity: int
+
+
+class CourierUnavailable(Error, code='COURIER_UNAVAILABLE'):
+    """The courier refused the booking. A retry can succeed."""
+
+    order_id: str
+    courier: str
+    attempt: int
+
+
+class SupplierTimeout(Error, code='SUPPLIER_TIMEOUT'):
+    """The supplier feed did not answer in its pull window."""
+
+    supplier: str
+
+
+class QuorumNotMet(Error, code='QUORUM_NOT_MET'):
+    """Too few supplier feeds completed."""
+
+    missing: list[str]
+
+
+class CdnRejected(Error, code='CDN_REJECTED'):
+    """The CDN refused the price bundle."""
+
+    campaign_id: str
+
+
+class OriginRejected(Error, code='ORIGIN_REJECTED'):
+    """The origin refused the price bundle."""
+
+    campaign_id: str
+
+
+class SearchIndexStale(Error, code='SEARCH_INDEX_STALE'):
+    """The search index did not finish its rebuild."""
+
+    campaign_id: str
+
+
+class DataCorruption(Error, code='DATA_CORRUPTION'):
+    """A stored order line has a size code that no size has."""
+
+    order_id: str
+    size_code: str
+
+
+class LoyaltyEngineBug(Error, code='LOYALTY_ENGINE_BUG'):
+    """The tier table of the loyalty engine has a row that is not a tier."""
+
+    customer_id: str
+    tier: str
+
+
+class StoreUnavailable(Error, code='STORE_UNAVAILABLE'):
+    """A database operation of the Acme tables failed."""
+
+    operation: str
+    detail: str
+
+
+class DependencyNotCompleted(Error, code='DEPENDENCY_NOT_COMPLETED'):
+    """The node that this node reads ended with no value."""
+
+    node: str
+
+
+# --- Error unions -------------------------------------------------------
+# Plain assignments: a task return type and a `NodeOutcome` field read them.
+
+ReserveError = OrderClosed | UnknownSku | InsufficientStock | StoreUnavailable
+AuthorizeError = CardDeclined | PspUnavailable | OrderNotFound | StoreUnavailable
+CaptureError = (
+    AuthorizeError | PaymentAlreadyCaptured | DependencyNotCompleted
+)
+BookingError = CourierUnavailable | ShipmentNotFound | StoreUnavailable
+LabelError = BookingError | DependencyNotCompleted
+InspectionError = DamagedItem | ReturnNotFound | StoreUnavailable
+SupplierError = SupplierTimeout | StoreUnavailable
+
+# --- Value sets ---------------------------------------------------------
+
 OrderStatus = Literal[
     'placed',
     'validated',
@@ -240,7 +341,7 @@ class PaymentRefund(BaseModel):
 
 
 class PickPack(BaseModel):
-    """Warehouse work, stamped with the `WorkflowMetadata` the engine injected."""
+    """Warehouse work, with the workflow run and step that made the task run."""
 
     order_id: str
     station: str
@@ -349,7 +450,7 @@ class ReturnReceipt(BaseModel):
 
 
 class Inspection(BaseModel):
-    """What the inspector found. A damaged item pauses the workflow."""
+    """What the inspector found. A damaged item is an error instead."""
 
     return_id: str
     sku: str
@@ -368,7 +469,7 @@ class RestockDecision(BaseModel):
 
 
 class RestockPlan(BaseModel):
-    """What the quorum aggregate did with the supplier feeds it could read."""
+    """What the stock update did with the supplier feeds that completed."""
 
     suppliers_reporting: list[str]
     suppliers_missing: list[str]
