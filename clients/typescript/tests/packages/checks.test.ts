@@ -14,6 +14,7 @@ import { readHorsiesManifest } from "./manifest.ts";
 import { npmPack } from "./npm-pack.ts";
 import type { PackedTarball } from "./npm-pack.ts";
 import type { ReleasePlatform } from "./platforms.ts";
+import { PACK_TIMEOUT_MILLISECONDS } from "./pack-timeout.ts";
 import { stageLint } from "./stage.ts";
 
 const MACOS_ROW: ReleasePlatform = {
@@ -110,9 +111,6 @@ function withPackedLint(check: (tarball: PackedTarball, packageDir: string, vers
   }
 }
 
-/** The wait for a test that compiles and packs a package: a loaded machine needs more than the default 5 s. */
-const PACK_TIMEOUT_MILLISECONDS = 120_000;
-
 describe("lintProblems", () => {
   test("the committed lint package, packed, passes at the version of horsies", { timeout: PACK_TIMEOUT_MILLISECONDS }, () => {
     withPackedLint((tarball, packageDir, version) => {
@@ -120,7 +118,7 @@ describe("lintProblems", () => {
     });
   });
 
-  test("a packed file that the exports map names and the tarball lacks fails", () => {
+  test("a packed file that the exports map names and the tarball lacks fails", { timeout: PACK_TIMEOUT_MILLISECONDS }, () => {
     withPackedLint((tarball, packageDir, version) => {
       const files = tarball.files.filter((file) => file !== "dist/index.js");
 
@@ -128,7 +126,7 @@ describe("lintProblems", () => {
     });
   });
 
-  test("a version that differs from the version of horsies fails", () => {
+  test("a version that differs from the version of horsies fails", { timeout: PACK_TIMEOUT_MILLISECONDS }, () => {
     withPackedLint((tarball, packageDir) => {
       assert.deepEqual(lintProblems(tarball, packageDir, "9.9.9"), [
         `${LINT_PACKAGE_NAME}: the packed version is "${JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")).version}", not 9.9.9`,
