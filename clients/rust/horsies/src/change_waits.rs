@@ -361,9 +361,6 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
         );
     };
     let subject = run.subject(CallName::WaitPublished);
-    if let Some(detail) = after.mismatch() {
-        return Err(from_any(token_of_another_run(subject, detail)));
-    }
     let (publish_count, value_name_id, stored, role, root) = match answer {
         ChangeAnswer::Refused(refusal) => {
             return Err(refused_member(CallName::WaitPublished, run, refusal));
