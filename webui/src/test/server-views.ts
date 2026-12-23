@@ -587,6 +587,7 @@ export const limitLoad = {
     {
       "name": "per_customer",
       "runs": 40,
+      "workflow_runs": 3,
       "wait": {
         "kind": "MEASURED",
         "p50_ms": 86,
@@ -605,6 +606,7 @@ export const limitLoad = {
     {
       "name": "burst",
       "runs": 40,
+      "workflow_runs": 3,
       "wait": {
         "kind": "NO_CLAIM"
       },
