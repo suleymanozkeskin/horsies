@@ -2600,18 +2600,23 @@ pub(crate) fn is_valid_workflow_uuid(id: Uuid) -> bool {
 }
 
 /// The definition that a workflow run is a run of: the name and the form of
-/// its workflow, and its current version.
+/// its workflow, and its current version; and the retention class of the run,
+/// which never changes, so the next read or write of the run need not look for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunDefinition {
     pub workflow_name: String,
     pub version: i16,
     pub form: WorkflowForm,
+    pub retention_class_id: i16,
 }
 
 /// The statement label of [`read_workflow_run_definition`].
 const DEFINITION_READ: &str = "workflow_reads_definition_by_id";
 
-fn decode_workflow_run_definition(row: &Row) -> Result<WorkflowRunDefinition, WorkflowReadError> {
+fn decode_workflow_run_definition(
+    row: &Row,
+    retention_class_id: i16,
+) -> Result<WorkflowRunDefinition, WorkflowReadError> {
     let form_code: i16 = row_col(row, DEFINITION_READ, "form")?;
     let form = WorkflowForm::from_i16(form_code).map_err(|_| {
         BrokerError::RowDecode(RowDecodeError::Shape {
@@ -2623,6 +2628,7 @@ fn decode_workflow_run_definition(row: &Row) -> Result<WorkflowRunDefinition, Wo
         workflow_name: row_col(row, DEFINITION_READ, "workflow_name")?,
         version: row_col(row, DEFINITION_READ, "version")?,
         form,
+        retention_class_id,
     })
 }
 
@@ -2676,7 +2682,8 @@ async fn look_for_definition_in(
             }
             LeafProbe::Rows(rows) => {
                 if let Some(row) = rows.first() {
-                    return decode_workflow_run_definition(row).map(DefinitionLook::Found);
+                    return decode_workflow_run_definition(row, *class_id)
+                        .map(DefinitionLook::Found);
                 }
             }
         }

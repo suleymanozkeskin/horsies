@@ -13,7 +13,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::operations::reads::answers::EndHooksAnswer;
@@ -23,7 +22,7 @@ use crate::operations::reads::context::{
 use crate::operations::reads::convert::workflow_absent_failure;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{
-    check_workflow_definition, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
+    locate_workflow_of_definition, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
 };
 use crate::operations::wire::families::reads::StepAddress;
 use crate::operations::{
@@ -104,16 +103,7 @@ async fn read_hooks(
         definition: &expected,
         form,
     };
-    check_workflow_definition(&ctx, call, run, expected).await?;
-    let located = locate_workflow_run(ctx.pool(), ctx.log(), run.uuid())
-        .await
-        .map_err(|error| read_failure(call, error))?;
-    let location = match located {
-        WorkflowReadOutcome::Found(location) => location,
-        WorkflowReadOutcome::Absent(reason) => {
-            return Err(workflow_absent_failure(reason, &run.uuid().to_string()))
-        }
-    };
+    let location = locate_workflow_of_definition(&ctx, call, run, expected).await?;
     let read = read_end_hooks(ctx.pool(), ctx.log(), location, &subject)
         .await
         .map_err(|error| read_failure(call, error))?;
