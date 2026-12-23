@@ -41,13 +41,13 @@ use super::{
     VersionMoveEvent,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, first_row, query_in, roll_back};
+use crate::broker::core_rows::{column, first_row, query_in};
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::QuarantineReason;
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
-use crate::workflow_engine::durable::context_database::PoolUse;
+use crate::workflow_engine::durable::context_database::RunWrite;
 use crate::workflow_engine::durable::frontier::{
     settle_run_not_active, turn_outcome_of_release, DurableContext, VersionMeta,
 };
@@ -328,10 +328,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&VERSION_MOVE_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         let _fenced_run = self
             .lock_and_fence_resolving_in_tx(&mut tx, deadline)
             .await?;
@@ -347,7 +344,7 @@ impl DurableContext {
         match buffered {
             BufferedSignals::AllAccepted => {}
             BufferedSignals::NotAccepted { signal_name_id, .. } => {
-                roll_back(tx, deadline).await?;
+                tx.roll_back(deadline).await?;
                 let difference = MoveDifference::BufferedSignalNotAccepted { signal_name_id };
                 return Err(DurableBodyError::VersionMoveRefused(difference));
             }
@@ -358,7 +355,7 @@ impl DurableContext {
         {
             Swap::Changed => {}
             Swap::PendingVersionChanged => {
-                roll_back(tx, deadline).await?;
+                tx.roll_back(deadline).await?;
                 return Err(DurableBodyError::VersionMoveSuperseded);
             }
         }
@@ -521,7 +518,7 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
         next_route_id: None,
     };
     let released = yield_wake_up(
-        ctx.database.pool_for(PoolUse::EndOfWakeUp),
+        ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await?,
         ctx.log,
         &request,
     )
@@ -553,10 +550,7 @@ async fn refuse_move(
         .database
         .for_a_transaction(&VERSION_MOVE_CHECKOUT, deadline)
         .await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     match ctx.lock_and_fence_in_tx(&mut tx, deadline).await {
         Ok(_fenced_run) => {}
         Err(DurableBodyError::Broker(err)) => return Err(err),
@@ -564,12 +558,12 @@ async fn refuse_move(
             return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent))
         }
         Err(DurableBodyError::RunNotActive { state }) => {
-            roll_back(tx, deadline).await?;
+            tx.roll_back(deadline).await?;
             let outcome = settle_run_not_active(ctx, state, steps_recorded).await?;
             return Ok(RefusalWrite::Fenced(outcome));
         }
         Err(DurableBodyError::LostClaim) => {
-            roll_back(tx, deadline).await?;
+            tx.roll_back(deadline).await?;
             return Ok(RefusalWrite::Fenced(DurableTurnOutcome::LostClaim));
         }
         Err(
@@ -591,7 +585,7 @@ async fn refuse_move(
     }
     match write_refusal_in_tx(ctx, &mut tx, pair, difference, deadline).await? {
         Swap::PendingVersionChanged => {
-            roll_back(tx, deadline).await?;
+            tx.roll_back(deadline).await?;
             Ok(RefusalWrite::Superseded)
         }
         Swap::Changed => {

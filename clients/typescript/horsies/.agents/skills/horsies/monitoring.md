@@ -115,7 +115,7 @@ function runText(summary: RunSummary): string {
 - `pageSize` is 1 to 1,000. Page with `after: page.nextPage` until it is absent. A bounded scan (`liveTaskRuns`) can give a short or empty page while `nextPage` is set (`scanLimitReached`): keep paging.
 - Completed task runs are not in the list: read them from the event feed.
 - Pass `before` from `app.ops.databaseTime()` to pin a snapshot while you page.
-- A row names the run and its form (`form`). Make the ref of a workflow run from the definition: `definition.ref(id)`. `DurableRunRef.ofId(id)` and `GraphRunRef.ofId(id)` make a ref with encoded values for a tool that has no definition.
+- A row names the run and its form (`form`), so you can act on it with no read for each run. Make the ref of a workflow run from the definition: `definition.ref(id)`. `DurableRunRef.ofId(id)` and `GraphRunRef.ofId(id)` make a ref with encoded values for a tool that has no definition.
 
 ## Event feed
 

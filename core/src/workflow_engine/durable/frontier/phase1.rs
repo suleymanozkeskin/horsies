@@ -88,10 +88,38 @@ pub(super) struct Phase1Output {
     /// The time that phase 1 read under the run lock: the time of every row of
     /// its transaction, the started hooks too.
     pub(super) reconciled_at: DateTime<Utc>,
+    /// What phase 1 left unwritten: then it wrote nothing at all.
+    pub(super) unwritten_end: Option<UnwrittenEnd>,
+}
+
+/// Whether the turn may let its body run before it writes the end of the awaited step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EndCanWait {
+    /// A later turn of a wake-up that lingers.
+    Yes,
+    /// The first turn of a wake-up, or one that does not linger: phase 1 writes.
+    No,
+}
+
+/// The end of the awaited step that phase 1 read and did not write, with what its write
+/// needs. It is all that phase 1 found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UnwrittenEnd {
+    pub(super) end: StepEnd,
+    /// The time of the end that the body sees.
+    pub(super) ended_at: DateTime<Utc>,
+    /// The inbox item of the end. It is named and not bounded: another item can take a
+    /// lower `seq` and commit later.
+    pub(super) inbox_seq: i64,
+    /// The counters of the run after the end.
+    pub(super) open_steps: i32,
+    pub(super) failed_steps: i32,
 }
 
 /// The facts that phase 1 reads and does not change.
 pub(super) struct Phase1Input<'a> {
+    /// Whether the end of the awaited step may stay unwritten ([`UnwrittenEnd`]).
+    pub(super) end_can_wait: EndCanWait,
     pub(super) log: StatementLog,
     pub(super) leaves: &'a LeafNames,
     pub(super) task_runs_leaf: &'a str,
@@ -109,6 +137,7 @@ pub(super) struct Phase1Input<'a> {
 /// The facts of one phase 1 pass: the input and the database clock.
 #[derive(Clone, Copy)]
 struct Phase1Context<'a> {
+    end_can_wait: EndCanWait,
     log: StatementLog,
     leaves: &'a LeafNames,
     begun: &'a BegunWakeUp,
@@ -128,6 +157,7 @@ struct Phase1State {
     child_cascades: ChildCascades,
     emitted_notices: bool,
     run_counters_dirty: bool,
+    unwritten_end: Option<UnwrittenEnd>,
     /// The ends of `steps` that the step rows do not have yet.
     unwritten: UnwrittenEnds,
 }
@@ -194,6 +224,7 @@ pub(super) async fn phase1_reconcile_in_tx(
         Phase1Load::Ended(result) => return Ok(result),
     };
     let cx = Phase1Context {
+        end_can_wait: input.end_can_wait,
         log: input.log,
         leaves: input.leaves,
         begun: input.begun,
@@ -382,6 +413,7 @@ async fn load_phase1(
             child_cascades: ChildCascades::default(),
             emitted_notices: false,
             run_counters_dirty: false,
+            unwritten_end: None,
             unwritten: UnwrittenEnds::default(),
         },
         locked_targets,
@@ -615,6 +647,7 @@ fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -
         open_with_work,
         ended_through,
         reconciled_at: cx.db_now,
+        unwritten_end: state.unwritten_end,
     }))
 }
 
@@ -643,17 +676,21 @@ async fn consume_inbox(
         .value(&cx.begun.workflow_run_id)
         .finish();
     let inbox_rows = query_in(tx, cx.log, &load, cx.deadline).await?;
-    let mut consumed_inbox_seqs: Vec<i64> = Vec::with_capacity(inbox_rows.len());
+    let items: Vec<InboxItemRow> = inbox_rows
+        .iter()
+        .map(inbox_item_of)
+        .collect::<Result<_, _>>()?;
+    let end_that_can_wait = task_end_that_can_wait(cx, &items, state, step_hooks);
+    let mut consumed_inbox_seqs: Vec<i64> = Vec::with_capacity(items.len());
     let mut slice = InboxSlice::of(locked_targets, cx.deadline);
-    for row in &inbox_rows {
-        let item = inbox_item_of(row)?;
+    for item in &items {
         if cx.look.confirms(item.seq) {
             consumed_inbox_seqs.push(item.seq);
             continue;
         }
         let wait_item =
             WaitInboxItem::from_row(item.kind, item.step_seq, item.signal_seq, item.other_run_id)?;
-        if !slice.takes(wait_item, cost_of(state, step_hooks, &item)) {
+        if !slice.takes(wait_item, cost_of(state, step_hooks, item)) {
             continue;
         }
         consumed_inbox_seqs.push(item.seq);
@@ -661,14 +698,76 @@ async fn consume_inbox(
             // A command comes after the ends before it, in the rows and in the events.
             write_ends_in(tx, cx, state).await?;
         }
-        apply_inbox_item(tx, cx, state, &item).await?;
+        apply_inbox_item(tx, cx, state, item).await?;
     }
-    write_ends_in(tx, cx, state).await?;
-    delete_consumed_items_in(tx, cx, state, consumed_inbox_seqs).await?;
+    match end_that_can_wait {
+        Some(seq) if consumed_inbox_seqs.contains(&seq) => leave_the_end_unwritten(cx, state, seq),
+        Some(_) | None => {
+            write_ends_in(tx, cx, state).await?;
+            delete_consumed_items_in(tx, cx, state, consumed_inbox_seqs).await?;
+        }
+    }
     for other_run_id in cx.look.unsettled_runs().iter().copied() {
         slice.add_run_of_the_look(other_run_id);
     }
-    Ok(slice.into_wait_inbox(inbox_rows.len()))
+    Ok(slice.into_wait_inbox(items.len()))
+}
+
+/// The `seq` of the one item of `items`, when it is the end of the task of an open step
+/// and the write of that end can wait until the body made its next call; none when
+/// phase 1 must write.
+///
+/// The end can wait only when phase 1 has nothing else to do: the run is active, no
+/// version move and no end window is pending, no step has an end hook, and no other step
+/// is open, so no wait and no due time. Pure.
+fn task_end_that_can_wait(
+    cx: &Phase1Context<'_>,
+    items: &[InboxItemRow],
+    state: &Phase1State,
+    hooks: &StepHookPlan,
+) -> Option<i64> {
+    let ([item], EndCanWait::Yes) = (items, cx.end_can_wait) else {
+        return None;
+    };
+    let ended = state.step_index_by_seq.get(&item.step_seq?)?;
+    let only_open_step = state
+        .steps
+        .iter()
+        .enumerate()
+        .all(|(idx, step)| step.state.is_ended() != (idx == *ended));
+    let nothing_else = only_open_step
+        && state.steps[*ended].kind == DurableStepKind::QueuedTask
+        && WorkflowRunState::from_db_code(state.run.state) == Some(WorkflowRunState::Active)
+        && state.run.pending_version_id.is_none()
+        && state.run.end_window_ends_at.is_none()
+        && state.phase1_steps_recorded == 0
+        && hooks.has_no_hooks();
+    (item.kind == 1 && nothing_else).then_some(item.seq)
+}
+
+/// Keeps the one end that phase 1 took from the inbox item `inbox_seq` for a later
+/// transaction, in place of its write.
+///
+/// # Panics
+///
+/// When phase 1 took another number of ends: [`task_end_that_can_wait`] lets one wait.
+fn leave_the_end_unwritten(cx: &Phase1Context<'_>, state: &mut Phase1State, inbox_seq: i64) {
+    let ends = std::mem::take(&mut state.unwritten).ends;
+    let [end] = ends.as_slice() else {
+        panic!(
+            "workflow run {}: phase 1 took {} ends from one inbox item",
+            cx.begun.workflow_run_id,
+            ends.len()
+        );
+    };
+    state.run_counters_dirty = false;
+    state.unwritten_end = Some(UnwrittenEnd {
+        end: *end,
+        ended_at: cx.db_now,
+        inbox_seq,
+        open_steps: state.run.open_steps,
+        failed_steps: state.run.failed_steps,
+    });
 }
 
 /// What the inbox item `item` costs the slice beside a read of the open wait.
@@ -1745,17 +1844,36 @@ async fn write_run_counters(
     if !state.run_counters_dirty {
         return Ok(());
     }
-    let upd_run_sql = format!(
+    let counters = [
+        state.run.open_steps,
+        state.run.failed_steps,
+        state.run.next_ended_rank,
+    ];
+    write_counters_in(tx, cx.log, cx.leaves, cx.begun, counters, cx.deadline).await
+}
+
+/// Writes the counters of the run: its open steps, its failed steps and its next rank.
+///
+/// Errors: the statement failed.
+pub(super) async fn write_counters_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &LeafNames,
+    begun: &BegunWakeUp,
+    [open_steps, failed_steps, next_ended_rank]: [i32; 3],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = format!(
         "UPDATE horsies.{} \
          SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
          WHERE id = $1 AND retention_class_id = $2",
-        cx.leaves.run_leaf
+        leaves.run_leaf
     );
     execute_unnamed_in(
         tx,
-        cx.log,
+        log,
         "durable_phase1_update_run_counters",
-        &upd_run_sql,
+        &sql,
         &[
             ParameterType::Uuid,
             ParameterType::Int2,
@@ -1764,13 +1882,13 @@ async fn write_run_counters(
             ParameterType::Int4,
         ],
         &[
-            &cx.begun.workflow_run_id,
-            &cx.begun.retention_class_id,
-            &state.run.open_steps,
-            &state.run.failed_steps,
-            &state.run.next_ended_rank,
+            &begun.workflow_run_id,
+            &begun.retention_class_id,
+            &open_steps,
+            &failed_steps,
+            &next_ended_rank,
         ],
-        cx.deadline,
+        deadline,
     )
     .await?;
     Ok(())

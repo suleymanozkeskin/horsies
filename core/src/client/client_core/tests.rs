@@ -557,9 +557,14 @@ async fn a_connect_that_panicked_is_not_kept() {
     let lost = defect_of(client.run(ProbeWait, CallForm::Async))
         .await
         .expect("the connect panics");
+    let DefectCause::CorePanicked { message } = &lost.cause else {
+        panic!("the defect of the connect: {lost:?}");
+    };
     assert!(
-        matches!(lost.cause, DefectCause::CorePanicked { .. }),
-        "{lost:?}"
+        message
+            .as_str()
+            .contains("horsies_client_family.family holds \"UNKNOWN\""),
+        "the call gets the cause of the panic: {lost:?}"
     );
     assert!(is_not_connected(&client), "a lost connect is not kept");
 

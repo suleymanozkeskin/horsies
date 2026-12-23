@@ -40,7 +40,6 @@ use super::{
     RecordedStepWrite, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::roll_back;
 use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{
     cancel_task_run_in_tx, check_cancel_reason, CancelScope, CancelTaskRunError,
@@ -236,10 +235,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         let located = locate_workflow_target_in(&mut tx, self.log, target.run, deadline).await?;
         let fit = self
             .lock_for_recorded_command(&mut tx, located, &target.expected, deadline)
@@ -551,10 +547,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         self.fence_resolving_with_run_locks(&mut tx, &[], deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
@@ -576,7 +569,7 @@ impl DurableContext {
                     .await?,
             ),
             TaskCancelRecord::Defer(cause) => {
-                roll_back(tx, deadline).await?;
+                tx.roll_back(deadline).await?;
                 return Err(DurableBodyError::CallDeferred { step_seq, cause });
             }
         };

@@ -36,7 +36,6 @@ use super::{
     RecordedRefusalCode, RecordedStepWrite, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::roll_back;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
@@ -259,10 +258,7 @@ impl DurableContext {
                 .database
                 .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
                 .await?;
-            let mut tx = conn
-                .begin(IsolationLevel::ReadCommitted, deadline)
-                .await
-                .map_err(BrokerError::from)?;
+            let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
             let attempt = self
                 .signal_or_start_try(&mut tx, step, prepared, deadline)
                 .await?;
@@ -274,7 +270,7 @@ impl DurableContext {
                         .await?;
                     return Ok(recorded);
                 }
-                None => roll_back(tx, deadline).await?,
+                None => tx.roll_back(deadline).await?,
             }
         }
         Err(DurableBodyError::CallDeferred {

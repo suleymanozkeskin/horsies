@@ -19,6 +19,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::workflow_engine::durable::context_database::ContextTransaction;
 use crate::workflow_engine::durable::invalid_call::{reply_value_not_encoded, InvalidDurableCall};
 use std::cmp::Ordering;
 use std::time::Duration;
@@ -28,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{first_row, query_in, query_unnamed_in, roll_back, StatementLog};
+use crate::broker::core_rows::{first_row, query_in, query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
@@ -635,7 +636,7 @@ impl DurableContext {
     /// the transaction can owe one (`notices`).
     async fn finish_recorded_call(
         &mut self,
-        mut tx: Transaction<'_>,
+        mut tx: ContextTransaction<'_>,
         write: RecordedStepWrite,
         notices: NoticesOfCall,
         deadline: WorkDeadline,
@@ -788,10 +789,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         let _run = self
             .fence_resolving_with_run_locks(
                 &mut tx,
@@ -1059,10 +1057,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         let requester = self
             .signal_sender_in_tx(&mut tx, received.signal_seq, deadline)
             .await?;
@@ -1084,7 +1079,7 @@ impl DurableContext {
         {
             ReplyRow::Written => {}
             ReplyRow::OfAnEarlierReply { replied_at } => {
-                let _rolled_back = roll_back(tx, deadline).await;
+                let _rolled_back = tx.roll_back(deadline).await;
                 return Err(second_reply_refused(replied_at));
             }
         }
@@ -1398,10 +1393,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         let (db_now, recorded) = self
             .apply_end_request_target_in_tx(&mut tx, target, (step_seq, window, reason), deadline)
             .await?;

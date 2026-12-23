@@ -29,6 +29,7 @@ mod end_reap;
 mod key_sweep;
 mod late_call;
 mod parent_cancel_cascade;
+mod pending_step_end;
 mod raise_in_batch;
 mod release_reap;
 

@@ -766,42 +766,26 @@ def _step_deadline_cause_from_wire(
     outcome: wo.ReadStepsAnsItemsItemOutcome | wo.ReadStepAnsOutcome | None,
 ) -> DeadlineCause | None:
     match outcome:
-        case (
-            wo.ReadStepAnsOutcomeDeadlinePassed(cause=c)
-            | wo.ReadStepsAnsItemsItemOutcomeDeadlinePassed(cause=c)
-        ):
+        case wo.ReadStepAnsOutcomeDeadlinePassed(cause=c):
             return DeadlineCause(c)
-        case wo.ReadStepAnsOutcomeSystemFailure(code=code) | wo.ReadStepsAnsItemsItemOutcomeSystemFailure(code=code):
+        case wo.ReadStepAnsOutcomeSystemFailure(code=code):
             match code:
-                case (
-                    wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn(code=c)
-                    | wo.ReadStepsAnsItemsItemOutcomeSystemFailureCodeBuiltIn(code=c)
-                ):
+                case wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn(code=c):
                     return deadline_cause_from_code(c)
-                case (
-                    wo.ReadStepAnsOutcomeSystemFailureCodeWorkflowFailureCause()
-                    | wo.ReadStepsAnsItemsItemOutcomeSystemFailureCodeWorkflowFailureCause()
-                ):
+                case wo.ReadStepAnsOutcomeSystemFailureCodeWorkflowFailureCause():
                     return None
                 case _:
                     assert_never(code)
-        case wo.ReadStepAnsOutcomeFailed(code=c) | wo.ReadStepsAnsItemsItemOutcomeFailed(code=c):
+        case wo.ReadStepAnsOutcomeFailed(code=c):
             return deadline_cause_from_code(c)
         case (
             wo.ReadStepAnsOutcomeSucceeded()
-            | wo.ReadStepsAnsItemsItemOutcomeSucceeded()
             | wo.ReadStepAnsOutcomeSignalConsumed()
-            | wo.ReadStepsAnsItemsItemOutcomeSignalConsumed()
             | wo.ReadStepAnsOutcomeCancelled()
-            | wo.ReadStepsAnsItemsItemOutcomeCancelled()
             | wo.ReadStepAnsOutcomeEndJoinNotMet()
-            | wo.ReadStepsAnsItemsItemOutcomeEndJoinNotMet()
             | wo.ReadStepAnsOutcomeEndJoinNotMetErased()
-            | wo.ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased()
             | wo.ReadStepAnsOutcomeNodeSkipped()
-            | wo.ReadStepsAnsItemsItemOutcomeNodeSkipped()
             | wo.ReadStepAnsOutcomeChildStepReleased()
-            | wo.ReadStepsAnsItemsItemOutcomeChildStepReleased()
             | None
         ):
             return None
@@ -1835,21 +1819,13 @@ def _name_of_target(target: _FilterTarget) -> str | None:
     match target:
         case (
             wo.ListRunsReqFilterTaskRunsTargetTask(name=name)
-            | wo.ListRunsReqFilterLiveTaskRunsTargetTask(name=name)
             | wo.ListRunsReqFilterWorkflowRunsTargetAllVersions(name=name)
             | wo.ListRunsReqFilterWorkflowRunsTargetOneVersion(name=name)
-            | wo.ListRunsReqFilterQuarantinedTargetAllVersions(name=name)
-            | wo.ListRunsReqFilterQuarantinedTargetOneVersion(name=name)
-            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions(name=name)
-            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(name=name)
         ):
             return name
         case (
             wo.ListRunsReqFilterTaskRunsTargetEveryTask()
-            | wo.ListRunsReqFilterLiveTaskRunsTargetEveryTask()
             | wo.ListRunsReqFilterWorkflowRunsTargetEveryWorkflow()
-            | wo.ListRunsReqFilterQuarantinedTargetEveryWorkflow()
-            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow()
         ):
             return None
         case _:
@@ -1928,13 +1904,13 @@ def _drain_clock(drain: wo.ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot
 
 def _worker_state_code(state: wo.ReadHealthAnsWorkersWorkersItemReportedWorkerState | wo.ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState) -> WorkerStateCode:
     match state:
-        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive() | wo.ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateLive():
+        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive():
             return WorkerStateCode.LIVE
-        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested() | wo.ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested():
+        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested():
             return WorkerStateCode.DRAIN_REQUESTED
-        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped() | wo.ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped():
+        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped():
             return WorkerStateCode.STOPPED
-        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead() | wo.ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead():
+        case wo.ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead():
             return WorkerStateCode.DECLARED_DEAD
         case _:
             assert_never(state)
