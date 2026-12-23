@@ -29,6 +29,7 @@ use crate::outcomes::{
     StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::reasons::*;
+use crate::run_ops::WorkflowOps as _;
 use crate::runs::{
     AttemptWorker, ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId,
     RunEndKind, RunOutcome, RunRef, RunningSteps, Seen, StepEndKind, StopCause, StopRequested,
