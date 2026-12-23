@@ -39,10 +39,17 @@ use uuid::Uuid;
 use crate::bridge::blocking::call_blocking;
 use crate::bridge::completion_queue::call_async;
 use crate::bridge::CallKind;
+use crate::build_text::BUILD_TEXT;
 use crate::defect::catch_defect;
 use crate::errors::refusal_error;
 use crate::parse_config::parse_database_settings;
 use crate::process_core::core_for_call;
+
+/// The build of the package that this module belongs to. Pure.
+#[pyfunction]
+fn build_text() -> &'static str {
+    BUILD_TEXT
+}
 
 fn text_form_err(err: &TextFormError) -> PyErr {
     PyValueError::new_err(format!("{}|{err}", err.invalid_call_code().as_str()))
@@ -441,6 +448,7 @@ pub fn reset_installation_blocking(
 
 /// Register all pure helpers on the `_core` module.
 pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(build_text, module)?)?;
     module.add_function(wrap_pyfunction!(parse_task_run_id, module)?)?;
     module.add_function(wrap_pyfunction!(format_task_run_id, module)?)?;
     module.add_function(wrap_pyfunction!(parse_workflow_run_id, module)?)?;

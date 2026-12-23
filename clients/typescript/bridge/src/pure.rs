@@ -33,6 +33,7 @@ use napi::Env;
 use napi_derive::napi;
 use uuid::Uuid;
 
+use crate::build_text::BUILD_TEXT;
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
 use crate::call::thrown::Envelope;
@@ -42,6 +43,13 @@ use crate::values::boundary::{bigint_of_i64, i64_of_bigint};
 use crate::wire::{
     native_check_problems, native_definition_defaults, NativeCheckProblem, NativeDefinitionDefaults,
 };
+
+/// The build of the package that this addon belongs to. The loader of the package compares it with its own text before
+/// any other call, so it takes no envelope.
+#[napi]
+pub fn build_text() -> &'static str {
+    BUILD_TEXT
+}
 
 /// Result of a pure parse/format operation that can return an invalid-call code.
 #[napi(object)]
