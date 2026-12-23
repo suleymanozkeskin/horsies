@@ -35,6 +35,7 @@ use super::auth::{
 use super::child_exits;
 use super::commands;
 use super::common::{ApiCode, ApiError};
+use super::due_history::DueHistory;
 use super::feed_stream;
 use super::fleet_now;
 use super::fleet_route::{fleet_metrics, FleetReads};
@@ -106,6 +107,8 @@ pub(crate) struct WebState {
     pub sequencer_watch: Arc<FeedSequencerWatch>,
     /// The kept reads of the fleet, for `/metrics` and `/api/fleet`.
     pub fleet: Arc<FleetReads>,
+    /// The due work of the last 15 minutes. It counts from the first request on.
+    pub due_history: Arc<DueHistory>,
 }
 
 /// The call whose refusals are the refusals of a connect (`DeployError |
@@ -146,7 +149,8 @@ impl WebState {
         self.connect_refusal().await.map_err(GateRefusal::answer)
     }
 
-    /// The open pools of a read or a command, after the schema gate.
+    /// The open pools of a read or a command, after the schema gate. It starts
+    /// the counts of the due work, unless they run.
     ///
     /// Errors, one code per cause (see [`api_error_of_refusal`]): 409 for a
     /// schema that is not of this build, 503 `DATABASE_UNAVAILABLE` when the
@@ -155,7 +159,9 @@ impl WebState {
     /// again.
     pub(crate) async fn open(&self) -> Result<Arc<OpenPools>, ApiError> {
         let connected = self.connect().await?;
-        open_pools_of(&connected)
+        let pools = open_pools_of(&connected)?;
+        self.due_history.start(&pools);
+        Ok(pools)
     }
 
     /// Runs the operation `op` through the client and answers its refusal

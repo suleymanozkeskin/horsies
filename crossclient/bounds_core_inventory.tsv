@@ -710,6 +710,7 @@ core/src/testing/wire.rs	TEST_WIRE_META_MAXIMUM	usize	256	no
 core/src/text_forms/signal.rs	MATCH_KEY	u8	1	no
 core/src/text_forms/signal.rs	NO_MATCH_KEY	u8	0	no
 core/src/web/common.rs	DEFAULT_PAGE_SIZE	usize	50	no
+core/src/web/due_history.rs	DUE_HISTORY_WINDOW	Duration	Duration::from_secs(15 * 60)	no
 core/src/web/feed_stream.rs	STREAM_RETRY_AFTER_GROUPS_MS	u32	100	no
 core/src/web/feed_stream.rs	STREAM_RETRY_WHEN_IDLE_MS	u32	1_000	no
 core/src/web/handler.rs	MAX_REQUEST_BODY_BYTES	usize	1024 * 1024	no

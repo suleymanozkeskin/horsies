@@ -340,6 +340,7 @@ export const workers: Worker[] = [
     started_at: EARLIER,
     last_beat_at: NOW,
     liveness: { kind: 'draining', requested_at: NOW },
+    start: { death_span_ms: 185_000, claim_lease_ms: 60_000, profile: null },
     snapshot: {
       snapshot_at: NOW,
       hostname: 'host-a',
@@ -376,6 +377,7 @@ export const workers: Worker[] = [
     started_at: EARLIER,
     last_beat_at: EARLIER,
     liveness: { kind: 'live' },
+    start: { death_span_ms: 185_000, claim_lease_ms: 60_000, profile: null },
     snapshot: null,
   },
 ];

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::{at_second, run_id, Example};
 use crate::broker::class_coverage::StreamCoverageState;
-use crate::broker::ops::worker_configuration::{QueuePriority, WorkerStart};
+use crate::broker::ops::worker_configuration::{QueuePriority, RegisteredWorker, WorkerStart};
 use crate::broker::ops::worker_load::{LoadPoint, LoadWindow, WorkerLoad};
 use crate::broker::registries::{
     ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
@@ -21,6 +21,7 @@ use crate::web::app::{ActionsDisabledReason, MetaResponse};
 use crate::web::child_exits::{ChildExitGroupView, ChildExitsView};
 use crate::web::commands::CommandView;
 use crate::web::common::{ApiCode, ErrorBody};
+use crate::web::due_history::{DueCountsView, DueHistoryView, DuePointView};
 use crate::web::feed_stream::{kind_text, EventView, GroupView};
 use crate::web::fleet_now::{
     BusySeatsView, CapView, CapsView, CoverageView, FleetView, HeldTaskState, HeldTasksView,
@@ -32,7 +33,7 @@ use crate::web::ops_routes::{CheckView, HealthView};
 use crate::web::routes::PausedQueueView;
 use crate::web::schema::{SchemaState, SchemaStatus};
 use crate::web::time_text::RunIdView;
-use crate::web::worker_configuration::WorkerConfigurationView;
+use crate::web::worker_configuration::{WorkerConfigurationView, WorkerStartView};
 use crate::web::worker_facts::{
     ChildDrain, ChildFacts, ChildState, SeatFacts, SnapshotFacts, TelemetryState, WorkerFacts,
     WorkerFactsRead, WorkerLiveness,
@@ -176,6 +177,7 @@ fn worker(worker_id: i32, liveness: WorkerLiveness) -> WorkerFacts {
         started_at: at_second(0),
         last_beat_at: at_second(118),
         liveness,
+        start: WorkerStartView::from(&worker_start()),
         snapshot: None,
     }
 }
@@ -254,10 +256,6 @@ fn worker_start() -> WorkerStart {
         },
         replaced_above: MemoryLimitSetting::NoMemoryLimit {},
     };
-    let queue = |queue: &str, priority| QueuePriority {
-        queue: queue.to_owned(),
-        priority,
-    };
     WorkerStart {
         death_span: Duration::from_secs(185),
         claim_lease: Duration::from_secs(60),
@@ -283,6 +281,16 @@ fn worker_start() -> WorkerStart {
                 crash_limit: 3,
             }),
         })),
+    }
+}
+
+fn registered_worker() -> RegisteredWorker {
+    let queue = |queue: &str, priority| QueuePriority {
+        queue: queue.to_owned(),
+        priority,
+    };
+    RegisteredWorker {
+        start: worker_start(),
         queues: vec![queue("reports", 10), queue("default", 50)],
     }
 }
@@ -316,6 +324,32 @@ fn served_class(queue: &str, coverage: StreamCoverageState) -> ServedClassView {
         queue: queue.to_owned(),
         execution: ExecutionMode::SharedAsync,
         coverage,
+    }
+}
+
+/// A line with a count that failed and one that stopped at its bound.
+fn due_history() -> DueHistoryView {
+    let point = |age_ms, waits_for_seat, waits_for_cap, past_limit| DuePointView {
+        age_ms,
+        due: Some(DueCountsView {
+            waits_for_seat,
+            waits_for_cap,
+            past_limit,
+        }),
+    };
+    DueHistoryView {
+        window_ms: 900_000,
+        interval_ms: 15_000,
+        points: vec![
+            point(75_900, 0, 0, false),
+            point(60_900, 4, 0, false),
+            DuePointView {
+                age_ms: 45_900,
+                due: None,
+            },
+            point(30_900, 6, 14, false),
+            point(15_900, 1, 100_001, true),
+        ],
     }
 }
 
@@ -425,6 +459,7 @@ fn fleet_now() -> FleetView {
             queue_name: "reports".to_owned(),
             paused_at: at_second(60),
         }],
+        due_history: due_history(),
     }
 }
 
@@ -470,7 +505,7 @@ pub(super) fn examples() -> Vec<Example> {
         Example::of(
             "workerConfiguration",
             "WorkerConfiguration",
-            &WorkerConfigurationView::of(7, &worker_start()),
+            &WorkerConfigurationView::of(7, &registered_worker()),
         ),
         Example::of(
             "pausedQueues",

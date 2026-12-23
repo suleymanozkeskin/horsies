@@ -78,8 +78,14 @@ describe('the workers page', () => {
     expect(profile?.textContent).toMatch(/\d+ workers?, \d+ of \d+ seats busy$/);
   });
 
+  it('has the line of the due work, and what one worker started with', async () => {
+    show('/workers');
+    expect(await screen.findByRole('img', { name: 'Due work of the last 15m, latest: 1 wait for a seat, 100001 wait for the cap' })).toBeTruthy();
+    expect((await screen.findAllByText(/^beat 30s · 5m at a stop/)).length).toBe(up.length);
+  });
+
   it('has the workers with trouble first', async () => {
-    const well = { ...live, worker_id: 101, liveness: { kind: 'live' as const }, snapshot: { ...live.snapshot!, children: [], seats: { ...live.snapshot!.seats, down: 0 } } };
+    const well = { ...live, worker_id: 101, last_beat_at: new Date().toISOString(), liveness: { kind: 'live' as const }, snapshot: { ...live.snapshot!, children: [], seats: { ...live.snapshot!.seats, down: 0 } } };
     const drains = { ...well, worker_id: 102, liveness: { kind: 'draining' as const, requested_at: '2026-12-23T10:00:00Z' } };
     show('/workers', { '/workers': { ...workerFacts, workers: [well, drains] } });
     const cards = await screen.findAllByRole('listitem', { name: /^Worker \d+$/ });
