@@ -72,7 +72,8 @@ pub async fn repair_quarantined_runs(
                             | QuarantineReason::EndHookTargetNotInDefinitions
                             | QuarantineReason::NewSegmentVersionNotRegistered
                             | QuarantineReason::DurableSuspendSwallowed
-                            | QuarantineReason::StepStartDeploymentProblem) => {
+                            | QuarantineReason::StepStartDeploymentProblem
+                            | QuarantineReason::DatabaseStatementRefused) => {
                                 println!("leaving run {run_id_text} alone (reason: {reason:?})");
                                 RepairAction::LeftAlone {
                                     reason: format!("{reason:?}"),

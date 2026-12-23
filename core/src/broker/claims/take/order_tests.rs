@@ -107,7 +107,7 @@ macro_rules! with_open_take {
             .await
             .expect("the take");
         let taken = $kind.decode(statement, &rows).expect("the taken rows");
-        assert!(taken.worker_found, "the worker is live");
+        assert!(taken.flags.worker_found, "the worker is live");
         let $ids: Vec<Uuid> = taken.claimed.iter().map(|entry| entry.$id).collect();
         $after;
         crate::broker::core_rows::roll_back(tx, deadline)

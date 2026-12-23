@@ -24,6 +24,7 @@ use super::values::{
     build_refused, named, new_command_id, tag_of, tagged_object, CatchUp, DeadlineAfter, NameArgs,
     NamedCommandArgs, TAG,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
@@ -536,7 +537,7 @@ async fn task_target_retention_class_id<O: CoreOperation>(
     .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
         return Err(target_not_registered(&format!(
-            "task {task_name} is not registered"
+            "no worker registered the task {task_name}; a worker registers its definitions when it starts"
         )));
     };
     let kind: i16 = column(&row, &TASK_TARGET_RETENTION, "kind")
@@ -548,15 +549,9 @@ async fn task_target_retention_class_id<O: CoreOperation>(
     }
     let class_id: Option<i16> = column(&row, &TASK_TARGET_RETENTION, "retention_class_id")
         .map_err(|error| BrokerError::from(error).failure(&site))?;
-    assert!(
-        class_id.is_some(),
-        "queued task {task_name} has no retention_class_id"
-    );
     class_id.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "queued task {task_name} has no retention_class_id"
-        ))
-        .failure(&site)
+        let task = format!("queued task {task_name:?}");
+        BrokerError::from(ContractBreach::fact_missing(task, "retention class")).failure(&site)
     })
 }
 
@@ -585,7 +580,7 @@ async fn workflow_target_retention_class_id<O: CoreOperation>(
     .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
         return Err(target_not_registered(&format!(
-            "workflow {workflow_name} version {version} is not registered"
+            "no worker registered version {version} of the workflow {workflow_name}; a worker registers its definitions when it starts"
         )));
     };
     column(&row, &WORKFLOW_TARGET_RETENTION, "retention_class_id")

@@ -24,13 +24,13 @@ use super::panic::{install_panic_hook, CatchPanic};
 use super::relay::{ChildRelay, ReplyIntake};
 use super::role::mark_process_runs_task_bodies;
 use super::rss::read_rss;
-use super::run::HostContext;
+use super::run::{ClaimHolder, HostContext};
 use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
 use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
     SEAT_THREAD_NAME,
 };
-use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
+use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::client::{AttemptAppFacts, IdClock};
 use crate::core::config::{PostgresConfig, SessionDatabase};
 use crate::db::KeptOpen;
@@ -162,9 +162,10 @@ pub type ChildStartFuture = Pin<Box<dyn Future<Output = Result<(), ChildHookFail
 /// most the start hook time limit of the init frame of a task child
 /// ([`CHILD_START_HOOK_BOUND`] in a handler child). A hook that returns an error, panics or
 /// runs longer ends the child with exit code 173 and runs no later hook,
-/// and the worker stops with `ChildHookFailed`. The logged cause names the
-/// hook. Work that a hook starts and leaves running is not the work of any
-/// task. `Run` with an empty list runs nothing, as `NoHook`.
+/// and the worker stops with `ChildHookFailed`. The child logs the hook and
+/// its cause and reports them to the worker. Work that a hook starts and
+/// leaves running is not the work of any task. `Run` with an empty list runs
+/// nothing, as `NoHook`.
 pub enum ChildStartHook {
     NoHook,
     Run(Vec<NamedChildStartHook>),
@@ -225,10 +226,12 @@ pub enum ChildHostExit {
     /// After a `boot_failed` frame that names the cause.
     BootFailed,
     ProtocolMismatch,
-    /// The start hook failed, panicked or ran past its bound: exit 173.
+    /// The start hook failed, panicked or ran past its bound: exit 173,
+    /// after a `boot_failed` frame that names the cause.
     ChildHookFailed,
     /// The core of the child stopped: a run met the stopped host core
-    /// ([`HostCoreWatch`]); the frames queued before are written: exit 80.
+    /// ([`HostCoreWatch`]), or the seat of a run panicked outside its body; the
+    /// frames queued before are written: exit 80.
     CoreStopped,
     /// The workflow engine of a wake-up panicked outside its body; the
     /// frames queued before are written: exit 84.
@@ -509,15 +512,40 @@ pub(super) fn boot_failed(
     error_name: &str,
     detail: &str,
 ) -> ChildHostExit {
+    match write_boot_failed(socket, cause, error_name, detail) {
+        Ok(()) => ChildHostExit::BootFailed,
+        Err(_) => ChildHostExit::ParentGone,
+    }
+}
+
+/// Report the start hook that failed on the socket and end with the code of
+/// a failed start hook, whatever became of the report: a worker without the
+/// report reads the code.
+pub(super) fn start_hook_failed(socket: &UnixStream, failed: &StartHookFailed) -> ChildHostExit {
+    let _written = write_boot_failed(
+        socket,
+        ReportedBootCause::StartHookFailed,
+        "StartHookFailed",
+        &failed.to_string(),
+    );
+    ChildHostExit::ChildHookFailed
+}
+
+/// Write the `boot_failed` frame on the socket, in place of the ready frame.
+///
+/// Errors: the `io::Error` of the write; the parent is gone.
+fn write_boot_failed(
+    socket: &UnixStream,
+    cause: ReportedBootCause,
+    error_name: &str,
+    detail: &str,
+) -> io::Result<()> {
     let frame = ChildFrame::BootFailed(BootFailedFrame {
         cause,
         error_name: BootErrorName::cut(error_name),
         detail: BootDetail::cut(detail),
     });
-    match write_frame(socket, &frame) {
-        Ok(()) => ChildHostExit::BootFailed,
-        Err(_) => ChildHostExit::ParentGone,
-    }
+    write_frame(socket, &frame)
 }
 
 /// The pool of the own writes of a task child: the start, the marker and
@@ -544,6 +572,23 @@ fn task_pool_of(kind: TaskChild) -> ChildPool {
         TaskChild::Isolated(child) => child.pool,
         TaskChild::SharedAsync(child) => child.pool,
         TaskChild::SharedThread(child) => child.pool,
+    }
+}
+
+/// The connections of a task child that only its database steps use. An
+/// isolated child has none: its one wake-up runs one transaction after the
+/// other on its one connection. Pure.
+fn step_connections_of(kind: TaskChild) -> StepConnections {
+    let connections = match kind {
+        TaskChild::Isolated(_) => return StepConnections::NoneOfTheirOwn,
+        TaskChild::SharedAsync(child) => child.database_step_connections,
+        TaskChild::SharedThread(child) => child.database_step_connections,
+    };
+    let connections = u32::try_from(connections.get())
+        .expect("database_step_connections is from 0 to MAX_CHILD_POOL_CONNECTIONS");
+    match NonZeroU32::new(connections) {
+        None => StepConnections::NoneOfTheirOwn,
+        Some(own) => StepConnections::Own(own),
     }
 }
 
@@ -647,7 +692,8 @@ fn app_facts_of(init: &InitFrame) -> AttemptAppFacts {
 /// The database of the child's wake-ups: none on the plain task path (the
 /// init frame gives no database), else the pool of the child's kind on the
 /// database of the init frame, built inside `runtime` (a pool that keeps
-/// connections open starts its open there).
+/// connections open starts its open there), and the pool of its database steps
+/// ([`step_connections_of`]).
 ///
 /// Errors: the text of the refused settings; no connection is open then.
 fn wake_up_database_of(
@@ -667,6 +713,7 @@ fn wake_up_database_of(
         kept_open_of(pool),
         pool.check,
         init.notice_forwarding,
+        step_connections_of(kind),
         app_facts_of(init),
     )
     .map_err(|error| error.to_string())
@@ -845,18 +892,46 @@ impl AfterHookFailure {
     }
 }
 
+/// A start hook of a child that failed: its position (from 1) in the `count`
+/// hooks of the child, its name and the cause. The child reports its text to
+/// the worker ([`start_hook_failed`]). The text names the hook only when the
+/// child has more than one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StartHookFailed {
+    position: usize,
+    count: usize,
+    name: String,
+    cause: StartHookFailure,
+}
+
+impl std::fmt::Display for StartHookFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.count {
+            1 => write!(f, "{}", self.cause),
+            count => write!(
+                f,
+                "hook {} of {count} '{}': {}",
+                self.position, self.name, self.cause
+            ),
+        }
+    }
+}
+
 /// Run the start hooks on `runtime` in their order, each with `facts` and
 /// each bounded by `bound` alone (the child passes
 /// [`CHILD_START_HOOK_BOUND`]). The first failure ends the run: no later
 /// hook runs. A failure is logged with the hook's position, its name, the
-/// cause and `after`, and gives [`ChildHostExit::ChildHookFailed`].
+/// cause and `after`.
+///
+/// Errors: [`StartHookFailed`]. The caller reports it to the worker and ends
+/// the child ([`start_hook_failed`]).
 pub(super) fn run_start_hook(
     runtime: &tokio::runtime::Runtime,
     hook: ChildStartHook,
     facts: ChildStartFacts,
     bound: Duration,
     after: AfterHookFailure,
-) -> Result<(), ChildHostExit> {
+) -> Result<(), StartHookFailed> {
     let hooks = match hook {
         ChildStartHook::NoHook => return Ok(()),
         ChildStartHook::Run(hooks) => hooks,
@@ -864,21 +939,26 @@ pub(super) fn run_start_hook(
     let count = hooks.len();
     for (index, hook) in hooks.into_iter().enumerate() {
         let name = hook.name;
+        let position = index + 1;
         if let Err(cause) = run_one_start_hook(runtime, hook.start, facts, bound) {
             tracing::error!(
                 pid = std::process::id(),
-                "start hook {} of {count} '{name}' of the child failed: {cause}; {}",
-                index + 1,
+                "start hook {position} of {count} '{name}' of the child failed: {cause}; {}",
                 after.text(),
             );
-            return Err(ChildHostExit::ChildHookFailed);
+            return Err(StartHookFailed {
+                position,
+                count,
+                name,
+                cause,
+            });
         }
     }
     Ok(())
 }
 
-/// Why one start hook failed. The text is the cause that the child logs
-/// after the hook's name.
+/// Why one start hook failed. The text is the cause that the child logs and
+/// reports after the hook's name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 enum StartHookFailure {
     #[error("it returned an error: {0}")]
@@ -939,14 +1019,14 @@ enum StartHookMismatch {
 #[derive(Debug)]
 enum TaskStartHookError {
     Mismatch(StartHookMismatch),
-    Exit(ChildHostExit),
+    Failed(StartHookFailed),
 }
 
 /// Run the start hook of a task child of `kind` for at most the time
 /// limit of its init frame `limit` ([`run_start_hook`]).
 ///
 /// Errors: [`StartHookMismatch`] when the init frame and the app disagree
-/// about the start hook (a closed boot refusal), or [`ChildHostExit`] when
+/// about the start hook (a closed boot refusal), or [`StartHookFailed`] when
 /// the hook fails.
 fn run_task_start_hook(
     runtime: &tokio::runtime::Runtime,
@@ -979,7 +1059,7 @@ fn run_task_start_hook(
         bound,
         AfterHookFailure::WorkerStops,
     )
-    .map_err(TaskStartHookError::Exit)
+    .map_err(TaskStartHookError::Failed)
 }
 
 fn boot_and_serve(
@@ -1018,7 +1098,8 @@ fn boot_and_serve(
 /// `runtime`.
 ///
 /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
-/// cannot be built. The cause repeats, so the boot fails.
+/// cannot be built. The child then runs its bodies with no span
+/// ([`log_no_spans`]).
 fn body_scope_of(
     runtime: &tokio::runtime::Runtime,
     source: &BodyScopeSource,
@@ -1031,6 +1112,16 @@ fn body_scope_of(
             BodyScope::from_manifest(worker_setting)
         }
     }
+}
+
+/// Logs that this child exports no attempt span, with the cause. A task needs
+/// no span, so the child boots and serves without them: a host with no CA
+/// certificates builds no exporter in any child.
+pub(super) fn log_no_spans(error: &OtlpTraceError) {
+    tracing::warn!(
+        %error,
+        "this child exports no attempt span; it serves its tasks and handlers: {error}",
+    );
 }
 
 /// Boot a task child of `kind` and serve its runs until the stop frame or
@@ -1052,12 +1143,8 @@ fn boot_and_serve_tasks(
     let body_scope = match body_scope_of(runtime, &app.host.body_scope, &init.ended_spans) {
         Ok(scope) => scope,
         Err(error) => {
-            return boot_failed(
-                socket,
-                ReportedBootCause::AppLoadFailed,
-                "SpanExporterUnusable",
-                &error.to_string(),
-            );
+            log_no_spans(&error);
+            BodyScope::NoScope
         }
     };
     if let WorkerEndedSpans::MakeSpans { endpoint } = &init.ended_spans {
@@ -1086,7 +1173,7 @@ fn boot_and_serve_tasks(
                 &mismatch.to_string(),
             );
         }
-        Err(TaskStartHookError::Exit(exit)) => return exit,
+        Err(TaskStartHookError::Failed(failed)) => return start_hook_failed(socket, &failed),
     }
     let held_runs = HeldRuns::default();
     let (writer, relay, serving, mut frames) = match start_threads(
@@ -1120,6 +1207,7 @@ fn boot_and_serve_tasks(
         held_runs,
         wake_ups,
         body_hosting: serving.body_hosting(),
+        claimed_by: ClaimHolder::Worker,
     };
     let scope_at_stop = context.body_scope.clone();
     let end = runtime.block_on(async move {
@@ -1137,6 +1225,11 @@ fn boot_and_serve_tasks(
     crate::telemetry::hierarchy::flush();
     // The process runtime is never shut down: the binary exits with the
     // code, so work that still runs (a stuck body) does not hold the exit.
+    exit_of_serve(end)
+}
+
+/// The exit of a task child whose serve loop ended with `end`. Pure.
+pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
     match end {
         TaskServeEnd::Stopped => ChildHostExit::Stopped,
         TaskServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,
@@ -1158,6 +1251,7 @@ mod tests {
         AsyncSeats, DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
         ThreadSeats,
     };
+    use crate::workflow_engine::durable::StepPool;
 
     const URL: &str = "postgresql://user:secret@localhost:5432/db";
     const SESSION_URL: &str = "postgresql://user:secret@direct:5432/db";
@@ -1247,7 +1341,8 @@ mod tests {
     }
 
     /// #1402: a hook that returns an error, one that panics, and one that
-    /// runs past its bound each end the child with 173.
+    /// runs past its bound each end the child with 173, and the report that
+    /// the worker reads names the cause.
     #[test]
     fn a_hook_that_fails_panics_or_hangs_ends_the_child_with_173() {
         let runtime = small_runtime();
@@ -1266,18 +1361,54 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(60)).await;
             Ok(())
         });
-        for start in [failing, panicking, hanging] {
-            let ended = run_start_hook(
+        for (start, cause) in [
+            (failing, "it returned an error: the cache did not open"),
+            (panicking, "it panicked: "),
+            (hanging, "it ran longer than 200 ms"),
+        ] {
+            let failed = run_start_hook(
                 &runtime,
                 start,
                 FACTS,
                 SHORT_BOUND,
                 AfterHookFailure::WorkerStops,
+            )
+            .expect_err("the hook fails");
+            let text = failed.to_string();
+            assert!(text.starts_with(cause), "{text}");
+            let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+            let exit = start_hook_failed(&ours, &failed);
+            assert_eq!(exit, ChildHostExit::ChildHookFailed);
+            assert_eq!(exit.exit_code(), 173);
+            drop(ours);
+            assert_eq!(
+                the_one_frame_of(&theirs),
+                ChildFrame::BootFailed(BootFailedFrame {
+                    cause: ReportedBootCause::StartHookFailed,
+                    error_name: BootErrorName::cut("StartHookFailed"),
+                    detail: BootDetail::cut(&text),
+                })
             );
-            assert_eq!(ended, Err(ChildHostExit::ChildHookFailed));
-            assert_eq!(ChildHostExit::ChildHookFailed.exit_code(), 173);
         }
         runtime.shutdown_background();
+    }
+
+    /// A worker that the report of a failed start hook does not reach reads
+    /// the exit code: the code stays the one of the hook.
+    #[test]
+    fn a_failed_start_hook_keeps_its_exit_code_when_the_report_reaches_nobody() {
+        let (gone, peer) = UnixStream::pair().expect("a socket pair");
+        drop(peer);
+        let failed = StartHookFailed {
+            position: 1,
+            count: 1,
+            name: "open_cache".to_owned(),
+            cause: StartHookFailure::NoOutcome,
+        };
+        assert_eq!(
+            start_hook_failed(&gone, &failed),
+            ChildHostExit::ChildHookFailed
+        );
     }
 
     /// An isolated task child for the tests of the start hook limit.
@@ -1310,7 +1441,10 @@ mod tests {
         });
         assert!(matches!(
             run_task_start_hook(&runtime, slow, short, isolated_task_child()),
-            Err(TaskStartHookError::Exit(ChildHostExit::ChildHookFailed))
+            Err(TaskStartHookError::Failed(StartHookFailed {
+                cause: StartHookFailure::RanPastBound(_),
+                ..
+            }))
         ));
         assert!(matches!(
             run_task_start_hook(
@@ -1408,15 +1542,17 @@ mod tests {
             failing,
             recording(&calls, "third", Duration::ZERO),
         ]);
+        let failed = run_start_hook(
+            &runtime,
+            hooks,
+            FACTS,
+            SHORT_BOUND,
+            AfterHookFailure::WorkerStops,
+        )
+        .expect_err("the second hook fails");
         assert_eq!(
-            run_start_hook(
-                &runtime,
-                hooks,
-                FACTS,
-                SHORT_BOUND,
-                AfterHookFailure::WorkerStops
-            ),
-            Err(ChildHostExit::ChildHookFailed)
+            failed.to_string(),
+            "hook 2 of 3 'second': it returned an error: the cache did not open"
         );
         assert_eq!(*calls.lock().expect("the test lock"), vec!["first"]);
         runtime.shutdown_background();
@@ -1486,16 +1622,15 @@ mod tests {
             std::thread::sleep(Duration::from_secs(5));
             Ok(())
         });
-        assert_eq!(
-            run_start_hook(
-                &runtime,
-                holding,
-                FACTS,
-                SHORT_BOUND,
-                AfterHookFailure::WorkerStops
-            ),
-            Err(ChildHostExit::ChildHookFailed)
-        );
+        let failed = run_start_hook(
+            &runtime,
+            holding,
+            FACTS,
+            SHORT_BOUND,
+            AfterHookFailure::WorkerStops,
+        )
+        .expect_err("the hook runs past its bound");
+        assert_eq!(failed.cause, StartHookFailure::RanPastBound(SHORT_BOUND));
         assert!(started.elapsed() < Duration::from_secs(4));
         runtime.shutdown_background();
     }
@@ -1758,6 +1893,100 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// The init frame of a child of `child_kind` that runs wake-ups on [`URL`].
+    fn wake_up_init(child_kind: ChildKind) -> InitFrame {
+        InitFrame {
+            program: ChildProgram::Host,
+            log_level: ChildLogLevel::Info,
+            database: Some(crate::worker::executor::protocol::ChildDatabaseInit {
+                database_url: DatabaseUrl::new(URL.to_owned()),
+                connection: ChildConnection::default(),
+            }),
+            process_name: "horsies-child".to_owned(),
+            start_hook: StartHookLimit::NoStartHook,
+            stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+                1_048_576,
+            )
+            .expect("1 MiB is a stored value limit"),
+            child_kind,
+            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+            ended_spans: WorkerEndedSpans::NoSpans,
+        }
+    }
+
+    /// The most connections that a child of `kind` opens for its wake-ups and
+    /// for its database steps. It connects to nothing.
+    fn pool_sizes_of(kind: TaskChild) -> (usize, usize) {
+        let child_kind = match kind {
+            TaskChild::Isolated(child) => ChildKind::Isolated(child),
+            TaskChild::SharedAsync(child) => ChildKind::SharedAsync(child),
+            TaskChild::SharedThread(child) => ChildKind::SharedThread(child),
+        };
+        let runtime = small_runtime();
+        let opened = wake_up_database_of(&runtime, &wake_up_init(child_kind), kind);
+        runtime.shutdown_background();
+        let Ok(WakeUpDatabase::Open(core)) = opened else {
+            panic!("a child with a database opens its pools");
+        };
+        let steps = match core.step_pool() {
+            StepPool::SameAsWakeUp => 0,
+            StepPool::Separate { pool } => pool.status().max_size,
+        };
+        (core.pool().status().max_size, steps)
+    }
+
+    /// A shared child opens a pool for its `database_step_connections` beside
+    /// the pool of its wake-ups: together they hold the connections that the
+    /// connection fit of the worker counts for the child. A child with none, and
+    /// an isolated child, opens one pool.
+    #[test]
+    fn a_shared_child_opens_a_pool_of_its_database_step_connections() {
+        let steps = |connections: u64| {
+            crate::worker::executor::protocol::DatabaseStepConnections::new(connections)
+                .expect("a database step pool size")
+        };
+        let drain = crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
+            .expect("15 s is a drain time");
+        let shared_async = |connections: u64| {
+            TaskChild::SharedAsync(SharedAsyncChild {
+                seats: AsyncSeats::new(50).expect("50 async seats"),
+                pool: child_pool(5, false),
+                executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
+                max_drain_time: drain,
+                database_step_connections: steps(connections),
+            })
+        };
+        let shared_thread = TaskChild::SharedThread(SharedThreadChild {
+            seats: ThreadSeats::new(4).expect("4 thread seats"),
+            pool: child_pool(2, false),
+            max_drain_time: drain,
+            database_step_connections: steps(1),
+            recycle_above: MemoryLimit::Off,
+        });
+        let isolated = TaskChild::Isolated(IsolatedChild {
+            pool: child_pool(1, false),
+        });
+
+        let (of_wake_ups, of_steps) = pool_sizes_of(shared_async(3));
+        assert_eq!((of_wake_ups, of_steps), (5, 3));
+        assert_eq!(pool_sizes_of(shared_async(0)), (5, 0));
+        assert_eq!(pool_sizes_of(shared_thread), (2, 1));
+        assert_eq!(pool_sizes_of(isolated), (1, 0));
+        let counted = crate::worker::connection_fit::ModePools {
+            mode: crate::broker::registries::ExecutionMode::SharedAsync,
+            children: 1,
+            draining_children: 0,
+            per_child: 5,
+            database_step_connections: 3,
+        };
+        assert_eq!(
+            u64::try_from(of_wake_ups + of_steps).expect("a small count"),
+            counted.connections(),
+            "the worker counts the connections that the child can open"
+        );
     }
 
     /// Python `min_size=0`: no connection stays open; another `min_size`
@@ -2101,6 +2330,23 @@ mod tests {
         assert!(detail.contains("seat thread 1 of 4"), "{detail}");
     }
 
+    /// The one frame that a child wrote before it closed its end of the
+    /// socket `parent`.
+    fn the_one_frame_of(mut parent: &UnixStream) -> ChildFrame {
+        let mut written = Vec::new();
+        let _read = parent.read_to_end(&mut written).expect("the frame is read");
+        let mut reader = FrameReader::new();
+        reader.read_space()[..written.len()].copy_from_slice(&written);
+        reader.arrived(written.len());
+        let raw = reader
+            .next_frame()
+            .expect("the header is inside the bounds")
+            .expect("one whole frame");
+        let frame = decode_child_frame(&raw.meta, raw.body).expect("the frame is well formed");
+        assert!(reader.next_frame().expect("no bad header").is_none());
+        frame
+    }
+
     /// The boot report is the one frame that the parent gets: it names the
     /// cause, the error name and the detail, and the child ends with the
     /// boot-failed code. A parent that is gone ends the child as parent-gone.
@@ -2115,25 +2361,14 @@ mod tests {
         );
         assert_eq!(exit, ChildHostExit::BootFailed);
         drop(ours);
-        let mut written = Vec::new();
-        let mut parent = &theirs;
-        let _read = parent.read_to_end(&mut written).expect("the frame is read");
-        let mut reader = FrameReader::new();
-        reader.read_space()[..written.len()].copy_from_slice(&written);
-        reader.arrived(written.len());
-        let raw = reader
-            .next_frame()
-            .expect("the header is inside the bounds")
-            .expect("one whole frame");
         assert_eq!(
-            decode_child_frame(&raw.meta, raw.body),
-            Ok(ChildFrame::BootFailed(BootFailedFrame {
+            the_one_frame_of(&theirs),
+            ChildFrame::BootFailed(BootFailedFrame {
                 cause: ReportedBootCause::ThreadStartRefused,
                 error_name: BootErrorName::cut("ThreadStartFailed"),
                 detail: BootDetail::cut("cannot start the task loop"),
-            }))
+            })
         );
-        assert!(reader.next_frame().expect("no bad header").is_none());
 
         let (gone, peer) = UnixStream::pair().expect("a socket pair");
         drop(peer);

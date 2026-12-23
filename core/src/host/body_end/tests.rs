@@ -11,7 +11,6 @@ use crate::workflow_engine::durable::{
 };
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::signals::SignalValidationError;
-use crate::workflow_engine::wake_up::is_transient_wake_up_db_error;
 
 fn signal() -> DurableSuspendSignal {
     DurableSuspendSignal {
@@ -422,7 +421,7 @@ fn a_retryable_broker_failure_that_is_not_a_lost_connection_ends_the_wake_up_as_
         "{ended:?}"
     );
     assert!(ended.to_string().contains("ownership was lost"), "{ended}");
-    assert!(is_transient_wake_up_db_error(&ended));
+    assert!(ended.is_retryable());
 }
 
 /// A failure that the same call meets again ends the wake-up as itself, not as
@@ -440,7 +439,7 @@ fn a_broker_failure_that_is_not_retryable_ends_the_wake_up_as_itself() {
             .contains("a status outside the closed set"),
         "{ended}"
     );
-    assert!(!is_transient_wake_up_db_error(&ended));
+    assert!(!ended.is_retryable());
 }
 
 /// The body sees the text of the database failure, written from the error

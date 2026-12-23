@@ -80,20 +80,19 @@ horsies.end_path.held_bytes
   kind: gauge
   unit: By
   recorder: worker
-  help: Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.
+  help: Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.
 horsies.end_path.held_ends
   prometheus: horsies_end_path_held_ends
   kind: gauge
   unit: 1
   recorder: worker
-  help: Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.
+  help: Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.
 horsies.end_path.held_ends.refused
   prometheus: horsies_end_path_held_ends_refused_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.
-  label bound (horsies.end_path.bound): "count" "bytes"
+  help: Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.
 horsies.end_path.span_ended
   prometheus: horsies_end_path_span_ended_total
   kind: counter
@@ -276,7 +275,7 @@ horsies.workflow.quarantines
   unit: 1
   recorder: worker
   help: Workflow runs that were quarantined, by reason, counted by the worker whose sequencer moved the event. The sum over the workers is each quarantine once.
-  label reason (horsies.reason): "WORKFLOW_CODE_RAISED" "JOURNAL_MISMATCH" "STEP_INPUT_CHANGED" "WAKE_UP_CRASH_LIMIT_REACHED" "STEP_NOT_IN_DEFINITIONS" "SENT_RUN_NOT_IN_DEFINITIONS" "OBSERVED_RUN_NOT_IN_DEFINITIONS" "SEGMENT_FULL" "RECORD_UNREADABLE" "GRAPH_BUILD_REFUSED" "WAKE_UP_END_NOT_RECORDED" "END_HOOK_TARGET_NOT_IN_DEFINITIONS" "NEW_SEGMENT_VERSION_NOT_REGISTERED" "DURABLE_SUSPEND_SWALLOWED" "STEP_START_DEPLOYMENT_PROBLEM"
+  label reason (horsies.reason): "WORKFLOW_CODE_RAISED" "JOURNAL_MISMATCH" "STEP_INPUT_CHANGED" "WAKE_UP_CRASH_LIMIT_REACHED" "STEP_NOT_IN_DEFINITIONS" "SENT_RUN_NOT_IN_DEFINITIONS" "OBSERVED_RUN_NOT_IN_DEFINITIONS" "SEGMENT_FULL" "RECORD_UNREADABLE" "GRAPH_BUILD_REFUSED" "WAKE_UP_END_NOT_RECORDED" "END_HOOK_TARGET_NOT_IN_DEFINITIONS" "NEW_SEGMENT_VERSION_NOT_REGISTERED" "DURABLE_SUSPEND_SWALLOWED" "STEP_START_DEPLOYMENT_PROBLEM" "DATABASE_STATEMENT_REFUSED"
 horsies.workflow.hooks.started
   prometheus: horsies_workflow_hooks_started_total
   kind: counter
@@ -407,7 +406,7 @@ horsies.workflow.wake_ups.waiting
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.
+  help: Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.workflow.wake_ups.oldest_waiting.age
@@ -450,7 +449,7 @@ horsies.fleet.unserved_classes
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: 1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.
+  help: 1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.workflows
@@ -494,5 +493,5 @@ horsies.fleet.query.failed
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.
+  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.
   label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"

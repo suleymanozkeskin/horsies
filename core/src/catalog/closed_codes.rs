@@ -633,7 +633,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (15 variants, explicit DB smallint 1..=16 bijection; 8 is unused)
+// 5. QuarantineReason (16 variants, explicit DB smallint 1..=17 bijection; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -648,6 +648,10 @@ pub enum QuarantineReason {
     SentRunNotInDefinitions,
     ObservedRunNotInDefinitions,
     SegmentFull,
+    /// A stored record of the run cannot be read, or does not decode into its
+    /// declared type: the input of the run, a step outcome, a signal payload,
+    /// a reply; or a row that horsies keeps for the run breaks its contract.
+    /// The detail names the record.
     RecordUnreadable,
     GraphBuildRefused,
     WakeUpEndNotRecorded,
@@ -655,10 +659,14 @@ pub enum QuarantineReason {
     NewSegmentVersionNotRegistered,
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
+    /// The database refused a statement of horsies for this run, in
+    /// `wake_up_crash_limit` wake-ups in a row. The detail names the
+    /// statement, the SQLSTATE and the text of the server.
+    DatabaseStatementRefused,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -674,6 +682,7 @@ impl QuarantineReason {
         Self::NewSegmentVersionNotRegistered,
         Self::DurableSuspendSwallowed,
         Self::StepStartDeploymentProblem,
+        Self::DatabaseStatementRefused,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -693,6 +702,7 @@ impl QuarantineReason {
             Self::NewSegmentVersionNotRegistered => "NEW_SEGMENT_VERSION_NOT_REGISTERED",
             Self::DurableSuspendSwallowed => "DURABLE_SUSPEND_SWALLOWED",
             Self::StepStartDeploymentProblem => "STEP_START_DEPLOYMENT_PROBLEM",
+            Self::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
         }
     }
 
@@ -713,11 +723,12 @@ impl QuarantineReason {
             "NEW_SEGMENT_VERSION_NOT_REGISTERED" => Some(Self::NewSegmentVersionNotRegistered),
             "DURABLE_SUSPEND_SWALLOWED" => Some(Self::DurableSuspendSwallowed),
             "STEP_START_DEPLOYMENT_PROBLEM" => Some(Self::StepStartDeploymentProblem),
+            "DATABASE_STATEMENT_REFUSED" => Some(Self::DatabaseStatementRefused),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=16`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (`1..=17`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -735,10 +746,11 @@ impl QuarantineReason {
             Self::StepStartDeploymentProblem => 14,
             Self::ObservedRunNotInDefinitions => 15,
             Self::SentRunNotInDefinitions => 16,
+            Self::DatabaseStatementRefused => 17,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=16`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code (`1..=17`) into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -756,6 +768,7 @@ impl QuarantineReason {
             14 => Some(Self::StepStartDeploymentProblem),
             15 => Some(Self::ObservedRunNotInDefinitions),
             16 => Some(Self::SentRunNotInDefinitions),
+            17 => Some(Self::DatabaseStatementRefused),
             _ => None,
         }
     }
@@ -3495,7 +3508,7 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 15);
+        assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 71);
         assert_eq!(InvalidCallCode::ALL.len(), 50);
@@ -3666,19 +3679,20 @@ mod tests {
 
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=16 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=16_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=16 but 8");
+        // QuarantineReason: 1..=17 with 8 unused (explicit schema mapping, not variant order).
+        for code in (1..=17_i16).filter(|code| *code != 8) {
+            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=17 but 8");
             assert_eq!(reason.to_db_code(), code);
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);
         assert_eq!(QuarantineReason::from_db_code(8), None);
-        assert_eq!(QuarantineReason::from_db_code(17), None);
+        assert_eq!(QuarantineReason::from_db_code(18), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),
             15
         );
         assert_eq!(QuarantineReason::SentRunNotInDefinitions.to_db_code(), 16);
+        assert_eq!(QuarantineReason::DatabaseStatementRefused.to_db_code(), 17);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {

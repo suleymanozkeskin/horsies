@@ -520,6 +520,9 @@ pub enum CancelRunCause {
     /// The worker is draining; cooperative task code may finish cleanly
     /// before `shutdown_wait_limit`.
     WorkerDraining,
+    /// The timeout of the run passed. Only the run of an isolated child gets
+    /// this cause: a shared child holds the deadlines of its runs itself.
+    Timeout,
 }
 
 impl CancelRunCause {
@@ -532,6 +535,7 @@ impl CancelRunCause {
             Self::ClaimLost => "claim_lost",
             Self::WakeUpTimeLimit => "wake_up_time_limit",
             Self::WorkerDraining => "worker_draining",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -586,6 +590,22 @@ impl RunLease {
         match self {
             Self::Until { remaining_micros } => Some(Duration::from_micros(remaining_micros.get())),
             Self::NotEnforced => None,
+        }
+    }
+
+    /// The lease that is left once `waited` more passed: less by that time, and
+    /// never below 0. Pure.
+    fn after(self, waited: Duration) -> Self {
+        match self {
+            Self::Until { remaining_micros } => {
+                let waited = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+                let left = remaining_micros.get().saturating_sub(waited);
+                match RunLeaseMicros::new(left) {
+                    Some(remaining_micros) => Self::Until { remaining_micros },
+                    None => unreachable!("a shorter lease is within the bound of its frame"),
+                }
+            }
+            Self::NotEnforced => Self::NotEnforced,
         }
     }
 }
@@ -675,8 +695,9 @@ pub enum ParentFrame {
         claim_generation: i64,
         cause: WakeUpCancelCause,
     },
-    /// Stop the run `target` for `cause`: an operator cancelled its task, or
-    /// its claim is lost. The child gives the cancel, with its cause, to the
+    /// Stop the run `target` for `cause`: an operator cancelled its task, its
+    /// claim is lost, or the timeout of an isolated run passed. The child
+    /// gives the cancel, with its cause, to the
     /// task code and reports the end of the run as cancelled. A cancel of a
     /// run that the child does not run (it ended while the frame was on its
     /// way) is ignored. No body.
@@ -1331,6 +1352,16 @@ fn shared_work_wire(work: &SharedWork) -> SharedWorkWire<'_> {
 /// Encode a parent frame. `Err`: the metadata or the input is over a bound
 /// of the header; nothing is sent then.
 pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, FrameEncodeError> {
+    encode_waited_parent_frame(frame, Duration::ZERO)
+}
+
+/// [`encode_parent_frame`] for a frame that waited for `waited` since it was
+/// made: its run lease, if it carries one, has that time less, so the child
+/// never counts a longer lease than its worker has.
+pub fn encode_waited_parent_frame(
+    frame: &ParentFrame,
+    waited: Duration,
+) -> Result<EncodedFrame<'_>, FrameEncodeError> {
     match frame {
         ParentFrame::Init(init) => pack(
             &ParentWire::Init {
@@ -1370,7 +1401,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 lineage: lineage_wire(&run.lineage),
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             run.input.as_str().as_bytes(),
         ),
@@ -1393,7 +1424,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 lineage: lineage_wire(&run.lineage),
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             run.input.as_str().as_bytes(),
         ),
@@ -1428,7 +1459,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 run_trace_id: wake_up.run_trace_id,
                 run_span_id: wake_up.run_span_id as u64,
                 wake_up_span_id: wake_up.wake_up_span_id as u64,
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             NO_BODY,
         ),
@@ -1468,7 +1499,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 run_trace_id: wake_up.run_trace_id,
                 run_span_id: wake_up.run_span_id as u64,
                 wake_up_span_id: wake_up.wake_up_span_id as u64,
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             NO_BODY,
         ),
@@ -1513,7 +1544,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
         ),
         ParentFrame::RunLease(lease) => pack(
             &ParentWire::RunLease {
-                lease: run_lease_wire(*lease),
+                lease: run_lease_wire(lease.after(waited)),
             },
             NO_BODY,
         ),
@@ -1599,10 +1630,7 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
         "cancel_run" => {
             fields.only(&["kind", "target", "cause"])?;
             no_body("cancel_run", &body)?;
-            Ok(ParentFrame::CancelRun {
-                target: decode_cancel_target(&fields.object("target")?)?,
-                cause: decode_cancel_run_cause(&fields)?,
-            })
+            Ok(decode_cancel_run(&fields)?)
         }
         "run_lease" => {
             fields.only(&["kind", "lease"])?;
@@ -1632,6 +1660,30 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
             Ok(ParentFrame::Stop)
         }
         other => Err(fields.unknown_kind(other).into()),
+    }
+}
+
+/// A `cancel_run` frame. The cause `timeout` fits the run of an isolated child
+/// only.
+fn decode_cancel_run(fields: &Fields<'_>) -> Result<ParentFrame, MalformedFrame> {
+    let target = decode_cancel_target(&fields.object("target")?)?;
+    let cause = decode_cancel_run_cause(fields)?;
+    match (target, cause) {
+        (CancelTarget::Shared(_), CancelRunCause::Timeout) => Err(fields.broken_rule(
+            "cause",
+            "is timeout for the run of a shared child, which holds the deadline itself",
+        )),
+        (CancelTarget::Isolated { .. }, _)
+        | (
+            CancelTarget::Shared(_),
+            CancelRunCause::Operator
+            | CancelRunCause::WorkflowEnding
+            | CancelRunCause::WorkflowStopSteps
+            | CancelRunCause::RunCancel
+            | CancelRunCause::ClaimLost
+            | CancelRunCause::WakeUpTimeLimit
+            | CancelRunCause::WorkerDraining,
+        ) => Ok(ParentFrame::CancelRun { target, cause }),
     }
 }
 
@@ -1703,9 +1755,11 @@ fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, Malfor
         "claim_lost" => Ok(CancelRunCause::ClaimLost),
         "wake_up_time_limit" => Ok(CancelRunCause::WakeUpTimeLimit),
         "worker_draining" => Ok(CancelRunCause::WorkerDraining),
+        "timeout" => Ok(CancelRunCause::Timeout),
         _ => Err(fields.broken_rule(
             "cause",
-            "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost",
+            "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost, \
+             wake_up_time_limit, worker_draining, timeout",
         )),
     }
 }

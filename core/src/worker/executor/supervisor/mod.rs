@@ -31,6 +31,8 @@ mod relay_load_tests;
 #[cfg(test)]
 mod relay_tests;
 #[cfg(test)]
+mod reply_line_tests;
+#[cfg(test)]
 mod tests;
 
 pub use boot::{
@@ -58,7 +60,7 @@ pub use exit_watch::POLLED_EXIT_INTERVAL;
 pub use reception::{Reception, ReceptionState};
 pub use relay::{
     admit_run, attempt_of_frame, Admission, Admissions, AdmittedRun, AttemptCallFuture,
-    AttemptCalls, AttemptRoute, RunFenceFacts, WorkerAttemptCalls,
+    AttemptCalls, AttemptRoute, RelayEnd, RunFenceFacts, WorkerAttemptCalls,
 };
 #[cfg(test)]
 pub use socket::SOCKET_BUFFER_BYTES;

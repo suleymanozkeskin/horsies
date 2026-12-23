@@ -312,7 +312,6 @@ end = "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
 then = "RETRY"
 child = "REPLACED"
 
-# At its timeout an isolated task gets no stop request: the worker ends the process of the child.
 [[case]]
 id = "isolated_task_stops_at_the_request_of_an_operator"
 body = "ISOLATED_TASK"
@@ -334,6 +333,17 @@ then = "RETRY"
 child = "REPLACED"
 not_in = { typescript = "a body starts no call in a thread of its child", rust = "the client has no call that starts work of its run" }
 
+[[case]]
+id = "isolated_task_stops_at_the_request_of_its_timeout"
+body = "ISOLATED_TASK"
+stop = "TIMEOUT"
+does = "STOPS_AT_THE_REQUEST"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "STAYS"
+
+# The worker ends the process of the child when the grace after the timeout has passed.
 [[case]]
 id = "isolated_task_never_ends_after_its_timeout"
 body = "ISOLATED_TASK"

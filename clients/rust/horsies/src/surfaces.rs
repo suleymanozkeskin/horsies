@@ -1255,6 +1255,7 @@ fn health_check_name_of(name: horsies_core::operations::ops::HealthCheckName) ->
         Core::FeedSequencerLag => HealthCheckName::FeedSequencerLag,
         Core::PinnedRanges => HealthCheckName::PinnedRanges,
         Core::EndingRuns => HealthCheckName::EndingRuns,
+        Core::UnservedRoutes => HealthCheckName::UnservedRoutes,
     }
 }
 

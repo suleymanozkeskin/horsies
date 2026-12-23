@@ -16,7 +16,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::catalog::InvalidCallCode;
-use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+use crate::core::defaults::{STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::core::task::error::ErrorCodeTextRefusal;
 use crate::core::value_codec::ValueCodecError;
 use crate::refusal::CallField;
@@ -109,11 +109,6 @@ pub enum InvalidDurableCall {
     /// A wait whose `until` is zero or below.
     #[error("the until of a wait is a duration above zero")]
     WaitUntilNotAboveZero,
-    /// A wait that names more other runs than one frontier locks.
-    #[error(
-        "a wait names {targets} other runs; one frontier locks at most {FRONTIER_TARGETS_MAXIMUM}"
-    )]
-    WaitOtherRunsAboveFrontier { targets: usize },
     /// The end hooks of a step: more than the maximum.
     #[error("{detail}")]
     EndHooksAboveMaximum { detail: String },
@@ -207,9 +202,7 @@ impl InvalidDurableCall {
             Self::EndRequestRefused(refusal) => end_request_code(refusal),
             Self::CommandRefused(refusal) => command_code(refusal),
             Self::CancelRefused(refusal) => cancel_code(refusal),
-            Self::WaitMemberCountOutOfRange { .. }
-            | Self::WaitAllWithoutMainMember
-            | Self::WaitOtherRunsAboveFrontier { .. } => {
+            Self::WaitMemberCountOutOfRange { .. } | Self::WaitAllWithoutMainMember => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members)
             }
             Self::WaitUntilNotAboveZero => {

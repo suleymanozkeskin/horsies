@@ -138,7 +138,7 @@ impl GiveUpAfter {
 /// One retry or repair step of a call. Each is counted and logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepairEvent {
-    /// A transient fault that took no effect: the same copy ran again.
+    /// A fault of the database that took no effect: the same copy ran again.
     TransientRetried,
     /// A write whose reply was lost: its repeat ran, with the same run id.
     LostReplyRepeated,
@@ -150,8 +150,8 @@ pub enum RepairEvent {
     /// The bound passed with no write possible: the call answered the
     /// transient fault.
     GaveUpNothingWritten,
-    /// The bound passed with a write possible: the call answered
-    /// `OutcomeUnknown`.
+    /// The bound passed with a write possible, by a try of the call or by the
+    /// lost call that it repeats: the call answered `OutcomeUnknown`.
     GaveUpOutcomeUnknown,
 }
 
@@ -181,7 +181,7 @@ impl RepairEvent {
     /// The name of the cause, for the log line.
     pub const fn cause(self) -> &'static str {
         match self {
-            Self::TransientRetried => "transient fault, nothing written",
+            Self::TransientRetried => "database fault, nothing written by this try",
             Self::LostReplyRepeated => "reply lost, the write is repeated",
             Self::LostReplyCalledAgain => "reply lost, the call runs again",
             Self::FirstCallNotCommittedCalledAgain => {

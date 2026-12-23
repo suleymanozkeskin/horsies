@@ -90,17 +90,20 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
     }
 }
 
-/// The cause that a fault of the horsies database gives to a call inside the
-/// caller's transaction, or no cause for a refusal that is no such fault.
+/// The fault of the horsies database that the refusal `kind` names, or none
+/// for a refusal that is no such fault. A code that names a registration or a
+/// value of the call (`TASK_NOT_REGISTERED`, `SENDS_AND_STARTS_TURNED_OFF`,
+/// ...) is no fault of the database. Pure.
 ///
 /// A call inside the caller's transaction opens the horsies database before
 /// it runs a statement on the caller's connection. The refusal of that
 /// database leaves the caller's transaction able only to roll back, so the
 /// same call again is not an answer: it is a failure of the caller's
-/// transaction with the code of the fault as its cause. A code that names a
-/// registration or a value of the call (`TASK_NOT_REGISTERED`,
-/// `SENDS_AND_STARTS_TURNED_OFF`, ...) is no fault of the database. Pure.
-fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
+/// transaction with the code of the fault as its cause.
+///
+/// A call of the app reads it too: a fault of the database says nothing about
+/// an earlier try of the call ([`crate::operations::repair`]).
+pub(crate) fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
     if let RefusalKind::Transient(code) = kind {
         return match code {
             TransientCode::DatabaseUnreachable
@@ -204,7 +207,7 @@ pub(crate) fn lift_refusal(refusal: Refusal) -> Refusal {
 }
 
 impl RefusalOf for CallerTxError {
-    fn failure(self, _site: &CallSite) -> Failure {
+    fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
             CallerTxError::Driver { sqlstate, .. } => driver_failure(&sqlstate, &detail),
@@ -226,6 +229,11 @@ impl RefusalOf for CallerTxError {
                 },
                 CoreComponent::Conversion,
             ),
+            CallerTxError::OtherInstallation { .. } => Failure::refused(
+                RefusalKind::Deploy(DeployCode::CallerConnectionOtherDatabase),
+                &detail,
+            ),
+            CallerTxError::InstallationNotRead(error) => error.failure(site),
         }
     }
 }
@@ -295,5 +303,21 @@ mod tests {
             UnclassifiedSqlState::NoCode.to_string(),
             UnclassifiedSqlState::CodeMalformed.to_string()
         );
+    }
+
+    /// Only the schema install reads the version of the server, and no call
+    /// installs the schema.
+    #[test]
+    fn each_database_code_that_a_call_can_meet_is_a_fault_of_the_horsies_database() {
+        for code in DeployCode::ALL {
+            let met_by_a_call = code.as_str().starts_with("DATABASE_")
+                && code != DeployCode::DatabaseServerVersionUnsupported;
+            let fault = horsies_database_fault(&RefusalKind::Deploy(code));
+            assert_eq!(
+                fault,
+                met_by_a_call.then_some(CallerStatementCause::Deploy(code)),
+                "{code:?}"
+            );
+        }
     }
 }

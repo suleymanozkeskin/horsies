@@ -21,7 +21,15 @@
 //!   moves the first backstop to the end-path window from now at the least. An
 //!   end path with no new work for that window past its first backstop kills
 //!   the child, and the run ends `TASK_TIMEOUT`, retried isolated.
+//! - The time in which this process stood still (its container or its host was
+//!   paused) does not count against the child, which stood still with it:
+//!   after it, the backstop of each run and the report bound of each wake-up
+//!   has its whole window again.
 //! - The runner beats of every run of a child end when a kill is sent.
+//! - A child is killed once, whatever the cause, and the slot keeps one
+//!   record of the kill ([`KillSent`]). From then on the slot still reads
+//!   the frames that the child wrote, until its exit is seen or the kill wait
+//!   after the kill ends: then the child is lost, by the cause of its kill.
 //! - A run that is stuck (it did not stop after its cancel rounds, or a
 //!   thread seat ran it past its limit) makes its child drain: the child
 //!   takes no new run, and the worker kills it when only stuck runs remain
@@ -67,6 +75,7 @@
 //!   `ClaimLost`, and nothing is written.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -80,15 +89,14 @@ use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
     check_due_backstop, deadline_state, shared_recycle, Backstop, CancelSend, ChildService,
-    CloseCulprit, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, LoopBlockStep, RunResult,
-    RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
-    StopStep,
+    CloseCulprit, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, RunResult, RunStopReport,
+    RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame, StopStep,
 };
 use super::shared::{
     Accepting, QueuedSeatOccupant, QueuedSeatRun, QueuedSeatWakeUp, SeatOccupants,
     SharedPoolShared, SlotRole, Take,
 };
-use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
+use super::shared_stop::{BlockedLoop, DeadlineState, KillReason, KillSent, LoopHolder};
 use super::shared_wake_up::{
     finish_with_exit, HeldSeat, SeatWakeUp, SeatWakeUps, WakeUpFrameNotSent, WakeUpOutOfTurn,
     WakeUpReport, WakeUpStep,
@@ -100,8 +108,9 @@ use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake, WakeUpFenceKey,
 };
 use crate::worker::executor::protocol::{
-    AttemptOccupant, CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, FailureDetail,
-    ParentFrame, ProcessId, RssReading, RunRef, SharedResultFrame,
+    AttemptOccupant, CancelRunCause, CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame,
+    FailureDetail, ParentFrame, ProcessId, RssReading, RunRef, SharedResultFrame,
+    STOOD_STILL_AFTER,
 };
 #[cfg(test)]
 use crate::worker::executor::supervisor::ChildExit;
@@ -109,11 +118,22 @@ use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildLost, EndWithoutTask, FrameWait,
     LossCause, MailboxBound, RunFenceFacts, SendFailure,
 };
-use crate::worker::probation::ChildExitTrigger;
+use crate::worker::probation::{BlockedLoopCulprit, ChildExitTrigger};
 
 mod drain;
+pub(super) mod in_process;
 
 use drain::{DrainingGeneration, SlotDrain};
+
+/// How often a slot whose child has a bound looks at the clock, at the least:
+/// so it sees that this process stood still ([`STOOD_STILL_AFTER`]). Engine
+/// tuning: a shorter time only wakes the slot more often.
+const CLOCK_LOOK_INTERVAL: Duration = Duration::from_secs(1);
+
+const _: () = assert!(
+    CLOCK_LOOK_INTERVAL.as_millis() < STOOD_STILL_AFTER.as_millis(),
+    "a slot that wakes in time does not find that its process stood still",
+);
 
 /// Whether the runner beats of a run go on.
 enum Beats {
@@ -133,29 +153,13 @@ pub(super) struct RunHold {
     log: AttemptLog,
 }
 
-/// Why the worker killed the child of a generation.
+/// Whether the runs of a child were told that the pools stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KillReason {
-    BlockedLoop,
-    /// The backstop of this run found the child frozen.
-    Backstop {
-        run: RunRef,
-    },
-    DrainDeadline,
-    /// No run in the closing child had time left: only stuck runs remain.
-    PastDeadlines,
-    /// The child drained for the `max_drain_time` of its pool.
-    MaxDrainTime,
-    RegistryClosed,
-    SendFailed,
-    /// The slot hit a defect.
-    SlotDefect,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KillSent {
+enum StopNotice {
     NotSent,
-    Sent(KillReason),
+    /// Each run in flight was told. No run joins after it: the child is
+    /// closed.
+    Sent,
 }
 
 /// Whether a generation told the claim loop that its child is ready
@@ -187,6 +191,7 @@ struct Generation {
     /// The defect that ended this generation, when one did.
     defect: Option<SlotDefect>,
     ready: ReadyNotice,
+    stop_notice: StopNotice,
     drain: DrainClock,
 }
 
@@ -205,7 +210,27 @@ impl Generation {
             tasks_done: 0,
             defect: None,
             ready: ReadyNotice::Pending,
+            stop_notice: StopNotice::NotSent,
             drain: DrainClock::NotDraining,
+        }
+    }
+
+    /// Whether the child takes new occupants: it is open, the worker did not
+    /// kill it, it serves on after its result frames, and it did not end or
+    /// close its channel. The one rule for placement ([`publish_serving`]),
+    /// the ready note ([`note_ready`]) and the slot that takes the occupants
+    /// ([`pull_runs`]): placement gives the next run to an open child, so one
+    /// that is open there and takes nothing holds the runs of the pool back.
+    fn accepting(&self) -> Accepting {
+        let ended = self.channel.has_exited() || self.channel.channel_closed();
+        match (self.service, &self.kill, self.child_after, ended) {
+            (ChildService::Open, KillSent::NotSent, ChildAfterFrame::ServesOn, false) => {
+                Accepting::Open
+            }
+            (ChildService::Open, KillSent::NotSent, ChildAfterFrame::ServesOn, true)
+            | (ChildService::Open, KillSent::NotSent, ChildAfterFrame::EndsItself, _)
+            | (ChildService::Open, KillSent::Sent { .. }, _, _)
+            | (ChildService::Closing(_), _, _, _) => Accepting::NotOpen,
         }
     }
 
@@ -302,8 +327,6 @@ enum GenerationExit {
     /// The child said that it ends itself and has no run: wait for its
     /// exit.
     AwaitOwnEnd,
-    /// The closing child has no run with time left: kill it.
-    KillPastDeadlines(CloseReason),
     /// The child is lost: end each run.
     Lost(ChildLost),
 }
@@ -529,10 +552,6 @@ async fn end_generation(
             end_child_that_ends_itself(generation).await;
             ChildLeave::For(ReplaceReason::CoreStopped)
         }
-        GenerationExit::KillPastDeadlines(reason) => {
-            kill_past_deadlines(pool, generation, reason).await;
-            leave_at_close(reason)
-        }
         GenerationExit::Lost(lost) => {
             // Every defect sets `defect` and kills the child: the runs end
             // as at a loss by a defect, not by a kill of the worker.
@@ -543,9 +562,9 @@ async fn end_generation(
                 },
                 None => lost,
             };
-            let reason = reason_of_shared_loss(generation.kill, &lost);
+            let leave = leave_at_loss(&generation.kill, &lost);
             lose_child(pool, generation, lost).await;
-            ChildLeave::For(reason)
+            leave
         }
     };
     pool.board
@@ -573,20 +592,23 @@ fn leave_at_close(reason: CloseReason) -> ChildLeave {
     }
 }
 
-/// The replace reason of a child lost by `lost`: the reason of the kill
-/// that the worker sent, else the loss cause. Pure.
-fn reason_of_shared_loss(kill: KillSent, lost: &ChildLost) -> ReplaceReason {
-    match kill {
-        KillSent::Sent(KillReason::BlockedLoop) => ReplaceReason::LoopBlocked,
-        KillSent::Sent(KillReason::Backstop { .. } | KillReason::PastDeadlines) => {
-            ReplaceReason::AtDeadline
+/// Why a child lost by `lost` left its slot: by the cause of the kill that
+/// the worker sent, else by the loss cause. A child that was killed because
+/// no run in it had time left leaves for the reason that it closed for. Pure.
+fn leave_at_loss(kill: &KillSent, lost: &ChildLost) -> ChildLeave {
+    let reason = match kill {
+        KillSent::NotSent => return ChildLeave::For(reason_of_loss(lost)),
+        KillSent::Sent { reason, .. } => reason,
+    };
+    match reason {
+        KillReason::BlockedLoop(_) => ChildLeave::For(ReplaceReason::LoopBlocked),
+        KillReason::Backstop { .. } => ChildLeave::For(ReplaceReason::AtDeadline),
+        KillReason::PastDeadlines(closed_for) => leave_at_close(*closed_for),
+        KillReason::MaxDrainTime => ChildLeave::For(ReplaceReason::DrainTimeReached),
+        KillReason::SlotDefect => ChildLeave::For(ReplaceReason::SlotDefect),
+        KillReason::DrainDeadline | KillReason::RegistryClosed | KillReason::SendFailed => {
+            ChildLeave::For(ReplaceReason::KilledByParent)
         }
-        KillSent::Sent(KillReason::MaxDrainTime) => ReplaceReason::DrainTimeReached,
-        KillSent::Sent(KillReason::SlotDefect) => ReplaceReason::SlotDefect,
-        KillSent::Sent(
-            KillReason::DrainDeadline | KillReason::RegistryClosed | KillReason::SendFailed,
-        ) => ReplaceReason::KilledByParent,
-        KillSent::NotSent => reason_of_loss(lost),
     }
 }
 
@@ -600,6 +622,7 @@ async fn serve_step(
     generation: &mut Generation,
 ) -> Flow {
     cancel_wake_ups_at_stop(pool, generation).await;
+    tell_runs_of_stop(pool, generation).await;
     match role {
         GenerationRole::Serving => {
             pull_runs(pool, local, generation).await;
@@ -608,7 +631,7 @@ async fn serve_step(
         }
         GenerationRole::Draining => publish_draining(pool, local, generation),
     }
-    match after_change(pool, role, generation) {
+    match after_change(pool, role, generation).await {
         Flow::Continue => match role {
             GenerationRole::Serving => publish_serving(pool, local, generation),
             GenerationRole::Draining => publish_draining(pool, local, generation),
@@ -626,20 +649,8 @@ async fn serve_step(
             forward_wake_up_signals(generation).await;
             Flow::Continue
         }
-        SlotEvent::PoolStopping => {
-            generation.service.close_for_pool_stop();
-            let active_runs: Vec<RunRef> = generation.runs.iter().map(|seat| seat.run).collect();
-            for run in active_runs {
-                let _ = generation
-                    .channel
-                    .send(&ParentFrame::CancelRun {
-                        target: CancelTarget::Shared(run),
-                        cause: crate::worker::executor::protocol::CancelRunCause::WorkerDraining,
-                    })
-                    .await;
-            }
-            Flow::Continue
-        }
+        // The next step closes the child and tells its occupants.
+        SlotEvent::PoolStopping => Flow::Continue,
         SlotEvent::DrainDeadline => {
             let task_ids = generation.runs.task_ids();
             tracing::warn!(
@@ -680,18 +691,12 @@ async fn kill_at_defect(generation: &mut Generation, defect: SlotDefect) -> Chil
 fn publish_serving(pool: &SharedPoolShared, local: usize, generation: &Generation) {
     let pid = generation.channel.pid();
     let runs = u32::try_from(generation.occupant_count()).unwrap_or(u32::MAX);
-    let accepting = match (generation.service, generation.kill, generation.child_after) {
-        (ChildService::Open, KillSent::NotSent, ChildAfterFrame::ServesOn) => Accepting::Open,
-        (ChildService::Open, KillSent::NotSent, ChildAfterFrame::EndsItself)
-        | (ChildService::Open, KillSent::Sent(_), _)
-        | (ChildService::Closing(_), _, _) => Accepting::NotOpen,
-    };
     let phase = match generation.service {
         ChildService::Open => SlotPhase::Serving { pid, runs },
         ChildService::Closing(_) => SlotPhase::Closing { pid, runs },
     };
     pool.board.set(pool.first + local, phase);
-    pool.publish_load(local, accepting, generation.occupants());
+    pool.publish_load(local, generation.accepting(), generation.occupants());
 }
 
 /// Publish the occupants of the child that drains beside the child of the
@@ -710,10 +715,8 @@ fn publish_draining(pool: &SharedPoolShared, local: usize, generation: &Generati
 /// after its load is published: note the ready child on the board once, so
 /// the claim loop runs a pass that places a task on it.
 fn note_ready(pool: &SharedPoolShared, generation: &mut Generation) {
-    let open_with_free_seat = generation.service == ChildService::Open
-        && generation.kill == KillSent::NotSent
-        && generation.child_after == ChildAfterFrame::ServesOn
-        && generation.has_free_seat(pool.seats);
+    let open_with_free_seat =
+        generation.accepting() == Accepting::Open && generation.has_free_seat(pool.seats);
     match (generation.ready, open_with_free_seat) {
         (ReadyNotice::Pending, true) => {
             pool.board.note_child_ready();
@@ -723,22 +726,60 @@ fn note_ready(pool: &SharedPoolShared, generation: &mut Generation) {
     }
 }
 
-/// Wait for the next frame, a backstop, a placement, the stop, the drain
-/// deadline, or the end of the child that drains beside a serving child
-/// that closed and waits for the drain of its slot.
+/// When the wait for the next frame of a generation that starts at `now` ends
+/// with no frame: at the first due time of its backstops and of the report
+/// bounds of its wake-ups, and at most [`CLOCK_LOOK_INTERVAL`] from now while
+/// it has one. Once its child was killed, at the end of the kill wait after
+/// the kill, which no frame moves. Pure.
+fn frame_wait_ends_at(generation: &Generation, now: Instant) -> Option<Instant> {
+    match &generation.kill {
+        KillSent::NotSent => generation
+            .runs
+            .iter()
+            .filter_map(|seat| seat.attached.backstop.due_at())
+            .chain(generation.wake_ups.next_bound())
+            .min()
+            .map(|due| due.min(now + CLOCK_LOOK_INTERVAL)),
+        KillSent::Sent { at, .. } => Some(*at + generation.channel.kill_wait()),
+    }
+}
+
+/// The slot waited for its child from `asleep_at` to `awake_at`, with a look
+/// at the clock due within [`CLOCK_LOOK_INTERVAL`]. When the wait took so long
+/// that this process stood still, each bound of the child has its whole window
+/// from `awake_at`.
+fn note_stand_still(generation: &mut Generation, asleep_at: Instant, awake_at: Instant) {
+    let waited = awake_at.saturating_duration_since(asleep_at);
+    if waited < STOOD_STILL_AFTER {
+        return;
+    }
+    tracing::warn!(
+        pid = generation.channel.pid().get(),
+        waited_ms = waited.as_millis(),
+        tasks = generation.runs.count(),
+        "the worker process stood still; the bounds of its shared child start again",
+    );
+    for (work, hold) in generation.runs.attached_with_work() {
+        hold.backstop = hold.backstop.after_stand_still(work, awake_at);
+    }
+    generation.wake_ups.after_stand_still(awake_at);
+}
+
+/// Wait for the next frame, a backstop, the exit of a killed child, a
+/// placement, the stop, the drain deadline, or the end of the child that
+/// drains beside a serving child that closed and waits for the drain of its
+/// slot.
 async fn next_event(
     pool: &SharedPoolShared,
     local: usize,
     generation: &mut Generation,
 ) -> SlotEvent {
-    let bound = generation
-        .runs
-        .iter()
-        .filter_map(|seat| seat.attached.backstop.due_at())
-        .chain(generation.wake_ups.next_bound())
-        .min()
-        .map(|due| due.saturating_duration_since(Instant::now()));
+    let asleep_at = Instant::now();
+    let bound = frame_wait_ends_at(generation, asleep_at)
+        .map(|end| end.saturating_duration_since(asleep_at));
     let open = matches!(generation.service, ChildService::Open);
+    let stop_not_told =
+        generation.kill == KillSent::NotSent && generation.stop_notice == StopNotice::NotSent;
     let drain_kill = generation.kill == KillSent::NotSent && generation.occupant_count() > 0;
     let cancel_bell = generation.cancel_bell.clone();
     let wake_up_bell = generation.wake_ups.bell();
@@ -747,25 +788,31 @@ async fn next_event(
         DrainClock::NotDraining => None,
     };
     let drain_limit = drain_kill && drain_kill_at.is_some();
-    tokio::select! {
+    let event = tokio::select! {
         wait = generation.channel.await_frame(bound) => SlotEvent::Frame(wait),
         () = cancel_bell.rung(), if drain_kill => SlotEvent::CancelRequest,
         () = wake_up_bell.rung(), if drain_kill => SlotEvent::WakeUpSignal,
         () = pool.wakes[local].notified(), if open => SlotEvent::Wake,
-        () = pool.board.stop.cancelled(), if open => SlotEvent::PoolStopping,
-        () = pool.board.failed.cancelled(), if open => SlotEvent::PoolStopping,
+        () = pool.board.stop.cancelled(), if stop_not_told => SlotEvent::PoolStopping,
+        () = pool.board.failed.cancelled(), if stop_not_told => SlotEvent::PoolStopping,
         () = pool.board.drain_deadline.cancelled(), if drain_kill => SlotEvent::DrainDeadline,
         () = tokio::time::sleep_until(drain_kill_at.unwrap_or_else(Instant::now)), if drain_limit => {
             SlotEvent::DrainTimeLimit
         }
+    };
+    match (&generation.kill, bound) {
+        (KillSent::NotSent, Some(_)) => note_stand_still(generation, asleep_at, Instant::now()),
+        (KillSent::NotSent, None) | (KillSent::Sent { .. }, _) => {}
     }
+    event
 }
 
 /// After every change: wait for the exit of a child that ends itself and
 /// has no run, retire a closing child with no run, kill a closing child
 /// with no run that has time left, or move a draining child that the slot
-/// serves to the drain of its slot.
-fn after_change(
+/// serves to the drain of its slot. The generation of a killed child goes
+/// on until its loss.
+async fn after_change(
     pool: &SharedPoolShared,
     role: &GenerationRole,
     generation: &mut Generation,
@@ -785,13 +832,16 @@ fn after_change(
     };
     match (
         generation.occupant_count(),
-        generation.kill,
+        &generation.kill,
         generation.all_out_of_time(pool.kind),
     ) {
         (0, _, _) => Flow::End(GenerationExit::Retire(reason)),
-        (_, KillSent::NotSent, true) => Flow::End(GenerationExit::KillPastDeadlines(reason)),
+        (_, KillSent::NotSent, true) => {
+            kill_past_deadlines(generation, reason).await;
+            Flow::Continue
+        }
         (_, KillSent::NotSent, false) => hand_off_or_continue(role, pool.board.not_serving()),
-        (_, KillSent::Sent(_), _) => Flow::Continue,
+        (_, KillSent::Sent { .. }, _) => Flow::Continue,
     }
 }
 
@@ -876,12 +926,8 @@ async fn retire(generation: Generation) {
 /// Take the tasks that placement gives this slot and send each.
 async fn pull_runs(pool: &SharedPoolShared, local: usize, generation: &mut Generation) {
     loop {
-        let can_take = generation.service == ChildService::Open
-            && generation.kill == KillSent::NotSent
-            && generation.child_after == ChildAfterFrame::ServesOn
-            && !generation.channel.has_exited()
-            && !generation.channel.channel_closed()
-            && generation.has_free_seat(pool.seats);
+        let can_take =
+            generation.accepting() == Accepting::Open && generation.has_free_seat(pool.seats);
         if !can_take {
             return;
         }
@@ -1047,49 +1093,93 @@ async fn send_wake_up(
         .send(&frame)
         .await
         .map_err(|failure| WakeUpFrameNotSent { key, failure });
-    after_wake_up_send(generation, sent, WakeUpFrames::Run).await;
+    after_send(
+        generation,
+        sent.map_err(FrameNotSent::OfWakeUp),
+        SentFrames::WakeUpRun,
+    )
+    .await;
 }
 
-/// The wake-up frames that the slot sent to its child.
+/// A frame that did not reach the child, by what it was for.
+enum FrameNotSent {
+    OfWakeUp(WakeUpFrameNotSent),
+    OfRun { run: RunRef, failure: SendFailure },
+}
+
+impl FrameNotSent {
+    /// The wake-up of the frame. Pure.
+    fn wake_up(&self) -> Option<WakeUpFenceKey> {
+        match self {
+            Self::OfWakeUp(not_sent) => Some(not_sent.key),
+            Self::OfRun { .. } => None,
+        }
+    }
+
+    /// What the frame was for, in words. Pure.
+    fn subject(&self) -> String {
+        match self {
+            Self::OfWakeUp(not_sent) => {
+                format!(
+                    "the wake-up of workflow run {}",
+                    not_sent.key.workflow_run_id
+                )
+            }
+            Self::OfRun { run, .. } => format!("task run {}", run.task_id),
+        }
+    }
+
+    fn failure(self) -> SendFailure {
+        match self {
+            Self::OfWakeUp(not_sent) => not_sent.failure,
+            Self::OfRun { failure, .. } => failure,
+        }
+    }
+}
+
+/// The frames that the slot sent to its child.
 #[derive(Debug, Clone, Copy)]
-enum WakeUpFrames {
+enum SentFrames {
     /// The run frame of a wake-up.
-    Run,
-    /// The linger signals that the worker routed.
+    WakeUpRun,
+    /// The linger signals that the worker routed to the wake-ups.
     LingerSignals,
-    /// The cancels of the worker's stop.
-    StopCancels,
+    /// The cancels of the wake-ups at the worker's stop.
+    WakeUpStopCancels,
+    /// The notices of the worker's drain to the runs.
+    StopNotices,
 }
 
-/// After wake-up frames (`frames`) went to the child: an encode failure is
-/// a defect of the slot; a failed write kills the child.
-async fn after_wake_up_send(
+/// After `frames` went to the child: an encode failure is a defect of the
+/// slot; a failed write kills the child.
+async fn after_send(
     generation: &mut Generation,
-    sent: Result<(), WakeUpFrameNotSent>,
-    frames: WakeUpFrames,
+    sent: Result<(), FrameNotSent>,
+    frames: SentFrames,
 ) {
-    let Err(WakeUpFrameNotSent { key, failure }) = sent else {
+    let Err(not_sent) = sent else {
         return;
     };
-    match failure {
+    let (key, subject) = (not_sent.wake_up(), not_sent.subject());
+    match not_sent.failure() {
         SendFailure::Encode(error) => {
             tracing::error!(
-                workflow_run_id = %key.workflow_run_id,
-                wake_up_generation = key.claim_generation,
+                workflow_run_id = key.map(|key| tracing::field::display(key.workflow_run_id)),
+                wake_up_generation = key.map(|key| key.claim_generation),
                 frames = ?frames,
                 error = %error,
-                "a wake-up frame for a shared child could not be encoded: {error}",
+                "a frame of {subject} for a shared child could not be encoded: {error}",
             );
             generation.defect = Some(SlotDefect::frame_not_encoded(&error));
             send_kill(generation, KillReason::SlotDefect).await;
         }
         failure @ (SendFailure::Write(_) | SendFailure::TimedOut) => {
             tracing::warn!(
-                workflow_run_id = %key.workflow_run_id,
-                wake_up_generation = key.claim_generation,
+                workflow_run_id = key.map(|key| tracing::field::display(key.workflow_run_id)),
+                wake_up_generation = key.map(|key| key.claim_generation),
                 frames = ?frames,
                 failure = %failure,
-                "a wake-up frame for a shared child could not be sent; killing the child",
+                "a frame of {subject} for a shared child could not be sent; killing the child",
             );
             send_kill(generation, KillReason::SendFailed).await;
         }
@@ -1103,7 +1193,12 @@ async fn forward_wake_up_signals(generation: &mut Generation) {
         .wake_ups
         .forward_signals(&mut generation.channel)
         .await;
-    after_wake_up_send(generation, sent, WakeUpFrames::LingerSignals).await;
+    after_send(
+        generation,
+        sent.map_err(FrameNotSent::OfWakeUp),
+        SentFrames::LingerSignals,
+    )
+    .await;
 }
 
 /// Once the pools stop, send `cancel_wake_up` for the worker's stop once to
@@ -1116,7 +1211,50 @@ async fn cancel_wake_ups_at_stop(pool: &SharedPoolShared, generation: &mut Gener
         .wake_ups
         .cancel_at_stop(&mut generation.channel)
         .await;
-    after_wake_up_send(generation, sent, WakeUpFrames::StopCancels).await;
+    after_send(
+        generation,
+        sent.map_err(FrameNotSent::OfWakeUp),
+        SentFrames::WakeUpStopCancels,
+    )
+    .await;
+}
+
+/// Once the pools stop, close the child and tell each run of it once that
+/// its worker drains (`cancel_run` with the cause `worker_draining`): its body
+/// can see that, end, and give the run back. The runs of a child that was
+/// closed before the stop are told too.
+async fn tell_runs_of_stop(pool: &SharedPoolShared, generation: &mut Generation) {
+    let due = pool.board.not_serving()
+        && generation.kill == KillSent::NotSent
+        && generation.stop_notice == StopNotice::NotSent;
+    if !due {
+        return;
+    }
+    generation.service.close_for_pool_stop();
+    generation.stop_notice = StopNotice::Sent;
+    let runs: Vec<RunRef> = generation.runs.iter().map(|seat| seat.run).collect();
+    let sent = send_stop_notices(&mut generation.channel, &runs).await;
+    after_send(generation, sent, SentFrames::StopNotices).await;
+}
+
+/// Sends the notice of the worker's drain to each run of `runs`.
+///
+/// Errors: [`FrameNotSent`] of the first notice that the child did not take.
+async fn send_stop_notices(
+    channel: &mut ChildChannel,
+    runs: &[RunRef],
+) -> Result<(), FrameNotSent> {
+    for run in runs {
+        let notice = ParentFrame::CancelRun {
+            target: CancelTarget::Shared(*run),
+            cause: CancelRunCause::WorkerDraining,
+        };
+        channel
+            .send_notice(&notice)
+            .await
+            .map_err(|failure| FrameNotSent::OfRun { run: *run, failure })?;
+    }
+    Ok(())
 }
 
 /// Kill the child once: end the runner beats of every run, stop the
@@ -1126,23 +1264,16 @@ async fn send_kill(generation: &mut Generation, reason: KillReason) {
     if generation.kill != KillSent::NotSent {
         return;
     }
-    generation.kill = KillSent::Sent(reason);
-    match reason {
-        KillReason::Backstop { run } => generation.runs.note_backstop_kill(run),
-        KillReason::BlockedLoop
-        | KillReason::DrainDeadline
-        | KillReason::PastDeadlines
-        | KillReason::MaxDrainTime
-        | KillReason::RegistryClosed
-        | KillReason::SendFailed
-        | KillReason::SlotDefect => {}
-    }
     for hold in generation.runs.attached_mut() {
         hold.beats = Beats::Ended;
         hold.backstop = Backstop::Done;
     }
     generation.wake_ups.end_holds();
     let _ = generation.channel.kill_for_caller().await;
+    generation.kill = KillSent::Sent {
+        reason,
+        at: Instant::now(),
+    };
 }
 
 /// Send `cancel_run` for each run of the child whose stop the slot takes
@@ -1327,11 +1458,18 @@ async fn on_wait(
             }
         },
         FrameWait::Lost(lost) => Flow::End(GenerationExit::Lost(lost)),
-        FrameWait::Expired => {
-            note_wake_up_bounds(generation);
-            run_backstops(generation).await;
-            Flow::Continue
-        }
+        FrameWait::Expired => match &generation.kill {
+            KillSent::NotSent => {
+                note_wake_up_bounds(generation);
+                run_backstops(generation).await;
+                Flow::Continue
+            }
+            // The kill wait ended with no exit seen: the child can stay in an
+            // uninterruptible wait, which keeps its socket open too.
+            KillSent::Sent { .. } => Flow::End(GenerationExit::Lost(
+                generation.channel.lost_for(LossCause::KilledByParent),
+            )),
+        },
     }
 }
 
@@ -1451,29 +1589,13 @@ async fn on_frame(
             on_stop_report(generation, &StopReportFrame::LeftoverStuck(stuck))
         }
         ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),
-        ChildFrame::LoopBlocked(blocked) => {
-            let blocked = generation.wake_ups.held_culprit(blocked);
-            match generation
+        ChildFrame::LoopBlocked(report) => {
+            let blocked = generation
                 .runs
-                .note_loop_blocked(&blocked)
-                .map_err(BadFrame::OutOfTurn)?
-            {
-                LoopBlockStep::AlreadyKilled => Ok(()),
-                LoopBlockStep::KillNow { holder } => {
-                    generation.service.close_for_stop(CloseReason::LoopBlocked);
-                    tracing::error!(
-                        pid,
-                        blocked_micros = blocked.blocked_micros,
-                        holder = ?holder,
-                        location = %blocked.location,
-                        tasks = generation.runs.count(),
-                        "the event loop of a shared child did not turn at {}; killing the child",
-                        blocked.location,
-                    );
-                    send_kill(generation, KillReason::BlockedLoop).await;
-                    Ok(())
-                }
-            }
+                .blocked_loop(report)
+                .map_err(BadFrame::OutOfTurn)?;
+            on_loop_blocked(generation, blocked).await;
+            Ok(())
         }
         ChildFrame::Ready(_) => Err(BadFrame::WrongKind("ready")),
         ChildFrame::BootFailed(_) => Err(BadFrame::WrongKind("boot_failed")),
@@ -1499,6 +1621,56 @@ async fn on_frame(
         ChildFrame::WakeUpStuck(stuck) => {
             on_wake_up_report(pool, local, generation, WakeUpReport::Stuck(stuck))
         }
+    }
+}
+
+/// Act on the blocked event loop that the child reported: close the child,
+/// and kill it. A child that the backstop of a run killed before the report
+/// was read keeps its one kill, and the report is the cause of it, because it
+/// names what held the loop. After every other kill the report changes
+/// nothing.
+async fn on_loop_blocked(generation: &mut Generation, blocked: BlockedLoop) {
+    match &mut generation.kill {
+        KillSent::NotSent => {
+            generation.service.close_for_stop(CloseReason::LoopBlocked);
+            tracing::error!(
+                pid = generation.channel.pid().get(),
+                blocked_micros = blocked.blocked_micros,
+                holder = ?blocked.holder,
+                location = %blocked.location,
+                tasks = generation.runs.count(),
+                "the event loop of a shared child did not turn at {}; killing the child",
+                blocked.location,
+            );
+            send_kill(generation, KillReason::BlockedLoop(blocked)).await;
+        }
+        KillSent::Sent {
+            reason: reason @ KillReason::Backstop { .. },
+            ..
+        } => {
+            tracing::error!(
+                pid = generation.channel.pid().get(),
+                blocked_micros = blocked.blocked_micros,
+                holder = ?blocked.holder,
+                location = %blocked.location,
+                tasks = generation.runs.count(),
+                "the event loop of a shared child did not turn at {}; the child was killed as frozen \
+                 before its report was read",
+                blocked.location,
+            );
+            *reason = KillReason::BlockedLoop(blocked);
+        }
+        KillSent::Sent {
+            reason:
+                KillReason::BlockedLoop(_)
+                | KillReason::DrainDeadline
+                | KillReason::PastDeadlines(_)
+                | KillReason::MaxDrainTime
+                | KillReason::RegistryClosed
+                | KillReason::SendFailed
+                | KillReason::SlotDefect,
+            ..
+        } => {}
     }
 }
 
@@ -1795,49 +1967,14 @@ fn log_backstop_kill(generation: &Generation, run: RunRef, log: AttemptLog, end_
 // ---------------------------------------------------------------------------
 
 /// Kill a closing child once no run in it has time left (only stuck runs
-/// remain), read what it wrote until its exit, and end its runs with the
-/// exit ([`lose_child`]).
-async fn kill_past_deadlines(
-    pool: &SharedPoolShared,
-    mut generation: Generation,
-    reason: CloseReason,
-) {
+/// remain). `reason` is why it closed.
+async fn kill_past_deadlines(generation: &mut Generation, reason: CloseReason) {
     tracing::warn!(
         pid = generation.channel.pid().get(),
         tasks = generation.runs.count(),
         "killing a shared child: no task in it has time left; {reason}",
     );
-    send_kill(&mut generation, KillReason::PastDeadlines).await;
-    let lost = read_until_exit(&mut generation).await;
-    lose_child(pool, generation, lost).await;
-}
-
-/// Read the frames of a killed child until its loss, at most
-/// the kill wait of the child. A result ends its run; other frames are dropped,
-/// because the child is ending.
-async fn read_until_exit(generation: &mut Generation) -> ChildLost {
-    let until = Instant::now() + generation.channel.kill_wait();
-    loop {
-        let remaining = until.saturating_duration_since(Instant::now());
-        match generation.channel.await_frame(Some(remaining)).await {
-            FrameWait::Frame(ChildFrame::SharedResult(result)) => {
-                // A seat defect that the child reports now changes nothing:
-                // the kill was sent, and its loss ends the run.
-                match generation.runs.end_run(result) {
-                    Ok(RunResult::Ended(seat, end)) => finish(seat, end),
-                    Ok(RunResult::SeatDefect { .. }) | Err(_) => {}
-                }
-            }
-            FrameWait::Frame(ChildFrame::WakeUpEnded(ended)) => {
-                // The child committed the end before the kill reached it.
-                let _ended: Result<WakeUpStep, WakeUpOutOfTurn> =
-                    generation.wake_ups.on_report(WakeUpReport::Ended(ended));
-            }
-            FrameWait::Frame(_) => {}
-            FrameWait::Lost(lost) => return lost,
-            FrameWait::Expired => return generation.channel.lost_for(LossCause::KilledByParent),
-        }
-    }
+    send_kill(generation, KillReason::PastDeadlines(reason)).await;
 }
 
 /// End every occupant of a lost child (Python `_lose_shared_child`,
@@ -1868,7 +2005,7 @@ async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: C
     loss.note_own_ends(claim_lost.len());
     for seat in claim_lost {
         // Nothing is written for a lost claim, so its end waits for no exit.
-        finish(seat, AttemptEnd::ClaimLost(claim_lost_end(loss.killed)));
+        finish(seat, AttemptEnd::ClaimLost(claim_lost_end(&loss.killed)));
     }
     let wake_ups = generation.wake_ups.drain();
     if !(seats.is_empty() && wake_ups.is_empty()) {
@@ -1904,8 +2041,6 @@ struct SharedLoss {
     closer: CloseCulprit,
     /// The kill that the worker sent to the child, if any.
     killed: KillSent,
-    /// The named cause of that kill.
-    kill: ChildKill,
     /// The occupants that the child had besides the ones that end with its
     /// exit: the ones that ended before the loss, and the runs with an end of
     /// their own at it.
@@ -1921,8 +2056,7 @@ impl SharedLoss {
         Self {
             kind,
             closer: generation.service.close_culprit(),
-            killed: generation.kill,
-            kill: generation.runs.kill().clone(),
+            killed: generation.kill.clone(),
             occupants_done: generation.tasks_done,
             lost_at: Instant::now(),
         }
@@ -1938,17 +2072,22 @@ impl SharedLoss {
     /// The run whose backstop killed the frozen child, if one did: it is
     /// stuck. Pure.
     fn backstop(&self) -> Option<RunRef> {
-        match self.killed {
-            KillSent::Sent(KillReason::Backstop { run }) => Some(run),
-            KillSent::Sent(
-                KillReason::BlockedLoop
-                | KillReason::DrainDeadline
-                | KillReason::PastDeadlines
-                | KillReason::MaxDrainTime
-                | KillReason::RegistryClosed
-                | KillReason::SendFailed
-                | KillReason::SlotDefect,
-            )
+        match &self.killed {
+            KillSent::Sent {
+                reason: KillReason::Backstop { run },
+                ..
+            } => Some(*run),
+            KillSent::Sent {
+                reason:
+                    KillReason::BlockedLoop(_)
+                    | KillReason::DrainDeadline
+                    | KillReason::PastDeadlines(_)
+                    | KillReason::MaxDrainTime
+                    | KillReason::RegistryClosed
+                    | KillReason::SendFailed
+                    | KillReason::SlotDefect,
+                ..
+            }
             | KillSent::NotSent => None,
         }
     }
@@ -1956,69 +2095,57 @@ impl SharedLoss {
 
 /// How a run of a lost claim ended with its child, by the kill that the
 /// worker sent to it. Pure.
-fn claim_lost_end(killed: KillSent) -> LostClaimEnd {
+fn claim_lost_end(killed: &KillSent) -> LostClaimEnd {
     match killed {
-        KillSent::Sent(_) => LostClaimEnd::ChildKilled,
+        KillSent::Sent { .. } => LostClaimEnd::ChildKilled,
         KillSent::NotSent => LostClaimEnd::ChildLost,
     }
 }
 
-/// The trigger of the exit of a shared child lost by `lost`, by the kill
-/// that the worker sent to it (`killed`, with the named cause `kill` of a
-/// blocked loop), else by the cause of the loss. Pure.
+/// The culprit that the holder of a blocked loop is for the classification of
+/// the exit. Pure.
+fn culprit_of(holder: LoopHolder) -> BlockedLoopCulprit {
+    match holder {
+        LoopHolder::Run(run) => BlockedLoopCulprit::Named(run.task_id),
+        LoopHolder::WakeUp { workflow_run_id } => BlockedLoopCulprit::Named(workflow_run_id),
+        LoopHolder::Unknown => BlockedLoopCulprit::Unknown,
+    }
+}
+
+/// The trigger of the exit of a shared child lost by `lost`: by the cause of
+/// the kill that the worker sent to it (`killed`), with what the child
+/// reported of a blocked loop, else by the cause of the loss. Pure.
 fn trigger_of_shared_exit(
-    killed: KillSent,
-    kill: &ChildKill,
+    killed: &KillSent,
     lost: &ChildLost,
 ) -> (
     ChildExitTrigger,
     Option<super::child_exit::BlockedLoopCause>,
 ) {
     let exit_facts = exit_facts_of(lost);
-    match killed {
-        KillSent::Sent(KillReason::BlockedLoop) => {
-            let (culprit, cause) = match kill {
-                ChildKill::BlockedLoop {
-                    holder,
-                    blocked_micros,
-                    location,
-                } => {
-                    let culprit = match holder {
-                        LoopHolder::Run(run) => Some(run.task_id),
-                        LoopHolder::WakeUp { workflow_run_id } => Some(*workflow_run_id),
-                        LoopHolder::Unknown => None,
-                    };
-                    (
-                        culprit,
-                        Some(super::child_exit::BlockedLoopCause {
-                            blocked_micros: *blocked_micros,
-                            location: location.clone(),
-                        }),
-                    )
-                }
-                ChildKill::NoNamedKill | ChildKill::OwnBackstop { .. } => (None, None),
-            };
-            (
-                ChildExitTrigger::BlockedEventLoop {
-                    culprit,
-                    exit_facts,
-                },
-                cause,
-            )
+    let reason = match killed {
+        KillSent::NotSent => return (trigger_of_loss(lost), None),
+        KillSent::Sent { reason, .. } => reason,
+    };
+    match reason {
+        KillReason::BlockedLoop(blocked) => (
+            ChildExitTrigger::BlockedEventLoop {
+                culprit: culprit_of(blocked.holder),
+                exit_facts,
+            },
+            Some(super::child_exit::BlockedLoopCause {
+                blocked_micros: blocked.blocked_micros,
+                location: blocked.location.clone(),
+            }),
+        ),
+        KillReason::Backstop { .. } | KillReason::PastDeadlines(_) | KillReason::MaxDrainTime => {
+            (ChildExitTrigger::DrainingKill { exit_facts }, None)
         }
-        KillSent::Sent(
-            KillReason::Backstop { .. } | KillReason::PastDeadlines | KillReason::MaxDrainTime,
-        ) => (ChildExitTrigger::DrainingKill { exit_facts }, None),
-        KillSent::Sent(KillReason::DrainDeadline | KillReason::RegistryClosed) => {
+        KillReason::DrainDeadline | KillReason::RegistryClosed => {
             (ChildExitTrigger::WorkerShutdown { exit_facts }, None)
         }
-        KillSent::Sent(KillReason::SlotDefect) => {
-            (ChildExitTrigger::SeatDefect { exit_facts }, None)
-        }
-        KillSent::Sent(KillReason::SendFailed) => {
-            (ChildExitTrigger::UnexpectedDeath { exit_facts }, None)
-        }
-        KillSent::NotSent => (trigger_of_loss(lost), None),
+        KillReason::SlotDefect => (ChildExitTrigger::SeatDefect { exit_facts }, None),
+        KillReason::SendFailed => (ChildExitTrigger::UnexpectedDeath { exit_facts }, None),
     }
 }
 
@@ -2043,7 +2170,7 @@ fn end_with_exit(
     let mut occupants = Vec::with_capacity(seats.len());
     let mut occupant_seats = Vec::with_capacity(seats.len());
     for seat in seats {
-        match own_end_at_exit(&seat.report, loss.killed) {
+        match own_end_at_exit(&seat.report, &loss.killed) {
             Some(end) => {
                 loss.note_own_ends(1);
                 finish(seat, end);
@@ -2061,7 +2188,7 @@ fn end_with_exit(
         .iter()
         .map(|wake_up| wake_up.occupant(loss.lost_at))
         .collect();
-    let (trigger, blocked_loop) = trigger_of_shared_exit(loss.killed, &loss.kill, lost);
+    let (trigger, blocked_loop) = trigger_of_shared_exit(&loss.killed, lost);
     let report = ChildExitReport::new_with_blocked_loop(
         mode_of(loss.kind),
         loss.occupants_done,
@@ -2082,7 +2209,7 @@ fn end_with_exit(
 /// one: what a body returned before its left work was reported, or the end
 /// of a lost claim that the parent sent the stop of (no write depends on
 /// it). Pure.
-fn own_end_at_exit(report: &RunStopReport, killed: KillSent) -> Option<AttemptEnd> {
+fn own_end_at_exit(report: &RunStopReport, killed: &KillSent) -> Option<AttemptEnd> {
     match (report, report.stop_sent()) {
         (
             RunStopReport::LeftoverCancelReported { returned }
@@ -2115,7 +2242,7 @@ fn own_end_at_exit(report: &RunStopReport, killed: KillSent) -> Option<AttemptEn
 /// frozen child; stop requested when the parent sent it the stop of a stop
 /// request; past its own timeout when its deadline had passed at the loss.
 /// Pure.
-fn slot_occupant(seat: &SeatRun<RunHold>, loss: &SharedLoss) -> SlotOccupant {
+fn slot_occupant<P>(seat: &SeatRun<P>, loss: &SharedLoss) -> SlotOccupant {
     let is_stop_requested = match seat.report.stop_sent() {
         RunStopSent::Sent(
             StopCause::OperatorCancel
@@ -2169,6 +2296,22 @@ mod replace_reason_tests {
         }
     }
 
+    /// The kill of the worker for `reason`.
+    fn killed_for(reason: KillReason) -> KillSent {
+        KillSent::Sent {
+            reason,
+            at: Instant::now(),
+        }
+    }
+
+    fn blocked_by(holder: LoopHolder) -> KillReason {
+        KillReason::BlockedLoop(BlockedLoop {
+            holder,
+            blocked_micros: 5_200_000,
+            location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
+        })
+    }
+
     #[test]
     fn each_close_reason_but_the_pool_stop_is_a_replacement() {
         let cases = [
@@ -2217,12 +2360,19 @@ mod replace_reason_tests {
     fn a_kill_of_the_worker_names_its_own_reason() {
         let killed = lost(LossCause::KilledByParent);
         let cases = [
-            (KillReason::BlockedLoop, ReplaceReason::LoopBlocked),
+            (blocked_by(LoopHolder::Unknown), ReplaceReason::LoopBlocked),
             (
                 KillReason::Backstop { run: run() },
                 ReplaceReason::AtDeadline,
             ),
-            (KillReason::PastDeadlines, ReplaceReason::AtDeadline),
+            (
+                KillReason::PastDeadlines(CloseReason::AtDeadline { culprit: run() }),
+                ReplaceReason::AtDeadline,
+            ),
+            (
+                KillReason::PastDeadlines(CloseReason::SecondCancel),
+                ReplaceReason::SecondCancel,
+            ),
             (KillReason::MaxDrainTime, ReplaceReason::DrainTimeReached),
             (KillReason::SlotDefect, ReplaceReason::SlotDefect),
             (KillReason::DrainDeadline, ReplaceReason::KilledByParent),
@@ -2231,8 +2381,8 @@ mod replace_reason_tests {
         ];
         for (kill, reason) in cases {
             assert_eq!(
-                reason_of_shared_loss(KillSent::Sent(kill), &killed),
-                reason,
+                leave_at_loss(&killed_for(kill.clone()), &killed),
+                ChildLeave::For(reason),
                 "{kill:?}"
             );
         }
@@ -2244,19 +2394,11 @@ mod replace_reason_tests {
     fn a_blocked_loop_kill_names_the_run_or_the_wake_up_that_held_it() {
         let killed = lost(LossCause::KilledByParent);
         let workflow_run_id = uuid::Uuid::from_u128(500);
-        let kill = |holder| ChildKill::BlockedLoop {
-            holder,
-            blocked_micros: 5_200_000,
-            location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
-        };
-        let culprit_and_cause = |holder| match trigger_of_shared_exit(
-            KillSent::Sent(KillReason::BlockedLoop),
-            &kill(holder),
-            &killed,
-        ) {
-            (ChildExitTrigger::BlockedEventLoop { culprit, .. }, cause) => (culprit, cause),
-            other => panic!("expected a blocked event loop, got {other:?}"),
-        };
+        let culprit_and_cause =
+            |holder| match trigger_of_shared_exit(&killed_for(blocked_by(holder)), &killed) {
+                (ChildExitTrigger::BlockedEventLoop { culprit, .. }, cause) => (culprit, cause),
+                other => panic!("expected a blocked event loop, got {other:?}"),
+            };
 
         let expected_cause = Some(super::super::child_exit::BlockedLoopCause {
             blocked_micros: 5_200_000,
@@ -2264,15 +2406,21 @@ mod replace_reason_tests {
         });
         assert_eq!(
             culprit_and_cause(LoopHolder::Run(run())),
-            (Some(run().task_id), expected_cause.clone())
+            (
+                BlockedLoopCulprit::Named(run().task_id),
+                expected_cause.clone()
+            )
         );
         assert_eq!(
             culprit_and_cause(LoopHolder::WakeUp { workflow_run_id }),
-            (Some(workflow_run_id), expected_cause.clone())
+            (
+                BlockedLoopCulprit::Named(workflow_run_id),
+                expected_cause.clone()
+            )
         );
         assert_eq!(
             culprit_and_cause(LoopHolder::Unknown),
-            (None, expected_cause)
+            (BlockedLoopCulprit::Unknown, expected_cause)
         );
     }
 
@@ -2282,12 +2430,12 @@ mod replace_reason_tests {
         let violated = lost(LossCause::ProtocolViolation);
 
         assert_eq!(
-            reason_of_shared_loss(KillSent::NotSent, &died),
-            ReplaceReason::ChildDied
+            leave_at_loss(&KillSent::NotSent, &died),
+            ChildLeave::For(ReplaceReason::ChildDied)
         );
         assert_eq!(
-            reason_of_shared_loss(KillSent::NotSent, &violated),
-            ReplaceReason::ProtocolViolation
+            leave_at_loss(&KillSent::NotSent, &violated),
+            ChildLeave::For(ReplaceReason::ProtocolViolation)
         );
     }
 }

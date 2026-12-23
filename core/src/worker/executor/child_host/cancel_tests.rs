@@ -470,6 +470,7 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
         held_runs: super::run_lease::HeldRuns::default(),
         wake_ups: super::wake_up_seat::WakeUpDatabase::NoDatabase,
         body_hosting: crate::worker::executor::wake_up_host::BodyHosting::RuntimeTasks,
+        claimed_by: super::run::ClaimHolder::Worker,
     };
     (context, ChildFrames::start(theirs))
 }
@@ -696,6 +697,75 @@ async fn an_isolated_async_body_gets_the_stop_of_a_lost_claim_with_its_cause() {
             cause: CancelCause::ClaimLost,
         }]
     );
+}
+
+/// Runs `task` on an isolated child, sends the run a stop for `cause` once the
+/// body started, and gives the frame that the child answers.
+async fn answer_to_a_stop(
+    task: RegisteredTask,
+    log: &BodyLog,
+    cause: CancelRunCause,
+) -> ChildFrame {
+    let (task_id, begun_at) = begun_attempt();
+    let (context, mut child) = context_with(task);
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        let run = ParentFrame::Run {
+            run: run_frame(task_id, begun_at),
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+        };
+        parent.send(run).await.expect("the serve loop reads");
+        log.until_started().await;
+        let stop = ParentFrame::CancelRun {
+            target: CancelTarget::Isolated { task_id },
+            cause,
+        };
+        parent.send(stop).await.expect("the serve loop reads");
+        let frame = child.next().await;
+        let at_the_end = parent.send(ParentFrame::Stop).await;
+        at_the_end.expect("the serve loop reads");
+        frame
+    };
+    let (end, frame) = tokio::join!(serve, script);
+    assert_eq!(end, TaskServeEnd::Stopped);
+    frame
+}
+
+/// The stop of a timeout reaches the async and the blocking body of an isolated
+/// run as its signal with the cause `Deadline`. What the body returns is
+/// dropped: `run_cancelled` replaces the result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_body_gets_the_stop_of_its_timeout_and_the_run_ends_stopped() {
+    let (on_the_loop, on_a_thread) = (BodyLog::default(), BodyLog::default());
+    let waits = WaitsForCancel {
+        log: on_the_loop.clone(),
+    };
+    let polls = PollsCancelState {
+        log: on_a_thread.clone(),
+    };
+    for (task, log) in [
+        (async_task(waits), on_the_loop),
+        (blocking_task(polls), on_a_thread),
+    ] {
+        let frame = answer_to_a_stop(task, &log, CancelRunCause::Timeout).await;
+
+        assert!(
+            matches!(
+                &frame,
+                ChildFrame::RunCancelled(stopped)
+                    if stopped.body == CancelledBody::Ran
+                        && stopped.task_loop == CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop)
+            ),
+            "{frame:?}"
+        );
+        assert_eq!(
+            log.states(),
+            vec![RunCancelState::Requested {
+                cause: CancelCause::Deadline,
+            }]
+        );
+    }
 }
 
 /// An isolated blocking body reads the operator cancel in its cancel state
@@ -1196,6 +1266,75 @@ async fn a_shared_async_cancel_before_the_body_keeps_the_body_from_starting() {
     assert_eq!(child.next().await, ChildFrame::CancelFired(run_ref));
     assert_eq!(end, SeatEnd::Cancelled(CancelledBody::NotStarted));
     assert_eq!(log.starts(), 0);
+}
+
+/// How far another task of the runtime moves the clock in
+/// [`ReturnsBeforeALateSeat`]: past the deadline of the run.
+const PAST_THE_DEADLINE: Duration = Duration::from_micros(2 * SHORT_TIMEOUT_MICROS);
+/// How many runs return before a late seat: a seat that picks the return or the
+/// deadline at random does not take the return each time.
+const LATE_SEAT_RUNS: u64 = 64;
+
+/// An async body that returns at once. The runtime is busy: before it polls the
+/// seat of the run again, another task takes the time past the deadline.
+struct ReturnsBeforeALateSeat;
+
+impl AsyncTaskFn for ReturnsBeforeALateSeat {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move {
+            let _other_task = tokio::spawn(tokio::time::advance(PAST_THE_DEADLINE));
+            returns_one()
+        })
+    }
+}
+
+/// The end of the run `number` on a seat of a shared async child, whose deadline
+/// is the smallest one.
+async fn end_of_a_seat_run(context: HostContext, number: u64) -> SeatEnd {
+    let (task_id, begun_at) = begun_attempt();
+    let run = RunRef {
+        dispatch: dispatch(number),
+        task_id,
+    };
+    let frame = shared_run_frame(run, begun_at, async_work(SHORT_TIMEOUT_MICROS));
+    let (end, _started, _after) = super::seats::async_seat_run(
+        &context,
+        &PollWatch::without_thread(Instant::now()),
+        &frame,
+        &super::seats::facts_of(&frame),
+        super::seats::AsyncSeatWork::Task {
+            timeout: TaskTimeoutMicros::new(SHORT_TIMEOUT_MICROS).expect("timeout"),
+            grace: CancelGraceMicros::new(SHORT_GRACE_MICROS).expect("grace"),
+        },
+        super::run_work::RunCancelSignal::new(),
+    )
+    .await;
+    end
+}
+
+/// A body that returned before its deadline has its result, also when its seat
+/// is polled only after the deadline.
+///
+/// The runtime has one thread and reads its timers after each task that it
+/// polls. So it polls the body, then the task that moves the clock past the
+/// deadline, and then the seat: the return and the deadline are both there.
+#[test]
+fn a_body_that_returned_in_time_has_its_result_when_its_seat_is_polled_after_the_deadline() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .event_interval(1)
+        .build()
+        .expect("a runtime starts");
+    runtime.block_on(async {
+        let (context, _child) = context_with(async_task(ReturnsBeforeALateSeat));
+        for number in 1..=LATE_SEAT_RUNS {
+            let end = tokio::spawn(end_of_a_seat_run(context.clone(), number))
+                .await
+                .expect("the seat does not panic");
+            assert!(matches!(end, SeatEnd::Finished(_)), "run {number}: {end:?}");
+        }
+    });
 }
 
 /// Host-held work past the grace after the deadline: `second_cancel`, each

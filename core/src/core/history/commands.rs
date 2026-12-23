@@ -24,7 +24,7 @@ pub fn is_safe_identifier(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoverageOptions {
     /// Whole future leaf widths pre-created ahead of the current UTC date.
-    /// Defaults to [`LEAF_LEAD_TIME_LEAVES`] (`2`).
+    /// Defaults to [`LEAF_LEAD_TIME_LEAVES`] (`3`).
     pub lead_leaves: u16,
     /// Positions covered by each `horsies_feed_events` leaf partition.
     /// Defaults to [`FEED_LEAF_POSITIONS`] (`67_108_864`).
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn default_maintenance_options_match_engine_constants() {
         let coverage = CoverageOptions::default();
-        assert_eq!(coverage.lead_leaves, 2);
+        assert_eq!(coverage.lead_leaves, 3);
         assert_eq!(coverage.feed_leaf_positions, 67_108_864);
         assert_eq!(coverage.feed_leaves_ahead, 2);
         assert!(coverage.explicit_dates.is_none());

@@ -177,7 +177,8 @@ pub enum ContractDefect {
     /// started, after the check of the client passed them.
     WorkerSettingsRefusedAfterCheck,
     /// A service loop of a serving worker ended or panicked while the worker
-    /// served.
+    /// served, or a task of the worker that settles an end or that serves a
+    /// child slot panicked.
     WorkerServiceLoopDied,
     /// The operating system did not start the beat writer or the watchdog
     /// thread of a starting worker. The process supervisor restarts the

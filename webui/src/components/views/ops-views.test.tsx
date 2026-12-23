@@ -43,7 +43,7 @@ describe('the health view', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(healthChecks.length + 2);
     expect(screen.getByText('reader audit is 900 positions behind')).toBeTruthy();
     expect(screen.getByText('1 failing')).toBeTruthy();
-    expect(screen.getAllByRole('img', { name: 'passing' })).toHaveLength(6);
+    expect(screen.getAllByRole('img', { name: 'passing' })).toHaveLength(7);
   });
 
   it('shows the failure of a read, never an all-pass page', async () => {

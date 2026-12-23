@@ -202,9 +202,10 @@ fn every_answer_of_the_enter_ending_function_reads_as_its_own_variant() {
 fn an_enter_ending_answer_outside_the_function_is_a_contract_defect() {
     let error = EnterEndingAnswer::of_status(STATEMENT, run(), "ENDED")
         .expect_err("ENDED is no answer of the function");
-    let BrokerError::TerminalizationContract(text) = &error else {
+    let BrokerError::TerminalizationContract(breach) = &error else {
         panic!("expected a terminalization contract error, got {error}");
     };
+    let text = breach.to_string();
     assert!(text.contains(STATEMENT), "{text}");
     assert!(text.contains(&run().to_string()), "{text}");
     assert!(text.contains("\"ENDED\""), "{text}");
@@ -223,9 +224,10 @@ fn an_answer_that_the_locked_row_does_not_give_is_a_contract_defect() {
         (EnterEndingAnswer::Entered, EnterEndingAnswer::PolicyWidened),
     ] {
         let refused = answer.require(expected, STATEMENT, run());
-        let Err(BrokerError::TerminalizationContract(text)) = &refused else {
+        let Err(BrokerError::TerminalizationContract(breach)) = &refused else {
             panic!("{answer:?} where {expected:?} is due: got {refused:?}");
         };
+        let text = breach.to_string();
         assert!(text.contains(&format!("{answer:?}")), "{text}");
         assert!(text.contains(&format!("{expected:?}")), "{text}");
         assert!(text.contains(&run().to_string()), "{text}");

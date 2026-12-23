@@ -1,7 +1,8 @@
 //! The content that version 13 adds: the attempt relay frames `attempt_call`
-//! and `attempt_reply`, and the `tree_root` of the run frames. Pinned bytes,
-//! the round trip of each form, the bounds, and the refusal of a frame that
-//! does not follow its rule.
+//! and `attempt_reply`, and the `tree_root` of the run frames; and the member
+//! `claim_generation` that version 22 adds to `attempt_call`. Pinned bytes, the
+//! round trip of each form, the bounds, and the refusal of a frame that does not
+//! follow its rule.
 
 use serde_json::json;
 
@@ -9,7 +10,7 @@ use super::*;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    CallMetaRefused, ATTEMPT_CALL_META_MAXIMUM,
+    CallMetaRefused, CallNotFramed, ATTEMPT_CALL_META_MAXIMUM,
 };
 
 const CALL_META: &[u8] = br#"{"op":"write_output","args":{"seq":1}}"#;
@@ -35,6 +36,7 @@ fn shared_occupant() -> AttemptOccupant {
 fn isolated_occupant() -> AttemptOccupant {
     AttemptOccupant::Isolated {
         task_id: task_id(T1),
+        claim_generation: 5,
     }
 }
 
@@ -48,7 +50,7 @@ fn an_attempt_call_of_a_shared_run_carries_the_call_in_its_body_and_names_the_di
     assert_eq!(
         String::from_utf8(meta).unwrap(),
         format!(
-            r#"{{"kind":"attempt_call","call_id":7,"dispatch":3,"task_id":"{T1}","call_meta_bytes":{}}}"#,
+            r#"{{"kind":"attempt_call","call_id":7,"dispatch":3,"task_id":"{T1}","claim_generation":null,"call_meta_bytes":{}}}"#,
             CALL_META.len()
         )
     );
@@ -57,16 +59,76 @@ fn an_attempt_call_of_a_shared_run_carries_the_call_in_its_body_and_names_the_di
 }
 
 #[test]
-fn an_attempt_call_of_an_isolated_run_names_no_dispatch() {
+fn an_attempt_call_of_an_isolated_run_names_its_claim_generation_and_no_dispatch() {
     let frame = ChildFrame::AttemptCall(
         AttemptCallFrame::new(call_id(1), isolated_occupant(), &call(b"")).unwrap(),
     );
     let bytes = encode_child_frame(&frame).unwrap().to_bytes();
     let (meta, _body) = split(&bytes);
-    assert!(String::from_utf8(meta)
-        .unwrap()
-        .contains(r#""dispatch":null"#),);
+    assert_eq!(
+        String::from_utf8(meta).unwrap(),
+        format!(
+            r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","claim_generation":5,"call_meta_bytes":{}}}"#,
+            CALL_META.len()
+        )
+    );
     assert_eq!(decode_child_bytes(&bytes), Ok(frame));
+}
+
+/// The metadata of a call frame whose members `dispatch` and
+/// `claim_generation` have the values `dispatch` and `claim_generation`.
+fn call_frame_naming(dispatch: &str, claim_generation: &str) -> Vec<u8> {
+    framed(
+        &format!(
+            r#"{{"kind":"attempt_call","call_id":1,"dispatch":{dispatch},"task_id":"{T1}","claim_generation":{claim_generation},"call_meta_bytes":2}}"#
+        ),
+        b"{}",
+    )
+}
+
+#[test]
+fn an_attempt_call_names_one_of_its_dispatch_and_its_claim_generation() {
+    assert!(decode_child_bytes(&call_frame_naming("null", "5")).is_ok());
+    assert!(decode_child_bytes(&call_frame_naming("3", "null")).is_ok());
+    for (dispatch, claim_generation) in [("3", "5"), ("null", "null")] {
+        assert_eq!(
+            malformed_child(&call_frame_naming(dispatch, claim_generation)),
+            MalformedFrame::BrokenRule {
+                field: "claim_generation".to_owned(),
+                rule: "an isolated run names its claim generation, and a shared run names none",
+            },
+            "dispatch {dispatch}, claim generation {claim_generation}"
+        );
+    }
+}
+
+#[test]
+fn an_attempt_call_refuses_a_claim_generation_that_no_claim_has() {
+    let field = || "claim_generation".to_owned();
+    for (value, expected) in [
+        ("0", MalformedFrame::OutOfBounds { field: field() }),
+        ("-1", MalformedFrame::OutOfBounds { field: field() }),
+        (
+            r#""5""#,
+            MalformedFrame::WrongType {
+                field: field(),
+                expected: ExpectedType::WholeNumber,
+            },
+        ),
+    ] {
+        assert_eq!(
+            malformed_child(&call_frame_naming("null", value)),
+            expected,
+            "{value}"
+        );
+    }
+    let missing = format!(
+        r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","call_meta_bytes":2}}"#
+    );
+    assert_eq!(
+        malformed_child(&framed(&missing, b"{}")),
+        MalformedFrame::MissingField { field: field() }
+    );
 }
 
 #[test]
@@ -86,9 +148,9 @@ fn an_attempt_call_with_metadata_over_the_bound_or_not_json_is_refused_before_it
     };
     assert_eq!(
         AttemptCallFrame::new(call_id(1), isolated_occupant(), &too_wide),
-        Err(CallMetaRefused::OverBound {
+        Err(CallNotFramed::Metadata(CallMetaRefused::OverBound {
             bytes: ATTEMPT_CALL_META_MAXIMUM + 1
-        })
+        }))
     );
     let not_json = WireCall {
         meta: b"{not json".to_vec(),
@@ -96,7 +158,29 @@ fn an_attempt_call_with_metadata_over_the_bound_or_not_json_is_refused_before_it
     };
     assert_eq!(
         AttemptCallFrame::new(call_id(1), isolated_occupant(), &not_json),
-        Err(CallMetaRefused::NotJson)
+        Err(CallNotFramed::Metadata(CallMetaRefused::NotJson))
+    );
+}
+
+/// The bound of the body counts the metadata and the values together. A small
+/// bound stands for the one of the protocol, so the test makes no call of a
+/// gigabyte.
+#[test]
+fn an_attempt_call_whose_metadata_and_values_are_over_the_bound_of_a_body_gets_no_frame() {
+    let bound = CALL_META.len() + 4;
+    let frame_of = |values: &[u8]| {
+        AttemptCallFrame::within(call_id(1), isolated_occupant(), &call(values), bound)
+    };
+    assert_eq!(
+        frame_of(b"1234").map(AttemptCallFrame::into_call),
+        Ok(call(b"1234"))
+    );
+    assert_eq!(
+        frame_of(b"12345"),
+        Err(CallNotFramed::BodyOverBound {
+            bytes: bound + 1,
+            bound
+        })
     );
 }
 
@@ -138,7 +222,7 @@ fn a_call_number_starts_at_one_and_counts_up() {
 #[test]
 fn an_attempt_call_refuses_a_missing_number_a_zero_number_and_an_unknown_field() {
     let good = format!(
-        r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","call_meta_bytes":2}}"#
+        r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","claim_generation":5,"call_meta_bytes":2}}"#
     );
     assert!(decode_child_bytes(&framed(&good, b"{}")).is_ok());
     let zero = good.replace(r#""call_id":1"#, r#""call_id":0"#);
@@ -161,14 +245,14 @@ fn an_attempt_call_refuses_a_missing_number_a_zero_number_and_an_unknown_field()
 #[test]
 fn an_attempt_call_whose_metadata_is_longer_than_its_body_or_not_json_is_malformed() {
     let longer = format!(
-        r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","call_meta_bytes":9}}"#
+        r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","claim_generation":5,"call_meta_bytes":9}}"#
     );
     assert!(matches!(
         malformed_child(&framed(&longer, b"{}")),
         MalformedFrame::OutOfBounds { .. }
     ));
     let not_json = format!(
-        r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","call_meta_bytes":2}}"#
+        r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","claim_generation":5,"call_meta_bytes":2}}"#
     );
     assert!(matches!(
         malformed_child(&framed(&not_json, b"{x")),
@@ -176,15 +260,25 @@ fn an_attempt_call_whose_metadata_is_longer_than_its_body_or_not_json_is_malform
     ));
 }
 
+/// The claim generation names the run. The rest of the fence of a call is the
+/// parent's: a child that writes it breaks the protocol.
 #[test]
-fn an_attempt_call_names_no_fact_of_the_claim() {
-    let with_fence = format!(
-        r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","call_meta_bytes":2,"claim_generation":5,"worker_id":1}}"#
-    );
-    assert!(matches!(
-        malformed_child(&framed(&with_fence, b"{}")),
-        MalformedFrame::UnknownField { .. }
-    ));
+fn an_attempt_call_names_no_worker_id_and_no_tree_root() {
+    for extra in [
+        r#""worker_id":1"#.to_owned(),
+        format!(r#""tree_root":"{T1}""#),
+    ] {
+        let with_fence = format!(
+            r#"{{"kind":"attempt_call","call_id":1,"dispatch":null,"task_id":"{T1}","claim_generation":5,"call_meta_bytes":2,{extra}}}"#
+        );
+        assert!(
+            matches!(
+                malformed_child(&framed(&with_fence, b"{}")),
+                MalformedFrame::UnknownField { .. }
+            ),
+            "{extra}"
+        );
+    }
 }
 
 fn answered() -> AttemptReply {

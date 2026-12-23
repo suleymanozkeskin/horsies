@@ -10,8 +10,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, one_row, query_in, query_unnamed_in, StatementLog,
+    column, first_row, one_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -22,6 +23,7 @@ use crate::workflow_engine::durable::{lookup_error_code_id_in, stored_error_code
 use crate::workflow_engine::hooks::model::{
     DeclaredEndHooks, EndHookList, HookOwnerRun, HookStartReport, HookSubject,
 };
+use crate::workflow_engine::hooks::read::stored_hook_list;
 use crate::workflow_engine::hooks::start::{start_end_hooks_in, HookStartInput};
 use crate::workflow_engine::hooks::targets::{read_hook_targets_in, HookTargets};
 use crate::workflow_engine::signals::workflow_run_leaves_in;
@@ -128,7 +130,7 @@ async fn read_run_facts_in(
     let rows = query_unnamed_in(
         tx,
         log,
-        "end_hooks_read_run_facts",
+        RUN_FACTS_STATEMENT,
         &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&run.workflow_run_id, &run.retention_class_id],
@@ -139,15 +141,18 @@ async fn read_run_facts_in(
         return Ok(None);
     };
     Ok(Some(RunFacts {
-        root_workflow_run_id: facts_column(&row, "root_workflow_run_id"),
-        depth: facts_column(&row, "depth"),
-        workflow_version_id: facts_column(&row, "workflow_version_id"),
-        ended_at: facts_column(&row, "ended_at"),
+        root_workflow_run_id: facts_column(&row, "root_workflow_run_id")?,
+        depth: facts_column(&row, "depth")?,
+        workflow_version_id: facts_column(&row, "workflow_version_id")?,
+        ended_at: facts_column(&row, "ended_at")?,
     }))
 }
 
 /// Reads the run hook plan of `run`. `None`: the run has no row (its range was
 /// dropped, or no such run).
+///
+/// Errors: a failed statement; a stored hook list or a target that breaks its
+/// contract ([`BrokerError::ReadContract`]).
 pub(crate) async fn read_run_hook_plan_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -165,13 +170,7 @@ pub(crate) async fn read_run_hook_plan_in(
     )?;
     let stored: Option<Vec<i32>> = column(&version_row, &READ_VERSION_HOOKS, "hook_target_ids")?;
     let priority: i16 = column(&version_row, &READ_VERSION_HOOKS, "wake_up_priority")?;
-    let shown = stored.clone();
-    let hooks = DeclaredEndHooks::from_stored(stored).unwrap_or_else(|cause| {
-        panic!(
-            "workflow version {version_id}: stored run hook list {shown:?}: {cause}, outside its \
-             CHECK"
-        )
-    });
+    let hooks = stored_hook_list(&format!("workflow version {version_id}"), stored)?;
     let targets = match &hooks {
         DeclaredEndHooks::NoHooks => HookTargets::default(),
         DeclaredEndHooks::Listed(list) => {
@@ -192,13 +191,19 @@ pub(crate) async fn read_run_hook_plan_in(
     }))
 }
 
+/// The name of the read of the run facts in logs and decode errors.
+const RUN_FACTS_STATEMENT: &str = "end_hooks_read_run_facts";
+
 /// One column of the run facts row: the statement names its type.
 fn facts_column<'row, T: tokio_postgres::types::FromSql<'row>>(
     row: &'row tokio_postgres::Row,
-    name: &'static str,
-) -> T {
-    row.try_get(name)
-        .unwrap_or_else(|cause| panic!("end hooks: run facts row column {name}: {cause}"))
+    column: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(column).map_err(|cause| RowDecodeError::Column {
+        statement: RUN_FACTS_STATEMENT,
+        column,
+        cause,
+    })
 }
 
 /// The wake-up that ends the run, or none.
@@ -263,6 +268,8 @@ pub(crate) async fn end_workflow_run_in(
 
 /// As [`end_workflow_run_in`], with the plan that the caller read before it
 /// took the plan's limit key locks ([`EndLimitLocks::HeldByTheCaller`]).
+///
+/// Panics (a defect of the caller): the plan of another run.
 pub(crate) async fn end_workflow_run_with_plan_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -290,11 +297,11 @@ pub(crate) async fn end_workflow_run_with_plan_in(
         }
         ("LOST_CLAIM", _) => Ok(WorkflowRunEndWrite::LostClaim),
         ("RUN_ABSENT", _) => Ok(WorkflowRunEndWrite::RunAbsent),
-        (other, found_at) => panic!(
-            "horsies_end_workflow_run answered {other:?} with ended_at {found_at:?} for run {}, \
-             outside its answers",
-            end.run.workflow_run_id
-        ),
+        (other, found_at) => Err(ContractBreach::impossible(
+            format!("the end of workflow run {}", end.run.workflow_run_id),
+            format!("horsies_end_workflow_run answered {other:?} with the end time {found_at:?}"),
+        )
+        .into()),
     }
 }
 
@@ -305,8 +312,8 @@ pub(crate) async fn end_workflow_run_with_plan_in(
 /// `horsies_error_codes` in `tx` when it is new.
 ///
 /// Errors: [`BrokerError`] for a statement that failed, and
-/// [`BrokerError::HistoryReadContract`] for a stored error that has the
-/// envelope header and does not decode.
+/// [`BrokerError::ReadContract`] for a stored error that has the envelope
+/// header and does not decode.
 async fn end_event_data_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -321,13 +328,10 @@ async fn end_event_data_in(
         (Some(bytes), true) if is_step_error_envelope(bytes) => bytes,
         _ => return Ok(None),
     };
-    let decoded = decode_step_error_envelope(envelope).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!(
-            "the stored error of the failed workflow run {} does not decode: {cause}",
-            end.run.workflow_run_id
-        ))
-    })?;
-    let code = stored_error_code_of(&decoded.code)?;
+    let run = format!("the failed workflow run {}", end.run.workflow_run_id);
+    let decoded = decode_step_error_envelope(envelope)
+        .map_err(|cause| ContractBreach::does_not_decode(format!("the error of {run}"), cause))?;
+    let code = stored_error_code_of(&decoded.code, &run)?;
     let id = lookup_error_code_id_in(tx, log, &code, deadline).await?;
     Ok(Some(id.to_be_bytes().to_vec()))
 }
@@ -335,7 +339,7 @@ async fn end_event_data_in(
 /// The SQLSTATE that `horsies_end_workflow_run` raises for an end to cancelled
 /// or expired that names no ending cause on a run that is not ending. Nothing of
 /// the call is written.
-const ENDING_CAUSE_MISSING_SQLSTATE: &str = "22H01";
+pub(crate) const ENDING_CAUSE_MISSING_SQLSTATE: &str = "22H01";
 
 /// Whether the server refused the end with [`ENDING_CAUSE_MISSING_SQLSTATE`].
 fn is_ending_cause_missing(failure: &StatementFailure) -> bool {
@@ -407,46 +411,66 @@ async fn call_end_function_in(
 
 /// The run ended with the version that the plan read: the end holds the run
 /// row now, and a version move between the plan read and the end would start
-/// the hooks of another version. A difference is a defect of the caller's
-/// fence: the transaction ends with nothing written.
+/// the hooks of another version.
+///
+/// Errors: a failed statement; no run row, or another version
+/// ([`BrokerError::ReadContract`]). The caller rolls back, so nothing is written.
 async fn confirm_version_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     plan: &RunHookPlan,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let Some(confirmed) = read_run_facts_in(tx, log, plan.owner.run, deadline).await? else {
-        panic!(
-            "run {} has no row right after this transaction wrote its end",
-            plan.owner.run.workflow_run_id
-        );
-    };
-    assert!(
-        confirmed.workflow_version_id == plan.workflow_version_id,
-        "run {} ended with version {} but its run hooks were read from version {}",
-        plan.owner.run.workflow_run_id,
-        confirmed.workflow_version_id,
-        plan.workflow_version_id
-    );
-    Ok(())
+    let confirmed = read_ended_run_facts_in(tx, log, plan, deadline).await?;
+    match confirmed.workflow_version_id == plan.workflow_version_id {
+        true => Ok(()),
+        false => Err(ContractBreach::impossible(
+            ended_run(plan),
+            format!(
+                "it ended with the version {} and its hooks were read from the version {}",
+                confirmed.workflow_version_id, plan.workflow_version_id
+            ),
+        )
+        .into()),
+    }
+}
+
+/// The run of `plan`, which this transaction ended, as the subject of a breach.
+/// Pure.
+fn ended_run(plan: &RunHookPlan) -> String {
+    format!("workflow run {}", plan.owner.run.workflow_run_id)
+}
+
+/// The facts of the run of `plan`, which this transaction ended.
+///
+/// Errors: a failed statement; no run row ([`BrokerError::ReadContract`]).
+async fn read_ended_run_facts_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    plan: &RunHookPlan,
+    deadline: WorkDeadline,
+) -> Result<RunFacts, BrokerError> {
+    let facts = read_run_facts_in(tx, log, plan.owner.run, deadline).await?;
+    let place = "horsies_workflow_runs, right after this transaction wrote its end";
+    Ok(facts.ok_or_else(|| ContractBreach::row_missing(ended_run(plan), place))?)
 }
 
 /// Starts the run hooks of `plan`'s run, which a statement of this transaction
 /// ended (the refusal of a run at its limit arrival ends it inside the arrival
 /// function). The caller holds the plan's limit key locks.
+///
+/// Errors: a failed statement; a run that has no row, no end time or another
+/// version ([`BrokerError::ReadContract`]). The caller rolls back.
 pub(crate) async fn start_run_hooks_of_ended_run_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     plan: &RunHookPlan,
     deadline: WorkDeadline,
 ) -> Result<HookStartReport, BrokerError> {
-    let run = plan.owner.run.workflow_run_id;
-    let Some(facts) = read_run_facts_in(tx, log, plan.owner.run, deadline).await? else {
-        panic!("run {run} has no row right after this transaction wrote its end");
-    };
-    let Some(ended_at) = facts.ended_at else {
-        panic!("run {run} is not ended where this transaction reported its end");
-    };
+    let facts = read_ended_run_facts_in(tx, log, plan, deadline).await?;
+    let ended_at = facts.ended_at.ok_or_else(|| {
+        ContractBreach::fact_missing(ended_run(plan), "end time after a statement ended it")
+    })?;
     confirm_version_in(tx, log, plan, deadline).await?;
     plan.start_in(tx, log, ended_at, deadline).await
 }

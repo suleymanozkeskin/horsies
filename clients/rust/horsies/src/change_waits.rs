@@ -341,7 +341,10 @@ pub(crate) fn decode_state<N: FromAnyRefusal>(
         )
         | ChangeAnswer::Replied { .. }
         | ChangeAnswer::ReplyNotComing { .. }
-        | ChangeAnswer::ReplySignalNotFound) => unexpected("ChangeOf::state", "a state", &other),
+        | ChangeAnswer::ReplySignalNotFound
+        | ChangeAnswer::EndedValueTooLarge { .. }) => {
+            unexpected("ChangeOf::state", "a state", &other)
+        }
     }
 }
 
@@ -391,7 +394,8 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
         )
         | ChangeAnswer::Replied { .. }
         | ChangeAnswer::ReplyNotComing { .. }
-        | ChangeAnswer::ReplySignalNotFound) => {
+        | ChangeAnswer::ReplySignalNotFound
+        | ChangeAnswer::EndedValueTooLarge { .. }) => {
             unexpected("ChangeOf::published", "a published value", &other)
         }
     };
@@ -487,7 +491,10 @@ pub(crate) fn decode_reply<R: Value>(
             | ChangeMemberRefusal::RunOfAnotherDefinition { .. }
             | ChangeMemberRefusal::PublishedValueNotDeclared { .. }
             | ChangeMemberRefusal::TokenOfAnotherRun { .. },
-        )) => unexpected("ChangeOf::reply", "a reply", &other),
+        )
+        | ChangeAnswer::EndedValueTooLarge { .. }) => {
+            unexpected("ChangeOf::reply", "a reply", &other)
+        }
     }
 }
 
@@ -690,7 +697,8 @@ pub(crate) fn decode_end<
         ChangeAnswer::Observed(fact) => fact,
         other @ (ChangeAnswer::Replied { .. }
         | ChangeAnswer::ReplyNotComing { .. }
-        | ChangeAnswer::ReplySignalNotFound) => unexpected("ChangeOf::end", "an end", &other),
+        | ChangeAnswer::ReplySignalNotFound
+        | ChangeAnswer::EndedValueTooLarge { .. }) => unexpected("ChangeOf::end", "an end", &other),
     };
     let end = end_read_of(codec, run, fact);
     match end_result_of::<T, E, M>(CallName::Wait, end, value_of_json::<T>, E::read_stored) {

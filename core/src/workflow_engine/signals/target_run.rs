@@ -16,12 +16,13 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
@@ -50,12 +51,6 @@ static RUN_LOCK_KEYS: TypedStatement = TypedStatement::new(
     "SELECT u.id, horsies.horsies_workflow_run_lock_key(u.id) AS lock_key \
      FROM unnest($1::uuid[]) AS u(id)",
     &[ParameterType::UuidArray],
-);
-
-static LEAF_PRESENT: TypedStatement = TypedStatement::new(
-    "signals_run_leaf_present",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
-    &[ParameterType::Text],
 );
 
 /// Arms the wake of a run ([`WakeDue`]). `$7`: whether the entry keeps the
@@ -165,9 +160,8 @@ pub(crate) async fn lock_runs_in_key_order_in(
     let mut mode_by_key: BTreeMap<i32, RunLockMode> = BTreeMap::new();
     for (id, mode) in runs {
         let Some(&key) = key_of.get(id) else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "workflow run lock key of run {id} was not computed"
-            )));
+            let key = format!("the lock key of workflow run {id}");
+            return Err(ContractBreach::impossible(key, "its read answered no row").into());
         };
         let entry = mode_by_key.entry(key).or_insert(*mode);
         *entry = (*entry).max(*mode);
@@ -200,8 +194,10 @@ pub(crate) struct WorkflowRunLeaves {
     pub wake_ups: String,
 }
 
-/// The leaves of one workflow run. `None`: its class is not registered or its
-/// run leaf no longer exists (the range was dropped by retention).
+/// The leaves of one workflow run, whose run leaf `tx` holds from here on
+/// ([`hold_leaf_in`]): no later read of `tx` finds one of them gone. `None`:
+/// its class is not registered or its run leaf no longer exists (the range was
+/// dropped by retention).
 pub(crate) async fn workflow_run_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -225,13 +221,10 @@ pub(crate) async fn workflow_run_leaves_in(
         published: leaf("horsies_workflow_run_published_values")?,
         wake_ups: leaf("horsies_workflow_run_wake_ups")?,
     };
-    let probe = LEAF_PRESENT.bind().value(&leaves.run).finish();
-    let rows = query_in(tx, log, &probe, deadline).await?;
-    let present = match first_row(rows) {
-        Some(row) => column::<bool>(&row, &LEAF_PRESENT, "present")?,
-        None => false,
-    };
-    Ok(present.then_some(leaves))
+    match hold_leaf_in(tx, log, &leaves.run, deadline).await? {
+        LeafPresence::Present => Ok(Some(leaves)),
+        LeafPresence::Missing => Ok(None),
+    }
 }
 
 /// Where the wake-ups of a run claim: its declared route, or its isolated route.
@@ -405,16 +398,14 @@ impl TargetRunFacts {
     /// The definition that the run `workflow_run_id` is a run of, as a refusal
     /// names it. Pure.
     ///
-    /// Errors: a stored workflow name that is no registered name is a broken
-    /// contract of the history read.
+    /// Errors: the stored workflow name is no registered name.
     pub(crate) fn definition_name(
         &self,
         workflow_run_id: Uuid,
-    ) -> Result<RegisteredName, BrokerError> {
+    ) -> Result<RegisteredName, ContractBreach> {
         RegisteredName::new(self.workflow_name.clone()).map_err(|cause| {
-            BrokerError::HistoryReadContract(format!(
-                "the stored workflow name of run {workflow_run_id} is no registered name: {cause}"
-            ))
+            let name = format!("the stored workflow name of workflow run {workflow_run_id}");
+            ContractBreach::does_not_decode(name, cause)
         })
     }
 }
@@ -553,18 +544,15 @@ pub(crate) async fn arm_run_wake_in_tx(
         .value(&window_end)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
+    let run = location.workflow_run_id;
     let Some(row) = first_row(rows) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "workflow version {} of run {} has no wake-up route",
-            facts.wake_version_id, location.workflow_run_id
-        )));
+        let version = format!("version {} of workflow run {run}", facts.wake_version_id);
+        return Err(ContractBreach::fact_missing(version, "wake-up route").into());
     };
     match (due, ArmAnswer::of_row(&row)?) {
         (WakeDue::AtItsStart(_), ArmAnswer::Inserted) => {
-            Err(BrokerError::HistoryReadContract(format!(
-                "workflow run {} never began and has no wake-up entry of its start",
-                location.workflow_run_id
-            )))
+            let run = format!("workflow run {run}, which never began,");
+            Err(ContractBreach::fact_missing(run, "wake-up entry of its start").into())
         }
         (
             WakeDue::AtItsStart(_),

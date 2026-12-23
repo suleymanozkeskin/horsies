@@ -2,11 +2,11 @@
 //!
 //! A transaction that can write a run, wake-up, step or wait end fact marks
 //! the workflow run it watches. Before `COMMIT` this module reads the rows
-//! that this transaction wrote (`xmin` is the current transaction id) and
-//! returns them unchanged. After `COMMIT` succeeds, [`submit_commit_spans`]
-//! decodes those rows, builds one span record for each end fact the
-//! transaction wrote, and hands the records to the process sink. A row that
-//! does not decode is logged and dropped; it never changes the end outcome.
+//! that this transaction wrote (`written_by!`) and returns them unchanged.
+//! After `COMMIT` succeeds, [`submit_commit_spans`] decodes those rows, builds
+//! one span record for each end fact the transaction wrote, and hands the
+//! records to the process sink. A row that does not decode is logged and
+//! dropped; it never changes the end outcome.
 
 use std::collections::HashMap;
 
@@ -16,12 +16,23 @@ use opentelemetry::KeyValue;
 use uuid::Uuid;
 
 use super::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
+use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Row, SqlScript, Transaction, WorkDeadline};
 use crate::telemetry::logs::{FieldForm, IdField};
 use crate::telemetry::otlp::id_attribute;
 
-const READ_ENDED_RUN: &str = "SELECT r.id, r.root_workflow_run_id, r.trace_carrier, \
+/// The predicate "the transaction with the 64-bit id `$id` wrote the row `$row`".
+/// `xmin` holds the lower 32 bits of an id, so the predicate compares those: the
+/// upper half is above zero after the first 2^32 transactions of a server.
+macro_rules! written_by {
+    ($row:literal, $id:literal) => {
+        concat!($row, ".xmin = (", $id, ")::xid")
+    };
+}
+
+const READ_ENDED_RUN: &str = concat!(
+    "SELECT r.id, r.root_workflow_run_id, r.trace_carrier, \
      r.run_trace_id, r.run_span_id, r.started_at, r.ended_at, r.state, r.form, r.depth, \
      r.origin, r.workflow_version_id, wf.name AS workflow_name \
      FROM horsies.horsies_workflow_runs r \
@@ -29,7 +40,9 @@ const READ_ENDED_RUN: &str = "SELECT r.id, r.root_workflow_run_id, r.trace_carri
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE r.id = $1 AND r.retention_class_id = $2 \
        AND r.ended_at IS NOT NULL AND r.state BETWEEN 7 AND 10 \
-       AND r.xmin::text::bigint = pg_current_xact_id()::text::bigint";
+       AND ",
+    written_by!("r", "pg_current_xact_id()"),
+);
 
 const READ_RUN_SIGNALS: &str = "SELECT s.signal_seq, s.signal_name_id, n.name, \
      s.accept_answer, s.consumed_by_step_seq, s.arrived_at, st.ended_at AS consumed_step_ended_at \
@@ -42,7 +55,8 @@ const READ_RUN_SIGNALS: &str = "SELECT s.signal_seq, s.signal_name_id, n.name, \
      WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
      ORDER BY s.signal_seq LIMIT $3";
 
-const READ_ENDED_WAKE_UPS: &str = "SELECT wu.workflow_run_id, wu.span_id, wu.wake_up_generation, \
+const READ_ENDED_WAKE_UPS: &str = concat!(
+    "SELECT wu.workflow_run_id, wu.span_id, wu.wake_up_generation, \
      wu.began_at, wu.ended_at, wu.worker_id, wu.steps_recorded, wu.ended_how, \
      r.run_trace_id, r.run_span_id, r.root_workflow_run_id, wf.name AS workflow_name \
      FROM horsies.horsies_workflow_run_wake_ups wu \
@@ -52,10 +66,13 @@ const READ_ENDED_WAKE_UPS: &str = "SELECT wu.workflow_run_id, wu.span_id, wu.wak
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE wu.workflow_run_id = $1 AND wu.retention_class_id = $2 \
        AND wu.ended_at IS NOT NULL \
-       AND wu.xmin::text::bigint = pg_current_xact_id()::text::bigint \
-     ORDER BY wu.wake_up_generation";
+       AND ",
+    written_by!("wu", "pg_current_xact_id()"),
+    " ORDER BY wu.wake_up_generation",
+);
 
-const READ_ENDED_STEPS: &str = "SELECT s.workflow_run_id, s.span_id, s.wake_up_span_id, \
+const READ_ENDED_STEPS: &str = concat!(
+    "SELECT s.workflow_run_id, s.span_id, s.wake_up_span_id, \
      s.step_seq, s.kind, s.state, s.started_at, s.ended_at, r.run_trace_id, \
      r.root_workflow_run_id \
      FROM horsies.horsies_workflow_run_steps s \
@@ -63,15 +80,19 @@ const READ_ENDED_STEPS: &str = "SELECT s.workflow_run_id, s.span_id, s.wake_up_s
        ON r.id = s.workflow_run_id AND r.retention_class_id = s.retention_class_id \
      WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
        AND s.ended_at IS NOT NULL AND s.state BETWEEN 4 AND 8 \
-       AND s.xmin::text::bigint = pg_current_xact_id()::text::bigint \
-     ORDER BY s.step_seq";
+       AND ",
+    written_by!("s", "pg_current_xact_id()"),
+    " ORDER BY s.step_seq",
+);
 
-const READ_ENDED_STEP_SIGNALS: &str = "WITH ended AS ( \
-         SELECT workflow_run_id, step_seq FROM horsies.horsies_workflow_run_steps \
-         WHERE workflow_run_id = $1 AND retention_class_id = $2 \
-           AND ended_at IS NOT NULL AND state BETWEEN 4 AND 8 \
-           AND xmin::text::bigint = pg_current_xact_id()::text::bigint \
-     ), numbered AS ( \
+const READ_ENDED_STEP_SIGNALS: &str = concat!(
+    "WITH ended AS ( \
+         SELECT s.workflow_run_id, s.step_seq FROM horsies.horsies_workflow_run_steps s \
+         WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+           AND s.ended_at IS NOT NULL AND s.state BETWEEN 4 AND 8 \
+           AND ",
+    written_by!("s", "pg_current_xact_id()"),
+    " ), numbered AS ( \
          SELECT sig.consumed_by_step_seq AS step_seq, sig.signal_seq, n.name, sig.arrived_at, \
                 row_number() OVER ( \
                     PARTITION BY sig.consumed_by_step_seq ORDER BY sig.signal_seq \
@@ -85,7 +106,8 @@ const READ_ENDED_STEP_SIGNALS: &str = "WITH ended AS ( \
            AND sig.consumed_by_step_seq IS NOT NULL \
      ) \
      SELECT step_seq, signal_seq, name, arrived_at FROM numbered \
-     WHERE rn <= $3 ORDER BY step_seq, signal_seq";
+     WHERE rn <= $3 ORDER BY step_seq, signal_seq",
+);
 
 static SAVEPOINT_SPANS: SqlScript = SqlScript::new(
     "hierarchy_commit_spans_savepoint",
@@ -235,12 +257,17 @@ fn logged_id(row: &Row, name: &'static str) -> Option<tracing::field::DisplayVal
     get::<Uuid>(row, name).ok().map(tracing::field::display)
 }
 
-fn get<T>(row: &Row, name: &'static str) -> Result<T, BrokerError>
+/// The column `name` of a row that [`read_commit_span_rows_in`] read. Pure.
+///
+/// Errors: the column does not decode.
+fn get<T>(row: &Row, name: &'static str) -> Result<T, RowDecodeError>
 where
     T: for<'a> crate::db::FromSql<'a>,
 {
-    row.try_get(name).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("hierarchy span read: column {name}: {cause}"))
+    row.try_get(name).map_err(|cause| RowDecodeError::Column {
+        statement: "hierarchy_commit_spans",
+        column: name,
+        cause,
     })
 }
 
@@ -638,6 +665,40 @@ mod tests {
 
     use super::{wake_up_end_text, wake_up_is_error};
     use crate::catalog::WakeUpEndCode;
+    use crate::test_support::TestDatabase;
+
+    /// Every row of a catalog table, with the id of its writer as a server gives
+    /// it in the first three epochs of 2^32 transactions, and with the next id.
+    #[tokio::test]
+    async fn the_writer_of_a_row_is_found_above_the_first_2_to_the_32_transactions() {
+        let database = TestDatabase::create_empty().await;
+        let client = database.connect().await;
+        let row = client
+            .query_one(
+                concat!(
+                    "SELECT bool_and(",
+                    written_by!(
+                        "r",
+                        "((r.xmin::text::bigint + epoch * 4294967296)::text)::xid8"
+                    ),
+                    "), bool_or(",
+                    written_by!(
+                        "r",
+                        "((r.xmin::text::bigint + epoch * 4294967296 + 1)::text)::xid8"
+                    ),
+                    ") FROM pg_catalog.pg_namespace r, generate_series(0::bigint, 2) AS epoch"
+                ),
+                &[],
+            )
+            .await
+            .expect("compare the writers");
+        assert_eq!(
+            (row.get::<_, bool>(0), row.get::<_, bool>(1)),
+            (true, false),
+            "(the writer is found, the next transaction is not)"
+        );
+        database.drop().await;
+    }
 
     /// The span of a wake-up names each end code of the catalog with a text of
     /// its own.

@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_on, StatementLog,
 };
@@ -136,15 +137,20 @@ fn kind_of(retention: RetentionWire) -> RetentionKind {
     }
 }
 
-fn wire_of(kind: RetentionKind) -> Result<RetentionWire, BrokerError> {
+/// The public form of the stored `kind` of the class `retention_class_id`.
+/// Pure.
+///
+/// Errors: a period outside the bounds of a retention period.
+fn wire_of(retention_class_id: i16, kind: RetentionKind) -> Result<RetentionWire, ContractBreach> {
     match kind {
         RetentionKind::Forever => Ok(RetentionWire::Forever),
         RetentionKind::Period { days } => RetentionDays::new(days)
             .map(RetentionWire::Days)
-            .map_err(|err| {
-                BrokerError::HistoryReadContract(format!(
-                    "stored retention period_days {days} is outside wire bounds: {err}"
-                ))
+            .map_err(|cause| {
+                ContractBreach::does_not_decode(
+                    format!("retention class {retention_class_id}"),
+                    format!("its period of {days} days: {cause}"),
+                )
             }),
     }
 }
@@ -246,11 +252,9 @@ impl DurableRegistryCache {
             return Ok(Err(crate::catalog::DeployCode::TaskNotQueued));
         }
         let class_id: Option<i16> = column(&row, &LOOKUP_TASK_DEFAULT_CLASS, "retention_class_id")?;
-        let Some(id) = class_id else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "queued task {task_name} has no retention_class_id"
-            )));
-        };
+        let id = class_id.ok_or_else(|| {
+            ContractBreach::fact_missing(format!("queued task {task_name:?}"), "retention class")
+        })?;
         Ok(Ok(id))
     }
 
@@ -297,7 +301,7 @@ impl DurableRegistryCache {
             .get(&retention_class_id)
             .copied()
         {
-            return wire_of(kind).map(Some);
+            return Ok(Some(wire_of(retention_class_id, kind)?));
         }
         self.db_lookups.fetch_add(1, Ordering::AcqRel);
         let deadline = pool.worker_parent_work_deadline();
@@ -313,22 +317,22 @@ impl DurableRegistryCache {
         let family_code: i16 = column(&row, &LOOKUP_CLASS_BY_ID, "family")?;
         let kind_code: i16 = column(&row, &LOOKUP_CLASS_BY_ID, "kind")?;
         let period_days: Option<i16> = column(&row, &LOOKUP_CLASS_BY_ID, "period_days")?;
-        let family = RetentionFamily::from_i16(family_code).map_err(|err| {
-            BrokerError::HistoryReadContract(format!(
-                "invalid retention family {family_code}: {err}"
-            ))
-        })?;
+        let class = format!("retention class {retention_class_id}");
+        let family = RetentionFamily::from_i16(family_code)
+            .map_err(|cause| ContractBreach::does_not_decode(&class, cause))?;
         let kind = match (kind_code, period_days) {
             (1, Some(days)) => RetentionKind::Period { days },
             (2, None) => RetentionKind::Forever,
-            other => {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "invalid retention class shape {other:?} for id {retention_class_id}"
-                )))
+            (kind, days) => {
+                return Err(ContractBreach::impossible(
+                    class,
+                    format!("it has the kind {kind} with the period {days:?}"),
+                )
+                .into())
             }
         };
         self.remember_retention(family, kind, retention_class_id);
-        wire_of(kind).map(Some)
+        Ok(Some(wire_of(retention_class_id, kind)?))
     }
 
     /// Resolves `(owner, name)` to its `value_name_id`: from the cache, else

@@ -28,6 +28,7 @@ use crate::operations::wire::families::sends::test_support::{
     key, outbox_definitions, slot, task, task_item, whole, workflow_item,
 };
 use crate::operations::wire::test_support::{answered, refused};
+use crate::test_support::broken_rows::change_one_row;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -51,6 +52,19 @@ impl ValueCodec for NeverDecodesCodec {
 
     fn decode(&self, _stored: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
         None
+    }
+}
+
+/// A codec that encodes plainly and decodes every custom value to `{}`.
+struct EmptyObjectCodec;
+
+impl ValueCodec for EmptyObjectCodec {
+    fn encode(&self, plain: &[u8], _context: &CodecContext) -> Vec<u8> {
+        plain.to_vec()
+    }
+
+    fn decode(&self, _stored: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(b"{}".to_vec())
     }
 }
 
@@ -281,6 +295,56 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
             code: DeployCode::TaskNotRegistered,
         })
     );
+    app.close().await;
+}
+
+/// The stored options of the task of one send do not read. The send stays queued
+/// with an error that names the task, and the relay applies the call behind it.
+#[tokio::test]
+async fn an_outbox_send_of_a_task_with_broken_options_stays_queued_and_the_next_call_applies() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = outbox_definitions();
+    let mut behind = defs.tasks[0].clone();
+    behind.name = "shared_task".to_owned();
+    defs.tasks.push(behind);
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let input = b"{}";
+    for name in ["plain_task", "shared_task"] {
+        let call = json!({ "task": task(name), "item": task_item(whole(input)) });
+        let (_record, answer) = app
+            .call_wire(&client, "send_task_in_caller", call, input)
+            .await;
+        assert_eq!(answer["kind"], "queued", "{answer}");
+    }
+    sql::query(
+        "WITH broken AS ( \
+             INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+             VALUES (9999, gen_random_uuid(), convert_to('no options', 'UTF8')) \
+             RETURNING options_id \
+         ) \
+         UPDATE horsies.horsies_task_names SET options_id = (SELECT options_id FROM broken) \
+         WHERE name = 'plain_task'",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("break the stored options of the task");
+
+    let report = relay_pass(&fx.core, &app).await;
+
+    assert_eq!(report.applied, 1, "the call behind the broken one applies");
+    let [failure] = report.failed.as_slice() else {
+        panic!("one send has broken options: {:?}", report.failed);
+    };
+    let text = failure.cause.to_string();
+    assert!(
+        text.starts_with("the options row of task \"plain_task\" does not decode"),
+        "{text}"
+    );
+    assert_eq!(app.row_count().await, 1, "the broken send stays queued");
     app.close().await;
 }
 
@@ -685,6 +749,70 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
     h.teardown().await;
 }
 
+/// The key of a signal-or-start names a run whose row is gone. The call stays
+/// queued with an error that names the run, and the relay applies the call behind
+/// it.
+#[tokio::test]
+async fn an_outbox_signal_or_start_whose_key_names_a_lost_run_stays_queued_and_the_next_applies() {
+    if !in_own_process() {
+        return;
+    }
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    }
+    .with_signal("approval", 4);
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    let app = AppOutboxFixture::new().await;
+    let definitions = durable_definitions();
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), definitions);
+    let mut item = workflow_item(slot(0, 2));
+    item["key"] = key("one-key");
+    let signal_or_start = json!({
+        "workflow": durable_target(),
+        "item": item,
+        "signal": { "name": "approval", "payload": slot(2, 4) },
+    });
+    let operation = "signal_or_start_workflow_in_caller";
+    let values = b"{}\"go\"";
+    let (first, _answer) = app
+        .call_wire(&client, operation, signal_or_start.clone(), values)
+        .await;
+    assert_eq!(relay_pass(&h.pool, &app).await.applied, 1);
+    let lost = first.command_id;
+    change_one_row(
+        h.db.client(),
+        "DELETE FROM horsies.horsies_workflow_runs WHERE id = $1",
+        &[&lost],
+    )
+    .await;
+    let (broken, _answer) = app
+        .call_wire(&client, operation, signal_or_start, values)
+        .await;
+    let start = json!({ "workflow": durable_target(), "item": workflow_item(whole(b"{}")) });
+    let _behind = app
+        .call_wire(&client, "start_workflow_in_caller", start, b"{}")
+        .await;
+
+    let report = relay_pass(&h.pool, &app).await;
+
+    assert_eq!(report.applied, 1, "the call behind the broken one applies");
+    let [failure] = report.failed.as_slice() else {
+        panic!("one key names a lost run: {:?}", report.failed);
+    };
+    assert_eq!(
+        failure.cause.to_string(),
+        format!(
+            "workflow run {lost}, which the key of command {} names, has no row in \
+             horsies_workflow_runs",
+            broken.command_id
+        )
+    );
+    assert_eq!(app.row_count().await, 1, "the broken call stays queued");
+    app.close().await;
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_names_form_outbox_workflow_rerun_resolves_its_source_and_applies() {
     if !in_own_process() {
@@ -1080,7 +1208,8 @@ async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found
 }
 
 #[tokio::test]
-async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_apply_refused() {
+async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits_for_one_that_can()
+{
     if !in_own_process() {
         return;
     }
@@ -1105,26 +1234,32 @@ async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_
         .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
         .await;
     assert_eq!(answer["kind"], "deferred", "{answer}");
-    let report = relay_app_outbox(
-        &h.pool,
-        &app.pool,
-        &app.outbox,
-        StatementLog::Off,
-        None,
-        None,
-        RELAY_BATCH,
-    )
-    .await
-    .expect("the relay answers the undecodable input");
-    assert_eq!((report.applied, report.refused), (0, 1));
-    let answer_client = answer_client(h.db.url(), app.manifest.clone());
-    let refusal = wire_answer_refusal(&answer_client, &record).await;
-    assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
-    assert_eq!(
-        refusal["cause"],
-        json!({ "class": "Deploy", "code": "RUN_VALUE_UNREADABLE" }),
-        "{refusal}"
-    );
+    let relay_with = |codec: Option<&'static dyn ValueCodec>| {
+        relay_app_outbox(
+            &h.pool,
+            &app.pool,
+            &app.outbox,
+            StatementLog::Off,
+            None,
+            codec,
+            RELAY_BATCH,
+        )
+    };
+    let without_codec = relay_with(None).await.expect("a pass without the codec");
+    assert_eq!((without_codec.applied, without_codec.refused), (0, 0));
+    let failed: Vec<Uuid> = without_codec
+        .failed
+        .iter()
+        .map(|failure| failure.command_id)
+        .collect();
+    assert_eq!(failed, [record.command_id], "{without_codec:?}");
+    assert_eq!(app.row_count().await, 1, "the rerun stays in the outbox");
+
+    let with_codec = relay_with(Some(&EmptyObjectCodec))
+        .await
+        .expect("a pass with the codec");
+    assert_eq!((with_codec.applied, with_codec.refused), (1, 0));
+    assert_eq!(app.row_count().await, 0);
     app.close().await;
     h.teardown().await;
 }

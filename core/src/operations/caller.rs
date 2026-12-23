@@ -15,6 +15,7 @@
 )]
 
 pub mod call_error;
+pub(crate) mod clock;
 pub mod database;
 pub mod failure;
 pub mod rollback_only;

@@ -11,21 +11,25 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Display;
 
 use super::{bound, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
-    refuse_hook_target_rows_above_maximum, refuse_schedule_name_owned_by_data, RunLimitDefinition,
-    ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
+    compare_version_hooks, compare_version_wait_edges, compare_workflow_form,
+    refuse_hook_target_rows_above_maximum, refuse_schedule_name_owned_by_data, stored_wait_edge,
+    RunLimitDefinition, ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
+    READ_VERSION_WAIT_EDGES_SQL,
 };
 use crate::broker::registries::{
-    HookTargetSpec, RegistrationError, RegistrationRequest, RunLimitScope,
-    WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
+    EndHookDeadline, HookTargetSpec, RegistrationError, RegistrationRequest, RunLimitScope,
+    WaitEdgeSpec, WorkflowForm, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
 };
-use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
+use crate::db::{CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline};
 use crate::workflow_engine::hooks::target_ids::{
     COUNT_HOOK_TARGETS_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
@@ -56,16 +60,32 @@ static QUEUE_ROWS: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray, ParameterType::Int8],
 );
 
+static WORKFLOW_FORM_ROWS: TypedStatement = TypedStatement::new(
+    "check_live_workflow_form_rows",
+    "SELECT name, form FROM horsies.horsies_workflows WHERE name = ANY ($1::text[]) \
+     ORDER BY name LIMIT $2::bigint",
+    &[ParameterType::TextArray, ParameterType::Int8],
+);
+
 static VERSION_ROWS: TypedStatement = TypedStatement::new(
     "check_live_version_rows",
-    "SELECT f.name AS workflow, v.version, v.wake_up_queue_id, v.wake_up_priority, \
-            v.execution_mode, v.run_limit_id, v.run_limit_scope, v.run_deadline_kind, \
+    "SELECT f.name AS workflow, f.form, v.workflow_version_id, v.version, v.wake_up_queue_id, \
+            v.wake_up_priority, v.execution_mode, v.run_limit_id, v.run_limit_scope, \
+            v.run_deadline_kind, \
             (EXTRACT(EPOCH FROM v.run_deadline_length) * 1000000)::int8 AS deadline_us, \
-            v.signal_name_ids \
+            v.signal_name_ids, v.hook_target_ids \
      FROM horsies.horsies_workflow_versions v \
      JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
      WHERE f.name = ANY ($1::text[]) ORDER BY f.name, v.version LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
+);
+
+/// The wait edges of the versions `$1`. No bound of its own: a version has at
+/// most one edge for each entry of its two definition lists.
+static VERSION_WAIT_EDGES: TypedStatement = TypedStatement::new(
+    "check_live_version_wait_edges",
+    READ_VERSION_WAIT_EDGES_SQL,
+    &[ParameterType::Int4Array],
 );
 
 static SIGNAL_ROWS: TypedStatement = TypedStatement::new(
@@ -119,6 +139,13 @@ pub enum RegistryConflict {
     TaskRunLimit { task: String, detail: String },
     /// A code schedule of this build has the name of a data schedule.
     ScheduleNameOwnedByData { schedule: String },
+    /// A workflow of this build has another form than the stored workflow of
+    /// its name. The registry keeps the form for every version.
+    WorkflowForm {
+        workflow: String,
+        stored: WorkflowForm,
+        declared: WorkflowForm,
+    },
     /// A workflow version of this build differs from its stored definition.
     VersionDefinition {
         workflow: String,
@@ -141,7 +168,7 @@ pub(super) enum NotAConflict {
 impl RegistryConflict {
     /// The conflict of a refusal of the compare functions.
     ///
-    /// Errors: [`NotAConflict`] for a refusal that is none of the five.
+    /// Errors: [`NotAConflict`] for a refusal that is none of the six.
     pub(super) fn of_refusal(refusal: RegistrationError) -> Result<Self, NotAConflict> {
         match refusal {
             RegistrationError::RunLimitDefinitionConflict {
@@ -162,6 +189,15 @@ impl RegistryConflict {
             RegistrationError::ScheduleNameOwnedByData { name } => {
                 Ok(Self::ScheduleNameOwnedByData { schedule: name })
             }
+            RegistrationError::WorkflowFormConflict {
+                workflow_name,
+                stored,
+                declared,
+            } => Ok(Self::WorkflowForm {
+                workflow: workflow_name,
+                stored,
+                declared,
+            }),
             RegistrationError::VersionDefinitionConflict {
                 workflow_name,
                 version,
@@ -177,7 +213,6 @@ impl RegistryConflict {
                 Ok(Self::EndHookTargetMaximum { rows })
             }
             other @ (RegistrationError::RunLimitBindingScopeConflict { .. }
-            | RegistrationError::WorkflowFormConflict { .. }
             | RegistrationError::ReservedSignalName { .. }
             | RegistrationError::SignalOnGraphWorkflow { .. }
             | RegistrationError::RunLimitWaitCycle { .. }
@@ -207,12 +242,15 @@ fn finding_of(result: Result<(), RegistrationError>) -> Result<Option<LiveFindin
     };
     match RegistryConflict::of_refusal(refusal) {
         Ok(conflict) => Ok(Some(LiveFinding::RegistryConflict(conflict))),
-        Err(NotAConflict::OtherRefusal(other)) => Err(registration_error_row(&other)),
+        Err(NotAConflict::OtherRefusal(other)) => {
+            Err(registry_row_failure("a row of the registry", other))
+        }
     }
 }
 
-/// The findings of the five registry conflicts, in the order: run limits,
-/// task run limits, workflow versions, code schedules, end hook targets.
+/// The findings of the six registry conflicts, in the order: run limits, task
+/// run limits, workflow forms, workflow versions, code schedules, end hook
+/// targets.
 pub(super) async fn conflict_findings(
     pool: &CorePool,
     log: StatementLog,
@@ -221,11 +259,14 @@ pub(super) async fn conflict_findings(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &RUN_LIMIT_ROWS, deadline).await?;
     let limits = run_limit_ids(&mut conn, log, declared, deadline).await?;
+    let hook_targets = read_hook_targets(&mut conn, log, declared, deadline).await?;
     let mut findings = run_limit_findings(&mut conn, log, declared, deadline).await?;
     findings.extend(task_limit_findings(&mut conn, log, declared, &limits, deadline).await?);
-    findings.extend(version_findings(&mut conn, log, declared, &limits, deadline).await?);
+    findings.extend(form_findings(&mut conn, log, declared, deadline).await?);
+    let stored = (&limits, &hook_targets);
+    findings.extend(version_findings(&mut conn, log, declared, stored, deadline).await?);
     findings.extend(schedule_findings(&mut conn, log, declared, deadline).await?);
-    findings.extend(hook_target_findings(&mut conn, log, declared, deadline).await?);
+    findings.extend(hook_target_findings(&mut conn, log, &hook_targets, deadline).await?);
     Ok(findings)
 }
 
@@ -281,7 +322,7 @@ async fn run_limit_findings(
             when_full_code: column(row, &RUN_LIMIT_ROWS, "when_full")?,
             key_field: column(row, &RUN_LIMIT_ROWS, "key_field")?,
             scope: RunLimitScope::from_i16(scope_code)
-                .map_err(|error| registration_error_row(&error))?,
+                .map_err(|error| registry_row_failure(format_args!("run limit {name:?}"), error))?,
         };
         let Some(limit) = declared.run_limits.iter().find(|limit| limit.name == name) else {
             continue;
@@ -297,11 +338,14 @@ async fn run_limit_findings(
     Ok(findings)
 }
 
-/// A stored code outside its enum, as the row error of the statement.
-fn registration_error_row(error: &RegistrationError) -> BrokerError {
-    BrokerError::HistoryReadContract(format!(
-        "a stored registry code is outside its enum: {error}"
-    ))
+/// An error of the registry rules that is no conflict, as the failure of the
+/// check: a failed statement keeps its type, and every other one says that
+/// `row` does not decode. Pure.
+fn registry_row_failure(row: impl Display, error: RegistrationError) -> BrokerError {
+    if let RegistrationError::Statement(failure) = error {
+        return failure.into();
+    }
+    ContractBreach::does_not_decode(row, error).into()
 }
 
 fn binding_of(
@@ -347,18 +391,63 @@ async fn task_limit_findings(
     Ok(findings)
 }
 
-/// The id of a queue name and of each signal name that the versions use.
-struct ResolvedNames {
-    queues: HashMap<String, i16>,
-    signals: HashMap<(String, String), i32>,
-}
-
-async fn resolve_names(
+/// One finding for each workflow of this build whose stored form is another.
+async fn form_findings(
     conn: &mut PooledConnection,
     log: StatementLog,
     declared: &RegistrationRequest,
     deadline: WorkDeadline,
-) -> Result<ResolvedNames, BrokerError> {
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let names = names_of(declared.workflows.iter().map(|w| w.name.as_str()));
+    let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(names.len()));
+    let read = WORKFLOW_FORM_ROWS
+        .bind()
+        .value(&names)
+        .value(&limit)
+        .finish();
+    let rows = query_on(conn, log, &read, deadline).await?;
+    let mut findings = Vec::new();
+    for row in &rows {
+        let name: String = column(row, &WORKFLOW_FORM_ROWS, "name")?;
+        let stored = stored_form(row, &WORKFLOW_FORM_ROWS, &name)?;
+        let Some(workflow) = declared.workflows.iter().find(|w| w.name == name) else {
+            continue;
+        };
+        findings.extend(finding_of(compare_workflow_form(
+            &name,
+            stored,
+            workflow.form,
+        ))?);
+    }
+    Ok(findings)
+}
+
+/// The form of the workflow `workflow`, from the column `form` of `row`.
+fn stored_form(
+    row: &Row,
+    statement: &TypedStatement,
+    workflow: &str,
+) -> Result<WorkflowForm, BrokerError> {
+    let code: i16 = column(row, statement, "form")?;
+    WorkflowForm::from_i16(code)
+        .map_err(|error| registry_row_failure(format_args!("workflow {workflow:?}"), error))
+}
+
+/// The stored ids of the names that the versions of this build use.
+struct ResolvedNames<'a> {
+    queues: HashMap<String, i16>,
+    signals: HashMap<(String, String), i32>,
+    limits: &'a HashMap<String, i32>,
+    hook_targets: &'a HookTargets<'a>,
+}
+
+async fn resolve_names<'a>(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    declared: &RegistrationRequest,
+    (limits, hook_targets): (&'a HashMap<String, i32>, &'a HookTargets<'a>),
+    deadline: WorkDeadline,
+) -> Result<ResolvedNames<'a>, BrokerError> {
     let queue_names: Vec<String> = declared
         .workflow_versions
         .iter()
@@ -393,7 +482,12 @@ async fn resolve_names(
             column::<i32>(row, &SIGNAL_ROWS, "signal_name_id")?,
         );
     }
-    Ok(ResolvedNames { queues, signals })
+    Ok(ResolvedNames {
+        queues,
+        signals,
+        limits,
+        hook_targets,
+    })
 }
 
 /// The declared signal ids of `version`, ascending, or the name of a signal
@@ -401,7 +495,7 @@ async fn resolve_names(
 fn declared_signal_ids(
     version: &WorkflowVersionDeclaration,
     is_durable_function: bool,
-    resolved: &ResolvedNames,
+    resolved: &ResolvedNames<'_>,
 ) -> Result<Option<Vec<i32>>, String> {
     let mut names: Vec<&str> = version.signals.iter().map(String::as_str).collect();
     if is_durable_function {
@@ -422,14 +516,64 @@ fn declared_signal_ids(
     Ok(Some(ids))
 }
 
-async fn version_findings(
+/// A stored workflow version with what no later declaration may change.
+struct StoredVersion {
+    workflow_version_id: i32,
+    workflow: String,
+    version: i16,
+    /// The form of its workflow.
+    form: WorkflowForm,
+    definition: VersionDefinition,
+    hook_target_ids: Option<Vec<i32>>,
+}
+
+impl StoredVersion {
+    /// The version of a row of [`VERSION_ROWS`].
+    fn of_row(row: &Row) -> Result<Self, BrokerError> {
+        let workflow: String = column(row, &VERSION_ROWS, "workflow")?;
+        Ok(Self {
+            workflow_version_id: column(row, &VERSION_ROWS, "workflow_version_id")?,
+            version: column(row, &VERSION_ROWS, "version")?,
+            form: stored_form(row, &VERSION_ROWS, &workflow)?,
+            workflow,
+            definition: VersionDefinition {
+                wake_up_queue_id: column(row, &VERSION_ROWS, "wake_up_queue_id")?,
+                wake_up_priority: column(row, &VERSION_ROWS, "wake_up_priority")?,
+                execution_mode_code: column(row, &VERSION_ROWS, "execution_mode")?,
+                run_limit: TaskRunLimitBinding {
+                    limit_id: column(row, &VERSION_ROWS, "run_limit_id")?,
+                    scope_code: column(row, &VERSION_ROWS, "run_limit_scope")?,
+                },
+                run_deadline: (
+                    column(row, &VERSION_ROWS, "run_deadline_kind")?,
+                    column(row, &VERSION_ROWS, "deadline_us")?,
+                ),
+                signal_name_ids: column(row, &VERSION_ROWS, "signal_name_ids")?,
+            },
+            hook_target_ids: column(row, &VERSION_ROWS, "hook_target_ids")?,
+        })
+    }
+
+    /// The finding that `field` of the version differs. Pure.
+    fn conflict(&self, field: &'static str, detail: String) -> LiveFinding {
+        LiveFinding::RegistryConflict(RegistryConflict::VersionDefinition {
+            workflow: self.workflow.clone(),
+            version: self.version,
+            field,
+            detail,
+        })
+    }
+}
+
+/// The stored versions that this build declares with the stored form of their
+/// workflow, each with its declaration. A workflow of another form has its own
+/// finding, and nothing of its versions is comparable.
+async fn read_declared_versions<'a>(
     conn: &mut PooledConnection,
     log: StatementLog,
-    declared: &RegistrationRequest,
-    limits: &HashMap<String, i32>,
+    declared: &'a RegistrationRequest,
     deadline: WorkDeadline,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let resolved = resolve_names(conn, log, declared, deadline).await?;
+) -> Result<Vec<(StoredVersion, &'a WorkflowVersionDeclaration)>, BrokerError> {
     let workflows = names_of(
         declared
             .workflow_versions
@@ -439,86 +583,116 @@ async fn version_findings(
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(workflows.len()) * 8);
     let read = VERSION_ROWS.bind().value(&workflows).value(&limit).finish();
     let rows = query_on(conn, log, &read, deadline).await?;
-    let forms: BTreeMap<&str, bool> = declared
-        .workflows
-        .iter()
-        .map(|workflow| {
-            (
-                workflow.name.as_str(),
-                workflow.form == crate::broker::registries::WorkflowForm::DurableFunction,
-            )
-        })
-        .collect();
-    let mut findings = Vec::new();
+    let mut versions = Vec::new();
     for row in &rows {
-        let workflow: String = column(row, &VERSION_ROWS, "workflow")?;
-        let version: i16 = column(row, &VERSION_ROWS, "version")?;
-        let Some(wanted) = declared
-            .workflow_versions
-            .iter()
-            .find(|candidate| candidate.workflow_name == workflow && candidate.version == version)
-        else {
-            continue;
-        };
-        let stored = VersionDefinition {
-            wake_up_queue_id: column(row, &VERSION_ROWS, "wake_up_queue_id")?,
-            wake_up_priority: column(row, &VERSION_ROWS, "wake_up_priority")?,
-            execution_mode_code: column(row, &VERSION_ROWS, "execution_mode")?,
-            run_limit: TaskRunLimitBinding {
-                limit_id: column(row, &VERSION_ROWS, "run_limit_id")?,
-                scope_code: column(row, &VERSION_ROWS, "run_limit_scope")?,
-            },
-            run_deadline: (
-                column(row, &VERSION_ROWS, "run_deadline_kind")?,
-                column(row, &VERSION_ROWS, "deadline_us")?,
-            ),
-            signal_name_ids: column(row, &VERSION_ROWS, "signal_name_ids")?,
-        };
-        findings.extend(version_conflict(
-            &workflow,
-            version,
-            &stored,
-            wanted,
-            forms.get(workflow.as_str()).copied().unwrap_or(false),
-            (&resolved, limits),
-        )?);
+        let stored = StoredVersion::of_row(row)?;
+        let wanted = declared.workflow_versions.iter().find(|candidate| {
+            candidate.workflow_name == stored.workflow
+                && candidate.version == stored.version
+                && candidate.body.form() == stored.form
+        });
+        if let Some(wanted) = wanted {
+            versions.push((stored, wanted));
+        }
+    }
+    Ok(versions)
+}
+
+/// The wait edges of the versions `version_ids`, by version. A version with no
+/// edge has no entry.
+async fn read_wait_edges(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    version_ids: &[i32],
+    deadline: WorkDeadline,
+) -> Result<HashMap<i32, BTreeSet<WaitEdgeSpec>>, BrokerError> {
+    let read = VERSION_WAIT_EDGES.bind().value(&version_ids).finish();
+    let rows = query_on(conn, log, &read, deadline).await?;
+    let mut edges: HashMap<i32, BTreeSet<WaitEdgeSpec>> = HashMap::new();
+    for row in &rows {
+        let version_id: i32 = column(row, &VERSION_WAIT_EDGES, "workflow_version_id")?;
+        let edge = stored_wait_edge(
+            column(row, &VERSION_WAIT_EDGES, "edge_kind")?,
+            column(row, &VERSION_WAIT_EDGES, "target_kind")?,
+            column(row, &VERSION_WAIT_EDGES, "target")?,
+        )
+        .map_err(|error| {
+            registry_row_failure(
+                format_args!("a wait edge of workflow version {version_id}"),
+                error,
+            )
+        })?;
+        let _is_new = edges.entry(version_id).or_default().insert(edge);
+    }
+    Ok(edges)
+}
+
+async fn version_findings(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    declared: &RegistrationRequest,
+    stored: (&HashMap<String, i32>, &HookTargets<'_>),
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let resolved = resolve_names(conn, log, declared, stored, deadline).await?;
+    let versions = read_declared_versions(conn, log, declared, deadline).await?;
+    let version_ids: Vec<i32> = versions
+        .iter()
+        .map(|(stored, _wanted)| stored.workflow_version_id)
+        .collect();
+    let edges = read_wait_edges(conn, log, &version_ids, deadline).await?;
+    let no_edge = BTreeSet::new();
+    let mut findings = Vec::new();
+    for (stored, wanted) in &versions {
+        let stored_edges = edges.get(&stored.workflow_version_id).unwrap_or(&no_edge);
+        findings.extend(version_conflict(stored, stored_edges, wanted, &resolved)?);
     }
     Ok(findings)
 }
 
-/// The finding of one stored version against its declaration. A declared queue
-/// or signal that the registry does not know yet is a conflict of its field.
+/// The first conflict of one stored version with its declaration, in the order
+/// of the registration: the settings, the run hooks, the wait edges.
 fn version_conflict(
-    workflow: &str,
-    version: i16,
-    stored: &VersionDefinition,
+    stored: &StoredVersion,
+    stored_edges: &BTreeSet<WaitEdgeSpec>,
     wanted: &WorkflowVersionDeclaration,
-    is_durable_function: bool,
-    (resolved, limits): (&ResolvedNames, &HashMap<String, i32>),
+    resolved: &ResolvedNames<'_>,
 ) -> Result<Option<LiveFinding>, BrokerError> {
-    let conflict = |field: &'static str, detail: String| {
-        Ok(Some(LiveFinding::RegistryConflict(
-            RegistryConflict::VersionDefinition {
-                workflow: workflow.to_owned(),
-                version,
-                field,
-                detail,
-            },
-        )))
-    };
+    if let Some(conflict) = settings_conflict(stored, wanted, resolved)? {
+        return Ok(Some(conflict));
+    }
+    if let Some(conflict) = hooks_conflict(stored, wanted, resolved.hook_targets)? {
+        return Ok(Some(conflict));
+    }
+    finding_of(compare_version_wait_edges(
+        &stored.workflow,
+        stored.version,
+        stored_edges,
+        &wanted.wait_edges().into_iter().collect(),
+    ))
+}
+
+/// The conflict of the settings of one stored version. A declared queue or
+/// signal that the registry does not know yet is a conflict of its field.
+fn settings_conflict(
+    stored: &StoredVersion,
+    wanted: &WorkflowVersionDeclaration,
+    resolved: &ResolvedNames<'_>,
+) -> Result<Option<LiveFinding>, BrokerError> {
     let Some(&queue_id) = resolved.queues.get(&wanted.wake_up_queue) else {
-        return conflict(
+        return Ok(Some(stored.conflict(
             "wake_up_queue_id",
             format!("the queue `{}` is not registered", wanted.wake_up_queue),
-        );
+        )));
     };
+    let is_durable_function = stored.form == WorkflowForm::DurableFunction;
     let signal_ids = match declared_signal_ids(wanted, is_durable_function, resolved) {
         Ok(ids) => ids,
         Err(missing) => {
-            return conflict(
+            return Ok(Some(stored.conflict(
                 "signal_name_ids",
                 format!("the signal `{missing}` is not registered"),
-            )
+            )))
         }
     };
     let Ok(deadline) = wanted.run_deadline.stored() else {
@@ -528,13 +702,66 @@ fn version_conflict(
         wake_up_queue_id: queue_id,
         wake_up_priority: wanted.wake_up_priority,
         execution_mode_code: wanted.execution_mode.to_db_code(),
-        run_limit: binding_of(wanted.run_limit.as_ref(), limits),
+        run_limit: binding_of(wanted.run_limit.as_ref(), resolved.limits),
         run_deadline: deadline,
         signal_name_ids: signal_ids,
     };
     finding_of(compare_version_definition(
-        workflow, version, stored, &declared,
+        &stored.workflow,
+        stored.version,
+        &stored.definition,
+        &declared,
     ))
+}
+
+/// The conflict of the run hooks of one stored version. A declared hook whose
+/// target the registry does not know yet is a conflict: no stored version has it.
+fn hooks_conflict(
+    stored: &StoredVersion,
+    wanted: &WorkflowVersionDeclaration,
+    targets: &HookTargets<'_>,
+) -> Result<Option<LiveFinding>, BrokerError> {
+    let mut declared = Vec::with_capacity(wanted.run_hooks.len());
+    for hook in &wanted.run_hooks {
+        let Some(target) = targets.get(hook) else {
+            panic!("the target of the run hook {hook:?} was not read before its version");
+        };
+        match target {
+            HookTarget::Registered(id) => declared.push(*id),
+            HookTarget::NotRegistered => {
+                return Ok(Some(stored.conflict(
+                    "hook_target_ids",
+                    format!("the end hook target {} is not registered", hook_text(hook)),
+                )))
+            }
+            HookTarget::DeadlineNotStorable => return Ok(None),
+        }
+    }
+    let declared = (!declared.is_empty()).then_some(declared);
+    finding_of(compare_version_hooks(
+        &stored.workflow,
+        stored.version,
+        stored.hook_target_ids.as_deref(),
+        declared.as_deref(),
+    ))
+}
+
+/// The target of a run hook in the words of a declaration. Pure.
+fn hook_text(hook: &HookTargetSpec) -> String {
+    match hook {
+        HookTargetSpec::Task {
+            task_name,
+            deadline: EndHookDeadline::NoDeadline,
+        } => format!("task `{task_name}` with no deadline"),
+        HookTargetSpec::Task {
+            task_name,
+            deadline: EndHookDeadline::AfterEnd(length),
+        } => format!("task `{task_name}` with a deadline of {length:?}"),
+        HookTargetSpec::WorkflowVersion {
+            workflow_name,
+            version,
+        } => format!("workflow `{workflow_name}` version {version}"),
+    }
 }
 
 async fn schedule_findings(
@@ -567,7 +794,7 @@ async fn schedule_findings(
 async fn hook_target_findings(
     conn: &mut PooledConnection,
     log: StatementLog,
-    declared: &RegistrationRequest,
+    hook_targets: &HookTargets<'_>,
     deadline: WorkDeadline,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
     let rows = query_on(conn, log, &HOOK_TARGET_COUNT.bind().finish(), deadline).await?;
@@ -575,31 +802,58 @@ async fn hook_target_findings(
         Some(row) => column(row, &HOOK_TARGET_COUNT, "target_rows")?,
         None => 0,
     };
-    let mut new_targets: i64 = 0;
-    let mut seen: HashSet<&HookTargetSpec> = HashSet::new();
-    for spec in declared
-        .workflow_versions
-        .iter()
-        .flat_map(|version| version.run_hooks.iter())
-    {
-        if seen.insert(spec) {
-            new_targets += i64::from(hook_target_is_new(conn, log, spec, deadline).await?);
-        }
-    }
+    let new_targets = hook_targets
+        .values()
+        .filter(|target| **target == HookTarget::NotRegistered)
+        .count();
     Ok(finding_of(refuse_hook_target_rows_above_maximum(
-        stored_rows.saturating_add(new_targets),
+        stored_rows.saturating_add(bound(new_targets)),
     ))?
     .into_iter()
     .collect())
 }
 
-/// Whether the registration would write a new row for the hook target `spec`.
-async fn hook_target_is_new(
+/// What the registry holds of the target of a declared run hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HookTarget {
+    /// The id of its row.
+    Registered(i32),
+    /// No row: the registration of this build writes one.
+    NotRegistered,
+    /// The deadline of the hook has no stored form: the registration refuses
+    /// the declaration before it reads a target.
+    DeadlineNotStorable,
+}
+
+/// The target of each run hook that the versions of a build declare.
+type HookTargets<'a> = HashMap<&'a HookTargetSpec, HookTarget>;
+
+/// Reads the target of each distinct run hook of `declared`.
+async fn read_hook_targets<'a>(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    declared: &'a RegistrationRequest,
+    deadline: WorkDeadline,
+) -> Result<HookTargets<'a>, BrokerError> {
+    let hooks: HashSet<&HookTargetSpec> = declared
+        .workflow_versions
+        .iter()
+        .flat_map(|version| version.run_hooks.iter())
+        .collect();
+    let mut targets = HashMap::with_capacity(hooks.len());
+    for hook in hooks {
+        let target = read_hook_target(conn, log, hook, deadline).await?;
+        let _none = targets.insert(hook, target);
+    }
+    Ok(targets)
+}
+
+async fn read_hook_target(
     conn: &mut PooledConnection,
     log: StatementLog,
     spec: &HookTargetSpec,
     deadline: WorkDeadline,
-) -> Result<bool, BrokerError> {
+) -> Result<HookTarget, BrokerError> {
     let rows = match spec {
         HookTargetSpec::Task {
             task_name,
@@ -614,7 +868,7 @@ async fn hook_target_is_new(
                     .finish();
                 query_on(conn, log, &read, deadline).await?
             }
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(HookTarget::DeadlineNotStorable),
         },
         HookTargetSpec::WorkflowVersion {
             workflow_name,
@@ -629,13 +883,13 @@ async fn hook_target_is_new(
         }
     };
     let Some(row) = rows.first() else {
-        return Ok(true);
+        return Ok(HookTarget::NotRegistered);
     };
-    let target: Option<i32> = match spec {
+    let id: Option<i32> = match spec {
         HookTargetSpec::Task { .. } => column(row, &TASK_HOOK_TARGET, "hook_target_id")?,
         HookTargetSpec::WorkflowVersion { .. } => {
             column(row, &WORKFLOW_HOOK_TARGET, "hook_target_id")?
         }
     };
-    Ok(target.is_none())
+    Ok(id.map_or(HookTarget::NotRegistered, HookTarget::Registered))
 }

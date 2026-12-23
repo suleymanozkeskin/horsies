@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::broker::migrations::BASELINE_MIGRATION_VERSION;
+use crate::broker::registries::RegistrationError;
 use crate::catalog::InvalidCallCode;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
@@ -19,11 +21,12 @@ use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStart
 use crate::events::FeedNotice;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::refusal::RefusalCode;
-use crate::test_support::TestDatabase;
+use crate::test_support::{LogCapture, TestDatabase};
 use crate::worker::executor::slots::scripted::{
     idle_child_recording_pid, idle_child_until_its_boots_fail, TestDir,
 };
 use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::from_manifest::RegistrationRefused;
 use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
 use crate::worker_manifest::tests::{manifest, named, parsed};
 
@@ -540,6 +543,30 @@ async fn worker_self_stop_uses_each_configured_process_exit_choice() {
         !host_out.contains(STANDARD_ATEXIT_MARKER),
         "Immediate(WithHost) must skip atexit handlers: {host_out}"
     );
+}
+
+/// The stored check of the limit cycle reads the versions of every build that
+/// registered, so it can refuse a worker start that the check of its own
+/// definitions passed.
+#[test]
+fn a_worker_start_that_a_limit_cycle_with_another_build_refuses_logs_the_cycle() {
+    const CYCLE: &str = "lim.orders -> lim.mail -> lim.orders";
+    let refused = WorkerStartRefused::Registration(RegistrationRefused::Refused(
+        RegistrationError::RunLimitWaitCycle {
+            cycle: CYCLE.to_owned(),
+        },
+    ));
+    let capture = LogCapture::new();
+
+    let answer = {
+        let _default = capture.set_default();
+        std::panic::catch_unwind(AssertUnwindSafe(|| start_refusal(refused)))
+    };
+
+    assert!(answer.is_err(), "the start is a defect: {answer:?}");
+    let logged = capture.lines_starting(tracing::Level::ERROR, "the worker did not start: ");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].message.contains(CYCLE), "{logged:?}");
 }
 
 #[test]

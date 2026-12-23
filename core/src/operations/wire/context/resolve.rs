@@ -15,6 +15,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -219,10 +220,10 @@ pub(super) async fn resolve_retention_wire(
         .await?
     {
         Some(wire) => Ok(wire),
-        None => Err(BrokerError::HistoryReadContract(format!(
-            "retention class id {retention_class_id} is missing from horsies_retention_classes"
-        ))
-        .into()),
+        None => {
+            let run = "the run that the answer names";
+            Err(ContractBreach::class_not_registered(run, retention_class_id).into())
+        }
     }
 }
 

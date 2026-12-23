@@ -36,7 +36,7 @@ use crate::workflow_engine::lifecycle::{
     WorkflowRunCommandAction,
 };
 use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpExitFacts,
+    record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest, WakeUpExitFacts,
     WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 
@@ -1929,7 +1929,7 @@ async fn crash_inside_the_inline_step(fx: &DurableFixture) -> WakeUpReleaseOutco
                     WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(11))
                         .expect("an OS signal carries its number"),
                 ),
-                steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
+                steps_recorded: StepsRecorded::CountFromJournal,
                 next_due_at: None,
                 next_route_id: None,
             },

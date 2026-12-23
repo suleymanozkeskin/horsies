@@ -58,8 +58,12 @@
 //! - Isolated: the serve loop reads the parent frames while the run runs.
 //!   When the body ends, the work it left is aborted in rounds, and
 //!   `run_cancelled` goes out in place of the result; work that holds its
-//!   thread past the rounds is reported `held`, and the parent replaces the
-//!   child.
+//!   thread past the rounds is reported `held`, and the parent kills the
+//!   child before the run ends.
+//! - The timeout of an isolated run is a `cancel_run` with the cause
+//!   `timeout`, because the parent holds the deadline. The run ends with
+//!   `run_cancelled`, as after an operator cancel, and the parent records the
+//!   timeout. A timeout that comes in the end path of the run changes nothing.
 //! - Shared async: `cancel_fired`, then the cancel grace, `second_cancel`
 //!   and the rounds, and `run_stuck`, as after a deadline. The deadline adds
 //!   nothing after an operator cancel; a deadline that fired first keeps the
@@ -100,12 +104,13 @@ use super::body_scope::{BodyOutcome, OpenBody, SpanSource};
 use super::end_path::{
     AsyncProgress, BlockingLatch, EndPathEntry, IsolatedReports, ProgressTicker, ThreadEndPath,
 };
-use super::event_loop::{HostCulprit, HostLoopWatched, HostPass};
+use super::event_loop::{HostCulprit, HostLoopWatched, HostPass, WatchPasses};
 use super::host_core::{
     end_after_core_stop, CoreStopCause, CoreStopEnd, CoreStopMoment, HostCoreState, HostCoreStop,
+    TaskSeatPanic,
 };
 use super::link::FrameWriter;
-use super::panic::PanicRecord;
+use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
 use super::rss::read_rss;
 use super::run::{
     async_body_in, checked_stop_return, kind_mismatch_end, prepare, refusal_end, result_end,
@@ -137,7 +142,7 @@ use crate::worker::executor::wake_up_host::{
 use crate::ExecutionMode;
 
 /// How often the poll watch reads the polls in progress.
-const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
+pub(super) const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
 const POLL_WATCH_THREAD_NAME: &str = "horsies-child-poll-watch";
 /// The location of a `loop_blocked` report of a host loop: the core does
 /// not see the code that the host runs.
@@ -153,11 +158,6 @@ const WAKE_UP_BODY_LOCATION: &str = "wake_up_body";
 /// queues it right after it marks the gate; only a writer that takes no
 /// frame makes the wait reach its bound.
 const CANCEL_REPORT_WAIT: Duration = Duration::from_secs(5);
-
-/// The rule that keeps the deadline out of an isolated child: the parent
-/// holds it and kills the child.
-const NO_DEADLINE_IN_ISOLATED: &str =
-    "the deadline of an isolated run never fires its cancel signal in the child";
 
 /// The rule that keeps the deadline after the start of a shared body: the
 /// seat starts the deadline with the body.
@@ -185,7 +185,8 @@ pub(super) enum TaskServeEnd {
     /// The control thread ended.
     ParentGone,
     /// The core of the child stopped ([`CoreStopCause::HostCore`]): a run
-    /// met the stopped host core; the frames queued before are written (or
+    /// met the stopped host core; or the seat of a run panicked outside its body
+    /// ([`CoreStopCause::TaskSeat`]). The frames queued before are written (or
     /// the flush reached its bound), and the cause is logged.
     CoreStopped,
     /// The workflow engine of a wake-up panicked outside its body
@@ -197,7 +198,7 @@ pub(super) enum TaskServeEnd {
 /// The end of the serve loop of a child that ends itself for `cause`. Pure.
 fn serve_end_of(cause: &CoreStopCause) -> TaskServeEnd {
     match cause {
-        CoreStopCause::HostCore(_) => TaskServeEnd::CoreStopped,
+        CoreStopCause::HostCore(_) | CoreStopCause::TaskSeat(_) => TaskServeEnd::CoreStopped,
         CoreStopCause::WakeUpEngine(_) => TaskServeEnd::EnginePanicked,
     }
 }
@@ -352,6 +353,7 @@ pub(super) fn cancel_cause_of(cause: CancelRunCause) -> CancelCause {
         CancelRunCause::ClaimLost => CancelCause::ClaimLost,
         CancelRunCause::WakeUpTimeLimit => CancelCause::WakeUpTimeLimit,
         CancelRunCause::WorkerDraining => CancelCause::WorkerDraining,
+        CancelRunCause::Timeout => CancelCause::Deadline,
     }
 }
 
@@ -379,24 +381,25 @@ fn after_isolated_run(after: RunAfter, next: AfterIsolatedRun) -> AfterIsolatedR
 }
 
 /// One run of an isolated child, with the parent frames read while it runs:
-/// a `cancel_run` for its task fires the run's cancel signal with the
-/// operator cause; a `cancel_run` for another task is ignored (that run
+/// a `cancel_run` for its task fires the run's cancel signal with the cause
+/// of the frame; a `cancel_run` for another task is ignored (that run
 /// ended); any other frame is held until the run ends, and no later frame
-/// is read during the run.
+/// is read during the run. The run counts for the run lease until it returned,
+/// and until the process ends when work of it did not stop.
 async fn serve_isolated_run(
     context: &HostContext,
     run: RunFrame,
     frames: &mut mpsc::Receiver<ParentFrame>,
 ) -> AfterIsolatedRun {
     let task_id = run.task_id;
-    let scope = RunScope::isolated(run.task_attempt(), context.writer.clone(), task_id);
-    // The run counts for the run lease until it returned.
-    let _held = context.held_runs.hold_one();
+    let attempt = context.read_by_body(run.task_attempt(), run.retention_class_id);
+    let scope = RunScope::isolated(attempt, context.writer.clone(), task_id);
+    let held = context.held_runs.hold_one();
     let ran = run_isolated(context, run, &scope);
     tokio::pin!(ran);
-    loop {
+    let (after, next) = loop {
         tokio::select! {
-            after = &mut ran => return after_isolated_run(after, AfterIsolatedRun::ReadOn),
+            after = &mut ran => break (after, AfterIsolatedRun::ReadOn),
 
             frame = frames.recv() => match frame {
                 Some(ParentFrame::CancelRun {
@@ -416,16 +419,18 @@ async fn serve_isolated_run(
                     );
                 }
                 Some(other) => {
-                    let after = ran.as_mut().await;
-                    return after_isolated_run(after, AfterIsolatedRun::Held(Box::new(other)));
+                    let next = AfterIsolatedRun::Held(Box::new(other));
+                    break (ran.as_mut().await, next);
                 }
-                None => {
-                    let after = ran.as_mut().await;
-                    return after_isolated_run(after, AfterIsolatedRun::ParentGone);
-                }
+                None => break (ran.as_mut().await, AfterIsolatedRun::ParentGone),
             },
         }
+    };
+    match scope.alive() {
+        Alive::Nothing => drop(held),
+        Alive::Work { .. } => held.keep_until_the_process_ends(),
     }
+    after_isolated_run(after, next)
 }
 
 /// Whether the host core is checked after the body returns.
@@ -468,7 +473,7 @@ async fn send_isolated_result(
 }
 
 /// One run of an isolated child and its report (Python `_report_run`), with
-/// `scope` as its run: an operator cancel fires the signal of `scope`. A
+/// `scope` as its run: a stop of the parent fires the signal of `scope`. A
 /// stopped host core before the start write or before the marker gives
 /// [`RunAfter::EndsItself`] once the frame is queued.
 pub(super) async fn run_isolated(
@@ -483,7 +488,7 @@ pub(super) async fn run_isolated(
         attempt,
         max_retries,
         worker_id,
-        claim_generation: _,
+        claim_generation,
         begun_at,
         retention_class_id,
         tree_root: _,
@@ -534,7 +539,8 @@ pub(super) async fn run_isolated(
                 | CancelCause::WorkflowStopSteps
                 | CancelCause::RunCancel
                 | CancelCause::ClaimLost
-                | CancelCause::WakeUpTimeLimit,
+                | CancelCause::WakeUpTimeLimit
+                | CancelCause::Deadline,
         } => {
             scope.close();
             let task_loop = CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop);
@@ -542,9 +548,6 @@ pub(super) async fn run_isolated(
             send_run_cancelled(context, task_id, body, started_at, task_loop).await;
             return RunAfter::ServesOn;
         }
-        SignalState::Fired {
-            cause: CancelCause::Deadline,
-        } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
     }
     let (end, left_work_grace) = match work {
         IsolatedWork::Refusal(refusal) => (refusal_end(&facts.task_name, &refusal), None),
@@ -565,9 +568,10 @@ pub(super) async fn run_isolated(
                     );
                     let mut reports =
                         IsolatedReports::to(&context.writer, facts.log(workflow), scope);
-                    let calls = context
-                        .relay
-                        .attempt_of(AttemptOccupant::Isolated { task_id });
+                    let calls = context.relay.attempt_of(AttemptOccupant::Isolated {
+                        task_id,
+                        claim_generation,
+                    });
                     let result = isolated_body(
                         scope,
                         &facts.task_name,
@@ -591,14 +595,12 @@ pub(super) async fn run_isolated(
                                 | CancelCause::WorkflowStopSteps
                                 | CancelCause::RunCancel
                                 | CancelCause::ClaimLost
-                                | CancelCause::WakeUpTimeLimit,
+                                | CancelCause::WakeUpTimeLimit
+                                | CancelCause::Deadline,
                         } => {
                             end_cancelled_run(context, task_id, scope, started_at).await;
                             return RunAfter::ServesOn;
                         }
-                        SignalState::Fired {
-                            cause: CancelCause::Deadline,
-                        } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
                     }
                 }
             }
@@ -621,14 +623,12 @@ pub(super) async fn run_isolated(
 }
 
 /// The body of an isolated run, inside the span of its open body scope
-/// `body`, which it closes with what the body returned, or as cancelled
-/// when an operator cancel fired on `scope` before the body ended. An async
-/// body runs inside the run, so the work it starts with `spawn_in_run`
-/// belongs to the run. A blocking body runs on a blocking thread of the
-/// runtime. A panic of either is `UNHANDLED_EXCEPTION` with its record.
-/// Both read the fencing token and the cancel signal of `scope`. The parent
-/// ends a run past its timeout by killing the child, so the scope never
-/// sees a timeout here.
+/// `body`, which it closes with what the body returned, or by the stop that
+/// fired on `scope` before the body ended: as cancelled, as timed out, or as a
+/// lost claim. An async body runs inside the run, so the work it starts with
+/// `spawn_in_run` belongs to the run. A blocking body runs on a blocking
+/// thread of the runtime. A panic of either is `UNHANDLED_EXCEPTION` with its
+/// record. Both read the fencing token and the cancel signal of `scope`.
 pub(super) async fn isolated_body(
     scope: &RunScope,
     task_name: &str,
@@ -697,7 +697,7 @@ pub(super) async fn isolated_body(
         } => body.close(&BodyOutcome::ClaimLost),
         SignalState::Fired {
             cause: CancelCause::Deadline,
-        } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
+        } => body.close(&BodyOutcome::TimedOut),
     }
     result
 }
@@ -723,10 +723,10 @@ async fn send_run_cancelled(
     context.writer.send(frame).await;
 }
 
-/// The body of an isolated run ended after an operator cancel: the work it
+/// The body of an isolated run ended after a stop of the parent: the work it
 /// left is aborted at once, in rounds, and `run_cancelled` reports the run.
 /// Work that holds its thread past the rounds is reported `held`: the
-/// parent replaces the child.
+/// parent kills the child before the run ends.
 async fn end_cancelled_run(
     context: &HostContext,
     task_id: Uuid,
@@ -864,16 +864,16 @@ fn stop_end(in_flight: &AtomicUsize) -> TaskServeEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CoreStopNotice {
     NotSeen,
-    /// The first seat that met it: a run whose frame is queued, or a
-    /// wake-up whose engine panicked.
+    /// The first seat that met it: a run whose frame is queued, a seat that
+    /// panicked, or a wake-up whose engine panicked.
     Seen(CoreStopCause),
 }
 
 /// The notice of the first seat of a shared child whose core stopped (a run
-/// that met the stopped host core, or a wake-up whose engine panicked), for
-/// its serve loop. Later notices change nothing: the child ends after the
-/// first frame that says `ends_itself` (Python
-/// `shared_child._end_after_written`), or after the first engine panic.
+/// that met the stopped host core, a seat that panicked, or a wake-up whose
+/// engine panicked), for its serve loop. Later notices change nothing: the child
+/// ends after the first frame that says `ends_itself` (Python
+/// `shared_child._end_after_written`), or after the first panic.
 #[derive(Clone)]
 pub(super) struct CoreStopWatch {
     notice: Arc<watch::Sender<CoreStopNotice>>,
@@ -894,6 +894,15 @@ impl CoreStopWatch {
             return;
         };
         self.note_cause(CoreStopCause::HostCore(end));
+    }
+
+    /// The seat of the run of task `task_id` panicked outside the body: the
+    /// child ends. Never blocks.
+    fn note_seat_panic(&self, task_id: Uuid, panic: PanicRecord) {
+        self.note_cause(CoreStopCause::TaskSeat(TaskSeatPanic {
+            task_id,
+            cause: panic.text,
+        }));
     }
 
     /// The engine of a wake-up on a seat panicked: the child ends. Never
@@ -1195,7 +1204,7 @@ pub(super) async fn serve_shared_async(
             signal,
             core_stop: core_stop.clone(),
         };
-        tokio::spawn(async_seat(seat, run, work));
+        tokio::spawn(async_seat_or_panic(seat, run, work));
     }
 }
 
@@ -1210,6 +1219,17 @@ struct AsyncSeat {
     cancels: InFlightRuns<RunCancelSignal>,
     signal: RunCancelSignal,
     core_stop: CoreStopWatch,
+}
+
+/// Runs [`async_seat`]. A panic of it, outside the body of the run, ends the
+/// child: the run would have no end, and its seat would never be free again.
+async fn async_seat_or_panic(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
+    let core_stop = seat.core_stop.clone();
+    let task_id = run.task_id;
+    match CatchPanic::new(async_seat(seat, run, work)).await {
+        Ok(()) => {}
+        Err(panic) => core_stop.note_seat_panic(task_id, panic),
+    }
 }
 
 async fn async_seat(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
@@ -1398,7 +1418,8 @@ async fn async_body(
                 }
             },
         };
-    let scope = RunScope::timed(watch.register(run_ref), facts.task_attempt(), signal);
+    let attempt = context.read_by_body(facts.task_attempt(), facts.retention_class_id);
+    let scope = RunScope::timed(watch.register(run_ref), attempt, signal);
     let open = context
         .body_scope
         .open(facts, ExecutionMode::SharedAsync, span);
@@ -1416,8 +1437,11 @@ async fn async_body(
     let outcome = loop {
         // An arm that ends the run breaks out of the loop with its end; an
         // arm that does not (the deadline of a run in its end path, a
-        // progress tick) lets the wait go on.
+        // progress tick) lets the wait go on. The end of the body is asked
+        // first: the seat can be polled after both the body and the deadline,
+        // and a body that returned in time has its result.
         tokio::select! {
+            biased;
             joined = &mut handle => {
                 let result = joined_result(&facts.task_name, module, joined);
                 let result =
@@ -1651,8 +1675,9 @@ fn lock_runs(
 }
 
 impl PollWatch {
-    /// A watch with no thread, for tests of the report rule.
-    #[cfg(test)]
+    /// A watch with no thread: its owner makes the passes
+    /// ([`Self::reports_of_pass`]). The watch thread of a child never ends, so
+    /// a child in the process of its parent has none.
     pub(super) fn without_thread(epoch: Instant) -> Self {
         Self {
             runs: Arc::new(Mutex::new(HashMap::new())),
@@ -1671,12 +1696,13 @@ impl PollWatch {
             epoch: Instant::now(),
         };
         let thread_watch = watch.clone();
+        let mut passes = thread_watch.passes();
         let mut host_watch = host.start();
         thread::Builder::new()
             .name(POLL_WATCH_THREAD_NAME.to_owned())
             .spawn(move || loop {
                 thread::sleep(POLL_WATCH_INTERVAL);
-                for frame in thread_watch.blocked_reports() {
+                for frame in thread_watch.reports_of_pass(&mut passes) {
                     writer.send_blocking(frame);
                 }
                 match host_watch.pass() {
@@ -1772,18 +1798,50 @@ impl PollWatch {
         let _removed = lock_runs(&self.runs).remove(&dispatch);
     }
 
-    /// The `loop_blocked` frames of runs whose body or work has a poll in
-    /// progress past the limit, each run reported once. The location is the
-    /// task name for the body, the work's name for work.
+    /// The time now on the clock of the poll starts: milliseconds after the
+    /// epoch, plus 1.
+    fn now_ms(&self) -> u64 {
+        millis_since(self.epoch).saturating_add(1)
+    }
+
+    /// The passes of a watch that starts now.
+    pub(super) fn passes(&self) -> WatchPasses {
+        WatchPasses::starting_at(self.now_ms())
+    }
+
+    /// The `loop_blocked` frames of one pass of the watch thread, whose
+    /// earlier passes are in `passes`: no poll counts the time before the
+    /// last pass after this process stood still ([`WatchPasses`]).
+    pub(super) fn reports_of_pass(&self, passes: &mut WatchPasses) -> Vec<ChildFrame> {
+        let now = self.now_ms();
+        self.reports_counted_from(passes.count_from(now), now, LOOP_BLOCK_LIMIT)
+    }
+
+    /// The frames of a pass now, each poll counted from its start.
+    #[cfg(test)]
     pub(super) fn blocked_reports(&self) -> Vec<ChildFrame> {
         self.blocked_reports_after(LOOP_BLOCK_LIMIT)
     }
 
     /// [`Self::blocked_reports`] with `block_limit` in place of the limit of
-    /// the protocol (the seam of the tests).
+    /// the protocol.
+    #[cfg(test)]
     pub(super) fn blocked_reports_after(&self, block_limit: Duration) -> Vec<ChildFrame> {
-        let now = millis_since(self.epoch).saturating_add(1);
+        self.reports_counted_from(0, self.now_ms(), block_limit)
+    }
+
+    /// The `loop_blocked` frames of runs whose body or work has a poll in
+    /// progress past `block_limit` at `now`, each run reported once. The time
+    /// before `count_from` does not count. The location is the task name for
+    /// the body, the work's name for work.
+    pub(super) fn reports_counted_from(
+        &self,
+        count_from: u64,
+        now: u64,
+        block_limit: Duration,
+    ) -> Vec<ChildFrame> {
         let limit = u64::try_from(block_limit.as_millis()).unwrap_or(u64::MAX);
+        let counted_ms = now.saturating_sub(count_from);
         let mut runs = lock_runs(&self.runs);
         let mut frames = Vec::new();
         for (dispatch, watched) in runs.iter_mut() {
@@ -1792,7 +1850,7 @@ impl PollWatch {
                 PollsNow::Longest {
                     blocked_ms,
                     location,
-                } => (blocked_ms, location),
+                } => (blocked_ms.min(counted_ms), location),
             };
             if blocked_ms >= limit && watched.report == BlockReport::NotReported {
                 watched.report = BlockReport::Reported;
@@ -1991,7 +2049,7 @@ pub(super) async fn serve_shared_thread(
             cancel: seat_cancel,
             core_stop: core_stop.clone(),
         };
-        let job: SeatJob = Box::new(move || thread_seat(&seat, &run, work));
+        let job: SeatJob = Box::new(move || thread_seat_or_panic(&seat, &run, work));
         if let Err(refused) = threads.run(job) {
             // No start was written: the row is still CLAIMED.
             let frame = SharedResultFrame {
@@ -2067,6 +2125,15 @@ struct ThreadSeat {
     cancels: InFlightRuns<ThreadSeatCancel>,
     cancel: ThreadSeatCancel,
     core_stop: CoreStopWatch,
+}
+
+/// Runs [`thread_seat`] on the thread of the seat. A panic of it, outside the
+/// body of the run, ends the child, as in [`async_seat_or_panic`].
+fn thread_seat_or_panic(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
+    match catch_body_panic(|| thread_seat(seat, run, work)) {
+        Ok(()) => {}
+        Err(panic) => seat.core_stop.note_seat_panic(run.task_id, panic),
+    }
 }
 
 fn thread_seat(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
@@ -2290,8 +2357,11 @@ impl RunGate {
                 GATE_WAKE_UP_TIME_LIMIT_FIRED,
                 GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED,
             ),
-            // WorkerDraining is advisory and handled before entering RunGate::cancel.
-            CancelRunCause::WorkerDraining => return GateCancel::RunEnded,
+            // Neither comes to this gate: WorkerDraining is advisory and handled
+            // before it, and a shared child fires the deadline of its runs itself.
+            CancelRunCause::WorkerDraining | CancelRunCause::Timeout => {
+                return GateCancel::RunEnded
+            }
         };
         let changed =
             self.0
@@ -2556,7 +2626,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         &facts.task_name,
         module,
         &open.span(),
-        facts.task_attempt(),
+        context.read_by_body(facts.task_attempt(), facts.retention_class_id),
         cancel.signal.clone(),
         latch,
         context.relay.attempt_of(AttemptOccupant::Shared {

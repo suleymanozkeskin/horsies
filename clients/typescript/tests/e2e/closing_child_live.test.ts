@@ -199,6 +199,18 @@ async function untilLiveWorker(client: Horsies): Promise<WorkerId> {
   throw new Error("no LIVE worker within the wait");
 }
 
+/** What the worker writes when it closes a shared child for a stuck body. */
+const CHILD_DRAINS = "a shared child drains: a task of it is stuck";
+
+async function until(holds: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + END_WAIT_MS;
+
+  while (!holds()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${label}`);
+    await sleepMs(POLL_MS);
+  }
+}
+
 /** Waits until `read` gives the state code `RUNNING`. */
 async function untilRunning(read: () => Promise<string>): Promise<void> {
   const deadline = Date.now() + END_WAIT_MS;
@@ -242,8 +254,7 @@ describe("a closed shared async child (live worker)", () => {
         await untilRunning(async () => stateCodeText(assertOk(await client.state(stubborn.run)).state));
         const cancelled = await client.cancel(stubborn.run, { reason: "close the child", scope: "STOP_IF_RUNNING" });
         assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
-        const stubbornEnd = await client.wait(stubborn.run, { maxWait: END_WAIT });
-        assert.equal(stubbornEnd.kind, "NOT_COMPLETED", JSON.stringify(stubbornEnd));
+        await until(() => stderr.includes(CHILD_DRAINS), "the worker to close the child of the stuck body");
 
         const started = assertOk(await untilWritten(() => client.start(timerFlow, { label: "T" })));
         const flowEnd = await client.wait(started.run, { maxWait: END_WAIT });
@@ -251,6 +262,10 @@ describe("a closed shared async child (live worker)", () => {
         assert.equal(await holdCode(), "RUNNING", "the neighbour still runs on the closed child");
         writeFileSync(releaseFile, "", "utf8");
         assert.deepEqual(assertOk(await client.wait(hold.run, { maxWait: END_WAIT })), { released: true });
+
+        // Only the stuck body is left in the closed child: the worker kills the child, and the cancelled run gets its end.
+        const stubbornEnd = await client.wait(stubborn.run, { maxWait: END_WAIT });
+        assert.equal(stubbornEnd.kind, "NOT_COMPLETED", JSON.stringify(stubbornEnd));
 
         ignore(await client.ops.drainWorker(workerId, { reason: "closing child test complete" }));
       } finally {

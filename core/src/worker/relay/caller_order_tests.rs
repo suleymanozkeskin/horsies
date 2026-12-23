@@ -3,7 +3,8 @@
 //! arrives when the run exists: for each form of a held start, with the calls
 //! queued on the horsies database and in the outbox of a separate app
 //! database, and for a signal whose transaction began before the transaction
-//! of the start. The question that the relay asks before it refuses a signal
+//! of the start. A call that stays queued holds back the later calls of its
+//! transaction. The question that the relay asks before it refuses a signal
 //! (the `start_of_run` module) is tested for each kind of a queued command.
 
 #![deny(
@@ -30,7 +31,7 @@ use crate::broker::outbox::{
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::config::app_databases::{AppDatabaseName, OutboxSchema};
-use crate::core::defaults::RELAY_BATCH;
+use crate::core::defaults::{LOCK_NS_WORKFLOW_RUN, RELAY_BATCH};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::send_types::SendOnce;
 use crate::db::{IsolationLevel, Transaction, TypedStatement, WorkDeadline};
@@ -209,14 +210,51 @@ fn signal_to_a_run_not_found(h: &GraphTestHarness, run: Uuid) -> PreparedSignal 
         .for_run_not_yet_located(h.workflow_class_id)
 }
 
-/// Commits `start` and then `signal` in one caller's transaction, on the
-/// database of `queue`.
-async fn commit_in_one_transaction(
-    world: &RelayWorld,
-    queue: Queue,
-    start: &StartCall,
-    signal: &PreparedSignal,
-) {
+/// A call of a caller's transaction.
+enum Call<'a> {
+    Start(&'a StartCall),
+    Signal(&'a PreparedSignal),
+}
+
+impl Call<'_> {
+    /// Holds the call in the caller's transaction on the horsies database.
+    async fn hold(&self, tx: &mut Transaction<'_>, deadline: WorkDeadline) {
+        match self {
+            Self::Start(start) => start.hold(tx, deadline).await.expect("the held start"),
+            Self::Signal(signal) => {
+                let (log, main) = (StatementLog::Off, main_database());
+                let _call = signal_in_caller_tx(tx, log, main, None, signal, deadline)
+                    .await
+                    .expect("the held signal");
+            }
+        }
+    }
+
+    /// Writes the call into `outbox` in the caller's transaction there.
+    async fn write_to_outbox(
+        &self,
+        tx: &mut Transaction<'_>,
+        outbox: &AppOutbox,
+        deadline: WorkDeadline,
+    ) {
+        match self {
+            Self::Start(start) => start
+                .write_to_outbox(tx, outbox, deadline)
+                .await
+                .expect("the outbox start"),
+            Self::Signal(signal) => {
+                let log = StatementLog::Off;
+                let _call = outbox_signal_in_tx(tx, log, outbox, None, signal, deadline)
+                    .await
+                    .expect("the outbox signal");
+            }
+        }
+    }
+}
+
+/// Commits `calls`, in this order, in one caller's transaction on the database
+/// of `queue`.
+async fn commit_in_one_transaction(world: &RelayWorld, queue: Queue, calls: &[Call<'_>]) {
     let pool = match queue {
         Queue::HorsiesDatabase => world.h.pool.as_ref(),
         Queue::AppOutbox => &world.app_pool,
@@ -229,23 +267,12 @@ async fn commit_in_one_transaction(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin the caller's transaction");
-    let log = StatementLog::Off;
-    match queue {
-        Queue::HorsiesDatabase => {
-            start.hold(&mut tx, deadline).await.expect("the held start");
-            let _call = signal_in_caller_tx(&mut tx, log, main_database(), None, signal, deadline)
-                .await
-                .expect("the held signal");
-        }
-        Queue::AppOutbox => {
-            let outbox = &world.outbox;
-            start
-                .write_to_outbox(&mut tx, outbox, deadline)
-                .await
-                .expect("the outbox start");
-            let _call = outbox_signal_in_tx(&mut tx, log, outbox, None, signal, deadline)
-                .await
-                .expect("the outbox signal");
+    for call in calls {
+        match queue {
+            Queue::HorsiesDatabase => call.hold(&mut tx, deadline).await,
+            Queue::AppOutbox => {
+                call.write_to_outbox(&mut tx, &world.outbox, deadline).await;
+            }
         }
     }
     tx.commit(deadline).await.expect("commit the caller");
@@ -305,29 +332,30 @@ async fn arrivals(h: &GraphTestHarness, signal: &PreparedSignal) -> i64 {
         .get(0)
 }
 
-/// Commits a start of `form` and a signal to its run, relays them while the
-/// apply of the start fails, and again when it does not.
+/// Commits a start of `form` and then, in another transaction, a signal to its
+/// run. Relays them while the apply of the start fails, and again when it does
+/// not.
 async fn a_signal_waits_for_its_failing_start(world: &RelayWorld, queue: Queue, form: StartForm) {
     let h = &world.h;
     let start = StartCall::of(h, form);
     let signal = signal_to_a_run_not_found(h, start.run());
     refuse_first_wake_up(h, start.run()).await;
-    commit_in_one_transaction(world, queue, &start, &signal).await;
+    commit_in_one_transaction(world, queue, &[Call::Start(&start)]).await;
+    commit_in_one_transaction(world, queue, &[Call::Signal(&signal)]).await;
 
     let failing = relay_pass(world, queue).await;
-    let failed: Vec<Uuid> = failing
-        .failed
-        .iter()
-        .map(|failure| failure.command_id)
-        .collect();
-    assert_eq!(failed, [start.command_id()], "{queue:?}, {form:?}");
+    assert_eq!(
+        failed_commands(&failing),
+        [start.command_id()],
+        "{queue:?}, {form:?}"
+    );
     assert_eq!(
         failing.waiting_for_start,
         [WaitingSignal {
             command_id: signal.request_id,
             workflow_run_id: start.run(),
         }],
-        "the signal waits behind its start ({queue:?}, {form:?}): {failing:?}"
+        "the signal waits for its start ({queue:?}, {form:?}): {failing:?}"
     );
     assert_eq!(failing.total_processed(), 0, "{queue:?}, {form:?}");
 
@@ -339,6 +367,118 @@ async fn a_signal_waits_for_its_failing_start(world: &RelayWorld, queue: Queue, 
         "{queue:?}, {form:?}: {passed:?}"
     );
     assert_eq!(arrivals(h, &signal).await, 1, "{queue:?}, {form:?}");
+}
+
+/// The commands of a pass that failed, in pass order.
+fn failed_commands(pass: &RelayPassReport) -> Vec<Uuid> {
+    pass.failed.iter().map(|failed| failed.command_id).collect()
+}
+
+/// A start, a signal to its run and a second start in one transaction, and a
+/// third start in the next one. The apply of the first start fails.
+async fn the_calls_behind_a_failing_call_of_their_transaction_wait(
+    world: &RelayWorld,
+    queue: Queue,
+) {
+    let h = &world.h;
+    let start = || StartCall::of(h, StartForm::Start);
+    let (failing, second, of_the_next_transaction) = (start(), start(), start());
+    let signal = signal_to_a_run_not_found(h, failing.run());
+    refuse_first_wake_up(h, failing.run()).await;
+    let calls = [
+        Call::Start(&failing),
+        Call::Signal(&signal),
+        Call::Start(&second),
+    ];
+    commit_in_one_transaction(world, queue, &calls).await;
+    commit_in_one_transaction(world, queue, &[Call::Start(&of_the_next_transaction)]).await;
+
+    let first = relay_pass(world, queue).await;
+    assert_eq!(failed_commands(&first), [failing.command_id()], "{queue:?}");
+    assert_eq!(
+        first.applied, 1,
+        "the call of the next transaction is applied, and no later call of the failing one \
+         ({queue:?}): {first:?}"
+    );
+    assert!(
+        first.waiting_for_start.is_empty(),
+        "the pass does not try the signal ({queue:?}): {first:?}"
+    );
+    assert!(run_exists(h, of_the_next_transaction.run()).await);
+    assert!(!run_exists(h, second.run()).await, "{queue:?}");
+
+    accept_wake_ups(h).await;
+    let passed = relay_pass(world, queue).await;
+    assert_eq!((passed.applied, passed.refused), (3, 0), "{queue:?}");
+    assert_eq!(arrivals(h, &signal).await, 1, "{queue:?}");
+}
+
+/// A signal to a run that another session holds locked, as an open database
+/// step of the run does, and a start behind it in its transaction. The next
+/// transaction holds another start.
+async fn a_signal_to_a_locked_run_waits_with_its_transaction(world: &RelayWorld, queue: Queue) {
+    let h = &world.h;
+    let run = h.start_graph(WORKFLOW, 1, b"{}").await;
+    let signal = signal_to_a_run_not_found(h, run);
+    let start = || StartCall::of(h, StartForm::Start);
+    let (behind, of_the_next_transaction) = (start(), start());
+    let calls = [Call::Signal(&signal), Call::Start(&behind)];
+    commit_in_one_transaction(world, queue, &calls).await;
+    commit_in_one_transaction(world, queue, &[Call::Start(&of_the_next_transaction)]).await;
+    let step = h.db.connect().await;
+    step.batch_execute("BEGIN").await.expect("begin the step");
+    let _locked = step
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            &[&LOCK_NS_WORKFLOW_RUN, &run],
+        )
+        .await
+        .expect("lock the run");
+
+    let beside = relay_pass(world, queue).await;
+    let out_of_time = beside.ran_out_of_time.iter();
+    let waiting: Vec<Uuid> = out_of_time.map(|failed| failed.command_id).collect();
+    assert_eq!(waiting, [signal.request_id], "{queue:?}: {beside:?}");
+    assert_eq!(beside.applied, 1, "{queue:?}: {beside:?}");
+    assert!(run_exists(h, of_the_next_transaction.run()).await);
+    assert!(
+        !run_exists(h, behind.run()).await,
+        "a later call of the transaction of the signal ({queue:?})"
+    );
+
+    step.batch_execute("COMMIT").await.expect("end the step");
+    let after = relay_pass(world, queue).await;
+    assert_eq!((after.applied, after.refused), (2, 0), "{queue:?}");
+    assert_eq!(arrivals(h, &signal).await, 1, "{queue:?}");
+}
+
+#[tokio::test]
+async fn a_signal_to_a_locked_run_does_not_hold_up_the_calls_of_the_other_transactions() {
+    let world = world().await;
+    for queue in [Queue::HorsiesDatabase, Queue::AppOutbox] {
+        a_signal_to_a_locked_run_waits_with_its_transaction(&world, queue).await;
+    }
+    world.teardown().await;
+}
+
+async fn run_exists(h: &GraphTestHarness, run: Uuid) -> bool {
+    h.db.client()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1)",
+            &[&run],
+        )
+        .await
+        .expect("look for the run")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_call_that_stays_queued_holds_back_the_later_calls_of_its_transaction_only() {
+    let world = world().await;
+    for queue in [Queue::HorsiesDatabase, Queue::AppOutbox] {
+        the_calls_behind_a_failing_call_of_their_transaction_wait(&world, queue).await;
+    }
+    world.teardown().await;
 }
 
 #[tokio::test]
@@ -521,21 +661,4 @@ async fn a_queued_batch_makes_the_runs_in_its_payload_and_too_many_batches_count
         "with as many batches as one look searches, the look cannot tell"
     );
     world.teardown().await;
-}
-
-#[test]
-fn a_pass_asks_for_another_at_its_bound_or_when_it_answered_a_command_while_a_signal_waits() {
-    let waiting = WaitingSignal {
-        command_id: Uuid::from_u128(1),
-        workflow_run_id: Uuid::from_u128(2),
-    };
-    let pass = |applied: usize, waiting_for_start: Vec<WaitingSignal>| RelayPassReport {
-        applied,
-        waiting_for_start,
-        ..RelayPassReport::default()
-    };
-    assert!(pass(RELAY_BATCH, Vec::new()).asks_for_another_pass());
-    assert!(pass(1, vec![waiting]).asks_for_another_pass());
-    assert!(!pass(1, Vec::new()).asks_for_another_pass());
-    assert!(!pass(0, vec![waiting]).asks_for_another_pass());
 }

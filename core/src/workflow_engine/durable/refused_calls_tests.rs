@@ -464,7 +464,7 @@ async fn a_refusal_that_is_an_answer_is_the_same_at_the_replay_and_the_run_compl
         .into_iter()
         .chain(commands_with_a_refused_argument());
     for refused in calls {
-        // Each case moves the clock of its database past a sleep, so it has its own.
+        // The clock of the database moves on, so each round has a database of its own.
         let fx = DurableFixture::new().await;
         let call = refused.name.text();
         let run = fx.start_parent(b"{}").await;

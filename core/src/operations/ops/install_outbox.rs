@@ -8,6 +8,8 @@
 //!   are left alone (`OutboxAlreadyCurrent`). An existing table that is not
 //!   this build's table is refused (`APP_DATABASE_OUTBOX_SCHEMA_OLD`) without
 //!   a write, with a detail that tells the user what to do.
+//! - A lost connection is `TransientError(DATABASE_CONNECTION_LOST)`: the same
+//!   install again finds what the first one wrote, or writes it.
 //! - A name that the app does not declare is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`.
 //!   An entry that shares the horsies database, or an app database whose
 //!   installation id is the horsies database's, is
@@ -33,7 +35,7 @@ use crate::core::config::app_databases::{
 };
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, LoopWork};
-use crate::operations::commands::support::{command_site, open_pools};
+use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -93,7 +95,9 @@ impl InstallOutbox {
     }
 
     async fn install(self, on: &Connected) -> Result<OutboxInstallAnswer, Failure> {
-        let site = command_site(CallName::InstallOutbox, LostReplyRepair::ReadOnly);
+        // The install is idempotent, so a lost reply is a lost connection, as
+        // of a read, and never an unknown outcome.
+        let site = read_site(CallName::InstallOutbox);
         let pools = open_pools(on, &site)?;
         let environment = ConnectionEnvironment::capture()
             .map_err(|cause| PoolSettingsError::Environment(cause).failure(&site))?;
@@ -229,3 +233,6 @@ impl CoreOperation for InstallOutbox {
         Box::pin(self.install(on))
     }
 }
+
+#[cfg(test)]
+mod tests;

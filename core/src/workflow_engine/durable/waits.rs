@@ -11,9 +11,19 @@
 //!    whose fact is past its token answers next, in member order;
 //! 2. else the wait opens and takes the buffered signal that the matching gives it;
 //! 3. else, when `until` has passed at the database time and no inbox item
-//!    answers first, the time answers;
+//!    answers first, the time answers; a later wake-up reads the other runs
+//!    once more before it lets the time answer ([`EarlyLook`]);
 //! 4. else the wait stays open and the function suspends; phase 1 of a later
 //!    wake-up answers it in inbox order.
+//!
+//! One transaction locks the targets of at most `FRONTIER_TARGETS_MAXIMUM`
+//! other-run members ([`OtherRunReads`]). The call of a wait on more of them
+//! reads no fact. It records the wait with the waiter row of each member, and
+//! gives the run one inbox item for each member, in member order. The item says
+//! that nobody read the member's fact since its waiter row is there. The
+//! wake-ups that follow read the facts in groups, in inbox order, so the order
+//! rule stays the same: a member whose fact was past its token at the call
+//! answers before a signal that was in the buffer, and before the time.
 //!
 //! A wait stops nothing: a work member that did not answer runs on.
 
@@ -27,10 +37,15 @@
 )]
 
 mod answers;
+mod confirmed;
 mod frontier_record;
 mod observe_members;
 pub(super) mod phase1;
+mod reply_members;
 mod store;
+mod target_runs;
+
+use std::collections::BTreeSet;
 
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use chrono::{DateTime, Utc};
@@ -38,7 +53,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::broker::workflow_waits::{ChangeSeen, ChangeToken};
-use crate::catalog::WorkflowRunState;
+use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::{
@@ -58,8 +73,10 @@ use crate::workflow_engine::signals::{
 
 pub(super) use crate::workflow_engine::signals::matching::WaitInboxItem;
 pub(super) use answers::delete_member_answers_in_tx;
+pub(super) use confirmed::{look_before_phase1_on, EarlyLook, EarlyLookCause};
 pub(super) use phase1::{
-    lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1, Phase1Counters, Phase1Wait,
+    lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1, LockedTargets, OpenWaitSettled,
+    Phase1Counters, Phase1Wait,
 };
 
 const STORED_MEMBERS_MAGIC: &[u8; 4] = b"HWM1";
@@ -372,6 +389,9 @@ pub enum ChangeAnswer {
     },
     /// The receiver holds no signal of the sent identity.
     ReplySignalNotFound,
+    /// The run ended, and the record of the wait had no room for its value
+    /// beside the answers that it held: a read outside the run gives it.
+    EndedValueTooLarge { end: RunEndKind },
 }
 
 /// The answer of a wait for first.
@@ -466,6 +486,40 @@ pub(super) enum StoredMember {
     },
 }
 
+impl StoredMember {
+    /// The run that an other-run member waits on; none for another member.
+    pub(super) fn other_run_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Observe { watched, .. } => Some(watched.target_id()),
+            Self::Reply(sent) => Some(sent.receiver.workflow_run_id),
+            Self::AbsentChange { target_id, .. } => Some(*target_id),
+            Self::Step { .. } | Self::Signal { .. } => None,
+        }
+    }
+}
+
+/// Who reads the facts of the other-run members of a wait first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OtherRunReads {
+    /// At most `FRONTIER_TARGETS_MAXIMUM` other-run members: the call locks
+    /// every target and reads every fact, and so does each phase 1.
+    ByTheCall,
+    /// More: the wake-ups after the call read the facts, each phase 1 those of
+    /// at most that many members.
+    ByTheWakeUps,
+}
+
+impl OtherRunReads {
+    /// The rule for a wait with `other_run_members` such members. Pure.
+    const fn of_count(other_run_members: usize) -> Self {
+        if other_run_members > FRONTIER_TARGETS_MAXIMUM {
+            Self::ByTheWakeUps
+        } else {
+            Self::ByTheCall
+        }
+    }
+}
+
 /// The members of one wait step, in input order (a wait for all lists its early
 /// signal members after its members).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,6 +549,35 @@ impl StoredMembers {
             .strip_prefix(STORED_MEMBERS_MAGIC.as_slice())
             .ok_or_else(|| "wait step static input lacks its member header".to_owned())?;
         serde_json::from_slice(body).map_err(|err| format!("wait members did not decode: {err}"))
+    }
+
+    /// Whether a member waits on another run. Pure.
+    pub(super) fn waits_on_other_runs(&self) -> bool {
+        self.members
+            .iter()
+            .any(|member| member.other_run_id().is_some())
+    }
+
+    /// The distinct workflow runs that an other-run member waits on (their lock
+    /// S). Pure.
+    pub(super) fn workflow_targets(&self) -> BTreeSet<Uuid> {
+        self.members
+            .iter()
+            .filter_map(|member| match member {
+                StoredMember::Observe { watched, .. } => watched.workflow_run(),
+                StoredMember::Reply(sent) => Some(sent.receiver),
+                StoredMember::Step { .. }
+                | StoredMember::Signal { .. }
+                | StoredMember::AbsentChange { .. } => None,
+            })
+            .map(|run| run.workflow_run_id)
+            .collect()
+    }
+
+    /// Who reads the facts of the other-run members first. Pure.
+    pub(super) fn other_run_reads(&self) -> OtherRunReads {
+        let other_runs = self.members.iter().filter_map(StoredMember::other_run_id);
+        OtherRunReads::of_count(other_runs.count())
     }
 
     pub(super) fn work_members(&self) -> Vec<i32> {
@@ -606,6 +689,15 @@ impl WaitPlan {
         })
     }
 
+    /// Who reads the facts of the other-run members first. Pure.
+    pub(super) fn other_run_reads(&self) -> OtherRunReads {
+        let other_runs = self.members.iter().filter(|member| match member {
+            WaitMemberRequest::Change(_) => true,
+            WaitMemberRequest::Step(_) | WaitMemberRequest::Signal(_) => false,
+        });
+        OtherRunReads::of_count(other_runs.count())
+    }
+
     /// The distinct workflow runs whose fact a member reads (their lock S).
     pub(super) fn workflow_targets(&self) -> Vec<Uuid> {
         let mut ids: Vec<Uuid> = self
@@ -674,15 +766,6 @@ fn validate_members(
     if kind == StoredWaitKind::All && main_signal {
         return Err(DurableBodyError::InvalidCall(
             InvalidDurableCall::WaitAllSignalNotEarly,
-        ));
-    }
-    let targets = members
-        .iter()
-        .filter(|member| matches!(member, WaitMemberRequest::Change(_)))
-        .count();
-    if targets > FRONTIER_TARGETS_MAXIMUM {
-        return Err(DurableBodyError::InvalidCall(
-            InvalidDurableCall::WaitOtherRunsAboveFrontier { targets },
         ));
     }
     Ok(())
@@ -769,6 +852,15 @@ fn raise_wait_state_not_writable() -> ! {
 }
 
 #[cfg(test)]
+mod last_look_tests;
+#[cfg(test)]
+mod many_replies_tests;
+#[cfg(test)]
+mod many_runs_tests;
+#[cfg(test)]
+mod unanswered_wait_tests;
+
+#[cfg(test)]
 mod pure_tests {
     use std::time::Duration;
 
@@ -839,6 +931,27 @@ mod pure_tests {
             until,
         );
         assert!(matches!(signal_main, Err(DurableBodyError::InvalidCall(_))));
+    }
+
+    #[test]
+    fn the_wake_ups_read_the_other_runs_of_a_wait_on_more_than_one_transaction_locks() {
+        let until = WaitUntil::Bound(GraphTimerTarget::after_duration(Duration::from_secs(5)));
+        let mut members: Vec<WaitMemberRequest> = (1..=FRONTIER_TARGETS_MAXIMUM)
+            .map(|run| {
+                WaitMemberRequest::Change(ChangeOfMemberRequest::Reply {
+                    receiver: WorkflowRunTarget::NotKnown(Uuid::from_u128(
+                        u128::try_from(run).expect("a small number"),
+                    )),
+                    dedup_digest: Uuid::from_u128(1),
+                })
+            })
+            .collect();
+        members.push(handle(1).into());
+        let plan = WaitPlan::new(StoredWaitKind::All, &members, &[], until).expect("plan");
+        assert_eq!(plan.other_run_reads(), OtherRunReads::ByTheCall);
+        members.push(members[0].clone());
+        let plan = WaitPlan::new(StoredWaitKind::All, &members, &[], until).expect("plan");
+        assert_eq!(plan.other_run_reads(), OtherRunReads::ByTheWakeUps);
     }
 
     #[test]

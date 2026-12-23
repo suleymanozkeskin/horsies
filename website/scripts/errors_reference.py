@@ -159,13 +159,14 @@ QUARANTINE = {
     "SENT_RUN_NOT_IN_DEFINITIONS": "A `send`, `start` or `signal_or_start` of the body names a task or a workflow version that is not registered. No run was made.",
     "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read of the body names a run of a definition that `waits_on` of the version does not list.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
-    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value. The detail names the record and the cause. The input or the output of a step, a recorded value, a published value or a reply that the value codec does not encode has this reason too: repair the codec, then unblock the run.",
+    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value; or a row that horsies keeps for the run breaks its contract. The value codec refused the result or the error data that a durable body returned: repair the codec, then unblock the run. The detail names the record and the cause.",
     "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
     "WAKE_UP_END_NOT_RECORDED": "A wake-up ended and its end was not recorded.",
     "END_HOOK_TARGET_NOT_IN_DEFINITIONS": "An end hook names a target that the worker does not have.",
     "NEW_SEGMENT_VERSION_NOT_REGISTERED": "`ctx.new_segment` names a version that is not registered.",
     "DURABLE_SUSPEND_SWALLOWED": "A durable body went on after its suspend began (for example, a call on the context after an `except` that caught the suspend).",
     "STEP_START_DEPLOYMENT_PROBLEM": "A step met a cause of the deployment, and its call recorded nothing. The detail has the number of the step, the call and the `DeployError` code. `VALUE_CODEC_REFUSED`: the value codec refused the input or the output of a step, a recorded value, a published value, a reply, or the input of a send, a start or a signal. Repair the cause, then unblock the run.",
+    "DATABASE_STATEMENT_REFUSED": "The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server.",
 }
 
 

@@ -1,7 +1,8 @@
 //! The content that version 22 adds: `sends_and_starts` in the init frame, the
-//! setting of the client that serves the worker. Pinned bytes, the refusal of
-//! a missing or unknown setting, and the named mismatch of a peer of version
-//! 21.
+//! setting of the client that serves the worker, and the cause `timeout` of
+//! `cancel_run`. Pinned bytes, the refusal of a missing or unknown setting and
+//! of a cause that does not fit its run, and the named mismatch of a peer of
+//! version 21.
 
 use serde_json::json;
 
@@ -81,6 +82,40 @@ fn an_unknown_sends_and_starts_setting_is_refused_with_its_field() {
             "{setting}"
         );
     }
+}
+
+#[test]
+fn the_stop_of_a_timeout_names_its_cause() {
+    assert_parent_bytes(
+        &ParentFrame::CancelRun {
+            target: CancelTarget::Isolated {
+                task_id: task_id(T1),
+            },
+            cause: CancelRunCause::Timeout,
+        },
+        &framed(
+            concat!(
+                r#"{"kind":"cancel_run","target":{"kind":"isolated","#,
+                r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000001"},"cause":"timeout"}"#,
+            ),
+            b"",
+        ),
+    );
+}
+
+/// A shared child holds the deadlines of its runs itself, so no parent tells it
+/// of one.
+#[test]
+fn the_stop_of_a_timeout_for_the_run_of_a_shared_child_is_malformed() {
+    let shared = json!({"kind": "shared", "dispatch": 7, "task_id": T2});
+    let stop = json!({"kind": "cancel_run", "target": shared, "cause": "timeout"});
+    assert_eq!(
+        malformed_parent(&framed(&stop.to_string(), b"")),
+        MalformedFrame::BrokenRule {
+            field: "cause".to_owned(),
+            rule: "is timeout for the run of a shared child, which holds the deadline itself",
+        },
+    );
 }
 
 #[test]

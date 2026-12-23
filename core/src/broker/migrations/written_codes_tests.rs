@@ -58,7 +58,7 @@ const PINNED_SIZES: &[(i64, &[EnumSize])] = &[(
         // `horsies_error_codes` stores the text. The first chain version is unreleased, so a new code needs no
         // migration.
         ("BuiltInCode", 63),
-        ("QuarantineReason", 15),
+        ("QuarantineReason", 16),
         ("RunEndKind", 4),
         ("AttemptEndedBy", 8),
         ("SeatEndCode", 27),

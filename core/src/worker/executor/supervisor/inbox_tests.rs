@@ -1,25 +1,35 @@
-//! Tests of the inbox of a channel: the merge of `end_progress` frames, the
-//! bound of the mailbox, and the reception facts that the reader task keeps.
-//! The pure rules first, then real frames through a child that echoes its
-//! socket.
+//! Tests of the inbox of a channel: the merge of the progress frames of an end
+//! path, the bound of the mailbox, the last look at the inbox at the end of a
+//! wait, and the reception facts that the reader task keeps. The pure rules
+//! first, then real frames through a child that echoes its socket.
 
 use std::collections::VecDeque;
+use std::io::Write;
 use std::num::NonZeroUsize;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::channel::{enqueue, Enqueued};
+use super::channel::{enqueue, Enqueued, ProgressRun};
 use super::*;
 use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
     encode_child_frame, BlockedWhere, BodyEnd, ChildAfterFrame, ChildFrame, DispatchNumber,
-    EndProgressFrame, EndWork, LeftoverName, LoopBlockedFrame, LoopCulprit, ResultEnvelopeText,
-    RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
+    EndProgressFrame, EndWork, IsolatedEndPathFrame, LeftoverName, LoopBlockedFrame, LoopCulprit,
+    NoLeftWork, NoticeBatch, ResultEnvelopeText, ResultFrame, RssReading, RunEnd, RunRef,
+    RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
 };
 
 const TEST_WAIT: Duration = Duration::from_secs(10);
+/// The bound of the waits that end with a frame in the inbox, on the paused
+/// clock of their test.
+const LATE_WAIT_BOUND: Duration = Duration::from_secs(30);
+/// How many such waits a test makes: a wait that picks one of the two at random
+/// does not take the frame each time.
+const LATE_WAITS: u64 = 40;
 
 fn run_ref(dispatch: u64) -> RunRef {
     RunRef {
@@ -52,6 +62,31 @@ fn result_frame(dispatch: u64) -> ChildFrame {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         rss: RssReading::Unreadable,
+        child: ChildAfterFrame::ServesOn,
+    })
+}
+
+/// The end path of the run of the task `task` in an isolated child, with the
+/// work count `work`.
+fn isolated_end_path(task: u128, work: u64) -> ChildFrame {
+    ChildFrame::IsolatedEndPath(IsolatedEndPathFrame {
+        task_id: Uuid::from_u128(task),
+        work: EndWork::new(work).unwrap(),
+    })
+}
+
+/// The result of the run of the task `task` in an isolated child.
+fn isolated_result(task: u128) -> ChildFrame {
+    ChildFrame::Result(ResultFrame {
+        task_id: Uuid::from_u128(task),
+        end: RunEnd::from(BodyEnd::Result(ResultEnvelopeText::new(
+            r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+        ))),
+        started_at: AttemptStart::Reported {
+            started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        },
+        rss: RssReading::Unreadable,
+        task_loop: NoLeftWork::NoTaskLoop,
         child: ChildAfterFrame::ServesOn,
     })
 }
@@ -170,11 +205,57 @@ fn a_progress_frame_with_a_count_that_does_not_grow_is_refused() {
         let mut frames = queue_of(vec![progress(1, 10)]);
         assert_eq!(
             enqueue(&mut frames, progress(1, work), bound_of(1)),
-            Enqueued::ProgressNotGrowing(run_ref(1)),
+            Enqueued::ProgressNotGrowing(ProgressRun::Shared(run_ref(1))),
             "{work}"
         );
         assert_eq!(frames, queue_of(vec![progress(1, 10)]), "{work}");
     }
+}
+
+/// The end path of an isolated run reports as often as the one of a shared run:
+/// its frames take one place too.
+#[test]
+fn an_isolated_end_path_frame_takes_the_place_of_the_queued_one_of_its_run() {
+    let mut frames = queue_of(vec![isolated_end_path(1, 0)]);
+    assert_eq!(
+        enqueue(&mut frames, isolated_end_path(1, 25), bound_of(1)),
+        Enqueued::Merged
+    );
+    assert_eq!(frames, queue_of(vec![isolated_end_path(1, 25)]));
+}
+
+#[test]
+fn an_isolated_end_path_count_that_does_not_grow_is_refused() {
+    for work in [10, 9, 0] {
+        let mut frames = queue_of(vec![isolated_end_path(1, 10)]);
+        assert_eq!(
+            enqueue(&mut frames, isolated_end_path(1, work), bound_of(1)),
+            Enqueued::ProgressNotGrowing(ProgressRun::Isolated {
+                task_id: Uuid::from_u128(1)
+            }),
+            "{work}"
+        );
+        assert_eq!(frames, queue_of(vec![isolated_end_path(1, 10)]), "{work}");
+    }
+}
+
+/// An isolated child can run the next attempt of the same task: the frames of
+/// two attempts stand on both sides of the end of the first one.
+#[test]
+fn an_isolated_end_path_frame_behind_the_end_of_its_task_is_queued_not_merged() {
+    let mut frames = queue_of(vec![isolated_end_path(1, 10), isolated_result(1)]);
+    assert_eq!(
+        enqueue(&mut frames, isolated_end_path(1, 0), bound_of(1)),
+        Enqueued::Queued
+    );
+    assert_eq!(
+        frames,
+        queue_of(vec![
+            isolated_end_path(1, 10),
+            isolated_result(1),
+            isolated_end_path(1, 0),
+        ])
+    );
 }
 
 #[test]
@@ -384,6 +465,24 @@ async fn more_progress_frames_than_the_mailbox_holds_merge_into_one() {
     stop(spawner);
 }
 
+/// A worker that stood still reads the reports of a long end path at once: more
+/// frames than the mailbox of an isolated child holds. They merge, so the child
+/// is not killed for them, and the result behind them is read.
+#[tokio::test]
+async fn more_end_path_frames_of_an_isolated_run_than_the_mailbox_holds_merge_into_one() {
+    let spawner = Spawner::start().unwrap();
+    let mut channel = echo_channel(&spawner, 1).await;
+    let mut sent: Vec<ChildFrame> = (0..20).map(|work| isolated_end_path(1, work)).collect();
+    sent.push(isolated_result(1));
+    send_all(&mut channel, &sent).await;
+    until_counted(&channel, 21).await;
+
+    assert_eq!(next_frame(&mut channel).await, isolated_end_path(1, 19));
+    assert_eq!(next_frame(&mut channel).await, isolated_result(1));
+    let _ = channel.dispose_lost().await;
+    stop(spawner);
+}
+
 /// 16 seats, each with its four frames of stop and end and one progress
 /// frame: 80 frames, under the bound of 82.
 #[tokio::test]
@@ -424,6 +523,79 @@ async fn a_progress_count_that_does_not_grow_ends_the_channel_as_a_violation() {
         Some(LossCause::ProtocolViolation)
     );
     let _ = channel.dispose().await;
+    stop(spawner);
+}
+
+/// Tells its test each notice that the reader of a channel gives on: the reader
+/// handled every frame before it.
+struct TellsNotices(tokio::sync::mpsc::UnboundedSender<()>);
+
+impl notice_route::NoticeSink for TellsNotices {
+    fn offer(&self, _batch: NoticeBatch) {
+        self.0.send(()).expect("the test reads its notices");
+    }
+}
+
+/// The bell of a worker that orders no feed.
+struct NoFeedSequencer;
+
+impl notice_route::FeedBell for NoFeedSequencer {
+    fn ring(&self) {}
+}
+
+/// A child that sleeps, and the end of its socket on which the test writes the
+/// frames of the child: they are at the parent once the write returns.
+async fn channel_of_the_test(
+    spawner: &Spawner,
+    notices: tokio::sync::mpsc::UnboundedSender<()>,
+) -> (ChildChannel, UnixStream) {
+    let sleeping = ChildCommand {
+        program: crate::test_support::SCRIPT_SHELL.into(),
+        args: vec!["-c".into(), "exec sleep 60".into()],
+    };
+    let mut spawned = spawner.handle().spawn(sleeping).await.unwrap();
+    let (parent_end, child_end) = UnixStream::pair().unwrap();
+    spawned.socket = parent_end;
+    let notices = notice_route::NoticeRoute::SinkAndBell(
+        Arc::new(TellsNotices(notices)),
+        Arc::new(NoFeedSequencer),
+    );
+    let channel = ChildChannel::attach_routing(
+        spawned,
+        spawner.handle(),
+        bound_of(1),
+        CHILD_KILL_WAIT,
+        (notices, AttemptRoute::NotServed),
+    )
+    .unwrap();
+    (channel, child_end)
+}
+
+/// A busy worker can look at a wait after both a frame and the end of its bound
+/// came. The frame came in time: the wait gives it, each time.
+#[tokio::test]
+async fn a_frame_that_came_before_a_late_look_wins_over_the_end_of_the_bound() {
+    let spawner = Spawner::start().unwrap();
+    let (told, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let (mut channel, mut child_end) = channel_of_the_test(&spawner, told).await;
+    let notice = ChildFrame::NoticeEvents(NoticeBatch::new(1, vec![0]).unwrap());
+    tokio::time::pause();
+
+    for number in 1..=LATE_WAITS {
+        let frame = ChildFrame::CancelFired(run_ref(number));
+        let mut wait = Box::pin(channel.await_frame(Some(LATE_WAIT_BOUND)));
+        assert!(futures::poll!(wait.as_mut()).is_pending(), "wait {number}");
+        for sent in [&frame, &notice] {
+            let bytes = encode_child_frame(sent).unwrap().to_bytes();
+            child_end.write_all(&bytes).unwrap();
+        }
+        notices.recv().await.expect("the reader reads on");
+        tokio::time::advance(LATE_WAIT_BOUND * 2).await;
+
+        assert_eq!(wait.await, FrameWait::Frame(frame), "wait {number}");
+    }
+    tokio::time::resume();
+    let _ = channel.dispose_lost().await;
     stop(spawner);
 }
 

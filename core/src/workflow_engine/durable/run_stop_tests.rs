@@ -82,7 +82,7 @@ async fn a_running_inline_step_gets_the_stop_request_of_its_run() {
             Box::pin(async move {
                 let input = b"{}".to_vec();
                 let config = InlineStepConfig::default();
-                let hooks = step_end_hook();
+                let hooks = step_end_hook("work.echo");
                 ctx.inline_step("work.inline", input, config, &hooks, move |_input| {
                     let (during, work_came) = (Arc::clone(&during), work_came.clone());
                     async move {

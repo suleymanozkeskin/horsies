@@ -402,15 +402,15 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
     }
 }
 
-/// A typed request passes the reader of the wire in `ClientCore::build`: a
-/// value outside its v9 bound is the `InvalidCall` of a wire call, with its
+/// A typed request passes the reader of the wire in `ClientCore::run_request`:
+/// a value outside its v9 bound is the `InvalidCall` of a wire call, with its
 /// argument, before any connect.
 #[tokio::test]
 async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
     use crate::operations::sends::task_send::SendTask;
     let client = unconnected_client();
     let refused = client
-        .build::<SendTask>(echo_send(500), CallForm::Async)
+        .run_request::<SendTask>(echo_send(500), CallForm::Async, CallGiveUp::AppDefault)
         .await
         .expect_err("the priority is outside 1..=100");
     assert_eq!(
@@ -424,7 +424,7 @@ async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_co
 }
 
 /// `ClientCore::build_caller` reads its typed request back as
-/// `ClientCore::build` does.
+/// `ClientCore::run_request` does.
 #[tokio::test]
 async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
     use crate::operations::caller::task_send::SendTaskInCaller;
@@ -468,7 +468,7 @@ async fn a_typed_build_refusal_names_its_subject_target() {
         &crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
     );
     let app_refused = client
-        .build::<SendTask>(echo_send(500), CallForm::Async)
+        .run_request::<SendTask>(echo_send(500), CallForm::Async, CallGiveUp::AppDefault)
         .await
         .expect_err("the priority is outside 1..=100");
     assert!(matches!(app_refused.kind, RefusalKind::InvalidCall { .. }));

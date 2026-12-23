@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::crash::{run_with_plan, CrashPlan, CrashPoint};
 use super::engine::Worker;
 use super::faults_not_met::{note_not_met, FaultNotMet, FaultsNotMet};
+use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::QueueDeclaration;
 use crate::client::{
     AnyAnswer, CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
@@ -51,8 +52,10 @@ pub(crate) struct EngineState {
     pub(crate) worker: Worker,
 }
 
-/// What a worker boots from, kept to boot the next one.
+/// What a worker boots from, kept to boot the next one, and the client family
+/// that the texts of its refusals follow.
 pub(crate) struct BootFacts {
+    pub(crate) family: ClientFamily,
     pub(crate) plan: Arc<ConnectPlan>,
     pub(crate) url: String,
     pub(crate) definitions: Arc<AppDefinitions>,

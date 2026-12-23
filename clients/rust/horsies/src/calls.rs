@@ -1589,14 +1589,24 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
 // serve
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// The log format of `client`, as the core names it. Pure.
+fn core_log_format(client: &Client) -> horsies_core::telemetry::logs::LogFormat {
+    match client.shared.logs {
+        LogFormat::Text => horsies_core::telemetry::logs::LogFormat::Text,
+        LogFormat::Json => horsies_core::telemetry::logs::LogFormat::Json,
+    }
+}
+
 /// Installs the log output of a worker process and of its child processes: standard error, in the log format of
 /// `client`. Gives `false` when the process already had a log output; that output stays.
 fn install_worker_logs(client: &Client) -> bool {
-    let log_format = match client.shared.logs {
-        LogFormat::Text => horsies_core::telemetry::logs::LogFormat::Text,
-        LogFormat::Json => horsies_core::telemetry::logs::LogFormat::Json,
-    };
-    horsies_core::telemetry::logs::install_global_stderr(log_format)
+    horsies_core::telemetry::logs::install_global_stderr(core_log_format(client))
+}
+
+/// Installs the log output of the command `check --live`: the warnings and the errors of the core on standard error,
+/// in the log format of `client`. Gives `false` when the process already had a log output; that output stays.
+pub(crate) fn install_check_logs(client: &Client) -> bool {
+    horsies_core::telemetry::logs::install_global_stderr_of_command(core_log_format(client))
 }
 
 /// Serves the child of a worker when this process is one: a worker starts each child process as the same binary with

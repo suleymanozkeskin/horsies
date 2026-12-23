@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::end_promise_tests::{begin_at_crash_limit, durable_turn};
-use super::resolve::resolve_end_hook_input_text;
+use super::model::HookRun;
+use super::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use super::tests::{
     harness_config, one_task_graph, run_state_and_reason, task_target, workflow_target, BodyFuture,
 };
@@ -70,6 +71,11 @@ async fn harness() -> GraphTestHarness {
 /// Resolves the stored input of one hook run with the function that the
 /// begin of a hook attempt and each wake-up of a hook workflow run call.
 async fn text_of(h: &GraphTestHarness, stored: &[u8]) -> Value {
+    // The text does not depend on the hook run: only a refusal names it.
+    let stored = StoredHookInput {
+        hook_run: HookRun::Task(Uuid::nil()),
+        reference: stored,
+    };
     let text = resolve_end_hook_input_text(&h.pool, StatementLog::Off, stored, None)
         .await
         .expect("statements")

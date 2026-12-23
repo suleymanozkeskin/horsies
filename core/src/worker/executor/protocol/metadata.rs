@@ -484,6 +484,18 @@ impl<'a> Fields<'a> {
         i32::try_from(self.whole(key)?).map_err(|_| self.out_of_bounds(key))
     }
 
+    /// An optional strictly positive signed 64-bit integer (`null` or `>= 1`).
+    pub(super) fn optional_positive_i64(&self, key: &str) -> Result<Option<i64>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Ok(Some(self.positive_i64(key)?)),
+        }
+    }
+
     /// An optional strictly positive signed 32-bit integer (`null` or `>= 1`).
     pub(super) fn optional_positive_i32(&self, key: &str) -> Result<Option<i32>, MalformedFrame> {
         match self.value(key)? {

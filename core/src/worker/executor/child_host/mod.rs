@@ -48,6 +48,9 @@
 //! marker ends the child with exit code 80 after its frame
 //! ([`ChildHostExit::CoreStopped`]).
 //!
+//! A test runtime has a task child in its own process (`in_process_child`):
+//! the same serve loops, on a runtime of their own.
+//!
 //! The same binary serves the handler child of a worker: an init frame of
 //! the `handler` kind boots a child that runs the app's event handlers
 //! ([`EventHandlerSet`]) and no task. Each handler runs on a thread of its
@@ -69,6 +72,7 @@ mod host;
 mod host_core;
 mod host_link;
 mod host_link_queue;
+mod in_process_child;
 mod link;
 mod panic;
 mod relay;
@@ -84,6 +88,8 @@ mod wake_up_body_scope;
 mod wake_up_seat;
 mod workflows;
 
+#[cfg(test)]
+mod boot_without_spans_tests;
 #[cfg(test)]
 mod cancel_tests;
 #[cfg(test)]
@@ -115,11 +121,17 @@ mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;
 #[cfg(test)]
+mod seat_panic_tests;
+#[cfg(test)]
 mod stop_return_tests;
 #[cfg(test)]
 mod stored_form_vector_tests;
 #[cfg(test)]
+mod stuck_hold_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unfit_body_tests;
 
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
 pub use body_scope::{
@@ -150,14 +162,16 @@ pub use host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
     HOST_LINK_FRAME_BOUND,
 };
+pub(in crate::worker::executor) use in_process_child::{
+    ChildRuntime, FromChild, InProcessChild, StoppedChild,
+};
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
 pub use run_work::{
     current_run, end_path_latch, end_path_step, enter_end_path, in_end_path, run_cancel_signal,
     run_cancel_state, run_fencing_token, run_stop_request, run_task_attempt, spawn_in_run,
-    with_test_blocking_run_scope, with_test_run_scope, CancelCause, EndPathLatch, HostStopState,
-    HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle, RunHandleRefused,
-    RunSignalRefused, RunSpawnRefused, RunStopRequest, TestRunCancel, TestRunFacts, WorkStopCause,
-    MAX_RUN_WORK,
+    CancelCause, EndPathLatch, HostStopState, HostWork, HostWorkRefused, RunCancelSignal,
+    RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest,
+    WorkStopCause, MAX_RUN_WORK,
 };
 pub(crate) use run_work::{with_blocking_inline_step_scope, Fire, InlineAttemptScope};
 pub(crate) use wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};

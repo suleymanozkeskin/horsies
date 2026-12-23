@@ -11,11 +11,14 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    column, execute_in, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
@@ -28,10 +31,14 @@ use crate::workflow_engine::change_waiters::{
 };
 use crate::workflow_engine::durable::frontier::LeafNames;
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
+use crate::workflow_engine::durable::recorded_calls::{
+    locate_workflow_target_in, LocatedWorkflowTarget, WorkflowRunTarget,
+};
 use crate::workflow_engine::durable::waits::answers::delete_member_answers_in_tx;
 use crate::workflow_engine::durable::waits::observe_members::{
     resolve_observe_member, WaitingStep,
 };
+use crate::workflow_engine::durable::waits::target_runs::OtherRuns;
 use crate::workflow_engine::durable::waits::{
     ArrivalKind, ChangeOfMember, SignalArrival, StoredMember, StoredMembers, StoredWaitKind,
     WaitAnswerDraft, WaitMember, WaitPlan,
@@ -40,6 +47,7 @@ use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, resolved_signal_event_at, DurableWorkflowEvent,
 };
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
+use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::matching::{open_wait_kind, OpenSignalWait, SignalMember};
 use crate::workflow_engine::signals::{
     prepare_match_key, read_reply_fact_in_tx, ReplyFact, SentSignalRef, SignalMatchKey,
@@ -63,6 +71,36 @@ static DELETE_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
     "durable_waits_delete_open_wait",
     "DELETE FROM horsies.horsies_workflow_run_open_waits WHERE workflow_run_id = $1 AND step_seq = $2",
     &[ParameterType::Uuid, ParameterType::Int4],
+);
+
+/// Deletes the signal items of the run. Their signals stay in the buffer.
+static DELETE_SIGNAL_ITEMS: TypedStatement = TypedStatement::new(
+    "durable_waits_delete_signal_items",
+    "DELETE FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
+    &[ParameterType::Uuid],
+);
+
+/// One change item (kind 5) of the run `$1` for each other-run member, in
+/// member order: `$2` its other run, `$3` its fact kind.
+static INSERT_ITEM_OF_EACH_MEMBER: TypedStatement = TypedStatement::new(
+    "durable_waits_insert_member_items",
+    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+         workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
+         kind, outcome_kind, command, fact_kind, ending_task_policy \
+     ) \
+     SELECT $1, nextval('horsies.horsies_workflow_run_inbox_seq'), m.other_run_id, NULL, NULL, \
+            5::smallint, NULL, NULL, m.fact_kind, NULL \
+     FROM ( \
+         SELECT t.other_run_id, t.fact_kind \
+         FROM unnest($2::uuid[], $3::smallint[]) WITH ORDINALITY \
+              AS t(other_run_id, fact_kind, member) \
+         ORDER BY t.member \
+     ) AS m",
+    &[
+        ParameterType::Uuid,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+    ],
 );
 
 static LOOKUP_SIGNAL_NAME_ID: TypedStatement = TypedStatement::new(
@@ -99,8 +137,9 @@ pub(super) fn run_leaves(leaves: &LeafNames) -> WorkflowRunLeaves {
 }
 
 /// Resolves the signal names and the other-run members inside the open
-/// transaction. A member that is refused becomes `StoredMember::AbsentChange`:
-/// its answer is recorded at once.
+/// transaction: from the bulk read of `of`, else with reads for each member. A
+/// member that is refused becomes `StoredMember::AbsentChange`: its answer is
+/// recorded at once. Each signal name is looked up once.
 pub(super) async fn resolve_stored_members(
     tx: &mut Transaction<'_>,
     of: WaitingStep<'_>,
@@ -110,6 +149,7 @@ pub(super) async fn resolve_stored_members(
 ) -> Result<StoredMembers, crate::workflow_engine::durable::DurableBodyError> {
     use super::{ChangeOfMemberRequest, WaitMemberRequest};
     let log = of.log;
+    let mut name_ids: HashMap<String, i32> = HashMap::new();
     let mut members = Vec::with_capacity(plan.members.len());
     for member in &plan.members {
         members.push(match member {
@@ -117,7 +157,7 @@ pub(super) async fn resolve_stored_members(
                 step_seq: handle.step_seq,
             },
             WaitMemberRequest::Signal(arrival) => {
-                resolve_arrival(tx, log, workflow_id, arrival, deadline).await?
+                resolve_arrival(tx, log, workflow_id, arrival, &mut name_ids, deadline).await?
             }
             WaitMemberRequest::Change(ChangeOfMemberRequest::Observe { watched, after }) => {
                 resolve_observe_member(tx, of, watched, *after, deadline).await?
@@ -125,7 +165,11 @@ pub(super) async fn resolve_stored_members(
             WaitMemberRequest::Change(ChangeOfMemberRequest::Reply {
                 receiver,
                 dedup_digest,
-            }) => resolve_reply_member(tx, log, *receiver, *dedup_digest, deadline).await?,
+            }) => {
+                let other_runs = of.other_runs;
+                resolve_reply_member(tx, log, other_runs, *receiver, *dedup_digest, deadline)
+                    .await?
+            }
         });
     }
     Ok(StoredMembers {
@@ -163,17 +207,34 @@ pub(super) fn change_refusal_of_task_absence(
     }
 }
 
+/// The place of the workflow run `run`: from `other_runs`, else from a read of
+/// its own.
+async fn place_of_workflow_run(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    other_runs: &OtherRuns,
+    run: WorkflowRunTarget,
+    deadline: WorkDeadline,
+) -> Result<LocatedWorkflowTarget, crate::workflow_engine::durable::DurableBodyError> {
+    let read = match run {
+        WorkflowRunTarget::Known(_) => None,
+        WorkflowRunTarget::NotKnown(id) => other_runs.workflow_target(id),
+    };
+    match read {
+        Some(place) => Ok(place),
+        None => locate_workflow_target_in(tx, log, run, deadline).await,
+    }
+}
+
 async fn resolve_reply_member(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    receiver: crate::workflow_engine::durable::recorded_calls::WorkflowRunTarget,
+    other_runs: &OtherRuns,
+    receiver: WorkflowRunTarget,
     dedup_digest: Uuid,
     deadline: WorkDeadline,
 ) -> Result<StoredMember, crate::workflow_engine::durable::DurableBodyError> {
-    use crate::workflow_engine::durable::recorded_calls::{
-        locate_workflow_target_in, LocatedWorkflowTarget,
-    };
-    match locate_workflow_target_in(tx, log, receiver, deadline).await? {
+    match place_of_workflow_run(tx, log, other_runs, receiver, deadline).await? {
         LocatedWorkflowTarget::Located(loc) => Ok(StoredMember::Reply(SentSignalRef {
             receiver: loc,
             dedup_digest,
@@ -187,11 +248,14 @@ async fn resolve_reply_member(
     }
 }
 
+/// The stored form of a signal member. `name_ids` holds the ids of the names
+/// that this call looked up.
 async fn resolve_arrival(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     workflow_id: i32,
     arrival: &SignalArrival,
+    name_ids: &mut HashMap<String, i32>,
     deadline: WorkDeadline,
 ) -> Result<StoredMember, crate::workflow_engine::durable::DurableBodyError> {
     use crate::workflow_engine::durable::{DurableBodyError, InvalidDurableCall};
@@ -207,21 +271,29 @@ async fn resolve_arrival(
     };
     let key = prepare_match_key(match_key)
         .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::SignalRefused(err)))?;
-    let statement = LOOKUP_SIGNAL_NAME_ID
-        .bind()
-        .value(&workflow_id)
-        .value(&name)
-        .finish();
-    let rows = query_in(tx, log, &statement, deadline).await?;
-    let Some(row) = first_row(rows) else {
-        return Err(DurableBodyError::InvalidCall(
-            InvalidDurableCall::SignalMemberNotDeclared {
-                name: name.to_owned(),
-            },
-        ));
+    let name_id = match name_ids.get(name) {
+        Some(name_id) => *name_id,
+        None => {
+            let statement = LOOKUP_SIGNAL_NAME_ID
+                .bind()
+                .value(&workflow_id)
+                .value(&name)
+                .finish();
+            let rows = query_in(tx, log, &statement, deadline).await?;
+            let Some(row) = first_row(rows) else {
+                return Err(DurableBodyError::InvalidCall(
+                    InvalidDurableCall::SignalMemberNotDeclared {
+                        name: name.to_owned(),
+                    },
+                ));
+            };
+            let name_id: i32 = column(&row, &LOOKUP_SIGNAL_NAME_ID, "signal_name_id")?;
+            let _first = name_ids.insert(name.to_owned(), name_id);
+            name_id
+        }
     };
     Ok(StoredMember::Signal {
-        name_id: column(&row, &LOOKUP_SIGNAL_NAME_ID, "signal_name_id")?,
+        name_id,
         match_key_digest: key.digest(),
         arrival: kind,
     })
@@ -383,6 +455,70 @@ pub(super) async fn insert_open_wait_step_in_tx(
     Ok(())
 }
 
+/// Gives the run one change item for each other-run member of its new wait, in
+/// member order, after the items that are there. The signal items go away: a
+/// signal that was in the buffer at the call comes after the members, as the
+/// signals with no item do. The caller holds lock X of the run.
+///
+/// Errors: a failed statement.
+pub(super) async fn give_each_member_its_item_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    stored: &StoredMembers,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let delete = DELETE_SIGNAL_ITEMS.bind().value(&workflow_run_id).finish();
+    let _deleted = execute_in(tx, log, &delete, deadline).await?;
+    let columns = member_columns(stored);
+    let insert = INSERT_ITEM_OF_EACH_MEMBER
+        .bind()
+        .value(&workflow_run_id)
+        .value(&columns.change_target_ids)
+        .value(&columns.change_fact_kinds)
+        .finish();
+    let _inserted = execute_in(tx, log, &insert, deadline).await?;
+    Ok(())
+}
+
+/// The answer of a wait step as its outcome row holds it. It is made before the
+/// first write of the answer, so an answer that does not fit its record writes
+/// nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WaitOutcomeValue {
+    /// The wait took this signal: the row names it and has no envelope.
+    TakenSignal { signal_seq: i64 },
+    /// The framed answer, which the row holds as its envelope.
+    Framed(Vec<u8>),
+}
+
+impl WaitOutcomeValue {
+    /// The stored form of `draft`, the answer of the wait step `step_seq`. Pure.
+    ///
+    /// Errors: the answer does not fit its record; the detail of the run's
+    /// quarantine names the step and the bound.
+    pub(super) fn of(draft: &WaitAnswerDraft, step_seq: i32) -> Result<Self, QuarantineDetail> {
+        match draft {
+            WaitAnswerDraft::Signal { signal_seq, .. } => Ok(Self::TakenSignal {
+                signal_seq: *signal_seq,
+            }),
+            WaitAnswerDraft::Recorded(answer) => answer
+                .encode()
+                .map(Self::Framed)
+                .map_err(|cause| answer_not_storable(step_seq, &cause)),
+        }
+    }
+}
+
+/// The quarantine of a run whose wait step `step_seq` has an answer that does
+/// not fit its record: `cause` names the size and the bound. Pure.
+pub(super) fn answer_not_storable(step_seq: i32, cause: &str) -> QuarantineDetail {
+    QuarantineDetail::record_unreadable(
+        UnreadableRecord::WaitAnswer,
+        &format!("the answer of wait step {step_seq} does not fit its record: {cause}"),
+    )
+}
+
 /// The answer write of one wait step.
 pub(super) struct WaitAnswerWrite<'a> {
     pub run: WorkflowRunLocation,
@@ -392,7 +528,7 @@ pub(super) struct WaitAnswerWrite<'a> {
     pub step_seq: i32,
     pub ended_at: DateTime<Utc>,
     pub ended_rank: i32,
-    pub answer: &'a WaitAnswerDraft,
+    pub answer: &'a WaitOutcomeValue,
     /// A wait for all that every member answered: its remaining count becomes 0.
     pub all_members_answered: bool,
 }
@@ -440,10 +576,14 @@ pub(super) async fn write_wait_answer_in_tx(
     )
     .await?;
     if changed.is_empty() {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "wait step {} of run {} was not open at its answer",
-            write.step_seq, write.run.workflow_run_id
-        )));
+        return Err(ContractBreach::impossible(
+            format!(
+                "wait step {} of workflow run {}",
+                write.step_seq, write.run.workflow_run_id
+            ),
+            "it was not open at its answer",
+        )
+        .into());
     }
     record_wait_ended_in(tx, log, leaves, write, deadline).await?;
     insert_wait_outcome(tx, log, leaves, write, deadline).await?;
@@ -464,10 +604,10 @@ pub(super) async fn write_wait_answer_in_tx(
     delete_waiter_rows_of_step_in_tx(tx, log, write.run.workflow_run_id, write.step_seq, deadline)
         .await?;
     match write.answer {
-        WaitAnswerDraft::Signal { signal_seq, .. } => {
+        WaitOutcomeValue::TakenSignal { signal_seq } => {
             consume_signal(tx, log, leaves, write, *signal_seq, deadline).await
         }
-        WaitAnswerDraft::Recorded(_) => Ok(()),
+        WaitOutcomeValue::Framed(_) => Ok(()),
     }
 }
 
@@ -499,16 +639,9 @@ async fn insert_wait_outcome(
     write: &WaitAnswerWrite<'_>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let (signal_seq, envelope): (Option<i64>, Option<Vec<u8>>) = match write.answer {
-        WaitAnswerDraft::Signal { signal_seq, .. } => (Some(*signal_seq), None),
-        WaitAnswerDraft::Recorded(recorded) => (
-            None,
-            Some(
-                recorded
-                    .encode()
-                    .map_err(BrokerError::HistoryReadContract)?,
-            ),
-        ),
+    let (signal_seq, envelope): (Option<i64>, Option<&[u8]>) = match write.answer {
+        WaitOutcomeValue::TakenSignal { signal_seq } => (Some(*signal_seq), None),
+        WaitOutcomeValue::Framed(envelope) => (None, Some(envelope.as_slice())),
     };
     let sql = format!(
         "INSERT INTO horsies.{} ( \
@@ -580,10 +713,13 @@ async fn consume_signal(
     )
     .await?;
     let row = first_row(rows).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "signal {signal_seq} of run {} was consumed before its wait took it",
-            write.run.workflow_run_id
-        ))
+        ContractBreach::impossible(
+            format!(
+                "signal {signal_seq} of workflow run {}",
+                write.run.workflow_run_id
+            ),
+            "it was consumed before its wait took it",
+        )
     })?;
     let name_id: i32 = row_value(&row, "durable_waits_consume_signal", "signal_name_id")?;
     let dedup: Uuid = row_value(&row, "durable_waits_consume_signal", "dedup_digest")?;
@@ -663,6 +799,20 @@ pub(super) enum ChangeMemberRead {
     Waiting(SeenToken),
 }
 
+/// What a reply fact is for the member that waits for the reply. `Value` is as in
+/// [`ReplyFact`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReplyMemberRead<Value> {
+    /// The receiver replied: the value of its reply step answers the member.
+    Replied {
+        reply_step_seq: i32,
+        stored_value: Value,
+        codec_root: Uuid,
+    },
+    /// The answer that no reply comes, or the token that the member waits with.
+    NoReply(ChangeMemberRead),
+}
+
 /// Reads one other-run member's fact (the caller holds the target's lock S).
 pub(super) async fn read_change_member_in_tx(
     tx: &mut Transaction<'_>,
@@ -697,17 +847,37 @@ async fn read_reply_member(
     sent: SentSignalRef,
     deadline: WorkDeadline,
 ) -> Result<ChangeMemberRead, BrokerError> {
-    use crate::broker::workflow_reads::WorkflowAbsenceReason;
-    Ok(
-        match read_reply_fact_in_tx(tx, log, sent, deadline).await? {
+    let fact = read_reply_fact_in_tx(tx, log, sent, deadline).await?;
+    Ok(match ReplyMemberRead::of(fact) {
+        ReplyMemberRead::Replied {
+            stored_value,
+            codec_root,
+            ..
+        } => ChangeMemberRead::Answered(StoredChangeAnswer::Replied {
+            stored_value,
+            codec_root,
+        }),
+        ReplyMemberRead::NoReply(read) => read,
+    })
+}
+
+impl<Value> ReplyMemberRead<Value> {
+    /// What `fact` is for the member that waits for the reply. Pure.
+    pub(super) fn of(fact: ReplyFact<Value>) -> Self {
+        use crate::broker::workflow_reads::WorkflowAbsenceReason;
+        let no_reply = match fact {
             ReplyFact::Replied {
+                reply_step_seq,
                 stored_value,
                 receiver_root,
-                ..
-            } => ChangeMemberRead::Answered(StoredChangeAnswer::Replied {
-                stored_value,
-                codec_root: receiver_root,
-            }),
+            } => {
+                return Self::Replied {
+                    reply_step_seq,
+                    stored_value,
+                    codec_root: receiver_root,
+                }
+            }
+            ReplyFact::NotYet { .. } => ChangeMemberRead::Waiting(SeenToken::NotSeenYet),
             ReplyFact::NotComing {
                 cause,
                 receiver_end,
@@ -715,7 +885,6 @@ async fn read_reply_member(
                 cause,
                 receiver_end,
             }),
-            ReplyFact::NotYet { .. } => ChangeMemberRead::Waiting(SeenToken::NotSeenYet),
             ReplyFact::SignalNotFound => {
                 ChangeMemberRead::Answered(StoredChangeAnswer::ReplySignalNotFound)
             }
@@ -730,8 +899,9 @@ async fn read_reply_member(
                     }
                 }))
             }
-        },
-    )
+        };
+        Self::NoReply(no_reply)
+    }
 }
 
 fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
@@ -756,11 +926,16 @@ pub(super) mod tests {
     use super::*;
     use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
     use crate::broker::core_rows::{checkout_batch, query_unnamed_in};
+    use crate::catalog::QuarantineReason;
     use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
     use crate::db::IsolationLevel;
     use crate::test_support::test_deadline;
+    use crate::workflow_engine::change_waiters::TaskEndOutcome;
+    use crate::workflow_engine::durable::journal_state::StoredObservedFact;
     use crate::workflow_engine::durable::tests::DurableFixture;
-    use crate::workflow_engine::durable::waits::{StoredWaitKind, WaitAnswerDraft};
+    use crate::workflow_engine::durable::waits::{RecordedWaitAnswer, StoredWaitKind};
+    use crate::workflow_engine::quarantine::render_quarantine_detail;
     use crate::workflow_engine::signals::{
         prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer,
         SignalSendRequest, SignalSender,
@@ -896,10 +1071,7 @@ pub(super) mod tests {
             tx_now < arrived_at,
             "the wait transaction time {tx_now} is not before the signal arrival {arrived_at}"
         );
-        let draft = WaitAnswerDraft::Signal {
-            signal_seq,
-            signal_name_id: 0,
-        };
+        let answer = WaitOutcomeValue::TakenSignal { signal_seq };
         let write = WaitAnswerWrite {
             run: WorkflowRunLocation {
                 workflow_run_id: run,
@@ -910,7 +1082,7 @@ pub(super) mod tests {
             step_seq: 1,
             ended_at: tx_now,
             ended_rank: 1,
-            answer: &draft,
+            answer: &answer,
             all_members_answered: false,
         };
         consume_signal(
@@ -932,6 +1104,30 @@ pub(super) mod tests {
             "the consumed event at {event_at} must sort after its accepted signal at {arrived_at} \
              (the wait transaction time was {tx_now})"
         );
+    }
+
+    /// The values of two ended runs together are over the bound of one record:
+    /// the answer is the cause of a quarantine that names its step.
+    #[test]
+    fn an_answer_over_the_bound_of_its_record_is_the_cause_of_a_quarantine() {
+        let ended = |member: usize| {
+            let answer = StoredChangeAnswer::Observed(StoredObservedFact::TaskEnded {
+                outcome: TaskEndOutcome::Completed,
+                ended_at: DateTime::<Utc>::from_timestamp_micros(1_000_000).expect("a time"),
+                cancel_cause: None,
+                deadline_cause: None,
+                failure: None,
+                stored_result: Some(vec![0; STORED_WRAPPER_MAXIMUM / 2]),
+            });
+            (member, answer)
+        };
+        let over = WaitAnswerDraft::Recorded(RecordedWaitAnswer::AllEnded {
+            changes: vec![ended(0), ended(1)],
+        });
+        let detail = WaitOutcomeValue::of(&over, 3).expect_err("the answer is over the bound");
+        assert_eq!(detail.reason(), QuarantineReason::RecordUnreadable);
+        let text = render_quarantine_detail(&detail);
+        assert!(text.contains("wait step 3"), "{text}");
     }
 
     #[test]

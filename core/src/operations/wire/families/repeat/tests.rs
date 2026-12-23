@@ -1,7 +1,8 @@
 //! `repeat` through `run_wire`: the first call loses its reply (armed through
 //! the fault seam), and the repeat of the lost call text answers what the
 //! first call did. One test for each creating call; the commands are in
-//! `command_tests`.
+//! `command_tests`. A repeat that cannot reach the database answers the lost
+//! call again.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::broker::registries::WorkflowForm;
 use crate::client::ClientCore;
+use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
@@ -29,8 +31,8 @@ use crate::operations::wire::families::sends::test_support::{
     call, call_giving_up_soon, client_under, failed_task_run, key, run_of, slot, task, task_item,
     task_runs_of, whole, workflow_item,
 };
-use crate::operations::wire::test_support::{answered, refused};
-use crate::operations::{CallName, CoreOperation};
+use crate::operations::wire::test_support::{answered, refused, unreachable_client};
+use crate::operations::{CallName, CoreOperation, LostReplyRepair};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -77,6 +79,25 @@ pub(super) fn assert_repaired(answer: &Value, call: &str, first_call_committed: 
         answer["first_call_committed"], first_call_committed,
         "{answer}"
     );
+}
+
+#[tokio::test]
+async fn a_repeat_that_cannot_connect_answers_that_its_lost_call_is_unknown_with_the_same_text() {
+    let item = TaskSendItem::new("plain_task", 1, b"{}".to_vec());
+    let send = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a valid send");
+    let LostReplyRepair::Repeat(lost) = send.lost_reply() else {
+        panic!("a send is repaired by its record");
+    };
+    let text = lost.text().as_str();
+    let args = json!({ "lost": whole(text.as_bytes()) });
+    let client = unreachable_client();
+
+    let reply = call_giving_up_soon(&client, "repeat", args, text.as_bytes()).await;
+
+    let record = refused(reply);
+    assert_eq!(record["class"], "OutcomeUnknown", "{record}");
+    assert_eq!(record["retry"], "ONLY_AS_REPEAT", "{record}");
+    assert_eq!(record["lost_call"]["text"], text, "{record}");
 }
 
 fn send_args(item: Value) -> Value {

@@ -41,6 +41,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
@@ -236,6 +237,12 @@ pub enum CommandError {
 impl From<StatementFailure> for CommandError {
     fn from(failure: StatementFailure) -> Self {
         Self::Broker(BrokerError::from(failure))
+    }
+}
+
+impl From<ContractBreach> for CommandError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::from(breach))
     }
 }
 

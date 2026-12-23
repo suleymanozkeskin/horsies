@@ -10,9 +10,15 @@
 //!   [`ValueCodec`] (`CodecRole::Input`) before updating `horsies_workflow_runs.input`.
 //! - Atomically increments `segment = segment + 1`, sets
 //!   `segment_first_seq = last_step_seq`, updates `input` (and
-//!   `workflow_version_id` when a version move was requested or pending), and
-//!   closes the wake-up via `horsies_release_wake_up(..., ended_how = 6)` so
-//!   the next wake-up loads ONLY steps `step_seq > segment_first_seq`.
+//!   `workflow_version_id` when the call names another version), and closes
+//!   the wake-up via `horsies_release_wake_up(..., ended_how = 6)` so the next
+//!   wake-up loads ONLY steps `step_seq > segment_first_seq`.
+//! - A version move that a command recorded while the body ran is not a part
+//!   of the new segment: it stays pending. The release gives the entry the
+//!   route of the pending version, and the next wake-up replays the empty
+//!   segment with that version's code and settles the move with its event.
+//!   Only a call that names the pending version itself clears it: the run is
+//!   then on that version, and the event of the segment names it.
 //! - If an explicit `target_version` is not registered for the workflow, the
 //!   run is quarantined with [`QuarantineReason::NewSegmentVersionNotRegistered`] (`10`).
 
@@ -47,7 +53,7 @@ use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
-use crate::workflow_engine::wake_up::{decode_release_outcome, CleanReleaseOutcome};
+use crate::workflow_engine::wake_up::{decode_release_outcome, CleanReleaseOutcome, StepsRecorded};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_segments_lock_workflow_run_excl",
@@ -314,7 +320,7 @@ async fn commit_new_segment_in_tx(
     let lock_sql = format!(
         "SELECT \
              state, open_steps, segment, segment_first_seq, \
-             workflow_version_id, pending_version_id, \
+             workflow_version_id, \
              wake_up_state, wake_up_worker_id, wake_up_generation \
          FROM horsies.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2 \
@@ -356,8 +362,6 @@ async fn commit_new_segment_in_tx(
     let open_steps: i32 = get_col(row, "durable_segments_lock_run_row", "open_steps")?;
     let stored_segment: Option<i32> = get_col(row, "durable_segments_lock_run_row", "segment")?;
     let stored_ver_id: i32 = get_col(row, "durable_segments_lock_run_row", "workflow_version_id")?;
-    let pending_ver_id: Option<i32> =
-        get_col(row, "durable_segments_lock_run_row", "pending_version_id")?;
     let wake_up_state: i16 = get_col(row, "durable_segments_lock_run_row", "wake_up_state")?;
     let wake_up_worker: Option<i32> =
         get_col(row, "durable_segments_lock_run_row", "wake_up_worker_id")?;
@@ -398,8 +402,8 @@ async fn commit_new_segment_in_tx(
         });
     }
 
-    // 3. Resolve target version (explicit `target_version`, or pending version move,
-    //    or stay on current version).
+    // 3. Resolve the version of the new segment: the named one, or the run's
+    //    own. A pending version move is no source of it (step 4 keeps it).
     let (target_version_id, moved_version) = match req.target_version {
         Some(ver_num) => {
             let ver_rows = query_in(
@@ -430,7 +434,7 @@ async fn commit_new_segment_in_tx(
                         worker_id: req.worker_id,
                         claim_generation: req.claim_generation,
                     },
-                    steps_recorded: req.steps_recorded,
+                    steps_recorded: StepsRecorded::Known(req.steps_recorded),
                 };
                 let written = quarantine_run_in(tx, log, &request, deadline).await?;
                 if let QuarantineWrite::StateKept(state) = written {
@@ -441,13 +445,7 @@ async fn commit_new_segment_in_tx(
                 });
             }
         }
-        None => {
-            if let Some(pvid) = pending_ver_id {
-                (pvid, pvid != stored_ver_id)
-            } else {
-                (stored_ver_id, false)
-            }
-        }
+        None => (stored_ver_id, false),
     };
 
     // A durable run (form 2) holds its segment (CHECK on `horsies_workflow_runs`).
@@ -464,14 +462,15 @@ async fn commit_new_segment_in_tx(
     let new_segment = current_seg.saturating_add(1);
     let new_segment_first_seq = req.last_step_seq.max(0);
 
-    // 4. Advance segment, segment_first_seq, carry input, and optional version atomically.
+    // 4. Advance segment, segment_first_seq, carry input, and optional version
+    //    atomically. A pending move to another version than the segment's stays.
     let update_sql = format!(
         "UPDATE horsies.{run_leaf} \
          SET segment = $3, \
              segment_first_seq = $4, \
              input = $5, \
              workflow_version_id = $6, \
-             pending_version_id = NULL \
+             pending_version_id = NULLIF(pending_version_id, $6) \
          WHERE id = $1 AND retention_class_id = $2"
     );
     execute_unnamed_in(
@@ -578,3 +577,6 @@ where
         })
     })
 }
+
+#[cfg(test)]
+mod move_tests;

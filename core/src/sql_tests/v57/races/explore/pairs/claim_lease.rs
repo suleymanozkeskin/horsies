@@ -302,6 +302,9 @@ async fn set_up(fx: &TaskSendFixture, observer: &Client) -> ClaimLease {
 /// every order, return the expired claim to waiting once and never begin it.
 #[tokio::test]
 async fn the_begin_of_an_expired_claim_the_lease_pass_and_a_new_claim_return_it_once() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let observer = connect(fx.pool.url()).await;
     let triple = set_up(&fx, &observer).await;

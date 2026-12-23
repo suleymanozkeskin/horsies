@@ -121,10 +121,10 @@ async fn source_plain_input_in(
     source: &RerunSource,
     deadline: WorkDeadline,
 ) -> Result<Vec<u8>, WorkflowRerunError> {
-    match source.input_form() {
+    match source.input_form()? {
         StoredInputForm::SubjectReference => {
-            let reference = &source.stored_input;
-            let text = resolve_end_hook_input_text_in(tx, log, reference, codec, deadline).await?;
+            let stored = source.stored_hook_input();
+            let text = resolve_end_hook_input_text_in(tx, log, stored, codec, deadline).await?;
             plain_input_of_reference(source, text)
         }
         StoredInputForm::Value(context) => plain_input_of_value(source, codec, &context),

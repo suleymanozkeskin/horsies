@@ -223,11 +223,12 @@ impl WorkerCoordinator {
                     sends,
                 })
             }
-            HeldStatementWrite::StoreAtBound(stop) => {
+            HeldStatementWrite::StoreAtBound { stop, sends } => {
                 self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndNotHeld {
                     workflow_run_id,
                     stop,
+                    sends,
                 })
             }
         }

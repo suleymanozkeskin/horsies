@@ -1,5 +1,5 @@
 //! Binary-framed journal records for recorded reads (`HJR1`), recorded wait
-//! answers (`HWA2`), and open wait-for-all member answers (`HWR2`).
+//! answers (`HWA3`), and open wait-for-all member answers (`HWR2`).
 //!
 //! Design invariants:
 //! - Every user-value field (`idempotency_key`, `Completed.value`,
@@ -14,9 +14,11 @@
 //!   slots through its `ValueCodec` on live calls and on replays, preserving
 //!   key erasure (`ValueErased`).
 //! - Every slot obeys its existing value-store limit (`KEY_TEXT_STORED_MAXIMUM`,
-//!   `STORED_VALUE_MAXIMUM`, or `STORED_WRAPPER_MAXIMUM`), metadata obeys
-//!   `STORED_VALUE_WRAPPER_MARGIN`, and every encoded frame obeys
-//!   `STORED_WRAPPER_MAXIMUM` on both encode and decode.
+//!   `STORED_VALUE_MAXIMUM`, or `STORED_WRAPPER_MAXIMUM`), the metadata of one
+//!   run obeys `STORED_VALUE_WRAPPER_MARGIN` (the answer of a wait for all
+//!   holds the metadata of many runs: only the bound of the frame applies to
+//!   their sum), and every encoded frame obeys `STORED_WRAPPER_MAXIMUM` on both
+//!   encode and decode.
 //! - Pre-release: no pre-change journals are kept; foreign headers fail closed.
 
 #![deny(
@@ -34,7 +36,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::broker::workflow_reads::StepFailureCode;
-use crate::catalog::{CancelCause, DeadlineCause, LimitPlace, WorkflowRunState};
+use crate::catalog::{CancelCause, DeadlineCause, LimitPlace, RunEndKind, WorkflowRunState};
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -59,9 +61,12 @@ use crate::workflow_engine::signals::ReplyNotComingCause;
 /// Binary magic for step kind 11 (`RecordedRead`) outcome envelopes.
 pub(crate) const JOURNAL_READ_MAGIC: &[u8; 4] = b"HJR1";
 /// Binary magic for step kinds 13/14 (`WaitFirst`/`WaitAll`) outcome envelopes.
-pub(crate) const JOURNAL_WAIT_ANSWER_MAGIC: &[u8; 4] = b"HWA2";
+pub(crate) const JOURNAL_WAIT_ANSWER_MAGIC: &[u8; 4] = b"HWA3";
 /// Binary magic for open `WaitAll` member rows in `horsies_workflow_run_wait_answers`.
 pub(crate) const JOURNAL_OPEN_WAIT_MEMBER_MAGIC: &[u8; 4] = b"HWR2";
+/// The bytes of a frame of one run beside its metadata and its slots: the
+/// magic, the length of the metadata and the count of slots.
+pub(crate) const FRAME_HEADER_BYTES: usize = 4 + 4 + 1;
 
 // ---------------------------------------------------------------------------
 // Codec-free stored state and answer types
@@ -181,6 +186,9 @@ pub(crate) enum StoredChangeAnswer {
         receiver_end: WorkflowRunState,
     },
     ReplySignalNotFound,
+    EndedValueTooLarge {
+        end: RunEndKind,
+    },
 }
 
 /// Codec-free stored form of [`RecordedRead`].
@@ -520,6 +528,7 @@ impl StoredChangeAnswer {
                 receiver_end: *receiver_end,
             },
             Self::ReplySignalNotFound => ChangeAnswer::ReplySignalNotFound,
+            Self::EndedValueTooLarge { end } => ChangeAnswer::EndedValueTooLarge { end: *end },
         })
     }
 }
@@ -575,18 +584,107 @@ impl StoredRecordedRead {
 // Binary frame codec (`magic || meta_len || meta_json || slot_count || slots`)
 // ---------------------------------------------------------------------------
 
-fn encode_framed(magic: &[u8; 4], meta: &Value, slots: &[&[u8]]) -> Result<Vec<u8>, String> {
+/// The form of one kind of frame: its header, the most bytes that its metadata
+/// has, and the width of its count of slots.
+struct FrameForm {
+    magic: &'static [u8; 4],
+    metadata_maximum: usize,
+    slot_count: SlotCountWidth,
+}
+
+/// How a frame writes the count of its slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotCountWidth {
+    /// The slots of one run: at most 255.
+    OneByte,
+    /// The slots of up to `WAIT_MEMBER_MAXIMUM` runs, in big endian.
+    FourBytes,
+}
+
+impl SlotCountWidth {
+    const fn bytes(self) -> usize {
+        match self {
+            Self::OneByte => 1,
+            Self::FourBytes => 4,
+        }
+    }
+
+    /// Appends `count` to `out`.
+    ///
+    /// Errors: a count that the width does not hold.
+    fn write(self, count: usize, out: &mut Vec<u8>) -> Result<(), String> {
+        match self {
+            Self::OneByte => {
+                let count = u8::try_from(count)
+                    .map_err(|_| format!("journal slot count {count} exceeds 255"))?;
+                out.push(count);
+            }
+            Self::FourBytes => {
+                let count = u32::try_from(count)
+                    .map_err(|_| format!("journal slot count {count} exceeds u32"))?;
+                out.extend_from_slice(&count.to_be_bytes());
+            }
+        }
+        Ok(())
+    }
+
+    /// The count at the start of `bytes`.
+    ///
+    /// Errors: fewer bytes than the width.
+    fn read(self, bytes: &[u8]) -> Result<usize, String> {
+        let truncated = || "truncated journal slot count".to_owned();
+        match self {
+            Self::OneByte => bytes
+                .first()
+                .copied()
+                .map(usize::from)
+                .ok_or_else(truncated),
+            Self::FourBytes => {
+                let count = bytes.first_chunk::<4>().ok_or_else(truncated)?;
+                usize::try_from(u32::from_be_bytes(*count))
+                    .map_err(|_| "journal slot count exceeds usize".to_owned())
+            }
+        }
+    }
+}
+
+/// A recorded read: the metadata of one run.
+const READ_FRAME: FrameForm = FrameForm {
+    magic: JOURNAL_READ_MAGIC,
+    metadata_maximum: STORED_VALUE_WRAPPER_MARGIN,
+    slot_count: SlotCountWidth::OneByte,
+};
+
+/// The stored answer of one member of an open wait for all: the metadata of
+/// one run.
+const MEMBER_ANSWER_FRAME: FrameForm = FrameForm {
+    magic: JOURNAL_OPEN_WAIT_MEMBER_MAGIC,
+    metadata_maximum: STORED_VALUE_WRAPPER_MARGIN,
+    slot_count: SlotCountWidth::OneByte,
+};
+
+/// A recorded wait answer: a wait for all holds the metadata and the values of
+/// each of its other-run members. Only the bound of the whole frame applies to
+/// the sum of the metadata, and the count of slots has four bytes.
+const WAIT_ANSWER_FRAME: FrameForm = FrameForm {
+    magic: JOURNAL_WAIT_ANSWER_MAGIC,
+    metadata_maximum: STORED_WRAPPER_MAXIMUM,
+    slot_count: SlotCountWidth::FourBytes,
+};
+
+fn encode_framed(form: &FrameForm, meta: &Value, slots: &[&[u8]]) -> Result<Vec<u8>, String> {
     let meta_bytes = serde_json::to_vec(meta)
         .map_err(|err| format!("journal metadata did not encode: {err}"))?;
-    if meta_bytes.len() > STORED_VALUE_WRAPPER_MARGIN {
+    if meta_bytes.len() > form.metadata_maximum {
         return Err(format!(
-            "journal metadata size {} exceeds margin {STORED_VALUE_WRAPPER_MARGIN}",
-            meta_bytes.len()
+            "journal metadata size {} exceeds its maximum {}",
+            meta_bytes.len(),
+            form.metadata_maximum
         ));
     }
-    let slot_count = u8::try_from(slots.len())
-        .map_err(|_| format!("journal slot count {} exceeds 255", slots.len()))?;
-    let mut total_len: usize = 4 + 4 + meta_bytes.len() + 1;
+    let mut slot_count = Vec::with_capacity(form.slot_count.bytes());
+    form.slot_count.write(slots.len(), &mut slot_count)?;
+    let mut total_len: usize = 4 + 4 + meta_bytes.len() + slot_count.len();
     for slot in slots {
         total_len = total_len
             .checked_add(4)
@@ -599,12 +697,12 @@ fn encode_framed(magic: &[u8; 4], meta: &Value, slots: &[&[u8]]) -> Result<Vec<u
         ));
     }
     let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(magic);
+    out.extend_from_slice(form.magic);
     let meta_len = u32::try_from(meta_bytes.len())
         .map_err(|_| "journal metadata length exceeds u32".to_owned())?;
     out.extend_from_slice(&meta_len.to_be_bytes());
     out.extend_from_slice(&meta_bytes);
-    out.push(slot_count);
+    out.extend_from_slice(&slot_count);
     for slot in slots {
         let slot_len =
             u32::try_from(slot.len()).map_err(|_| "journal slot length exceeds u32".to_owned())?;
@@ -614,23 +712,21 @@ fn encode_framed(magic: &[u8; 4], meta: &Value, slots: &[&[u8]]) -> Result<Vec<u
     Ok(out)
 }
 
-fn decode_framed<'a>(
-    expected_magic: &[u8; 4],
-    bytes: &'a [u8],
-) -> Result<(Value, Vec<&'a [u8]>), String> {
+fn decode_framed<'a>(form: &FrameForm, bytes: &'a [u8]) -> Result<(Value, Vec<&'a [u8]>), String> {
     if bytes.len() > STORED_WRAPPER_MAXIMUM {
         return Err(format!(
             "journal frame size {} exceeds STORED_WRAPPER_MAXIMUM ({STORED_WRAPPER_MAXIMUM})",
             bytes.len()
         ));
     }
-    if bytes.len() < 9 || &bytes[..4] != expected_magic {
+    if bytes.len() < 4 + 4 + form.slot_count.bytes() || &bytes[..4] != form.magic {
         return Err("missing or foreign journal frame header".to_owned());
     }
     let meta_len = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    if meta_len > STORED_VALUE_WRAPPER_MARGIN {
+    if meta_len > form.metadata_maximum {
         return Err(format!(
-            "journal metadata size {meta_len} exceeds margin {STORED_VALUE_WRAPPER_MARGIN}"
+            "journal metadata size {meta_len} exceeds its maximum {}",
+            form.metadata_maximum
         ));
     }
     let meta_end = 8usize
@@ -639,8 +735,15 @@ fn decode_framed<'a>(
         .ok_or_else(|| "truncated journal metadata".to_owned())?;
     let meta: Value = serde_json::from_slice(&bytes[8..meta_end])
         .map_err(|err| format!("journal metadata JSON did not decode: {err}"))?;
-    let slot_count = usize::from(bytes[meta_end]);
-    let mut pos = meta_end + 1;
+    let slot_count = form.slot_count.read(&bytes[meta_end..])?;
+    let mut pos = meta_end + form.slot_count.bytes();
+    // Each slot has a length of four bytes, so the frame bounds the count.
+    if slot_count > (bytes.len() - pos) / 4 {
+        return Err(format!(
+            "journal slot count {slot_count} is above the {} bytes after it",
+            bytes.len() - pos
+        ));
+    }
     let mut slots = Vec::with_capacity(slot_count);
     for _ in 0..slot_count {
         let len_end = pos
@@ -672,22 +775,23 @@ fn push_slot<'a>(
     bytes: &'a [u8],
     max_bytes: usize,
     label: &str,
-) -> Result<u8, String> {
+) -> Result<u32, String> {
     if bytes.len() > max_bytes {
         return Err(format!(
             "{label} size {} exceeds bound {max_bytes}",
             bytes.len()
         ));
     }
-    let idx = u8::try_from(slots.len())
-        .map_err(|_| format!("journal slot count exceeds 255 at {label}"))?;
+    let idx = u32::try_from(slots.len())
+        .map_err(|_| format!("journal slot count exceeds u32 at {label}"))?;
     slots.push(bytes);
     Ok(idx)
 }
 
-fn take_slot(slots: &[&[u8]], idx: u8, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
-    let bytes = *slots
-        .get(usize::from(idx))
+fn take_slot(slots: &[&[u8]], idx: u32, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
+    let bytes = usize::try_from(idx)
+        .ok()
+        .and_then(|idx| slots.get(idx).copied())
         .ok_or_else(|| format!("missing journal slot {idx} for {label}"))?;
     if bytes.len() > max_bytes {
         return Err(format!(
@@ -721,8 +825,8 @@ struct WorkflowStateMeta {
     run: Value,
     live_wake_up: Option<Value>,
     end: Option<WorkflowEndMeta>,
-    key_slot: Option<u8>,
-    end_value_slot: Option<u8>,
+    key_slot: Option<u32>,
+    end_value_slot: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -761,9 +865,9 @@ struct TaskStateMeta {
     limit_place: Value,
     key_codec_root: Value,
     value_codec_root: Value,
-    key_slot: Option<u8>,
-    result_slot: Option<u8>,
-    error_data_slot: Option<u8>,
+    key_slot: Option<u32>,
+    result_slot: Option<u32>,
+    error_data_slot: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -775,7 +879,7 @@ enum ObservedFactMeta {
         cancel_cause: Option<Value>,
         deadline_cause: Option<Value>,
         failure: Option<EndFailure>,
-        result_slot: Option<u8>,
+        result_slot: Option<u32>,
         codec_root: Uuid,
     },
     WorkflowState {
@@ -786,7 +890,7 @@ enum ObservedFactMeta {
         step_seq: i32,
         publish_count: i32,
         value_name_id: i32,
-        value_slot: u8,
+        value_slot: u32,
         codec_root: Uuid,
     },
     TaskEnded {
@@ -795,13 +899,13 @@ enum ObservedFactMeta {
         cancel_cause: Option<Value>,
         deadline_cause: Option<Value>,
         failure: Option<EndFailure>,
-        error_data_slot: Option<u8>,
-        result_slot: Option<u8>,
+        error_data_slot: Option<u32>,
+        result_slot: Option<u32>,
     },
     TaskPublished {
         publish_count: i32,
         value_name_id: i32,
-        value_slot: u8,
+        value_slot: u32,
     },
 }
 
@@ -815,7 +919,7 @@ enum ChangeAnswerMeta {
         refusal: ChangeMemberRefusal,
     },
     Replied {
-        value_slot: u8,
+        value_slot: u32,
         codec_root: Uuid,
     },
     ReplyNotComing {
@@ -823,6 +927,9 @@ enum ChangeAnswerMeta {
         receiver_end: WorkflowRunState,
     },
     ReplySignalNotFound,
+    EndedValueTooLarge {
+        end: RunEndKind,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -836,12 +943,12 @@ enum RecordedReadMeta {
     },
     WorkflowPublished {
         step_seq: i32,
-        value_slot: u8,
+        value_slot: u32,
         codec_root: Uuid,
     },
     TaskPublished {
         publish_count: i32,
-        value_slot: u8,
+        value_slot: u32,
     },
     NotPublished,
     ValueNotDeclared {
@@ -1134,7 +1241,7 @@ fn pack_opt_slot<'a>(
     bytes: Option<&'a [u8]>,
     max_len: usize,
     label: &str,
-) -> Result<Option<u8>, String> {
+) -> Result<Option<u32>, String> {
     bytes
         .map(|raw| push_slot(slots, raw, max_len, label))
         .transpose()
@@ -1142,7 +1249,7 @@ fn pack_opt_slot<'a>(
 
 fn unpack_opt_slot(
     slots: &[&[u8]],
-    slot: Option<u8>,
+    slot: Option<u32>,
     max_len: usize,
     label: &str,
 ) -> Result<Option<Vec<u8>>, String> {
@@ -1274,7 +1381,7 @@ fn pack_observed_fact<'a>(
 fn unpack_task_failure(
     outcome: TaskEndOutcome,
     failure: Option<EndFailure>,
-    error_data_slot: Option<u8>,
+    error_data_slot: Option<u32>,
     slots: &[&[u8]],
 ) -> Result<Option<TaskEndFailure>, String> {
     let stored_error_data = unpack_opt_slot(
@@ -1441,6 +1548,9 @@ fn pack_change_answer<'a>(
             receiver_end: *receiver_end,
         },
         StoredChangeAnswer::ReplySignalNotFound => ChangeAnswerMeta::ReplySignalNotFound,
+        StoredChangeAnswer::EndedValueTooLarge { end } => {
+            ChangeAnswerMeta::EndedValueTooLarge { end: *end }
+        }
     })
 }
 
@@ -1468,11 +1578,14 @@ fn unpack_change_answer(
             receiver_end,
         },
         ChangeAnswerMeta::ReplySignalNotFound => StoredChangeAnswer::ReplySignalNotFound,
+        ChangeAnswerMeta::EndedValueTooLarge { end } => {
+            StoredChangeAnswer::EndedValueTooLarge { end }
+        }
     })
 }
 
 // ---------------------------------------------------------------------------
-// Top-level encode / decode entry points (`HJR1`, `HWR2`, `HWA2`)
+// Top-level encode / decode entry points (`HJR1`, `HWR2`, `HWA3`)
 // ---------------------------------------------------------------------------
 
 impl StoredRecordedRead {
@@ -1526,12 +1639,12 @@ impl StoredRecordedRead {
         };
         let meta_val = serde_json::to_value(&meta)
             .map_err(|err| format!("recorded read metadata did not serialize: {err}"))?;
-        encode_framed(JOURNAL_READ_MAGIC, &meta_val, &slots)
+        encode_framed(&READ_FRAME, &meta_val, &slots)
     }
 
     /// Decodes an `HJR1` binary-framed journal envelope.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(JOURNAL_READ_MAGIC, bytes)?;
+        let (meta_val, slots) = decode_framed(&READ_FRAME, bytes)?;
         let meta: RecordedReadMeta = serde_json::from_value(meta_val)
             .map_err(|err| format!("recorded read metadata did not decode: {err}"))?;
         Ok(match meta {
@@ -1587,20 +1700,87 @@ impl StoredChangeAnswer {
         let meta = pack_change_answer(self, &mut slots)?;
         let meta_val = serde_json::to_value(&meta)
             .map_err(|err| format!("wait member metadata did not serialize: {err}"))?;
-        encode_framed(JOURNAL_OPEN_WAIT_MEMBER_MAGIC, &meta_val, &slots)
+        encode_framed(&MEMBER_ANSWER_FRAME, &meta_val, &slots)
+    }
+
+    /// The size of the `HWR2` frame of this answer, with no copy of its values.
+    ///
+    /// Errors: a slot over its bound, or metadata that does not encode.
+    pub(crate) fn member_answer_bytes(&self) -> Result<usize, String> {
+        let mut slots: Vec<&[u8]> = Vec::new();
+        let meta = pack_change_answer(self, &mut slots)?;
+        let meta = serde_json::to_vec(&meta)
+            .map_err(|err| format!("wait member metadata did not serialize: {err}"))?;
+        let values: usize = slots.iter().map(|slot| 4 + slot.len()).sum();
+        Ok(FRAME_HEADER_BYTES + meta.len() + values)
+    }
+
+    /// This answer without its value, when it is the end of a run; none for
+    /// another answer. Pure.
+    pub(crate) fn end_without_value(&self) -> Option<Self> {
+        let end = match self {
+            Self::Observed(StoredObservedFact::WorkflowEnded { state, .. }) => state.end_kind()?,
+            Self::Observed(StoredObservedFact::TaskEnded { outcome, .. }) => match outcome {
+                TaskEndOutcome::Completed => RunEndKind::Completed,
+                TaskEndOutcome::Failed => RunEndKind::Failed,
+                TaskEndOutcome::Cancelled => RunEndKind::Cancelled,
+                TaskEndOutcome::Expired => RunEndKind::DeadlinePassed,
+            },
+            Self::EndedValueTooLarge { end } => *end,
+            Self::Observed(
+                StoredObservedFact::WorkflowState { .. }
+                | StoredObservedFact::WorkflowPublished { .. }
+                | StoredObservedFact::TaskPublished { .. },
+            )
+            | Self::Refused(_)
+            | Self::Replied { .. }
+            | Self::ReplyNotComing { .. }
+            | Self::ReplySignalNotFound => return None,
+        };
+        Some(Self::EndedValueTooLarge { end })
     }
 
     /// Decodes one `HWR2` open `WaitAll` member answer.
     pub(crate) fn decode_member_answer(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(JOURNAL_OPEN_WAIT_MEMBER_MAGIC, bytes)?;
+        let (meta_val, slots) = decode_framed(&MEMBER_ANSWER_FRAME, bytes)?;
         let meta: ChangeAnswerMeta = serde_json::from_value(meta_val)
             .map_err(|err| format!("wait member metadata did not decode: {err}"))?;
         unpack_change_answer(meta, &slots)
     }
+
+    /// The stored form of [`Self::Replied`] up to its value, for a value of
+    /// `value_bytes` bytes. The value is the last part of the frame, so the database
+    /// writes the whole answer from these bytes and the stored reply. Pure.
+    ///
+    /// Errors: the text that names an answer above the bound of a frame.
+    pub(crate) fn reply_up_to_its_value(
+        codec_root: Uuid,
+        value_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
+        let with_an_empty_value = Self::Replied {
+            stored_value: Vec::new(),
+            codec_root,
+        };
+        let mut frame = with_an_empty_value.encode_member_answer()?;
+        let whole = frame.len().saturating_add(value_bytes);
+        let length = match (whole <= STORED_WRAPPER_MAXIMUM, u32::try_from(value_bytes)) {
+            (true, Ok(length)) => length.to_be_bytes(),
+            (false, _) | (true, Err(_)) => {
+                return Err(format!(
+                    "the stored answer of a reply has {whole} bytes, above \
+                     STORED_WRAPPER_MAXIMUM ({STORED_WRAPPER_MAXIMUM})"
+                ))
+            }
+        };
+        // The length of the value is the last field before it.
+        frame.truncate(frame.len() - length.len());
+        frame.extend_from_slice(&length);
+        Ok(frame)
+    }
 }
 
 impl StoredRecordedWaitAnswer {
-    /// Encodes a recorded wait outcome into an `HWA2` binary frame.
+    /// Encodes a recorded wait outcome into an `HWA3` binary frame.
     pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
         let mut slots: Vec<&[u8]> = Vec::new();
         let meta = match self {
@@ -1622,12 +1802,12 @@ impl StoredRecordedWaitAnswer {
         };
         let meta_val = serde_json::to_value(&meta)
             .map_err(|err| format!("wait answer metadata did not serialize: {err}"))?;
-        encode_framed(JOURNAL_WAIT_ANSWER_MAGIC, &meta_val, &slots)
+        encode_framed(&WAIT_ANSWER_FRAME, &meta_val, &slots)
     }
 
-    /// Decodes an `HWA2` recorded wait outcome.
+    /// Decodes an `HWA3` recorded wait outcome.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(JOURNAL_WAIT_ANSWER_MAGIC, bytes)?;
+        let (meta_val, slots) = decode_framed(&WAIT_ANSWER_FRAME, bytes)?;
         let meta: RecordedWaitAnswerMeta = serde_json::from_value(meta_val)
             .map_err(|err| format!("wait answer metadata did not decode: {err}"))?;
         Ok(match meta {
@@ -1662,6 +1842,7 @@ mod pure_tests {
     use super::*;
     use crate::broker::registries::WorkflowForm;
     use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
+    use crate::core::defaults::{ERROR_MESSAGE_MAXIMUM, WAIT_MEMBER_MAXIMUM};
     use crate::core::history::reads::detail::RunQueue;
     use crate::core::lifecycle::attempt::AttemptQueueState;
     use crate::core::task::info::{InvocationKind, TaskRunOrigin};
@@ -1669,7 +1850,7 @@ mod pure_tests {
     use crate::operations::reads::public_state::{
         OperationKey, PublicLiveAttempt, PublicRunOrigin, PublicTaskRunEnd,
     };
-    use crate::workflow_engine::change_waiters::TokenMismatch;
+    use crate::workflow_engine::change_waiters::{FailureMessage, TokenMismatch};
 
     struct XorCodec {
         key: u8,
@@ -1896,10 +2077,10 @@ mod pure_tests {
             member: 0,
             answer: member.clone(),
         };
-        let hwa2 = wait_ans.encode().expect("encode HWA2");
-        assert_eq!(&hwa2[..4], JOURNAL_WAIT_ANSWER_MAGIC);
+        let hwa3 = wait_ans.encode().expect("encode HWA3");
+        assert_eq!(&hwa3[..4], JOURNAL_WAIT_ANSWER_MAGIC);
         assert_eq!(
-            StoredRecordedWaitAnswer::decode(&hwa2).expect("decode HWA2"),
+            StoredRecordedWaitAnswer::decode(&hwa3).expect("decode HWA3"),
             wait_ans
         );
         assert!(StoredRecordedWaitAnswer::decode(b"HWA1{}").is_err());
@@ -2029,6 +2210,123 @@ mod pure_tests {
                 answer
             );
         }
+    }
+
+    /// The answer of a member whose run failed with `message`.
+    fn failed_with(message: &str) -> StoredChangeAnswer {
+        StoredChangeAnswer::Observed(StoredObservedFact::WorkflowEnded {
+            state: WorkflowRunState::Failed,
+            ended_at: ts(9_000_000),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(EndFailure {
+                code: "MY_ERROR".to_owned(),
+                message: FailureMessage::Given(message.to_owned()),
+            }),
+            stored_result: None,
+            codec_root: Uuid::from_u128(10),
+        })
+    }
+
+    /// The longest messages of 17 runs together pass the bound of the metadata
+    /// of one run. A control character has the longest JSON text of all
+    /// characters: 6 bytes for its one byte.
+    #[test]
+    fn the_answer_of_a_wait_for_all_holds_the_longest_failure_message_of_each_run() {
+        const RUNS: usize = 64;
+        for character in ["x", "\u{1}"] {
+            let failed = failed_with(&character.repeat(ERROR_MESSAGE_MAXIMUM));
+            let answer = StoredRecordedWaitAnswer::AllEnded {
+                changes: (0..RUNS).map(|member| (member, failed.clone())).collect(),
+            };
+            let encoded = answer.encode().expect("the answer fits its record");
+            let decoded = StoredRecordedWaitAnswer::decode(&encoded).expect("the answer reads");
+            assert!(
+                decoded == answer,
+                "{character:?}: the replay reads the answer"
+            );
+        }
+    }
+
+    /// The answer of a member whose task run completed with `value`.
+    fn completed_with(value: &[u8]) -> StoredChangeAnswer {
+        StoredChangeAnswer::Observed(StoredObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Completed,
+            ended_at: ts(9_000_000),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: None,
+            stored_result: Some(value.to_vec()),
+        })
+    }
+
+    #[test]
+    fn the_answer_of_a_wait_for_all_holds_a_value_of_each_of_its_members() {
+        let answer = StoredRecordedWaitAnswer::AllEnded {
+            changes: (0..WAIT_MEMBER_MAXIMUM)
+                .map(|member| (member, completed_with(&member.to_be_bytes())))
+                .collect(),
+        };
+        let encoded = answer.encode().expect("the answer fits its record");
+        let decoded = StoredRecordedWaitAnswer::decode(&encoded).expect("the answer reads");
+        assert!(
+            decoded == answer,
+            "the replay reads the value of each member"
+        );
+    }
+
+    #[test]
+    fn the_answer_of_one_member_counts_its_values_in_one_byte() {
+        let encoded = completed_with(b"7")
+            .encode_member_answer()
+            .expect("the answer fits its record");
+        let metadata = u32::from_be_bytes([encoded[4], encoded[5], encoded[6], encoded[7]]);
+        let metadata = usize::try_from(metadata).expect("a small size");
+        assert_eq!(encoded.len(), FRAME_HEADER_BYTES + metadata + 4 + 1);
+        assert_eq!(encoded[8 + metadata], 1);
+    }
+
+    #[test]
+    fn a_count_of_values_that_the_frame_cannot_hold_is_refused() {
+        let empty = StoredRecordedWaitAnswer::AllEnded {
+            changes: Vec::new(),
+        };
+        let mut encoded = empty.encode().expect("the answer fits its record");
+        let count = encoded.len() - 4;
+        encoded[count..].copy_from_slice(&u32::MAX.to_be_bytes());
+        let refused = StoredRecordedWaitAnswer::decode(&encoded).expect_err("no value is there");
+        assert!(refused.contains("journal slot count"), "{refused}");
+    }
+
+    /// The answer of one member has the metadata of one run, so its bound is
+    /// the bound of one run.
+    #[test]
+    fn the_answer_of_one_member_refuses_metadata_over_the_bound_of_one_run() {
+        let refused = failed_with(&"x".repeat(STORED_VALUE_WRAPPER_MARGIN))
+            .encode_member_answer()
+            .expect_err("the metadata is over the bound of one run");
+        assert!(refused.contains("journal metadata size"), "{refused}");
+    }
+
+    /// The database writes the answer of a reply from its first bytes and the stored
+    /// value.
+    #[test]
+    fn the_answer_of_a_reply_is_its_first_bytes_and_then_its_value() {
+        let codec_root = Uuid::from_u128(7);
+        for value_bytes in [0, 1, 255, 70_000] {
+            let stored_value = vec![9; value_bytes];
+            let mut written = StoredChangeAnswer::reply_up_to_its_value(codec_root, value_bytes)
+                .expect("the answer is within its bound");
+            written.extend_from_slice(&stored_value);
+            let answer = StoredChangeAnswer::Replied {
+                stored_value,
+                codec_root,
+            };
+            assert_eq!(answer.encode_member_answer(), Ok(written), "{value_bytes}");
+        }
+        let above = StoredChangeAnswer::reply_up_to_its_value(codec_root, STORED_WRAPPER_MAXIMUM);
+        let cause = above.expect_err("the whole answer is above the bound");
+        assert!(cause.contains("STORED_WRAPPER_MAXIMUM"), "{cause}");
     }
 
     #[test]

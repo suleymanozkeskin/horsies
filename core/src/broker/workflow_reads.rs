@@ -25,9 +25,10 @@ use uuid::Uuid;
 use crate::broker::claims::{
     is_undefined_table, load_classes_in, retention_leaf_name, RetentionClassMeta,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, required_column,
-    roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in,
+    required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -67,11 +68,11 @@ use crate::workflow_engine::hooks::end_cause::{
     read_run_ending_event_in, run_end_cause, ResolvedEndCause, ResolvedStepEndCause,
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::model::HookSubject;
+use crate::workflow_engine::hooks::model::{HookRun, HookSubject};
 use crate::workflow_engine::hooks::reference::EndHookReference;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::hooks::resolve::{
-    resolve_end_hook_input_in, ResolveEndHookInputError, ResolvedEndHookInput,
+    resolve_end_hook_input_in, resolve_end_hook_input_text_in, ResolveEndHookInputError,
+    ResolvedEndHookInput, StoredHookInput,
 };
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::{QuarantineDetail, QuarantineId};
@@ -524,7 +525,7 @@ pub enum SucceededEnvelope {
     /// through the value codec under this role.
     StoredValue(CodecRole),
     /// The answer of a recorded call or a recorded wait: a form that the
-    /// journal of the run defines (a JSON record, an `HJR1` or an `HWA2`
+    /// journal of the run defines (a JSON record, an `HJR1` or an `HWA3`
     /// frame). It carries no codec header, so the step read does not decode it
     /// as a value; the step reads as ended with no value.
     RecordedAnswer,
@@ -944,6 +945,12 @@ pub enum WorkflowReadError {
     Codec(#[from] ValueCodecError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
+}
+
+impl From<ContractBreach> for WorkflowReadError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
 }
 
 impl WorkflowReadError {
@@ -1822,7 +1829,8 @@ async fn run_input_in(
     let workflow_run_id: Uuid = row_col(row, STATEMENT, "id")?;
     let origin_code: i16 = row_col(row, STATEMENT, "origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(origin_code) else {
-        panic!("workflow run {workflow_run_id} has origin {origin_code}, outside its CHECK");
+        let run = format!("workflow run {workflow_run_id}");
+        return Err(ContractBreach::outside_its_set(run, "origin", origin_code).into());
     };
     let schedule_name: Option<String> = row_col(row, STATEMENT, "schedule_name")?;
     let owner = StoredInputOwner {
@@ -1833,10 +1841,14 @@ async fn run_input_in(
         schedule_name: schedule_name.as_deref(),
     };
     let stored: Vec<u8> = row_col(row, STATEMENT, "input")?;
-    match owner.input_form() {
+    match owner.input_form().map_err(BrokerError::from)? {
         StoredInputForm::Value(context) => decode_value_with_erasure(codec, &stored, &context),
         StoredInputForm::SubjectReference => {
-            match resolve_end_hook_input_text_in(tx, log, &stored, codec, deadline).await? {
+            let input = StoredHookInput {
+                hook_run: HookRun::Workflow(workflow_run_id),
+                reference: &stored,
+            };
+            match resolve_end_hook_input_text_in(tx, log, input, codec, deadline).await? {
                 Ok(text) => Ok(DecodedValue::Decoded(text)),
                 Err(EndHookInputTextError::ValueErased { erased, .. }) => {
                     Ok(DecodedValue::Erased(erased))
@@ -2980,7 +2992,8 @@ async fn read_run_extras_in(
         Some(end) => {
             let event =
                 read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
-            Some(run_end_cause(location.workflow_run_id, end, event))
+            let cause = run_end_cause(location.workflow_run_id, end, event);
+            Some(cause.map_err(BrokerError::from)?)
         }
     };
     Ok(RunExtras {
@@ -3093,10 +3106,13 @@ async fn resolve_cancelled_work_in(
     };
     match resolve_end_hook_input_in(tx, log, reference, deadline).await {
         Ok(ResolvedEndHookInput::Step(step)) => Ok(Some(step.end_cause)),
-        Ok(ResolvedEndHookInput::Run(_)) => Err(BrokerError::HistoryReadContract(format!(
-            "the step {step_seq} of run {} resolved to a run end",
-            location.workflow_run_id
-        ))
+        Ok(ResolvedEndHookInput::Run(_)) => Err(ContractBreach::impossible(
+            format!(
+                "step {step_seq} of workflow run {}",
+                location.workflow_run_id
+            ),
+            "the read of its end gave the end of the run",
+        )
         .into()),
         Err(ResolveEndHookInputError::SubjectNotResolvable { .. }) => Ok(None),
         Err(ResolveEndHookInputError::Database(error)) => Err(error.into()),
@@ -3623,12 +3639,39 @@ static PROBE_RANGES_OF_CLASS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int2, ParameterType::Uuid],
 );
 
+static HOLD_LEAF: TypedStatement = TypedStatement::new(
+    "workflow_reads_hold_leaf",
+    "SELECT horsies.horsies_hold_leaf($1) AS held",
+    &[ParameterType::Text],
+);
+
 /// Whether the leaf of a run's id exists in its class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LeafPresence {
     Present,
     /// The leaf table of the id's range is gone (or was never made).
     Missing,
+}
+
+/// Holds the run leaf `leaf` of an id range (a leaf of `horsies_task_runs` or
+/// of `horsies_workflow_runs`) until `tx` ends, when it exists. The drop of
+/// the range waits for `tx`, so no later statement of `tx` finds a leaf of the
+/// range gone. Waits for a drop that is open: the answer is then
+/// [`LeafPresence::Missing`], and `tx` goes on.
+///
+/// Errors: the statement failed.
+pub(crate) async fn hold_leaf_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaf: &str,
+    deadline: WorkDeadline,
+) -> Result<LeafPresence, BrokerError> {
+    let rows = query_in(tx, log, &HOLD_LEAF.bind().value(&leaf).finish(), deadline).await?;
+    let held: bool = column(&one_row(rows, &HOLD_LEAF)?, &HOLD_LEAF, "held")?;
+    Ok(match held {
+        true => LeafPresence::Present,
+        false => LeafPresence::Missing,
+    })
 }
 
 /// Classifies a run (task or workflow) that has no row in its class, by the
@@ -4254,7 +4297,7 @@ mod tests {
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
         SignalDeclaration, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+        WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -4334,6 +4377,8 @@ mod tests {
                 hostname: "wf-reads-host".to_owned(),
                 process_name: "wf-reads-worker".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![period_rc, forever_rc],

@@ -53,10 +53,10 @@ use crate::worker::executor::protocol::{
 };
 use crate::workflow_engine::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::wake_up::{
-    is_transient_wake_up_db_error, rearm_wake_up, reconcile_lost_wake_up_reply,
-    record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
-    RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest, WakeUpCrashRecordRequest,
-    WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    rearm_wake_up, reconcile_lost_wake_up_reply, record_wake_up_crash_or_quarantine,
+    suspend_wake_up, yield_wake_up, LostReplyResolution, RearmWakeUpRequest, StepsRecorded,
+    SuspendWakeUpRequest, WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy,
+    WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 mod body_hosting;
@@ -224,12 +224,9 @@ pub enum WakeUpBodyDecision {
     QuarantinedWorkflowRun { steps_recorded: i32 },
     /// Durable workflow moved to a new segment (`ended_how = 6`).
     NewSegment { steps_recorded: i32 },
-    /// Body encountered a transient database error (`ended_how = 26`; NEVER blamed / NEVER
-    /// increments crash_count).
-    TransientDbFailure {
-        steps_recorded: i32,
-        retry_due_at: Option<DateTime<Utc>>,
-    },
+    /// The body met a database failure that can clear (`ended_how = 26`; never
+    /// blamed). The release of the wake-up gives the delay before the next one.
+    TransientDbFailure { steps_recorded: i32 },
 }
 
 impl WakeUpBodyDecision {
@@ -362,7 +359,7 @@ fn classify_commit_broker_error(err: BrokerError) -> WakeUpCommitError {
         | BrokerError::InstallLock(_)
         | BrokerError::ListenerClosed
         | BrokerError::TerminalizationContract(_)
-        | BrokerError::HistoryReadContract(_)
+        | BrokerError::ReadContract(_)
         | BrokerError::ClaimContract(_)
         | BrokerError::EndingCauseMissing { .. }
         | BrokerError::PoolSettings(_)
@@ -402,7 +399,6 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                 request.ended_how,
                                 request.steps_recorded,
                             ),
-                            retry_due_at: request.next_due_at,
                         },
                     },
                 )
@@ -870,12 +866,8 @@ async fn commit_with_reconciliation(
                 | LostReplyResolution::MissingLeaf { .. } => Ok((None, true)),
             }
         }
-        Err(WakeUpCommitError::Broker(err)) => {
-            // If a non-transient DB error occurred, surface cleanly; if transient
-            // during final commit, caller/worker parent handles retry without blaming!
-            let _ = is_transient_wake_up_db_error(&err);
-            Err(WakeUpHostError::CommitFailed(err))
-        }
+        // The worker writes the end that this process could not write.
+        Err(WakeUpCommitError::Broker(err)) => Err(WakeUpHostError::CommitFailed(err)),
     }
 }
 
@@ -898,7 +890,7 @@ mod tests {
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
         WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+        WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1401,10 +1393,7 @@ mod tests {
     #[tokio::test]
     async fn a_stopped_wake_up_ends_by_how_its_body_stopped() {
         let yields = || WakeUpBodyDecision::Yield { steps_recorded: 4 };
-        let fails = || WakeUpBodyDecision::TransientDbFailure {
-            steps_recorded: 4,
-            retry_due_at: None,
-        };
+        let fails = || WakeUpBodyDecision::TransientDbFailure { steps_recorded: 4 };
         let cases = [
             StoppedCase {
                 by: StoppedBy::Worker,
@@ -1839,6 +1828,8 @@ mod tests {
                     hostname: "host-e2e".to_owned(),
                     process_name: "wu-host-e2e".to_owned(),
                     capabilities: vec![1],
+                    death_span: TEST_DEATH_SPAN,
+                    claim_lease: TEST_CLAIM_LEASE,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![rc],

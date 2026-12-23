@@ -203,7 +203,7 @@ impl RefusalOf for HistoryError {
         match self {
             HistoryError::Statement(failure) => database_failure(&failure, site),
             HistoryError::RowDecode(error) => error.failure(site),
-            HistoryError::Contract(_) | HistoryError::LeafLockNotHeld => defect(
+            HistoryError::ReadContract(_) | HistoryError::LeafLockNotHeld => defect(
                 DefectCause::ContractBroken {
                     what: ContractDefect::HistoryReadContract,
                 },
@@ -217,13 +217,19 @@ impl RefusalOf for PoolFailure {
     fn failure(self, _site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            PoolFailure::ChildHookFailed => deploy(DeployCode::ChildStartHookFailed, &detail),
+            PoolFailure::ChildHookFailed { .. } => {
+                deploy(DeployCode::ChildStartHookFailed, &detail)
+            }
             PoolFailure::BootAttemptsExhausted { .. } => {
                 deploy(DeployCode::ChildBootAttemptsExhausted, &detail)
             }
             PoolFailure::SlotDefectsRepeated { .. } => {
                 deploy(DeployCode::ChildSlotDefectsRepeated, &detail)
             }
+            PoolFailure::SlotTaskPanicked { .. } => contract_defect(
+                ContractDefect::WorkerServiceLoopDied,
+                CoreComponent::Conversion,
+            ),
         }
     }
 }

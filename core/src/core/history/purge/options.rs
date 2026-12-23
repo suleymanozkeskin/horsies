@@ -13,27 +13,23 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use crate::core::defaults::{
-    PURGE_FAMILY1_RUNS_PER_BATCH, PURGE_MAX_BATCHES_PER_PASS, PURGE_TASK_RUNS_PER_BATCH,
-    PURGE_TREES_PER_BATCH, PURGE_TX_STATEMENT_TIMEOUT_SECS, PURGE_VACUUM_ROW_THRESHOLD,
-    PURGE_WORKFLOW_RUNS_PER_BATCH,
+    PURGE_FAMILY1_RUNS_PER_BATCH, PURGE_MAX_BATCHES_PER_PASS, PURGE_ROWS_PER_DELETE,
+    PURGE_TASK_RUNS_PER_BATCH, PURGE_TREES_PER_BATCH, PURGE_TX_STATEMENT_TIMEOUT_SECS,
+    PURGE_VACUUM_ROW_THRESHOLD, PURGE_WORKFLOW_RUNS_PER_BATCH,
 };
 
-/// The most ranges that one pass examines: a range that has nothing to
-/// purge costs one candidate read, so a pass walks the ranges in order and
-/// stops after the first range that did work.
-pub const PURGE_MAX_RANGES_EXAMINED_PER_PASS: u32 = 16;
-
 /// The bound of one unit of leaf upkeep (one index build, one `VACUUM`, one
-/// storage setting). A build that does not end within it is cancelled and
-/// leaves an invalid index, which the next pass drops and builds again.
+/// storage setting), and the `statement_timeout` of its statement. A build
+/// that does not end within it is cancelled and leaves an invalid index, which
+/// the next pass drops and builds again.
 pub const PURGE_LEAF_UPKEEP_BOUND: Duration = Duration::from_secs(3_600);
 
-/// The longest that an index build of the purge waits for the transactions
-/// that are older than the build. `CREATE INDEX CONCURRENTLY` and `DROP INDEX
-/// CONCURRENTLY` wait for every transaction of the database that started
-/// before them, whatever table it uses; a build that waits longer is
-/// cancelled (its index stays invalid) and the pass reports it, so a long
-/// transaction of the app never stalls a recovery turn.
+/// The longest that a statement of the leaf upkeep waits for one lock (its
+/// `lock_timeout`). `CREATE INDEX CONCURRENTLY` and `DROP INDEX CONCURRENTLY`
+/// wait for every transaction of the database that started before them,
+/// whatever table it uses; a build that waits longer is cancelled (its index
+/// stays invalid) and the pass reports it, so a long transaction of the app
+/// holds a pass at one range for this time at most.
 pub const PURGE_INDEX_WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// The most statements of one purge delete transaction: the lock, the
@@ -63,16 +59,18 @@ pub struct PurgeOptions {
     pub task_runs_per_batch: NonZeroU32,
     /// The most plain task runs in one delete transaction.
     pub plain_task_runs_per_batch: NonZeroU32,
-    /// The most delete transactions, and the most candidate pages, that one
-    /// range gets in one pass.
+    /// The most rows of one run in one delete transaction, once the server
+    /// cancelled the delete of the whole run.
+    pub rows_per_delete: NonZeroU32,
+    /// The most delete transactions, committed or refused, and the most
+    /// candidate pages, that one range gets in one pass.
     pub max_batches_per_pass: NonZeroU32,
-    /// The most ranges that one pass examines.
-    pub max_ranges_examined_per_pass: NonZeroU32,
     /// The `statement_timeout` of each statement of a delete transaction.
     pub batch_statement_timeout: Duration,
     /// The bound of one unit of leaf upkeep.
     pub leaf_upkeep_bound: Duration,
-    /// The longest that an index build waits for older transactions.
+    /// The longest that a statement of the leaf upkeep waits for one lock: an
+    /// index build waits for older transactions.
     pub index_wait_limit: Duration,
     /// The deleted rows of a leaf after which the pass runs `VACUUM`.
     pub vacuum_row_threshold: NonZeroU64,
@@ -85,8 +83,8 @@ impl Default for PurgeOptions {
             workflow_runs_per_batch: positive(PURGE_WORKFLOW_RUNS_PER_BATCH),
             task_runs_per_batch: positive(PURGE_TASK_RUNS_PER_BATCH),
             plain_task_runs_per_batch: positive(PURGE_FAMILY1_RUNS_PER_BATCH),
+            rows_per_delete: positive(PURGE_ROWS_PER_DELETE),
             max_batches_per_pass: positive(PURGE_MAX_BATCHES_PER_PASS),
-            max_ranges_examined_per_pass: positive(PURGE_MAX_RANGES_EXAMINED_PER_PASS),
             batch_statement_timeout: Duration::from_secs(PURGE_TX_STATEMENT_TIMEOUT_SECS),
             leaf_upkeep_bound: PURGE_LEAF_UPKEEP_BOUND,
             index_wait_limit: PURGE_INDEX_WAIT_LIMIT,
@@ -118,6 +116,7 @@ mod tests {
         assert_eq!(options.workflow_runs_per_batch.get(), 256);
         assert_eq!(options.task_runs_per_batch.get(), 2_048);
         assert_eq!(options.plain_task_runs_per_batch.get(), 512);
+        assert_eq!(options.rows_per_delete.get(), 100_000);
         assert_eq!(options.max_batches_per_pass.get(), 32);
         assert_eq!(options.batch_statement_timeout, Duration::from_secs(10));
         assert_eq!(options.vacuum_row_threshold.get(), 10_000);

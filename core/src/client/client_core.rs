@@ -15,8 +15,11 @@
     clippy::unused_result_ok
 )]
 
+pub(crate) mod app_call;
+
 use std::sync::{Arc, Mutex, PoisonError};
 
+use self::app_call::{BuiltOperation, CallTerms};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::catalog::{DeployCode, TransientCode};
@@ -36,11 +39,8 @@ use crate::core::history::rerun::CallerTransaction;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::dispatch::refusal_of_failure;
-use crate::operations::repair::{connect_within_bound, dispatch_within_bound, CallBound};
 use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts};
-use crate::operations::{
-    dispatch_caller, CallCopy, CallMode, CallName, CallOrigin, CallerOperation, CoreOperation,
-};
+use crate::operations::{dispatch_caller, CallCopy, CallName, CallerOperation, CoreOperation};
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
     BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
@@ -205,8 +205,8 @@ impl ClientCore {
     /// Runs `op` as a call of the app. Steps, in order: the guards; the
     /// refusal of a creating call on a client that turned off sends and
     /// starts; the lazy connect; the operation with the retry and the repair
-    /// of `give_up_after` ([`dispatch_within_bound`]). A refusal is a value. A
-    /// defect panics with a [`HorsiesDefect`] payload.
+    /// of `give_up_after`. A refusal is a value. A defect panics with a
+    /// [`HorsiesDefect`] payload.
     pub async fn run<O: CoreOperation>(&self, op: O, form: CallForm) -> Result<O::Answer, Refusal> {
         self.run_waiting(
             op,
@@ -215,17 +215,6 @@ impl ClientCore {
             CallGiveUp::AppDefault,
         )
         .await
-    }
-
-    /// [`ClientCore::run`] for a call that names its own `give_up_after`.
-    pub async fn run_within<O: CoreOperation>(
-        &self,
-        op: O,
-        form: CallForm,
-        give_up: CallGiveUp,
-    ) -> Result<O::Answer, Refusal> {
-        self.run_waiting(op, form, ConnectWait::ForConnectBound, give_up)
-            .await
     }
 
     /// [`ClientCore::run`] for the copy `copy` of a call. A caller that gives
@@ -240,25 +229,13 @@ impl ClientCore {
         form: CallForm,
         copy: CallCopy,
     ) -> Result<O::Answer, Refusal> {
-        self.run_copy_waiting(
-            op,
+        let terms = CallTerms {
             form,
-            ConnectWait::ForConnectBound,
-            CallGiveUp::AppDefault,
+            wait: ConnectWait::ForConnectBound,
+            give_up: CallGiveUp::AppDefault,
             copy,
-        )
-        .await
-    }
-
-    /// The bound of a call: the bound that the call names, or the
-    /// `give_up_after` of the app; a call that waits for its connect as
-    /// `wait` says keeps its own length when that is shorter.
-    fn bound_of_call(&self, wait: ConnectWait, give_up: CallGiveUp) -> crate::client::GiveUpAfter {
-        let base = give_up.bound_given(self.shared.checked.config().give_up_after());
-        match wait {
-            ConnectWait::ForConnectBound => base,
-            ConnectWait::UpTo(length) => base.shortened_to(length),
-        }
+        };
+        self.run_call(BuiltOperation(op), terms).await
     }
 
     /// [`ClientCore::run`] for a call with a bound of its own: the call waits
@@ -271,85 +248,13 @@ impl ClientCore {
         wait: ConnectWait,
         give_up: CallGiveUp,
     ) -> Result<O::Answer, Refusal> {
-        self.run_copy_waiting(op, form, wait, give_up, CallCopy::First)
-            .await
-    }
-
-    /// [`ClientCore::run_waiting`] for the copy `copy` of a call.
-    async fn run_copy_waiting<O: CoreOperation>(
-        &self,
-        op: O,
-        form: CallForm,
-        wait: ConnectWait,
-        give_up: CallGiveUp,
-        copy: CallCopy,
-    ) -> Result<O::Answer, Refusal> {
-        let subject = match self.guarded_subject(O::CALL, op.target(), form) {
-            Ok(subject) => subject,
-            Err(refusal) => {
-                self.faults.end_of_call(O::CALL);
-                return Err(refusal);
-            }
+        let terms = CallTerms {
+            form,
+            wait,
+            give_up,
+            copy: CallCopy::First,
         };
-        if let Some(answer) = self.answer_on_never_installed::<O>(wait).await {
-            self.faults.end_of_call(O::CALL);
-            return Ok(answer);
-        }
-        let within = CallBound {
-            bound: self.bound_of_call(wait, give_up),
-            started: tokio::time::Instant::now(),
-            counts: &self.repairs,
-        };
-        let result = match connect_within_bound(
-            || self.connected(O::CALL, &subject, O::REFUSALS, wait),
-            &subject,
-            &within,
-        )
-        .await
-        {
-            Ok(connected) => {
-                dispatch_within_bound(
-                    &connected,
-                    op,
-                    CallMode {
-                        origin: CallOrigin::App,
-                        copy,
-                    },
-                    &self.faults,
-                    &within,
-                )
-                .await
-            }
-            Err(refusal) => Err(refusal),
-        };
-        self.faults.end_of_call(O::CALL);
-        #[cfg(test)]
-        crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&result);
-        result
-    }
-
-    /// The answer of a call that needs no schema, when the database was never
-    /// installed: `Some` only for an operation that states one
-    /// ([`CoreOperation::ANSWER_ON_NEVER_INSTALLED`]) and a connect that met
-    /// no schema `horsies`. Every other state of the connect is for the call
-    /// itself to meet. The check connects as the call does and keeps no
-    /// state.
-    async fn answer_on_never_installed<O: CoreOperation>(
-        &self,
-        wait: ConnectWait,
-    ) -> Option<O::Answer> {
-        let answer = O::ANSWER_ON_NEVER_INSTALLED?;
-        match connected_for(&self.shared, O::CALL, wait).await {
-            Err(NotConnected::NeverInstalled(_)) => Some(answer()),
-            Ok(_)
-            | Err(
-                NotConnected::AttemptFailed(_)
-                | NotConnected::BoundPassed
-                | NotConnected::Closed
-                | NotConnected::AttemptLost
-                | NotConnected::SchemaStopped(_),
-            ) => None,
-        }
+        self.run_call(BuiltOperation(op), terms).await
     }
 
     /// Runs `op` in the transaction of the caller, with the steps of

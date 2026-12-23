@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::check::CheckedClient;
 use crate::client::{AttemptHandle, ConnectWait, Connected, IdClock, SendsAndStarts};
+use crate::operations::operation::EarlierCall;
 use crate::operations::wire::read::ReadWire;
 use crate::operations::wire::write::WriteWire;
 use crate::operations::{CallOrigin, CallerOperation, CoreOperation};
@@ -190,6 +191,13 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
     /// request only; a send names its task or workflow because the run id is
     /// minted by the build.
     fn target_of(request: &Self::Request) -> SubjectTarget;
+
+    /// The earlier call that the request names
+    /// ([`CoreOperation::earlier_call`]), before the operation is built: a
+    /// connect that fails says nothing about it.
+    fn earlier_call_of(_request: &Self::Request) -> EarlierCall {
+        EarlierCall::NoneNamed
+    }
 
     /// How long a call waits for the lazy connect: a wait with its own bound
     /// waits at most that long.

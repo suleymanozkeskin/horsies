@@ -9,6 +9,10 @@
 //! classes of a family only after one full read of the family; a class that
 //! is written later is not in that list, so a caller that finds nothing in
 //! the list reads the family again before it concludes that nothing exists.
+//!
+//! The cache also holds the forever classes that the pool found open: their
+//! partitions are never detached, so an open class stays open. It does not
+//! hold a class that was not open, because the next coverage pass opens it.
 
 #![deny(
     clippy::too_many_lines,
@@ -37,6 +41,8 @@ struct Classes {
     by_id: BTreeMap<i16, CachedClass>,
     /// The families (by code) that one full read listed.
     listed_families: BTreeSet<i16>,
+    /// The forever classes that a read found open.
+    open_forever: BTreeSet<i16>,
 }
 
 /// The classes that a pool has read.
@@ -82,6 +88,18 @@ impl RetentionClassCache {
             classes.by_id.insert(id, class);
         }
         classes.listed_families.insert(family.as_i16());
+    }
+
+    /// The classes among `classes`, forever classes, that no read of the pool
+    /// has found open yet, in ascending id order.
+    pub(crate) fn not_found_open(&self, classes: &BTreeSet<i16>) -> Vec<i16> {
+        let known = self.lock();
+        classes.difference(&known.open_forever).copied().collect()
+    }
+
+    /// Keeps `open`, forever classes that a read found open.
+    pub(crate) fn remember_open(&self, open: &BTreeSet<i16>) {
+        self.lock().open_forever.extend(open);
     }
 
     /// The classes of `family` in ascending id order, when one full read of
@@ -145,6 +163,17 @@ mod tests {
         let ids: Vec<i16> = listed.iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, vec![1, 3], "ascending class order");
         assert_eq!(cache.family(RetentionFamily::Workflow), None);
+    }
+
+    #[test]
+    fn a_forever_class_is_asked_about_until_a_read_finds_it_open() {
+        let cache = RetentionClassCache::default();
+        let classes = BTreeSet::from([4, 7]);
+        assert_eq!(cache.not_found_open(&classes), vec![4, 7]);
+        cache.remember_open(&BTreeSet::from([4]));
+        assert_eq!(cache.not_found_open(&classes), vec![7]);
+        cache.remember_open(&BTreeSet::from([7]));
+        assert!(cache.not_found_open(&classes).is_empty());
     }
 
     #[test]

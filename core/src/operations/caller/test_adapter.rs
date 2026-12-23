@@ -261,6 +261,7 @@ impl CallerTransaction for TestCallerTransaction {
 const EXPECTED_CALLER_STATEMENTS: &[&str] = &[
     "app_outbox_insert",
     "app_outbox_insert_notify",
+    "caller_read_clock",
     "caller_transaction_abort",
     "enqueue_admit_id_ranges",
     "enqueue_caller_insert_task_runs_queue_and_feed",
@@ -269,27 +270,23 @@ const EXPECTED_CALLER_STATEMENTS: &[&str] = &[
     "enqueue_load_queues_by_name",
     "enqueue_load_retention_classes",
     "enqueue_load_task_registrations",
-    "enqueue_read_clock_and_settings",
     "enqueue_resolve_period_ranges",
     "outbox_held_caller_command_insert",
-    "outbox_held_start_read_clock",
     "outbox_held_start_resolve_ranges",
-    "signal_held_read_clock",
     "signal_held_resolve_class_ranges",
     "signal_held_resolve_range",
     "wf_start_admit_id_ranges",
     "wf_start_insert_runs_wake_ups_and_feed",
     "wf_start_load_retention_classes",
     "wf_start_load_workflow_version",
-    "wf_start_owe_arrival_notice",
-    "wf_start_owe_route_notices",
-    "wf_start_read_clock_and_settings",
+    "wf_start_owe_notices",
     "wf_start_resolve_period_ranges",
 ];
 const CALLER_STATEMENT_SOURCES: &[&str] = &[
     include_str!("../../broker/enqueue_task/caller_tx.rs"),
     include_str!("../../broker/outbox.rs"),
     include_str!("../../broker/outbox/held_workflow_calls.rs"),
+    include_str!("clock.rs"),
     include_str!("signals/held.rs"),
     include_str!("rollback_only.rs"),
     include_str!("../../workflow_engine/start_statement/inline.rs"),
@@ -314,6 +311,7 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
     let mut statements = Vec::new();
     statements.extend(crate::broker::enqueue_task::caller_tx_statements_for_column_check());
     statements.extend(crate::broker::outbox::caller_statements_for_column_check());
+    statements.extend(crate::operations::caller::clock::caller_statements_for_column_check());
     statements
         .extend(crate::operations::caller::signals::held::caller_statements_for_column_check());
     statements
@@ -336,7 +334,7 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
         })
         .sum();
     assert_eq!(
-        sites, 25,
+        sites, 21,
         "each caller statement construction site of the core has a row in this test"
     );
     for statement in &statements {

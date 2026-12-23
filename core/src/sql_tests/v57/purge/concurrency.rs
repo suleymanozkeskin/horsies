@@ -224,6 +224,7 @@ async fn a_close_holding_the_range_lock_keeps_the_seal_out_and_the_next_pass_pur
             &leaf.pool,
             StatementLog::Off,
             &PurgeOptions::default(),
+            &mut crate::core::history::purge::PurgePlaces::default(),
         )
         .await
         .expect("a pass")

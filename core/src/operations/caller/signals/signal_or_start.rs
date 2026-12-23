@@ -124,13 +124,13 @@ impl SignalOrStartWorkflowInCaller {
         self
     }
 
+    /// Runs this signal-or-start on the transaction of `run`.
     pub(crate) async fn apply_with_codec<T: CallerTransaction>(
         self,
         codec: &dyn crate::core::value_codec::ValueCodec,
-        caller: &mut T,
+        mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(CallName::SignalOrStart);
-        let mut run = CallerRun::new(caller);
         match &self.storage {
             Storage::Horsies { app_database } => {
                 let prepared = self
@@ -273,7 +273,7 @@ impl CallerOperation for SignalOrStartWorkflowInCaller {
         on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, CallerCommit<HeldCallAnswer>> {
-        Box::pin(self.apply_with_codec(on.codec().as_ref(), caller))
+        Box::pin(self.apply_with_codec(on.codec().as_ref(), CallerRun::of_client(caller, on)))
     }
 }
 

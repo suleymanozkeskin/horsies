@@ -21,9 +21,10 @@
 //!   stopped before its end (a worker that crashed);
 //! - the notices of the waiting runs ([`WaitingRunNotices`],
 //!   `horsies_waiting_runs`): the writer of a change that a durable function
-//!   run waits for owes the payload `change`, and a caller's transaction that
-//!   wrote a due run of a run limit owes the payload `arrival`. The loop of
-//!   the waiting runs delivers the change, or arrives the run at its limit;
+//!   run waits for owes the payload `change`, and the writer of a limited run
+//!   that arrives later (a run of a caller's transaction, a delayed run) owes
+//!   the payload `arrival`. The loop of the waiting runs delivers the change,
+//!   or arrives the run at its limit when it is due;
 //! - the linger wakes ([`LingerWakeNotices`]): the payloads of each served
 //!   wake-up route, whose run ids the linger wake router routes to the
 //!   seats that hold the wake-ups.
@@ -49,6 +50,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::boot::ClaimSetup;
 use super::supervision::on_own_task;
+use crate::broker::claims::NextDue;
 use crate::broker::process_listener::{
     default_payload_capacity, fixed_channel, ChannelSubscriptionRefused, ProcessListener,
 };
@@ -62,8 +64,8 @@ use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::doorbells::{ClaimWakes, RingDemand};
 use crate::worker::executor::slots::route::ClaimRoute;
 use crate::worker::linger_wakes::LingerWakeNotices;
-use crate::worker::relay::RELAY_LISTEN_SAFETY_PASS_EVERY;
-use crate::worker::waiting_runs::{RoundEnd, WaitingRuns};
+use crate::worker::relay::{RelayWalk, RELAY_LISTEN_SAFETY_PASS_EVERY};
+use crate::worker::waiting_runs::{NextArrival, RoundEnd, WaitingRuns};
 use crate::worker::worker::WorkerCoordinator;
 
 /// The subscriptions that the serve loops of a worker own.
@@ -197,8 +199,8 @@ pub enum HeldCommandRelayEnd {
     /// The loop ran until the serve stop.
     RanUntilTheStop,
     /// The listener stopped while the loop ran (it was closed): the loop
-    /// ended, and the recovery turn relayed the held commands alone at its
-    /// interval.
+    /// ended, which its supervision reports as a death, so the worker stops and
+    /// the other workers relay the held commands.
     ListenerStopped,
     /// The loop panicked: its death is reported by the run end.
     Panicked,
@@ -210,12 +212,13 @@ pub enum HeldCommandRelayEnd {
 /// until `stop`. `notices` is LISTENed before the loop starts, so the pass at
 /// the start relays every command committed before that LISTEN (whose
 /// notice no listener of this worker heard), and each command committed
-/// after it rings `notices`. A pass that asks for another
-/// ([`RelayPassReport::asks_for_another_pass`]) runs the next pass at once;
-/// any other pass waits for the next wake, so commands that stay queued at
-/// every pass never keep the loop busy. A failed pass is logged. Each pass
-/// runs on a task of its own ([`on_own_task`]), as the relay of each separate
-/// app database does.
+/// after it rings `notices`. The loop keeps its walk over the queue between its
+/// passes, so a pass goes on behind the commands of the pass before it. A pass
+/// that asks for another ([`RelayPassReport::asks_for_another_pass`]) runs the
+/// next pass at once; any other pass waits for the next wake, so commands that
+/// stay queued at every walk never keep the loop busy. A failed pass is logged.
+/// Each pass runs on a task of its own ([`on_own_task`]), as the relay of each
+/// separate app database does, and reads `stop` before each command.
 ///
 /// [`RelayPassReport::asks_for_another_pass`]: crate::worker::relay::RelayPassReport::asks_for_another_pass
 pub(super) async fn relay_held_commands_at_notices(
@@ -223,20 +226,24 @@ pub(super) async fn relay_held_commands_at_notices(
     notices: &WakeSubscription,
     stop: &CancellationToken,
 ) -> HeldCommandRelayEnd {
+    let mut walk = RelayWalk::default();
     loop {
-        relay_until_answered(coordinator, stop).await;
+        walk = relay_until_answered(coordinator, walk, stop).await;
         let event = tokio::select! {
             biased;
             () = stop.cancelled() => return HeldCommandRelayEnd::RanUntilTheStop,
             event = notices.recv() => event,
-            () = tokio::time::sleep(RELAY_LISTEN_SAFETY_PASS_EVERY) => continue,
+            () = tokio::time::sleep(RELAY_LISTEN_SAFETY_PASS_EVERY) => {
+                walk.note_wake();
+                continue;
+            }
         };
         match event {
-            WakeEvent::Notified | WakeEvent::Gap => {}
+            WakeEvent::Notified | WakeEvent::Gap => walk.note_wake(),
             WakeEvent::Stopped => {
                 tracing::error!(
-                    "the listener of the relay notice stopped; the held commands of the horsies \
-                     database are relayed by the recovery turn alone"
+                    "the listener of the relay notice stopped; this worker relays the held \
+                     commands of the horsies database no longer, and stops"
                 );
                 return HeldCommandRelayEnd::ListenerStopped;
             }
@@ -244,29 +251,40 @@ pub(super) async fn relay_held_commands_at_notices(
     }
 }
 
-/// Runs relay passes of the held commands until a pass asks for no other
-/// pass, fails, or `stop` is cancelled.
-async fn relay_until_answered(coordinator: &Arc<WorkerCoordinator>, stop: &CancellationToken) {
+/// Runs relay passes of the held commands, which go on with `walk`, until a
+/// pass asks for no other pass, fails, or `stop` is cancelled. Gives the walk
+/// that the next pass goes on with.
+async fn relay_until_answered(
+    coordinator: &Arc<WorkerCoordinator>,
+    mut walk: RelayWalk,
+    stop: &CancellationToken,
+) -> RelayWalk {
     while !stop.is_cancelled() {
-        let pass_coordinator = Arc::clone(coordinator);
+        let (pass_coordinator, pass_stop) = (Arc::clone(coordinator), stop.clone());
+        let mut pass_walk = walk;
         let pass = on_own_task(async move {
             #[cfg(test)]
             super::loop_tasks::unit_runs(super::supervision::ServiceLoop::HeldCommandRelay);
-            Box::pin(pass_coordinator.relay_held_commands()).await
+            let relayed = pass_coordinator.relay_held_commands(&pass_stop, &mut pass_walk);
+            let relayed = Box::pin(relayed).await;
+            (relayed, pass_walk)
         });
-        match pass.await {
+        let (relayed, walked) = pass.await;
+        walk = walked;
+        match relayed {
             Ok(report) if report.asks_for_another_pass() => {}
-            Ok(_report) => return,
+            Ok(_report) => return walk,
             Err(error) => {
                 tracing::warn!(
                     %error,
                     "a relay pass of the held commands of the horsies database failed ({error}); \
                      the next pass relays them"
                 );
-                return;
+                return walk;
             }
         }
     }
+    walk
 }
 
 /// What the loop of the waiting runs does next.
@@ -281,11 +299,11 @@ enum NextRound {
 }
 
 impl WaitingRunNotices {
-    /// Waits for the next notice, a reconnect of the listener, or
-    /// `poll_at`, the time of the next round of every pass. When more than one
-    /// is there, one of them is taken at random, so a stream of notices of one
-    /// kind holds back neither the other kind nor the poll.
-    async fn next(&self, stop: &CancellationToken, poll_at: Instant) -> NextRound {
+    /// Waits for the next notice, a reconnect of the listener, or a time of
+    /// `times`. When more than one is there, one of them is taken at random, so
+    /// a stream of notices of one kind holds back neither the other kind nor a
+    /// time.
+    async fn next(&self, stop: &CancellationToken, times: RoundTimes) -> NextRound {
         let round_of = |event: WakeEvent, runs: WaitingRuns| match event {
             WakeEvent::Notified => NextRound::Run(runs),
             WakeEvent::Gap => NextRound::Run(WaitingRuns::All),
@@ -295,19 +313,40 @@ impl WaitingRunNotices {
             () = stop.cancelled() => NextRound::Stop,
             event = self.changes.recv() => round_of(event, WaitingRuns::ForAChange),
             event = self.arrivals.recv() => round_of(event, WaitingRuns::ToArrive),
-            () = tokio::time::sleep_until(poll_at) => NextRound::Run(WaitingRuns::All),
+            () = times.arrival() => NextRound::Run(WaitingRuns::ToArrive),
+            () = tokio::time::sleep_until(times.poll_at) => NextRound::Run(WaitingRuns::All),
+        }
+    }
+}
+
+/// When the loop of the waiting runs runs a round with no notice.
+#[derive(Debug, Clone, Copy)]
+struct RoundTimes {
+    /// The time of the next round of every pass.
+    poll_at: Instant,
+    /// When the first delayed limited run is due, as the last round read it.
+    next_arrival: NextDue,
+}
+
+impl RoundTimes {
+    /// Waits until the first delayed limited run is due; with none it never
+    /// returns.
+    async fn arrival(self) {
+        match self.next_arrival {
+            NextDue::At(due_at) => tokio::time::sleep_until(due_at).await,
+            NextDue::NoneWaits => std::future::pending().await,
         }
     }
 }
 
 /// Wakes the runs that wait for a pass of a worker, until `stop`: one round
 /// of every pass at the start (the notices before the LISTEN of this worker),
-/// then a round at each notice for the runs that it names, and a round of
-/// every pass at each reconnect of the listener and [`CLAIM_POLL_INTERVAL`]
-/// after the last such round. A delayed run that became due sends no notice:
-/// it waits for that poll, no longer than a due entry waits for a claim. A
-/// round that ended at the bound of a pass runs the next round at once. Each
-/// round runs on a task of its own ([`on_own_task`]).
+/// then a round at each notice for the runs that it names, a round for the
+/// limited runs when the first delayed one is due (a run that becomes due sends
+/// no notice), and a round of every pass at each reconnect of the listener and
+/// [`CLAIM_POLL_INTERVAL`] after the last such round. A round that ended at the
+/// bound of a pass runs the next round at once. Each round runs on a task of
+/// its own ([`on_own_task`]).
 ///
 /// The loop also ends when its listener stops while the worker serves, which
 /// its supervision reports as a death; the recovery turn of another worker
@@ -318,10 +357,13 @@ pub(super) async fn wake_waiting_runs_at_notices(
     stop: &CancellationToken,
 ) {
     let mut waiting = WaitingRuns::All;
-    let mut poll_at = Instant::now();
+    let mut times = RoundTimes {
+        poll_at: Instant::now(),
+        next_arrival: NextDue::NoneWaits,
+    };
     while !stop.is_cancelled() {
         match waiting {
-            WaitingRuns::All => poll_at = Instant::now() + CLAIM_POLL_INTERVAL,
+            WaitingRuns::All => times.poll_at = Instant::now() + CLAIM_POLL_INTERVAL,
             WaitingRuns::ForAChange | WaitingRuns::ToArrive => {}
         }
         let round_coordinator = Arc::clone(coordinator);
@@ -330,20 +372,28 @@ pub(super) async fn wake_waiting_runs_at_notices(
             super::loop_tasks::unit_runs(super::supervision::ServiceLoop::WaitingRunWakes);
             Box::pin(round_coordinator.wake_waiting_runs(waiting)).await
         });
-        waiting = match round.await {
-            RoundEnd::MoreCanWait => WaitingRuns::All,
-            RoundEnd::NoMoreFound => match notices.next(stop, poll_at).await {
-                NextRound::Run(runs) => runs,
-                NextRound::Stop => return,
-                NextRound::ListenerStopped => {
-                    tracing::error!(
-                        "the listener of the notices of the waiting runs stopped; the recovery \
-                         turn alone wakes the waiters of a changed run and arrives the due runs \
-                         of a run limit"
-                    );
-                    return;
-                }
-            },
+        match round.await {
+            RoundEnd::MoreCanWait => {
+                waiting = WaitingRuns::All;
+                continue;
+            }
+            RoundEnd::NoMoreFound(NextArrival::Read(next)) => times.next_arrival = next,
+            RoundEnd::NoMoreFound(NextArrival::ReadFailed) => {
+                times.next_arrival = NextDue::NoneWaits;
+            }
+            RoundEnd::NoMoreFound(NextArrival::NotLookedFor) => {}
+        }
+        waiting = match notices.next(stop, times).await {
+            NextRound::Run(runs) => runs,
+            NextRound::Stop => return,
+            NextRound::ListenerStopped => {
+                tracing::error!(
+                    "the listener of the notices of the waiting runs stopped; the recovery \
+                     turn alone wakes the waiters of a changed run and arrives the due runs \
+                     of a run limit"
+                );
+                return;
+            }
         };
     }
 }

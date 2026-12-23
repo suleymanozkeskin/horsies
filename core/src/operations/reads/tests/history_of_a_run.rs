@@ -36,7 +36,7 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::DurableBodyResult;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::signals::{request_end, EndRequestCommand, EndRequestIssuer};
 
@@ -204,6 +204,51 @@ async fn pages_of_every_size_cut_the_history_into_the_same_list() {
         assert_eq!(collected, all.items, "pages of {size}");
     }
     h.teardown().await;
+}
+
+/// The run row holds the version that the run has now. The started event names
+/// the version that the run started with, also on a page that does not reach
+/// the first move.
+#[tokio::test]
+async fn the_started_event_of_a_moved_run_names_the_version_that_the_run_started_with() {
+    let (h, on) = world().await;
+    let id = h.start_graph("dur.w", 1, b"{}").await;
+    durable_turn(&h, yields).await;
+    for moved_to in [2, 3] {
+        let answer = h
+            .command(
+                id,
+                WorkflowRunCommandAction::MoveToVersion { version: moved_to },
+            )
+            .await
+            .expect("the move command");
+        assert!(
+            matches!(answer, CommandAnswer::VersionMoveRecorded { version, .. } if version == moved_to),
+            "{answer:?}"
+        );
+        durable_turn(&h, yields).await;
+        assert_eq!(h.read_run(id, None).await.run.version, moved_to);
+        for size in [1, 1_000] {
+            let read = run(&on, history_of(id, page(size, None)))
+                .await
+                .expect("the first page");
+            assert_eq!(started_version(&read.items[0]), 1, "a page of {size}");
+        }
+    }
+    h.teardown().await;
+}
+
+/// The version that the started event `event` names.
+fn started_version(event: &HistoryEventRead) -> u16 {
+    let FeedEventNotice::WorkflowRun {
+        event: WorkflowRunNotice::Started {
+            workflow_version, ..
+        },
+    } = &event.notice.event
+    else {
+        panic!("not a started event: {event:?}");
+    };
+    u16::try_from(workflow_version.get()).expect("a version")
 }
 
 #[tokio::test]

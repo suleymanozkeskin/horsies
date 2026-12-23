@@ -32,6 +32,7 @@ use super::services::{
     check_app_database_installations, start_app_outbox_relays, RelayStart, RouterStart,
     SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
+use super::stop_grace::log_stop_grace;
 use super::worker_telemetry::{telemetry_parts_of, HandlerChildNeed, WorkerTelemetryParts};
 use super::workflows::{
     wake_up_claim_setup_of, wake_up_policy_of, WakeUpClaimSetup, WakeUpSetupInputs,
@@ -87,7 +88,7 @@ use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter, SeatLeaseBoun
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
-use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
+use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
 use crate::worker::profile_fit::{
     log_connection_fit_at_boot, log_isolated_retries_at_boot, log_memory_fit_at_boot,
@@ -335,6 +336,8 @@ pub(super) fn registration_of(
             hostname: gethostname::gethostname().to_string_lossy().into_owned(),
             process_name: WORKER_PROCESS_NAME.to_owned(),
             capabilities: capabilities_of(&plan.selected),
+            death_span: plan.timing.death_span(),
+            claim_lease: plan.claim_lease,
         },
         prefetch_buffer: plan.prefetch_buffer,
         retention_classes: definitions.retention_classes.clone(),
@@ -608,21 +611,15 @@ pub(super) fn recovery_turn_interval(
 }
 
 /// The held ends of a worker of `plan` on `beats`: the claim gate closes
-/// at its seats; at most its seats plus its claim budget are held; each end
-/// is held at most `T_self`.
+/// at its seats; each end is held at most `T_self` with no answer of the
+/// database about it.
 fn held_ends_of(
     plan: &BootPlan,
     beats: &StartedBeats,
     telemetry: crate::telemetry::worker::WorkerTelemetry,
 ) -> HeldEnds {
-    let capacity = HeldEndsCapacity::of_profile(&plan.selected.profile);
-    let budget = std::num::NonZeroUsize::new(
-        claim_budget(&plan.selected.profile, plan.prefetch_buffer).get(),
-    )
-    .expect("ClaimLimit is >= 1");
     HeldEnds::new(
-        capacity,
-        HeldEndsBounds::of_worker(capacity, budget),
+        HeldEndsCapacity::of_profile(&plan.selected.profile),
         plan.timing.self_stop_after,
         beats.liveness.gate(),
         beats.regains.clone(),
@@ -680,7 +677,7 @@ fn coordinator_of(
             end_batch_options: end_batch_options_of(plan),
             held_ends,
             owner_death_span: plan.timing.death_span(),
-            reaper_options: ReaperPassOptions::default(),
+            reaper_options: ReaperPassOptions::of_a_served_worker(),
             live_wake_ups,
         },
     )
@@ -725,8 +722,8 @@ pub(crate) struct ServingParts {
     pub(super) snapshot_every: Duration,
     /// The facts of the worker that its snapshots repeat.
     pub(super) snapshot_facts: super::snapshots::StaticFacts,
-    /// The takeover of the registry rows of dead registrants, at each
-    /// registry refresh.
+    /// What the worker writes into the registry again when the worker that
+    /// wrote it last is gone.
     pub(super) registry_refresh: RegistryRefresh,
 }
 
@@ -743,8 +740,8 @@ pub(super) enum Booted {
     StoppedDuringBoot(Box<StoppedDuringBoot>),
 }
 
-/// Runs the boot steps of `start`: the plan, the memory fit log, the
-/// database start by `schedule`, then [`boot_connected`].
+/// Runs the boot steps of `start`: the plan, the logs of the memory fit and of
+/// the stop grace, the database start by `schedule`, then [`boot_connected`].
 ///
 /// Errors: [`WorkerStartRefused`] of the first step that refuses; what the
 /// boot opened is closed.
@@ -763,6 +760,7 @@ pub(super) async fn boot_worker(
     let _memory = log_memory_fit_at_boot(&plan.selected);
     let _isolated_retries =
         log_isolated_retries_at_boot(&plan.selected, &plan.served, &start.definitions.tasks);
+    log_stop_grace(&plan.timing, plan.selected.profile.drain_timeout.get());
     log_boot_step(BootStep::DatabaseStart);
     let loops = LoopWork::WorkerParent {
         beat_interval: plan.timing.beat_interval,
@@ -773,6 +771,11 @@ pub(super) async fn boot_worker(
         .map_err(WorkerStartRefused::DatabaseStart)?;
     let connection = match connected {
         DatabaseStart::Connected(connection) => connection,
+        DatabaseStart::StoppedDuringAttempt => {
+            return Ok(Booted::StoppedDuringBoot(Box::new(
+                StoppedDuringBoot::DatabaseConnect,
+            )));
+        }
         DatabaseStart::StoppedDuringWait { last } => {
             return Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::DatabaseStart { last },
@@ -899,6 +902,17 @@ async fn cover_and_report_first_state(
             units_wait_timed_out = covered.units_wait_timed_out,
             units_held_by_another_worker = covered.units_held_by_another_worker,
             "worker boot: partition coverage deferred units held past the boot work deadline"
+        );
+    }
+    for failure in &covered.failures {
+        tracing::warn!(
+            target: crate::WORKER_BOOT,
+            unit = ?failure.unit,
+            error = %failure.error,
+            "worker boot: the partition coverage of {:?} failed, and the next coverage pass tries \
+             it again: {}",
+            failure.unit,
+            failure.error
         );
     }
     let facts = super::snapshots::StaticFacts::of_process(
@@ -1168,9 +1182,10 @@ fn serving_parts_of(
         snapshot_facts,
         registry_refresh: RegistryRefresh {
             main: context.pools.pools().main_shared(),
+            log: context.log,
             worker_id: ids.worker_id,
-            tasks: context.start.definitions.tasks.clone(),
-            cluster_settings: context.start.definitions.cluster_settings.clone(),
+            declaration: Arc::new(registration_of(&context.start.definitions, context.plan)),
+            codec: context.start.codec.as_coordinator_codec(),
         },
     }
 }

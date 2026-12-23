@@ -175,7 +175,7 @@ A worker needs at least one group. `Horsies.create` refuses a worker with none: 
 - `count`, `seatsPerProcess` and `maxDrainTime` are required for a shared group. The capacity of a worker is always explicit.
 - `maxDrainTime` bounds a child with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. The stuck run ends `TASK_STUCK`, and the other runs of the child end `NEIGHBOUR_STUCK`. At a stop of the worker, `shutdownWaitLimit` counts, not this time.
 - The retry of a stuck attempt, and of an attempt that was lost with its shared child process, runs in an isolated child process. It waits until a worker with an `isolated` group serves its queue. A worker with no `isolated` group logs one warning at its start when a task that it serves has such a retry policy.
-- `databaseStepConnections` (default 0, at most `poolSize`) is a number that `horsies check --live` adds to the connections of each child. A [database step](/horsies/typescript/concepts/workflows/durable-functions/#database-steps) uses the pool of its child with every value, also with 0.
+- `databaseStepConnections` (default 0, at most `poolSize`) is a number that `horsies check --live` adds to the connections of each child. A [database step](/horsies/typescript/concepts/workflows/durable-functions/#database-steps) uses these connections and holds none of the wake-ups. With 0 it uses the pool of its child.
 - `recycleAfterCount` and `recycleAboveMemoryBytes` retire a child after that many attempts, or above that resident memory. Absent: no recycle for that reason.
 
 The seats of a worker are `count * seatsPerProcess` for a shared group, and `count` for the isolated group.

@@ -24,7 +24,7 @@ use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SignalDeclaration,
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity,
     WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-    TEST_DURABLE_SEGMENT_STEPS,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
@@ -119,6 +119,8 @@ impl DurableFixture {
                     hostname: "durable-test".to_owned(),
                     process_name: "durable-test-worker".to_owned(),
                     capabilities: vec![1, 2, 3],
+                    death_span: TEST_DEATH_SPAN,
+                    claim_lease: TEST_CLAIM_LEASE,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![wf_rc, task_rc],
@@ -1983,8 +1985,9 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         "caller-tx task send must roll back with savepoint"
     );
 
-    // Part C: Two-session lock-blocked query cancelled promptly via
-    // SET LOCAL + pg_cancel_backend with ZERO committed state and ZERO code 22!
+    // Part C: a statement that waits for the lock of another session ends at
+    // the limit of its wake-up (the SET LOCAL timeouts, or a cancel request).
+    // Nothing of the attempt commits, and no attempt ends with code 22.
     let blocker = crate::test_support::connect(fx.db.url()).await;
     blocker.batch_execute("BEGIN").await.unwrap();
     let _locked: i32 = blocker
@@ -2040,7 +2043,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(3),
-        "blocked database step must cancel promptly via SET LOCAL / pg_cancel_backend, took {elapsed:?}"
+        "a blocked database step ends at the limit of its wake-up, took {elapsed:?}"
     );
     assert!(matches!(
         ry7.outcome,

@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 57 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 61 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -118,7 +118,9 @@ A retention class names a family (`1` task, `2` workflow) and a period in whole 
 
 A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
-The partition manager creates each leaf ahead of time (2 leaf widths ahead) as a plain table, adds its range CHECK and attaches it. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock. A drop uses `DETACH PARTITION ... CONCURRENTLY`.
+The partition manager creates each leaf ahead of time (3 leaf widths ahead) as a plain table, adds its range CHECK and attaches it. It creates a class partition in the same way: a plain table, then an attach. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock, so no send and no start waits for it. A drop uses `DETACH PARTITION ... CONCURRENTLY`. When the clock of the server jumps ahead and is set back, the next partition pass opens the ranges again that closed before their end.
+
+A transaction that reads a run in more than one statement holds the run leaf with `horsies_hold_leaf`. The drop of the id range waits for the end of that transaction.
 
 `horsies_partition_ranges` records each id range. A range has these states:
 
@@ -129,6 +131,8 @@ The partition manager creates each leaf ahead of time (2 leaf widths ahead) as a
 | 3 | Detaching |
 | 4 | Dropped. The row stays |
 | 5 | Pinned: the range admits no new work and the purge pass deletes its rows |
+
+A run belongs to the range of the time of its call. The relay applies a held call or an outbox call after the commit, and that can be days later. For such a run the relay opens a closed range again (state 1), or it makes a range that does not exist because no worker ran on that day. The range closes again when no run of it is open. A range that a purge marked (`purged_at`), or that is detaching or dropped, stays as it is: the call is refused with `ID_RANGE_CLOSED`.
 
 A worker registers the effective retention class of each definition. A definition that names none uses `default_retention` (7 days), so it has the 7-day class:
 
@@ -154,6 +158,7 @@ SELECT * FROM horsies.horsies_retention_classes;
 | Caller commands and operator commands | Row delete by a sweep. `horsies_sweep_marks` records how far each sweep deleted | `Cluster(repeat_records=)`, 1 day by default |
 | Refused schedule fires | Row delete by a sweep | 30 days |
 | Idempotency keys (`horsies_idempotency_keys`) of ended runs | Row delete by a sweep, after the keep window of the key and then the window of the repeat records | The keep window of the key, and `Cluster(repeat_records=)`. A key that is kept forever is not deleted |
+| Graph shapes (`horsies_graph_shapes`) | Row delete by a sweep, when no workflow run names the shape | None |
 
 Each sweep deletes the oldest rows first in bounded batches.
 
@@ -575,7 +580,7 @@ CHECK constraints: 4.
 |---|---|---|---|
 | `registered_at` | `timestamp with time zone` | no |  |
 | `stored_value_limit` | `bigint` | no | bytes: the largest stored value that a writer accepts (1 KiB to STORED_VALUE_MAXIMUM); it acts at a write only |
-| `registered_by` | `integer` | no | the worker that wrote the row |
+| `registered_by` | `integer` | no | the worker that wrote the registry last: each write of a whole declaration writes this row. When that worker is not live, the newest live worker writes its declaration again |
 | `cluster_cap` | `integer` | yes | the cluster cap in queue permits; NULL: no cluster cap |
 | `worker_snapshot_days` | `smallint` | no | the window of horsies_worker_states |
 | `incident_record_days` | `smallint` | no | the window of horsies_child_process_incidents |
@@ -630,16 +635,18 @@ Foreign keys: `FOREIGN KEY (pool_id) REFERENCES horsies.horsies_queue_permit_poo
 
 #### `horsies_workers`
 
-One worker process. Rows are kept, because fact rows name `worker_id`. The reaper judges a worker by its beat counter, not by `alive_at`.
+One worker process. Rows are kept, because fact rows name `worker_id`. The reaper judges a worker by its beat counter and its death span, not by `alive_at`.
 
-Fillfactor: 50. CHECK constraints: 6.
+Fillfactor: 50. CHECK constraints: 7.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `worker_id` | `integer` | no |  |
 | `beat_count` | `bigint` | no | the worker's own beat counter: each beat writes the next value of a counter in the worker's memory, so no value repeats after a lost commit; the reaper judges death by this count |
+| `death_span` | `interval` | no | the time that `beat_count` may stand still before another worker declares this one dead: its own `self_stop_after` + `beat_interval` + the kill wait of its children + `liveness_margin`, written at its registration; each reaper counts it on its own monotonic clock |
+| `claim_lease` | `interval` | no | the time after which a wake-up that this worker claimed and never began goes back to waiting, counted from the later of the claim and the last beat (`alive_at`): the worker's own `claim_lease`, written at its registration |
 | `booted_at` | `timestamp with time zone` | no |  |
-| `alive_at` | `timestamp with time zone` | no | the database time of the last beat (display only; not used to judge death) |
+| `alive_at` | `timestamp with time zone` | no | the database time of the last beat (display, and the lease of the claimed wake-ups; not used to judge death) |
 | `dead_at` | `timestamp with time zone` | yes | written once, by the reaper, as greatest(horsies_now, alive_at) |
 | `reaped_at` | `timestamp with time zone` | yes | written once, by a reaper that found no claimed or begun entry of this dead worker, as greatest(horsies_now, dead_at); after it no entry of the worker can exist |
 | `drain_requested_at` | `timestamp with time zone` | yes | a drain request (`ops.drain_worker(worker, reason=)`; a "stop request" is the request to a running attempt); the beat returns it, and the worker runs the drain of SIGTERM |
@@ -658,7 +665,7 @@ Indexes:
 
 #### `horsies_worker_workflow_versions`
 
-The workflow versions that one worker serves. The reaper deletes the rows of a worker when it reaps the worker.
+The workflow versions that one worker serves. A worker deletes its rows when it stops cleanly. The reaper deletes the rows of a dead worker when it reaps the worker.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1274,7 +1281,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 | `state` | `smallint` | no | 1 active, 2 paused, 3 quarantined, 4 ending, 5 quarantined while ending, 6 quarantined while paused, 7 completed, 8 failed, 9 cancelled, 10 expired |
 | `state_change_seq` | `integer` | no | 1 at the start (each insert names it); + 1 in the statement of each state change (and in no other statement): the token of a state wait |
 | `pause_reason` | `smallint` | yes | states 2 and 6: 1 operator pause, 2 a run's pause, 3 the parent's pause reached this child (the pause event names the parent in its data) |
-| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS; 13 to 16 state 3 only; states 5 and 6: 4, 7 and 9 only |
+| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED, 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17 DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies for this run, in as many wake-ups in a row as the crash limit). States 5 and 6: 4, 7, 9 and 17 only |
 | `intended_end` | `smallint` | yes | states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8 failed, 9 cancelled, 10 expired |
 | `form` | `smallint` | no | 1 graph, 2 durable function |
 | `depth` | `smallint` | no |  |
@@ -1439,7 +1446,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 4.
 | `worker_id` | `integer` | no |  |
 | `steps_recorded` | `integer` | no |  |
 | `exit_value` | `integer` | yes | exit_kind 1: the signal number; 2, 3: the exit code (any value) |
-| `ended_how` | `smallint` | no | 1 suspended, 2 re-armed, 3 yielded, 4 workflow run ended, 5 quarantined its run (states 3, 5 or 6), 6 new segment, 7 ended at its worker's shutdown drain bound (not blamed; narrows it: exit 83 and a seat defect are 24, 25; exit 71 is a worker loss, 10), 8 crashed alone in a fresh child process: the child process died while it held only this seat occupant and had run no other before (blamed), 9 time limit, alone, in its own code: it stopped after its cancel (blamed), 10 worker lost (released by the reaper; not blamed), 11 lost with its shared child process: it died and named no culprit, 12 killed as a neighbour of a blocked event loop: another seat occupant held the event loop of its shared child process, which was killed (never blamed; the attempt code NEIGHBOUR_BLOCKED_LOOP), 13 held the event loop of its shared child process (blamed; the attempt code TASK_BLOCKED_EVENT_LOOP), 14 stuck: it did not stop after its cancel rounds; its child process was killed (a stuck seat occupant) (blamed; the attempt code TASK_STUCK), 15 end not recorded: a defect that the next begin reports (not blamed), 16 lost in a reused child process: it held only this seat occupant but had run another before (not blamed; the next runs alone in a fresh child process), 17 time limit on a shared seat: it stopped after its cancel, in its own code (not blamed; the next wake-up runs alone on the ISOLATED route, where a time limit is blamed), 18 time limit inside a horsies database call: a wait for a pooled connection, a lock wait, or a horsies statement (not blamed), 21 killed as a neighbour of a stuck seat occupant: its child process was killed at the maximum drain time (never blamed; the attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease expired (exit 83; not blamed), 25 a seat defect: the seat failed and the worker killed its child process (not blamed), 26 a horsies database call of the wake-up failed for a cause that can clear: a lost connection, a deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is due again at once). When the worker process is gone, the reaper writes 10 |
+| `ended_how` | `smallint` | no | 1 suspended, 2 re-armed, 3 yielded, 4 workflow run ended, 5 quarantined its run (states 3, 5 or 6), 6 new segment, 7 ended at its worker's shutdown drain bound (not blamed; narrows it: exit 83 and a seat defect are 24, 25; exit 71 is a worker loss, 10), 8 crashed alone in a fresh child process: the child process died while it held only this seat occupant and had run no other before (blamed), 9 time limit, alone, in its own code: it stopped after its cancel (blamed), 10 worker lost (released by the reaper; not blamed), 11 lost with its shared child process: it died and named no culprit, 12 killed as a neighbour of a blocked event loop: another seat occupant held the event loop of its shared child process, which was killed (never blamed; the attempt code NEIGHBOUR_BLOCKED_LOOP), 13 held the event loop of its shared child process (blamed; the attempt code TASK_BLOCKED_EVENT_LOOP), 14 stuck: it did not stop after its cancel rounds; its child process was killed (a stuck seat occupant) (blamed; the attempt code TASK_STUCK), 15 end not recorded: a defect that the next begin reports (not blamed), 16 lost in a reused child process: it held only this seat occupant but had run another before (not blamed; the next runs alone in a fresh child process), 17 time limit on a shared seat: it stopped after its cancel, in its own code (not blamed; the next wake-up runs alone on the ISOLATED route, where a time limit is blamed), 18 time limit inside a horsies database call: a wait for a pooled connection, a lock wait, or a horsies statement (not blamed), 21 killed as a neighbour of a stuck seat occupant: its child process was killed at the maximum drain time (never blamed; the attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease expired (exit 83; not blamed), 25 a seat defect: the seat failed and the worker killed its child process (not blamed), 26 a horsies database call of the wake-up failed for a cause that can clear: a lost connection, a deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is due again at once, and after more such ends in a row 1 s to 30 s later). When the worker process is gone, the reaper writes 10 |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `retention_class_id` | `smallint` | no |  |
 | `span_id` | `bigint` | no | the span id of this wake-up, nonzero |
@@ -1517,7 +1524,7 @@ Indexes:
 
 #### `horsies_schedule_state`
 
-The state row of one schedule. It is the first row that every fire, pause, resume, create, change and remove of the schedule locks.
+The state row of one schedule. It is the first row that every fire, pause, resume, create, change and remove of the schedule locks. The row of a code schedule stays when a registration no longer lists the schedule, so the pause and the counts are there when a later one lists it again.
 
 CHECK constraints: 5.
 
@@ -1654,7 +1661,7 @@ CHECK constraints: 3.
 |---|---|---|---|
 | `lower_id` | `uuid` | no |  |
 | `upper_id` | `uuid` | no |  |
-| `closed_at` | `timestamp with time zone` | yes | set once, as horsies_clock_timestamp after the id range lock: no live work can write into the range any more |
+| `closed_at` | `timestamp with time zone` | yes | horsies_clock_timestamp after the id range lock: no live work can write into the range while it is set. NULL again when the range opens again (state 1) |
 | `purged_at` | `timestamp with time zone` | yes | set when sealed for pinned-leaf purge (state 5) or marked for purge on a long-closed range (state 2); monotonic once set |
 | `dropped_at` | `timestamp with time zone` | yes | set when the last leaf of the range was dropped |
 | `range_id` | `integer` | no | the second key of the id range lock |
@@ -1673,13 +1680,14 @@ A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, w
 
 | Channel | Payload | Sent when |
 |---------|---------|-----------|
-| `horsies_route_<route id>` | The run id, the route id or the word `send` | An entry on the route becomes claimable |
+| `horsies_route_<route id>` | The run id, the route id, or the word `send`, `start` or `queue_resumed` | An entry on the route becomes claimable |
+| `horsies_route_<route id>` | `held:` and the workflow run id | A wake-up that a worker holds got new work. No claim can take it |
 | `task_done` | The task run id | A task run ends |
 | `run_done` | The workflow run id | A workflow run ends |
 | `run_change` | The workflow run id | A fact that a durable function waits for changed |
 | `horsies_relay` | `command` | A caller command is queued for the relay |
 | `horsies_waiting_runs` | `change` | A run that a durable function waits for changed |
-| `horsies_waiting_runs` | `arrival` | A caller transaction wrote a run with a run limit that is due at once |
+| `horsies_waiting_runs` | `arrival` | A run with a run limit was written in a caller transaction, or with a delay: a worker arrives it at its limit when it is due |
 | `horsies_feed_sequenced` | The last position of the transaction | The feed sequencer moved groups |
 
 A notice is a wake-up signal. It is not a public schema. A listener reads the state again after it.
@@ -1703,7 +1711,7 @@ A notice is a wake-up signal. It is not a public schema. A listener reads the st
 
 ## Advisory Locks
 
-Advisory locks are transaction-scoped, except two session locks: the install lock, and the lock of namespace 1213354833 at `DETACH PARTITION ... CONCURRENTLY`. The first key of the two-integer form is the namespace.
+Advisory locks are transaction-scoped, except two session locks: the install lock, and the lock of namespace 1213354833 at `DETACH PARTITION ... CONCURRENTLY` and at the index build of a purge. The first key of the two-integer form is the namespace.
 
 | Namespace | Lock | Second key |
 |-----------|------|------------|
@@ -1717,7 +1725,7 @@ Advisory locks are transaction-scoped, except two session locks: the install loc
 | 1213354830 | Call lock | `hashtext(command_id::text)`. App database only |
 | 1213354831 | Feed sequencer lock | 0. The sequencer tries it. Writers never take it |
 | 1213354832 | App outbox relay lock | `hashtext(app database name)`. Tried, never waited for |
-| 1213354833 | Partition DDL lock | `hashtext(relation name)`. Tried, never waited for. A leaf creation takes it as a transaction lock. A concurrent detach takes it on the parent of the leaf as a session lock |
+| 1213354833 | Partition DDL lock | `hashtext(relation name)`. Tried, never waited for. A leaf creation takes it as a transaction lock. A concurrent detach takes it on the parent of the leaf as a session lock. The build of a purge index takes it on the leaf as a session lock |
 | 1213354834 | Schema registration lock | 0. Worker registration takes it shared. A later schema migration takes it exclusive. Worker beats never take it |
 
 A transaction takes locks in this order:
@@ -1730,7 +1738,7 @@ A tried lock never waits, so it stays outside this order.
 
 ## Functions
 
-The schema has 57 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 61 functions. A function that a client calls is part of the install, not an API. The names are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1739,15 +1747,18 @@ The schema has 57 functions. A function that a client calls is part of the insta
 - `horsies_commit_waits_for_replication`
 - `horsies_crash_limit_detail`
 - `horsies_crash_limit_event_data`
+- `horsies_database_failure_delay`
 - `horsies_end_task_run`
 - `horsies_end_task_run_batch`
 - `horsies_end_workflow_run`
 - `horsies_enter_workflow_ending`
+- `horsies_failed_wake_ups_in_a_row`
 - `horsies_feed_drop_decision`
 - `horsies_feed_event`
 - `horsies_feed_make_leaf`
 - `horsies_feed_sequence`
 - `horsies_feed_workflow_event_data`
+- `horsies_hold_leaf`
 - `horsies_id_range_admit`
 - `horsies_insert_version_move_refused_at_ending`
 - `horsies_keep_wake_up_for_fresh_confirmation`
@@ -1761,6 +1772,7 @@ The schema has 57 functions. A function that a client calls is part of the insta
 - `horsies_owe_run_change`
 - `horsies_quarantine_workflow_run`
 - `horsies_release_attempt`
+- `horsies_release_attempt_to_isolated_route`
 - `horsies_release_begun_attempt`
 - `horsies_release_unreached_attempt`
 - `horsies_release_unreached_wake_up`
@@ -1786,6 +1798,7 @@ The schema has 57 functions. A function that a client calls is part of the insta
 - `horsies_steps_recorded_since`
 - `horsies_task_fact_leaf_name`
 - `horsies_uuid_time`
+- `horsies_wake_up_claim_expiry_pass`
 - `horsies_workflow_fact_leaf_name`
 - `horsies_workflow_run_is_ending`
 - `horsies_workflow_run_lock_key`

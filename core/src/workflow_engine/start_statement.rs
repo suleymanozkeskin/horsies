@@ -33,6 +33,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_in, query_on, roll_back, RowDecodeError, StatementLog,
 };
@@ -41,6 +42,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS};
+use crate::core::history::partitions::forever::sql_missing_class_partitions;
+use crate::core::history::rerun::caller::RunsToArrive;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
@@ -53,18 +56,27 @@ static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "wf_start_read_clock_and_settings",
     "SELECT \
          horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS called_at, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN horsies.horsies_cluster_settings cs ON true",
     &[],
 );
 
+/// Reads the classes `$1` with the count of the partitions that a forever class
+/// of them misses in the fact tables `$2` (0 for a period class, which is open
+/// by its ranges).
 static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "wf_start_load_retention_classes",
-    "SELECT retention_class_id, family, kind \
-     FROM horsies.horsies_retention_classes \
-     WHERE retention_class_id = ANY($1::smallint[])",
-    &[ParameterType::Int2Array],
+    concat!(
+        "SELECT c.retention_class_id, c.family, c.kind, \
+                CASE WHEN c.kind = 2 THEN ",
+        sql_missing_class_partitions!("$2", "c.retention_class_id"),
+        " ELSE 0 END AS missing_partitions \
+         FROM horsies.horsies_retention_classes c \
+         WHERE c.retention_class_id = ANY($1::smallint[])",
+    ),
+    &[ParameterType::Int2Array, ParameterType::TextArray],
 );
 
 static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
@@ -253,18 +265,6 @@ static READ_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
-    "wf_start_arrive_run_limit_locked",
-    "SELECT status, due_at, wait_seq \
-     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, 2::smallint, $4)",
-    &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int2,
-    ],
-);
-
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "wf_start_commit_waits_for_replication",
     "SELECT horsies.horsies_commit_waits_for_replication()",
@@ -274,7 +274,8 @@ static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
 /// Controls clock-skew checking between fresh starts and `app.repeat` repairs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartMode {
-    /// Normal start: enforces `MAX_CLIENT_CLOCK_SKEW_SECS` against `horsies_now()`.
+    /// Normal start: enforces `MAX_CLIENT_CLOCK_SKEW_SECS` against the database
+    /// clock, from the start of the transaction to the call.
     Fresh,
     /// `app.repeat` recovery after `OutcomeUnknown`: skips clock-skew check
     /// while keeping full `horsies_id_range_admit` admission safety.
@@ -451,10 +452,9 @@ pub(crate) struct StartAnswerFacts {
 
 /// The first `Started` answer of a workflow run from its stored answer facts.
 ///
-/// Errors: [`StartWorkflowError::Broker`] with
-/// [`BrokerError::HistoryReadContract`] when the answer facts are absent or
-/// outside their closed shape. A missing fact is never rebuilt from mutable
-/// queue state.
+/// Errors: [`StartWorkflowError::Broker`] with [`BrokerError::ReadContract`]
+/// when the answer facts are absent or outside their closed shape. A missing
+/// fact is never rebuilt from mutable queue state.
 pub(crate) fn start_outcome_of_answer_facts(
     workflow_run_id: Uuid,
     workflow_version_id: i32,
@@ -462,16 +462,17 @@ pub(crate) fn start_outcome_of_answer_facts(
     form: WorkflowForm,
     facts: StartAnswerFacts,
 ) -> Result<StartWorkflowItemOutcome, StartWorkflowError> {
-    let missing = |what: &str| {
-        StartWorkflowError::Broker(BrokerError::HistoryReadContract(format!(
-            "workflow run {workflow_run_id} has no stored first-answer {what}"
-        )))
-    };
-    let due_at = facts.answer_due_at.ok_or_else(|| missing("due time"))?;
-    let route_id = facts.answer_route_id.ok_or_else(|| missing("route id"))?;
+    let missing =
+        |fact: &str| ContractBreach::fact_missing(format!("workflow run {workflow_run_id}"), fact);
+    let due_at = facts
+        .answer_due_at
+        .ok_or_else(|| missing("due time in its first answer"))?;
+    let route_id = facts
+        .answer_route_id
+        .ok_or_else(|| missing("route in its first answer"))?;
     let kind = facts
         .answer_limit_kind
-        .ok_or_else(|| missing("limit kind"))?;
+        .ok_or_else(|| missing("limit kind in its first answer"))?;
     let limit = match (kind, facts.run_limit_id) {
         (1, None) => StartLimitDisposition::Unlimited,
         (2, Some(run_limit_id)) => StartLimitDisposition::HoldsPlace {
@@ -481,7 +482,7 @@ pub(crate) fn start_outcome_of_answer_facts(
         (3, Some(run_limit_id)) => {
             let wait_seq = facts
                 .answer_limit_wait_seq
-                .ok_or_else(|| missing("wait sequence"))?;
+                .ok_or_else(|| missing("wait sequence in its first answer WaitingForPlace"))?;
             StartLimitDisposition::WaitingForPlace {
                 run_limit_id,
                 wait_seq,
@@ -490,19 +491,21 @@ pub(crate) fn start_outcome_of_answer_facts(
         (4, Some(run_limit_id)) => {
             let arrives_at = facts
                 .answer_limit_arrives_at
-                .ok_or_else(|| missing("arrival time"))?;
+                .ok_or_else(|| missing("arrival time in its first answer ArrivesWhenDue"))?;
             StartLimitDisposition::ArrivesWhenDue {
                 run_limit_id,
                 arrives_at,
             }
         }
         _ => {
-            return Err(StartWorkflowError::Broker(BrokerError::HistoryReadContract(
+            return Err(ContractBreach::impossible(
+                format!("workflow run {workflow_run_id}"),
                 format!(
-                    "workflow run {workflow_run_id} has first-answer limit kind {kind} with run limit {:?}",
+                    "its first answer has the limit kind {kind} with the run limit {:?}",
                     facts.run_limit_id
                 ),
-            )))
+            )
+            .into())
         }
     };
     Ok(StartWorkflowItemOutcome::Started {
@@ -577,8 +580,11 @@ pub enum StartWorkflowError {
         retention_class_id: i16,
     },
     #[error(
-        "item {item_index} partition range {range_id:?} of retention class {retention_class_id} \
-         is not open"
+        "item {item_index}: {}",
+        crate::core::history::partitions::catalog::no_open_range_text(
+            *.retention_class_id,
+            *.range_id
+        )
     )]
     IdRangeNotOpen {
         item_index: usize,
@@ -646,6 +652,12 @@ pub enum StartWorkflowError {
     Broker(#[from] BrokerError),
 }
 
+impl From<ContractBreach> for StartWorkflowError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
+}
+
 /// Starts a single prepared root workflow run in one synchronous transaction.
 pub async fn start_workflow(
     pool: &CorePool,
@@ -708,6 +720,17 @@ pub(crate) struct AppliedStartBatch {
     pub(crate) answer: StartWorkflowBatchAnswer,
     pub(crate) notice_routes: Vec<i32>,
     pub(crate) state7_drained: usize,
+    pub(crate) to_arrive: RunsToArrive,
+}
+
+impl AppliedStartBatch {
+    /// Whether the transaction owes notices, which a drain sends after its
+    /// commit. Pure.
+    pub(crate) fn owes_notices(&self) -> bool {
+        !self.notice_routes.is_empty()
+            || self.state7_drained > 0
+            || self.to_arrive == RunsToArrive::SomeWait
+    }
 }
 
 async fn wait_for_replication_autocommit(
@@ -825,7 +848,7 @@ async fn start_items_in_tx_with_lineage(
 
     commit_start_tx(tx, deadline).await?;
 
-    if !applied.notice_routes.is_empty() || applied.state7_drained > 0 {
+    if applied.owes_notices() {
         drain.after_commit();
     }
 
@@ -861,7 +884,9 @@ pub(crate) mod inline;
 mod insert;
 mod resolve;
 
-pub(crate) use engine::{apply_locked_start_items_on_tx, lock_start_items_on_tx, LockedStarts};
+pub(crate) use engine::{
+    apply_locked_start_items_on_tx, broken_run_deadline, lock_start_items_on_tx, LockedStarts,
+};
 #[cfg(test)]
 pub(crate) use insert::caller_statements_for_column_check as insert_statements_for_column_check;
 pub(crate) use resolve::check_start_items;

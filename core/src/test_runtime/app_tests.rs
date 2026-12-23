@@ -26,7 +26,6 @@ use crate::catalog::{CodeEnum, WorkflowRunState};
 use crate::check::{DeclaredErrorCode, DefinitionSite};
 use crate::client::AttemptHandle;
 use crate::core::value_codec::{CodecRoot, ValueCodec};
-use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject, RefusalCode};
@@ -135,7 +134,7 @@ async fn call_until_known(
             meta: serde_json::to_vec(&json!({"op": op, "args": args})).expect("meta"),
             values: values.to_vec(),
         };
-        let reply = run_attempt_wire(call, handle, ClientFamily::Rust).await;
+        let reply = handle.run_wire(call, ClientFamily::Rust).await;
         note(seen, op, &reply);
         if matches!(reply, WireReply::Answered { .. }) {
             return;
@@ -636,7 +635,7 @@ fn publishing_stand_in(run: &Arc<Mutex<Option<Uuid>>>) -> AsyncStandIn {
                     .expect("meta"),
                 values: value.to_vec(),
             };
-            let reply = run_attempt_wire(call, &handle, ClientFamily::Rust).await;
+            let reply = handle.run_wire(call, ClientFamily::Rust).await;
             assert!(
                 matches!(reply, WireReply::Answered { .. }),
                 "the publish answers success: {reply:?}"
@@ -874,7 +873,7 @@ fn app_reading_stand_in(observed: &Arc<Mutex<Option<(Uuid, String)>>>) -> AsyncS
                 .expect("meta"),
                 values: Vec::new(),
             };
-            let (answer, _) = answered(run_attempt_wire(call, &handle, ClientFamily::Rust).await);
+            let (answer, _) = answered(handle.run_wire(call, ClientFamily::Rust).await);
             let wire_name = answer["run"]["task_name"]
                 .as_str()
                 .expect("task_name")
@@ -887,7 +886,7 @@ fn app_reading_stand_in(observed: &Arc<Mutex<Option<(Uuid, String)>>>) -> AsyncS
 }
 
 /// An attempt inside a `TestRuntime` serves `attempt.app.*` through both typed
-/// `AttemptHandle::run_app` and wire `run_attempt_wire`.
+/// `AttemptHandle::run_app` and wire `AttemptHandle::run_wire`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attempt_in_a_test_runtime_serves_attempt_app_calls() {
     let database = TestDatabase::create_empty().await;

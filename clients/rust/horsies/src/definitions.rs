@@ -178,7 +178,8 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 pub enum OnStopRequest {
     /// The child process is killed after the cancel grace.
     KillAfterGrace,
-    /// The body reads `attempt.stop_request()` and stops itself; no kill.
+    /// The body reads `attempt.stop_request()` and stops itself. The child process is killed only when the body goes on
+    /// for 5 s after the timeout of the task.
     LeaveToBody,
 }
 

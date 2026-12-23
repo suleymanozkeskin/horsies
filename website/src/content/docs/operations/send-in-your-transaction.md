@@ -26,6 +26,8 @@ A caller transaction adds horsies calls to a database transaction that your code
 
 Use the first form when your tables and the horsies tables are in one database. Use the second form when they are in different databases.
 
+In the first form, the connection must be on the horsies database of the app. On a connection of another horsies database a call is refused with `DeployError(CALLER_CONNECTION_OTHER_DATABASE)`, and it writes nothing there.
+
 A durable function writes your rows in a [database step](/horsies/concepts/workflows/durable-functions/#database-steps). The body of the step gets a caller transaction of the first form.
 
 Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connections](/horsies/configuration/broker-connections/).
@@ -208,6 +210,12 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 | `CallNotCommitted` | The transaction rolled back. The call never applies. |
 
 `call.to_text()` gives a text that you can store, and `DeferredCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
+
+### How Long a Held Call Waits
+
+A held call waits in `CallNotYetApplied` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec raises for a value of the call. A later apply still makes the run, with the id that the call gave you.
+
+Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `IdRangeClosed`, for example `NotSent(IdRangeClosed)`, and the run is not made.
 
 ## The Outbox on a Separate App Database
 

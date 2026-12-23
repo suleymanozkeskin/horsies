@@ -104,7 +104,7 @@ pub fn full_worker() -> Worker {
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
-- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)` (default 0, at most `Database` `pool_size`): a number that `check --live` adds to the connections of each child. A database step uses the pool of its child with every value, also with 0.
+- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)` (default 0, at most `Database` `pool_size`): a number that `check --live` adds to the connections of each child. A database step uses these connections and holds none of the wake-ups. With 0 it uses the pool of its child.
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none).
   `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wake_up_time_limit` 60 s,
@@ -328,6 +328,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 ## Test runtime
 
 `TestRuntime::run` runs the engine in the test process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
+A task body has the timeout, the stop request and the cancel grace that a worker gives it. These times pass in real time, not on the test clock.
 Use a database that holds nothing else: `run` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
 and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). The runtime exists only inside the scope: `run` drops the schema after the body ends, also after an early `?`.
 Registered task bodies run in the test process, with no child process.

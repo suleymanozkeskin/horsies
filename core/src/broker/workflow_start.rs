@@ -24,6 +24,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::broker::claims::NextDue;
     use crate::broker::core_rows::StatementLog;
     use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd};
     use crate::broker::partition_maintenance::ensure_partition_coverage;
@@ -33,18 +34,21 @@ mod tests {
         RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
         RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
         SignalDeclaration, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-        WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+        WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+        TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::repeat::{
         repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
         OutcomeUnknownWorkflowStartBatch, RemovedRecord, RepeatOutcome,
     };
-    use crate::broker::run_limits::run_workflow_arrival_pass;
+    use crate::broker::run_limits::{read_next_arrival, run_workflow_arrival_pass};
     use crate::broker::workflow_reads::{
         read_workflow_run, read_workflow_run_events, read_workflow_run_input, WorkflowReadOutcome,
     };
     use crate::catalog::{GraphBuildStage, RunEndKind, WorkflowEventKind, WorkflowRunState};
-    use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
+    use crate::core::defaults::{
+        DEFAULT_MAX_STEPS_PER_SEGMENT, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
+    };
     use crate::core::history::commands::CoverageOptions;
     use crate::core::history::enqueue::DeclaredRunLimitBinding;
     use crate::core::history::reads::DecodedValue;
@@ -97,6 +101,8 @@ mod tests {
                 hostname: "wf-test-host".to_owned(),
                 process_name: "wf-test-worker".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![period_rc, forever_rc],
@@ -1163,6 +1169,31 @@ mod tests {
             other => panic!("expected ArrivesWhenDue, got {other:?}"),
         };
 
+        // A worker hears of the run and reads when it is due.
+        let arrival_notices: i64 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_notice_outbox \
+                 WHERE channel = $1 AND payload = $2",
+                &[&WAITING_RUNS_NOTICE_CHANNEL, &RUN_TO_ARRIVE_NOTICE_PAYLOAD],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(arrival_notices, 1);
+        let next = read_next_arrival(&fx.pool, StatementLog::Off)
+            .await
+            .expect("the next arrival");
+        let NextDue::At(arrives_at) = next else {
+            panic!("the delayed run waits for its arrival, not {next:?}");
+        };
+        let away = arrives_at.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            (Duration::from_secs(240)..=Duration::from_secs(300)).contains(&away),
+            "due in {away:?}, written with a delay of 300 s"
+        );
+
         // Make delayed entry due now so run_workflow_arrival_pass processes it.
         fx.db
             .client()
@@ -1645,6 +1676,8 @@ mod tests {
                 hostname: "cycle-host".to_owned(),
                 process_name: "cycle-worker".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![wf_rc],
@@ -1750,6 +1783,8 @@ mod tests {
                 hostname: "cycle-host".to_owned(),
                 process_name: "cycle-worker-2".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             workflows: vec![bad_decl.to_workflow_declaration().unwrap()],
             workflow_versions: vec![bad_decl.to_workflow_version_declaration().unwrap()],
@@ -1893,6 +1928,85 @@ mod tests {
         .expect("the repaired delayed start answers");
         assert_eq!(repaired_delayed.item, first_delayed.item);
 
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    /// A class that is kept for ever has no id range: it is open once each of its partitions exists. A start before
+    /// that is refused as not open, in the form of the engine and in the form of a caller's transaction, also when
+    /// only a table that a later write needs has no partition. The next coverage pass opens the class.
+    #[tokio::test]
+    async fn a_start_before_the_partitions_of_a_class_kept_for_ever_exist_is_refused_as_not_open() {
+        use crate::operations::caller::runner::CallerRun;
+        use crate::operations::caller::test_adapter::TestCallerTransaction;
+        use crate::workflow_engine::start_statement::inline::{
+            apply_start_inline_in_caller, InlineStartError,
+        };
+        use crate::workflow_engine::start_statement::StartLineage;
+
+        let fx = setup_workflow_fixture().await;
+        let class = fx.forever_class_id;
+        let not_open = |error: &StartWorkflowError| {
+            matches!(
+                error,
+                StartWorkflowError::IdRangeNotOpen {
+                    item_index: 0,
+                    retention_class_id,
+                    range_id: None,
+                } if *retention_class_id == class
+            )
+        };
+        let item = WorkflowStartItem::new("wf.graph", Some(1), class, b"{}".to_vec());
+        let prepared =
+            prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
+        for table in ["horsies_workflow_run_events", "horsies_workflow_runs"] {
+            fx.db
+                .client()
+                .batch_execute(&format!("DROP TABLE horsies.{table}_c{class}"))
+                .await
+                .expect("drop a partition of the class");
+
+            let refused = start_workflow(
+                &fx.pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                StartMode::Fresh,
+            )
+            .await;
+            assert!(
+                refused.as_ref().is_err_and(not_open),
+                "the class has no partition of {table}: {refused:?}"
+            );
+
+            let mut caller = TestCallerTransaction::begin(fx.db.url()).await;
+            let refused = apply_start_inline_in_caller(
+                &mut CallerRun::new(&mut caller),
+                &prepared,
+                StartLineage::Caller,
+            )
+            .await
+            .map(|_written| ());
+            caller.rollback().await;
+            assert!(
+                matches!(&refused, Err(InlineStartError::Start(error)) if not_open(error)),
+                "the class has no partition of {table}: {refused:?}"
+            );
+        }
+
+        let _covered =
+            ensure_partition_coverage(&fx.pool, StatementLog::Off, &CoverageOptions::default())
+                .await
+                .expect("a coverage pass");
+        let started = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            StartMode::Fresh,
+        )
+        .await;
+        assert!(started.is_ok(), "the class is open: {started:?}");
         fx.pool.close();
         fx.db.drop().await;
     }

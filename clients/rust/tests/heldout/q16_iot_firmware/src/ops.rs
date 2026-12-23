@@ -130,6 +130,7 @@ fn health_check_name(name: HealthCheckName) -> &'static str {
         HealthCheckName::FeedSequencerLag => "feed_sequencer_lag",
         HealthCheckName::PinnedRanges => "pinned_ranges",
         HealthCheckName::EndingRuns => "ending_runs",
+        HealthCheckName::UnservedRoutes => "unserved_routes",
     }
 }
 

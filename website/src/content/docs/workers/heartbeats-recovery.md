@@ -48,11 +48,13 @@ A frozen client also holds its open transaction and its locks. Set `idle_in_tran
 
 ## The Reaper
 
-Every worker runs the reaper in a background loop. A pass runs at the shortest of 30 s, `claim_lease` and `beat_interval`. So a shorter `claim_lease` or `beat_interval` makes recovery faster and gives the database more work. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span apart on its own monotonic clock, and the counter did not change.
+Every worker runs the reaper in a background loop. A pass runs at the shortest of 30 s, `claim_lease` and `beat_interval`. So a shorter `claim_lease` or `beat_interval` makes recovery faster and gives the database more work. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span of that worker apart on its own monotonic clock, and the counter did not change.
 
 ```text
 death span = self_stop_after + beat_interval + 5 s + liveness_margin
 ```
+
+Each worker writes its own death span into its row when it starts, and every reaper judges the worker by it. So workers with different settings can run side by side: a worker with a `beat_interval` of 30 s is healthy beside a reaper with a `beat_interval` of 1 s.
 
 The 5 s are the time that the worker has to kill its children. With the defaults the death span is 185 s. `horsies check` refuses a `Worker` whose `self_stop_after` is not above `beat_interval` (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`).
 
@@ -67,7 +69,7 @@ Then the reaper settles the work of the dead worker:
 | Running attempt that was stop-requested | Ends it cancelled. No retry. |
 | A claimed workflow wake-up | Releases it. Another worker takes it. |
 
-A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most. A worker that stops also gives back each run that it claimed and did not begin.
+A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most. For a workflow wake-up that is claimed and not begun, the time counts from the last beat of the worker. A begun wake-up stays with its worker until the reaper declares the worker dead. A worker that stops also gives back each run that it claimed and did not begin.
 
 The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
 

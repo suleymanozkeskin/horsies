@@ -3,12 +3,12 @@
 //!
 //! The task child opens the span of an attempt around its body, and a span
 //! is exported only when it ends. When the worker ends the attempt itself
-//! with no result frame of the child (an isolated task killed at its
+//! with no report of the child (an isolated task killed after its
 //! timeout, a shared child killed for a blocked loop or past its deadlines,
 //! a child lost with its exit seen), that span never ends. The worker sends
 //! the handler child a `worker_ended_span` frame for such an attempt, only
 //! when the app exports traces ([`WorkerEndedSpanFrame`]). An end that the
-//! child reported, a shared run that its child ended at the deadline
+//! child reported, a run that its child ended after the deadline
 //! included, has the span of the child: the worker sends no frame for it, so
 //! one attempt has one span.
 //!
@@ -76,6 +76,9 @@ impl EndedSpanScope {
     }
 
     /// Builds the handler child span scope from the worker manifest setting.
+    ///
+    /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
+    /// cannot be built. The child then boots with [`EndedSpanScope::NoSpans`].
     pub fn from_manifest(spans: &WorkerEndedSpans) -> Result<Self, OtlpTraceError> {
         match spans {
             WorkerEndedSpans::NoSpans => Ok(Self::NoSpans),

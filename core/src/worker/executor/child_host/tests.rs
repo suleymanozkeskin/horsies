@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::event_loop::{HostCulprit, HostLoopWatched};
+use super::event_loop::{HostCulprit, HostLoopWatched, WatchPasses};
 use super::link::{read_frame, start_control_thread, FrameWriter, QueuedFrames, ReadEnd};
 use super::run::{error_end_under, refusal_end, result_end};
 use super::seats::{
@@ -596,6 +596,52 @@ fn a_blocked_poll_is_reported_once_with_its_run() {
         other => panic!("expected a loop report, got {other:?}"),
     }
     assert!(watch.blocked_reports().is_empty(), "reported once");
+}
+
+/// The container of the worker was paused for 60 s while a body was in a
+/// poll. The first pass after the pause comes before the poll ends: no code
+/// ran in the pause, so the body did not block. A poll that goes on is
+/// reported one limit after that pass.
+#[test]
+fn a_poll_that_a_pause_of_the_process_interrupted_is_not_blocked() {
+    const LIMIT_MS: u64 = 5_000;
+    let epoch = Instant::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
+    let watch = PollWatch::without_thread(epoch);
+    let run = RunRef {
+        dispatch: DispatchNumber::new(3).unwrap(),
+        task_id: Uuid::nil(),
+    };
+    let polls = watch.register(run);
+    // The poll started 200 ms after the epoch, and the last pass was 250 ms
+    // after it.
+    polls
+        .start_of(0, "app.tasks.fetch")
+        .store(200, Ordering::Release);
+    let mut passes = WatchPasses::starting_at(250);
+
+    let reports = watch.reports_of_pass(&mut passes);
+    assert!(reports.is_empty(), "no code ran in the pause: {reports:?}");
+
+    let after_pause = passes.count_from(millis_after(epoch));
+    let just_under = after_pause + LIMIT_MS - 1;
+    assert!(watch
+        .reports_counted_from(after_pause, just_under, LOOP_BLOCK_LIMIT)
+        .is_empty());
+    let reports = watch.reports_counted_from(after_pause, just_under + 1, LOOP_BLOCK_LIMIT);
+    match reports.as_slice() {
+        [ChildFrame::LoopBlocked(blocked)] => {
+            assert_eq!(blocked.culprit, LoopCulprit::Run(run));
+            assert_eq!(blocked.blocked_micros, LIMIT_MS * 1_000);
+        }
+        other => panic!("expected one loop report, got {other:?}"),
+    }
+}
+
+/// The milliseconds from `epoch` to now.
+fn millis_after(epoch: Instant) -> u64 {
+    u64::try_from(epoch.elapsed().as_millis()).unwrap()
 }
 
 /// A poll of the body of a wake-up that holds its thread past the limit is

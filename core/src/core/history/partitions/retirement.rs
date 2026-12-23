@@ -14,17 +14,19 @@
 //!   `DETACH PARTITION ... FINALIZE` when `pg_inherits.inhdetachpending` is set.
 //!   For closed expired fact ranges (`horsies_now() >= closed_at + period_days`),
 //!   moves `state 2 -> 3`, re-probes live work, detaches each leaf with
-//!   `DETACH PARTITION ... CONCURRENTLY` under a session `lock_timeout`
-//!   (yielding `DetachDeferred` on SQLSTATE `55P03` while leaving
-//!   `inhdetachpending = true` for the next pass), re-probes live work after
-//!   detach, drops all leaves, and transitions the permanent catalog row to
-//!   `state = 4` with `dropped_at = horsies_clock_timestamp()`.
+//!   `DETACH PARTITION ... CONCURRENTLY` under a session `lock_timeout` and
+//!   `statement_timeout` (yielding `DetachDeferred` on SQLSTATE `55P03` or
+//!   `57014` while leaving `inhdetachpending = true` for the next pass),
+//!   re-probes live work after detach, drops all leaves, and transitions the
+//!   permanent catalog row to `state = 4` with
+//!   `dropped_at = horsies_clock_timestamp()`.
 
 use std::time::Duration;
 
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in, run_ddl_in,
     run_ddl_on, StatementLog,
@@ -32,7 +34,7 @@ use crate::broker::core_rows::{
 use crate::broker::registries::RetentionFamily;
 use crate::core::defaults::LOCK_NS_ID_RANGE;
 use crate::core::history::commands::{CloseOptions, DropOptions};
-use crate::core::history::ddl::classes::class_partition_name;
+use crate::core::history::ddl::classes::{built_identifier, class_partition_name};
 use crate::core::history::ddl::runtime_names::{feed_leaf_name, period_leaf_name};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::{fact_tables_for_family, FEED_EVENTS, WORKFLOW_RUNS_TABLE};
@@ -40,18 +42,21 @@ use crate::core::history::outcomes::{
     contain_unit, ClosePassReport, DropPassReport, FeedLeafDropOutcome, FeedLeavesDropped,
     PartitionUnit, RangeCloseOutcome, RangeDropOutcome,
 };
+use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::history::partitions::catalog::{
-    checkout_maintenance, decode_family, feed_counter_exists, inspect_leaf_attachment_on,
+    checkout_maintenance, family_of_class, feed_counter_exists, inspect_leaf_attachment_on,
     pending_detach_leaves_of_parent_on, relation_exists_in, unnamed_column, LeafAttachState,
 };
 use crate::core::history::partitions::ddl_lock::{
     release_ddl_session_lock_on, try_ddl_session_lock_on, DdlLockAnswer,
 };
-use crate::core::history::periods::uuid_utc_date;
-use crate::core::length::postgres_millis_setting;
+use crate::core::history::partitions::session_timeouts::{
+    reset_session_timeouts_on, set_session_timeouts_on, StatementTimeouts,
+};
+use crate::core::history::periods::{first_day_of_range, sql_days};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
-    SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline,
+    SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, WORST_END_AFTER_DEADLINE,
 };
 
 /// Default upper bound on feed drop decision calls per pass when the caller
@@ -141,14 +146,18 @@ static CLOSE_WORKFLOW_RANGE_FALLBACK: TypedStatement = TypedStatement::new(
 
 static DROP_CANDIDATES: TypedStatement = TypedStatement::new(
     "partition_drop_candidates",
-    "SELECT r.range_id, r.retention_class_id, r.lower_id, r.upper_id, r.state, c.family \
-     FROM horsies.horsies_partition_ranges r \
-     JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
-     WHERE r.state = 3 \
-        OR (r.state = 2 \
-            AND c.kind = 1 \
-            AND r.closed_at + make_interval(days => c.period_days) <= horsies.horsies_now()) \
-     ORDER BY (r.state = 3) DESC, r.range_id ASC",
+    concat!(
+        "SELECT r.range_id, r.retention_class_id, r.lower_id, r.upper_id, r.state, c.family \
+         FROM horsies.horsies_partition_ranges r \
+         JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
+         WHERE r.state = 3 \
+            OR (r.state = 2 \
+                AND c.kind = 1 \
+                AND r.closed_at + ",
+        sql_days!("c.period_days"),
+        " <= horsies.horsies_now()) \
+         ORDER BY (r.state = 3) DESC, r.range_id ASC",
+    ),
     &[],
 );
 
@@ -208,18 +217,6 @@ static PROBE_LIVE_WORKFLOW_QUEUES: TypedStatement = TypedStatement::new(
     ],
 );
 
-static SET_SESSION_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
-    "partition_set_session_lock_timeout",
-    "SELECT set_config('lock_timeout', $1, false)",
-    &[ParameterType::Text],
-);
-
-static RESET_SESSION_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
-    "partition_reset_session_lock_timeout",
-    "RESET lock_timeout",
-    &[],
-);
-
 static LIST_DETACHING_FEED_LEAVES: TypedStatement = TypedStatement::new(
     "partition_list_detaching_feed_leaves",
     "SELECT lower_position, upper_position \
@@ -251,6 +248,34 @@ struct CloseCandidate {
     family: RetentionFamily,
 }
 
+/// Which of the eligible ranges a close pass closes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RangesToClose<'a> {
+    Each,
+    /// The ranges that hold one of `runs` and none of `runs_to_come`.
+    WithOneOf {
+        runs: &'a [RunOfCall],
+        runs_to_come: &'a [RunOfCall],
+    },
+}
+
+impl RangesToClose<'_> {
+    /// Whether `range` is one of these ranges. Pure.
+    fn has(self, range: &CloseCandidate) -> bool {
+        let is_in_range = |run: &RunOfCall| {
+            run.retention_class_id == range.retention_class_id
+                && range.lower_id <= run.run_id
+                && run.run_id < range.upper_id
+        };
+        match self {
+            Self::Each => true,
+            Self::WithOneOf { runs, runs_to_come } => {
+                runs.iter().any(is_in_range) && !runs_to_come.iter().any(is_in_range)
+            }
+        }
+    }
+}
+
 struct DropCandidate {
     range_id: i32,
     retention_class_id: i16,
@@ -274,6 +299,16 @@ pub async fn close_eligible_ranges(
     log: StatementLog,
     options: &CloseOptions,
 ) -> Result<ClosePassReport, HistoryError> {
+    close_ranges(pool, log, options, RangesToClose::Each).await
+}
+
+/// [`close_eligible_ranges`] over the ranges `which` alone.
+pub(crate) async fn close_ranges(
+    pool: &CorePool,
+    log: StatementLog,
+    options: &CloseOptions,
+    which: RangesToClose<'_>,
+) -> Result<ClosePassReport, HistoryError> {
     let deadline = pool.worker_parent_work_deadline();
     let skew_secs = options.max_id_skew.as_secs_f64();
     let mut conn = checkout_maintenance(pool, CLOSE_CANDIDATES.name(), deadline).await?;
@@ -287,8 +322,7 @@ pub async fn close_eligible_ranges(
         let retention_class_id: i16 = column(row, &CLOSE_CANDIDATES, "retention_class_id")?;
         let lower_id: Uuid = column(row, &CLOSE_CANDIDATES, "lower_id")?;
         let upper_id: Uuid = column(row, &CLOSE_CANDIDATES, "upper_id")?;
-        let family_code: i16 = column(row, &CLOSE_CANDIDATES, "family")?;
-        let family = decode_family(family_code)?;
+        let family = family_of_class(row, &CLOSE_CANDIDATES, retention_class_id)?;
         candidates.push(CloseCandidate {
             range_id,
             retention_class_id,
@@ -297,6 +331,7 @@ pub async fn close_eligible_ranges(
             family,
         });
     }
+    candidates.retain(|range| which.has(range));
     if let Some(limit) = options.max_ranges_per_pass {
         candidates.truncate(limit);
     }
@@ -364,12 +399,8 @@ async fn close_one_range(
             (has_live, did_close)
         }
         RetentionFamily::Workflow => {
-            let lower_date = uuid_utc_date(candidate.lower_id).ok_or_else(|| {
-                HistoryError::contract(format!(
-                    "range {} has non-timestamp lower_id {}",
-                    candidate.range_id, candidate.lower_id
-                ))
-            })?;
+            let range = format!("id range {}", candidate.range_id);
+            let lower_date = first_day_of_range(&range, candidate.lower_id)?;
             let wf_leaf = period_leaf_name(
                 WORKFLOW_RUNS_TABLE,
                 candidate.retention_class_id,
@@ -428,7 +459,10 @@ async fn close_one_range(
                 )
                 .await?;
                 let row = first_row(rows).ok_or_else(|| {
-                    HistoryError::contract("workflow close statement returned no row")
+                    ContractBreach::impossible(
+                        format!("the close of {range}"),
+                        "it answered no row",
+                    )
                 })?;
                 let has_live: bool = unnamed_column(&row, stmt_name, "has_live")?;
                 let did_close: bool = unnamed_column(&row, stmt_name, "did_close")?;
@@ -470,6 +504,18 @@ async fn close_one_range(
     }
 }
 
+/// Refuses a detach that waits for its lock with no bound: PostgreSQL reads a
+/// `lock_timeout` of zero as none. Pure.
+fn refuse_an_unbounded_detach(options: &DropOptions) -> Result<(), ContractBreach> {
+    match options.detach_lock_timeout_micros {
+        0 => Err(ContractBreach::impossible(
+            "the lock wait of a partition detach",
+            "it is zero, which PostgreSQL reads as no bound",
+        )),
+        _bounded => Ok(()),
+    }
+}
+
 /// Drops expired closed fact ranges (`state 2 -> 3 -> 4`), finalizes any
 /// pending `state = 3` detaches first, and drops expired feed leaves.
 pub async fn drop_expired_ranges(
@@ -477,11 +523,7 @@ pub async fn drop_expired_ranges(
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<DropPassReport, HistoryError> {
-    if options.detach_lock_timeout_micros == 0 {
-        return Err(HistoryError::contract(
-            "detach_lock_timeout_micros must be positive",
-        ));
-    }
+    refuse_an_unbounded_detach(options)?;
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, DROP_CANDIDATES.name(), deadline).await?;
@@ -495,8 +537,7 @@ pub async fn drop_expired_ranges(
         let lower_id: Uuid = column(row, &DROP_CANDIDATES, "lower_id")?;
         let upper_id: Uuid = column(row, &DROP_CANDIDATES, "upper_id")?;
         let state: i16 = column(row, &DROP_CANDIDATES, "state")?;
-        let family_code: i16 = column(row, &DROP_CANDIDATES, "family")?;
-        let family = decode_family(family_code)?;
+        let family = family_of_class(row, &DROP_CANDIDATES, retention_class_id)?;
         candidates.push(DropCandidate {
             range_id,
             retention_class_id,
@@ -566,12 +607,10 @@ async fn drop_one_fact_range(
     candidate: &DropCandidate,
     options: &DropOptions,
 ) -> Result<Option<RangeDropOutcome>, HistoryError> {
-    let lower_date = uuid_utc_date(candidate.lower_id).ok_or_else(|| {
-        HistoryError::contract(format!(
-            "range {} has non-timestamp lower_id {}",
-            candidate.range_id, candidate.lower_id
-        ))
-    })?;
+    let lower_date = first_day_of_range(
+        &format!("id range {}", candidate.range_id),
+        candidate.lower_id,
+    )?;
     let held_by_another_worker = Some(RangeDropOutcome::HeldByAnotherWorker {
         range_id: candidate.range_id,
         retention_class_id: candidate.retention_class_id,
@@ -804,7 +843,13 @@ async fn has_live_work_in_range(
                     let rows =
                         query_unnamed_in(&mut tx, log, stmt_name, &sql, &[], &[], deadline).await?;
                     let row = first_row(rows).ok_or_else(|| {
-                        HistoryError::contract("workflow leaf live probe returned no row")
+                        ContractBreach::impossible(
+                            format!(
+                                "the read of the open runs of id range {}",
+                                candidate.range_id
+                            ),
+                            "it answered no row",
+                        )
                     })?;
                     unnamed_column::<bool>(&row, stmt_name, "has_live")?
                 } else {
@@ -867,11 +912,7 @@ pub async fn drop_expired_feed_leaves(
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<FeedLeavesDropped, HistoryError> {
-    if options.detach_lock_timeout_micros == 0 {
-        return Err(HistoryError::contract(
-            "detach_lock_timeout_micros must be positive",
-        ));
-    }
+    refuse_an_unbounded_detach(options)?;
     if !feed_counter_exists(pool, log, pool.worker_parent_work_deadline()).await? {
         return Ok(FeedLeavesDropped::default());
     }
@@ -937,9 +978,7 @@ async fn detach_and_drop_feed_leaf(
     lower_position: i64,
     upper_position: i64,
 ) -> Result<FeedLeafDropOutcome, HistoryError> {
-    let feed_parent = SqlIdentifier::parse(FEED_EVENTS).map_err(|error| {
-        HistoryError::contract(format!("invalid feed parent identifier: {error}"))
-    })?;
+    let feed_parent = built_identifier("feed table", FEED_EVENTS)?;
     let leaf = feed_leaf_name(lower_position)?;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, "partition_inspect_feed_leaf", deadline).await?;
@@ -1074,7 +1113,7 @@ async fn detach_inspected_leaf(
             parent: parent.clone(),
             leaf: other_leaf.clone(),
         };
-        match run_detach_with_lock_timeout(conn, log, &finish_other, lock_timeout_micros).await? {
+        match run_detach_with_timeouts(conn, log, &finish_other, lock_timeout_micros).await? {
             DetachStepOutcome::Detached => {}
             DetachStepOutcome::Deferred => {
                 return Ok(LeafDetach::Deferred {
@@ -1093,7 +1132,7 @@ async fn detach_inspected_leaf(
             leaf: leaf.clone(),
         },
     };
-    match run_detach_with_lock_timeout(conn, log, &ddl, lock_timeout_micros).await? {
+    match run_detach_with_timeouts(conn, log, &ddl, lock_timeout_micros).await? {
         DetachStepOutcome::Detached => Ok(LeafDetach::Detached {
             finalized: detach_pending,
         }),
@@ -1123,53 +1162,34 @@ async fn other_pending_leaf(
     let other = pending.into_iter().find(|name| name != leaf.as_str());
     other
         .map(|name| {
-            SqlIdentifier::parse(&name).map_err(|error| {
-                HistoryError::contract(format!("invalid pending leaf identifier {name}: {error}"))
+            SqlIdentifier::parse(&name).map_err(|cause| {
+                let leaf = format!("the name {name:?} of a leaf with a pending detach");
+                ContractBreach::does_not_decode(leaf, cause).into()
             })
         })
         .transpose()
 }
 
 /// Runs `DETACH PARTITION ... CONCURRENTLY` or `FINALIZE` in autocommit under
-/// a session-level `lock_timeout`, always resetting `lock_timeout` afterwards
-/// (or discarding the connection if resetting fails).
-async fn run_detach_with_lock_timeout(
+/// its own `lock_timeout` (`lock_timeout_micros`) and `statement_timeout`, and
+/// resets both after it. A detach takes its locks one after the other and
+/// commits its pending mark between them, so the whole statement has more time
+/// than one lock wait: [`WORST_END_AFTER_DEADLINE`] beside it. A detach that a
+/// timeout ends goes on at the next pass.
+async fn run_detach_with_timeouts(
     conn: &mut PooledConnection,
     log: StatementLog,
     ddl: &PartitionDdl,
     lock_timeout_micros: u64,
 ) -> Result<DetachStepOutcome, HistoryError> {
-    let timeout_text = postgres_millis_setting(Duration::from_micros(lock_timeout_micros));
-    let setup_deadline = WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-        Duration::from_micros(lock_timeout_micros),
-    ));
-    let set_bound = SET_SESSION_LOCK_TIMEOUT
-        .bind()
-        .value(&timeout_text)
-        .finish();
-    let _rows = query_on(conn, log, &set_bound, setup_deadline).await?;
-
-    let ddl_deadline = WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-        Duration::from_micros(lock_timeout_micros),
-    ));
-    let ddl_result = run_ddl_on(conn, log, ddl, ddl_deadline).await;
-
-    // Always restore session lock_timeout before returning the connection to
-    // the pool; discard the connection if RESET fails.
-    let reset_deadline = WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-        Duration::from_micros(lock_timeout_micros),
-    ));
-    if query_on(
-        conn,
-        log,
-        &RESET_SESSION_LOCK_TIMEOUT.bind().finish(),
-        reset_deadline,
-    )
-    .await
-    .is_err()
-    {
-        conn.discard();
-    }
+    let lock_wait = Duration::from_micros(lock_timeout_micros);
+    let timeouts = StatementTimeouts {
+        lock_wait,
+        run: lock_wait.saturating_add(WORST_END_AFTER_DEADLINE),
+    };
+    set_session_timeouts_on(conn, log, timeouts).await?;
+    let ddl_result = run_ddl_on(conn, log, ddl, timeouts.deadline()).await;
+    reset_session_timeouts_on(conn, log, timeouts).await;
 
     match ddl_result {
         Ok(()) => Ok(DetachStepOutcome::Detached),

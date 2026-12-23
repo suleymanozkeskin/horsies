@@ -12,6 +12,7 @@ import { Client } from "pg";
 import * as H from "../../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 
+import { neutral } from "../../support/neutral_outcomes.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -285,7 +286,8 @@ test("surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unblock_returns
       const state = await app.state(run);
 
       mustBe(state, "FOUND");
-      assert.deepEqual(state.value.state, held);
+      // The neutral form has the text of the quarantine id; two ids of one quarantine are two objects.
+      assert.deepEqual(neutral(state.value.state), neutral(held));
       assert.deepEqual(
         [...state.value.allowedCommands].sort(),
         ["CANCEL", "FAIL", "MOVE_TO_VERSION", "RESUME", "UNBLOCK"],

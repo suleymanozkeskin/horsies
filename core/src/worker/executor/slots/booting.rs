@@ -151,8 +151,8 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
                 return Booted::Child(channel);
             }
             BootAttempt::Stopped => return Booted::PoolStopped,
-            BootAttempt::Ended(BootEnd::ChildHookFailed) => {
-                board.fail(PoolFailure::ChildHookFailed);
+            BootAttempt::Ended(BootEnd::ChildHookFailed { detail }) => {
+                board.fail(PoolFailure::ChildHookFailed { detail });
                 return Booted::PoolFailed;
             }
             BootAttempt::Ended(BootEnd::Failed(failure)) => failure,
@@ -476,7 +476,9 @@ async fn place_child(
 }
 
 /// Read the first answer of a booting child, which waited at most
-/// `ready_bound`.
+/// `ready_bound`. A child that reports a failed boot is killed. A child that
+/// reports a failed start hook ends itself after its last log lines, so it
+/// gets the time to write them ([`ChildChannel::await_own_end`]).
 async fn boot_reply(
     mut channel: ChildChannel,
     reply: FrameWait,
@@ -485,8 +487,12 @@ async fn boot_reply(
     match reply {
         FrameWait::Frame(ChildFrame::Ready(ready)) => BootAttempt::Ready(channel, ready.rss),
         FrameWait::Frame(ChildFrame::BootFailed(frame)) => {
-            let _ = channel.dispose_lost().await;
-            BootAttempt::Ended(boot_end_of(BootReply::BootFailed(frame)))
+            let end = boot_end_of(BootReply::BootFailed(frame));
+            let _exit = match &end {
+                BootEnd::ChildHookFailed { .. } => channel.await_own_end().await,
+                BootEnd::Failed(_) => channel.dispose_lost().await,
+            };
+            BootAttempt::Ended(end)
         }
         FrameWait::Frame(
             ChildFrame::Result(_)

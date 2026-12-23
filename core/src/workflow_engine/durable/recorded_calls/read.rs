@@ -5,7 +5,10 @@
 //!
 //! The answer is the value (completed), or a recorded failure: the target is
 //! gone, the run is of another definition than the caller's ref names, or the
-//! value is not published. A workflow run target is read under its lock S.
+//! value is not published. A workflow run target is read under its lock S. A
+//! task run has no lock that holds back its purge: the definition of the run
+//! and its published value come from one statement, and its state is read as
+//! [`read_stored_task_run_state_in_tx`] says.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,16 +29,17 @@ use super::{
     WorkflowRunTarget, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    checkout_batch, first_row, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::read_stored_task_run_state_in_tx;
 use crate::broker::workflow_reads::{
-    classify_absent_run_in, read_stored_workflow_run_state_in_tx, LeafPresence,
+    classify_absent_run_in, hold_leaf_in, read_stored_workflow_run_state_in_tx, LeafPresence,
     WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::db::{IsolationLevel, ParameterType, Row, Transaction, WorkDeadline};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::refusal::RegisteredName;
 use crate::worker::executor::protocol::WakeUpPhase;
@@ -62,12 +66,6 @@ use crate::workflow_engine::signals::target_run::{
 use crate::workflow_engine::signals::RunLockMode;
 
 const TASK_READ: &str = "durable_recorded_read_task";
-
-static LEAF_PRESENT: TypedStatement = TypedStatement::new(
-    "durable_recorded_read_leaf_present",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
-    &[ParameterType::Text],
-);
 
 /// The run that a recorded read names, with the definition name of the caller's ref.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,11 +184,9 @@ pub enum RecordedRead {
 }
 
 fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, DurableBodyError> {
-    let encoded = stored.encode().map_err(|detail| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "recorded read did not encode: {detail}"
-        )))
-    })?;
+    let encoded = stored
+        .encode()
+        .map_err(|cause| ContractBreach::does_not_encode("the record of a read", cause))?;
     let code = match stored {
         StoredRecordedRead::WorkflowState { .. }
         | StoredRecordedRead::TaskState { .. }
@@ -655,13 +651,16 @@ fn published_read(read: MemberFactRead) -> Result<StoredRecordedRead, DurableBod
     }
 }
 
-/// The leaf tables of one task run's facts; `None`: its leaves are gone.
+/// The leaf tables of one task run's facts.
 struct TaskLeaves {
     meta: RetentionClassMeta,
     runs: String,
     published: String,
 }
 
+/// The leaves of the task run `run`, whose run leaf `tx` holds from here on
+/// ([`hold_leaf_in`]): no later read of `tx` finds one of them gone. `None`:
+/// its class is not registered or its run leaf does not exist.
 async fn task_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -679,18 +678,10 @@ async fn task_leaves_in(
         runs: leaf("horsies_task_runs")?,
         published: leaf("horsies_task_run_published_values")?,
     };
-    let rows = query_in(
-        tx,
-        log,
-        &LEAF_PRESENT.bind().value(&leaves.runs).finish(),
-        deadline,
-    )
-    .await?;
-    let present = match first_row(rows) {
-        Some(row) => column::<bool>(&row, &LEAF_PRESENT, "present")?,
-        None => false,
-    };
-    Ok(present.then_some(leaves))
+    match hold_leaf_in(tx, log, &leaves.runs, deadline).await? {
+        LeafPresence::Present => Ok(Some(leaves)),
+        LeafPresence::Missing => Ok(None),
+    }
 }
 
 impl DurableContext {

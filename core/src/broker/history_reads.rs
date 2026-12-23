@@ -24,6 +24,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
@@ -38,8 +39,8 @@ use crate::broker::published_values::{
 use crate::broker::registries::RetentionFamily;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::value_tree_root::{
-    root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql, TaskRunTreeFacts,
-    TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT,
+    owner_of_task_run, root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql,
+    TaskRunTreeFacts, TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT,
 };
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode, TaskRunStateCode,
@@ -69,7 +70,7 @@ use crate::feed::decode::end_cause_of;
 use crate::feed::event::TaskRunEndCause;
 use crate::workflow_engine::hooks::end_cause::cancel_cause_of_stopper;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, StoredHookInput};
 
 static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("history_reads_checkout", "SELECT 1", &[]);
@@ -267,6 +268,12 @@ pub enum TaskReadError {
     Broker(#[from] BrokerError),
 }
 
+impl From<ContractBreach> for TaskReadError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Leaf-named SQL builders (always predicate on BOTH primary-key columns)
 // ---------------------------------------------------------------------------
@@ -384,7 +391,11 @@ pub(crate) fn retention_family_of_task_run_id(task_run_id: Uuid) -> Option<Reten
     }
 }
 
-async fn load_candidate_classes_in(
+/// The retention classes of `family`, in ascending id: all of them, or only
+/// `known_class_id`.
+///
+/// Errors: the failed read, or a class row outside its contract.
+pub(crate) async fn load_candidate_classes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     family: RetentionFamily,
@@ -514,7 +525,7 @@ fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, BrokerError> {
 /// retention class of the task run.
 ///
 /// Errors: a missing leaf or a missing workflow run row of an owned task run
-/// is a contract defect of the stored data (`HistoryReadContract`).
+/// is a defect of the stored data ([`BrokerError::ReadContract`]).
 async fn tree_root_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -542,17 +553,18 @@ async fn tree_root_in(
     {
         LeafQueryOutcome::Rows(rows) => {
             let Some(row) = rows.first() else {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "task run {task_run_id} names workflow run {workflow_run_id}, which has no row in {leaf}"
-                )));
+                let owner = owner_of_task_run(workflow_run_id, task_run_id);
+                return Err(ContractBreach::row_missing(owner, &leaf).into());
             };
             let owner_root: Option<Uuid> =
                 decode_col(row, WORKFLOW_RUN_ROOT_STATEMENT, "root_workflow_run_id")?;
             Ok(root_of_task_run(task_run_id, facts, owner_root))
         }
-        LeafQueryOutcome::MissingLeaf => Err(BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} names workflow run {workflow_run_id}, whose leaf {leaf} does not exist"
-        ))),
+        LeafQueryOutcome::MissingLeaf => Err(ContractBreach::partition_missing(
+            owner_of_task_run(workflow_run_id, task_run_id),
+            &leaf,
+        )
+        .into()),
     }
 }
 
@@ -582,17 +594,20 @@ async fn read_task_run_tree_root_in(
     {
         LeafQueryOutcome::Rows(rows) => {
             let Some(row) = rows.first() else {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "task run {task_run_id} has an end row and no row in {leaf}"
-                )));
+                return Err(ContractBreach::row_missing(ended_run(task_run_id), &leaf).into());
             };
             let facts = tree_facts_of_row(row)?;
             tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await
         }
-        LeafQueryOutcome::MissingLeaf => Err(BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has an end row and its leaf {leaf} does not exist"
-        ))),
+        LeafQueryOutcome::MissingLeaf => {
+            Err(ContractBreach::partition_missing(ended_run(task_run_id), &leaf).into())
+        }
     }
+}
+
+/// The subject of a breach of a task run whose end row was read. Pure.
+fn ended_run(task_run_id: Uuid) -> String {
+    format!("task run {task_run_id}, which has an end row,")
 }
 
 /// Post-probe monotonic absence classification against `horsies_partition_ranges`.
@@ -667,11 +682,11 @@ fn decode_col<'a, T: tokio_postgres::types::FromSql<'a>>(
 async fn hook_input_in(
     tx: &mut crate::db::Transaction<'_>,
     log: StatementLog,
-    stored_reference: &[u8],
+    stored: StoredHookInput<'_>,
     codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<DecodedValue, TaskReadError> {
-    let text = resolve_end_hook_input_text_in(tx, log, stored_reference, codec, deadline).await?;
+    let text = resolve_end_hook_input_text_in(tx, log, stored, codec, deadline).await?;
     match text {
         Ok(text) => Ok(DecodedValue::Decoded(text)),
         Err(EndHookInputTextError::ValueErased { erased, .. }) => Ok(DecodedValue::Erased(erased)),
@@ -1316,16 +1331,19 @@ async fn complete_step_end_in(
 fn step_owner_of(
     task_run_id: Uuid,
     facts: TaskRunTreeFacts,
-) -> Result<step_values::StepOwner, BrokerError> {
+) -> Result<step_values::StepOwner, ContractBreach> {
     match (facts.workflow_run_id, facts.step_seq) {
         (Some(workflow_run_id), Some(step_seq)) => Ok(step_values::StepOwner {
             workflow_run_id,
             step_seq,
         }),
-        (owner, step) => Err(BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has no attempt queue row and no end row, and it names the \
-             workflow run {owner:?} and the step {step:?}"
-        ))),
+        (owner, step) => Err(ContractBreach::impossible(
+            format!("task run {task_run_id}"),
+            format!(
+                "it has no attempt queue row and no end row, and it names the workflow run \
+                 {owner:?} and the step {step:?}"
+            ),
+        )),
     }
 }
 
@@ -1390,9 +1408,43 @@ async fn outcome_on<T>(
 }
 
 /// Reads the full public state of a task run in codec-free stored form inside
-/// an already-open transaction (the leaf of `location` has already been
-/// verified present). Returns `Ok(None)` if the task run row does not exist.
+/// an already-open transaction, which holds the run leaf of `location`
+/// ([`crate::broker::workflow_reads::hold_leaf_in`]). Returns `Ok(None)` if the
+/// task run row does not exist.
+///
+/// The transaction may be `READ COMMITTED`: each statement of the read then
+/// has a snapshot of its own. Between two of them the purge can delete the run,
+/// and the parts do not fit ([`BrokerError::ReadContract`]). The run is then
+/// read once more from its row. A deleted run never comes back, so the second
+/// look finds no row. Parts that do not fit there are a defect of the stored
+/// data. An inline attempt that ends between two statements shows its end
+/// already in the first look (`look_out_of_queue_in`).
+///
+/// Errors: a failed statement; the parts do not fit at the second look.
 pub(crate) async fn read_stored_task_run_state_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: crate::workflow_engine::change_waiters::TaskRunLocation,
+    meta: RetentionClassMeta,
+    deadline: WorkDeadline,
+) -> Result<Option<crate::workflow_engine::durable::journal_state::StoredTaskRunState>, BrokerError>
+{
+    let first_look = match read_stored_task_run_parts_in(tx, log, location, meta, deadline).await {
+        Ok(read) => return Ok(read),
+        Err(BrokerError::ReadContract(first_look)) => first_look,
+        Err(error) => return Err(error),
+    };
+    tracing::debug!(
+        task_run_id = %location.task_run_id,
+        cause = %first_look,
+        "the parts of a task run do not fit ({first_look}); it is read once more"
+    );
+    read_stored_task_run_parts_in(tx, log, location, meta, deadline).await
+}
+
+/// One look of [`read_stored_task_run_state_in_tx`]: the run row, its entry,
+/// and, with no entry, its end or its inline attempt.
+async fn read_stored_task_run_parts_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     location: crate::workflow_engine::change_waiters::TaskRunLocation,
@@ -1486,9 +1538,8 @@ async fn read_stored_non_queued_task_state_in_tx(
         step_seq: run.step_seq,
     };
     let class = (class_id, meta);
-    let found = look_out_of_queue_in(tx, log, run, class, facts, EndsLeaf::Exists, deadline)
-        .await
-        .map_err(task_read_error_to_broker)?;
+    let found =
+        look_out_of_queue_in(tx, log, run, class, facts, EndsLeaf::Exists, deadline).await?;
     let end_row = match found {
         OutOfQueue::Ended(end_row) => end_row,
         OutOfQueue::Live(live) => {
@@ -1506,9 +1557,11 @@ async fn read_stored_non_queued_task_state_in_tx(
             );
         }
         OutOfQueue::MissingLeaf => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "task run {task_run_id} has a row, and the leaf of its ends does not exist"
-            )));
+            return Err(ContractBreach::impossible(
+                format!("task run {task_run_id}"),
+                "it has a row, and the leaf of its ends does not exist",
+            )
+            .into());
         }
     };
     let value_codec_root =
@@ -1527,8 +1580,7 @@ async fn read_stored_non_queued_task_state_in_tx(
             meta,
             deadline,
         )
-        .await
-        .map_err(task_read_error_to_broker)?;
+        .await?;
         let raw_values = step_values::step_run_values_raw(task_run_id, end.outcome, &outcome_row)?;
         stored_result = raw_values.result;
         end.error_message = raw_values.error_message;
@@ -1550,18 +1602,6 @@ async fn read_stored_non_queued_task_state_in_tx(
             stored_error_data,
         },
     )
-}
-
-fn task_read_error_to_broker(error: TaskReadError) -> BrokerError {
-    match error {
-        TaskReadError::Broker(broker) => broker,
-        other @ (TaskReadError::Page(_)
-        | TaskReadError::InvalidTaskName { .. }
-        | TaskReadError::InvalidKey { .. }
-        | TaskReadError::Codec(_)
-        | TaskReadError::OutputChunk(_)
-        | TaskReadError::PublishedValue(_)) => BrokerError::HistoryReadContract(other.to_string()),
-    }
 }
 
 /// Builds the leaf-named query of the definition name of a task run on
@@ -1678,11 +1718,16 @@ mod step_values;
 
 #[cfg(test)]
 pub(crate) use in_transaction::test_reads::{assert_reads_as_on_the_pool, detail_in_a_transaction};
+#[cfg(test)]
+pub(crate) use in_transaction::END_READ;
 use in_transaction::{
     look_for_detail_in_snapshot, look_for_input_in, look_out_of_queue_in, EndsLeaf, OutOfQueue,
     RunLook,
 };
 pub(crate) use in_transaction::{read_task_run_detail_in, read_task_run_input_in, TaskRunRead};
+use inline_attempt::InlineLook;
+#[cfg(test)]
+pub(crate) use inline_attempt::INLINE_ATTEMPT_STATEMENT;
 
 pub(crate) use end_read::{
     build_task_run_end_probe_sql, read_task_run_end_checked, CheckedEndRead, ExpectedTaskName,
@@ -1718,9 +1763,10 @@ pub async fn read_task_run_end(
         }),
         TaskReadOutcome::Found(CheckedEndRead::Read(end)) => Ok(TaskReadOutcome::Found(end)),
         TaskReadOutcome::Found(CheckedEndRead::OfAnotherDefinition { found_name }) => {
-            Err(BrokerError::HistoryReadContract(format!(
-                "a read of any definition found the run {task_run_id} of the task {found_name}"
-            ))
+            Err(ContractBreach::impossible(
+                format!("the read of the end of task run {task_run_id}"),
+                format!("it asked for any task, and it refused the task {found_name}"),
+            )
             .into())
         }
     }
@@ -1913,7 +1959,7 @@ pub async fn read_task_run_attempts(
                     }
                     None => {
                         let owner = step_owner_of(task_run_id, facts)?;
-                        let inline = inline_attempt::read_inline_attempt_in(
+                        let look = inline_attempt::read_inline_attempt_in(
                             &mut tx,
                             log,
                             task_run_id,
@@ -1922,9 +1968,15 @@ pub async fn read_task_run_attempts(
                             meta,
                             deadline,
                         )
-                        .await?
-                        .attempt_of_run_with_no_end();
-                        attempts.extend(inline.claimed_entry());
+                        .await?;
+                        match look {
+                            InlineLook::Attempt(inline) => attempts.extend(inline.claimed_entry()),
+                            InlineLook::Ended => {
+                                let run = format!("task run {task_run_id}");
+                                let what = "one snapshot shows no end row, and then its end";
+                                return Err(ContractBreach::impossible(run, what).into());
+                            }
+                        }
                     }
                 }
             }

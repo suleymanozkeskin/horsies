@@ -7,9 +7,9 @@
 //! - a send to a paused queue waits while another queue claims, and the
 //!   resume claims it at its notice;
 //! - a held send of a caller's transaction is relayed at its relay notice,
-//!   well before the recovery turn: the notice that the test drains, the
-//!   notice that the commit watch of a client's dispatch sends, and, with no
-//!   watch, the notice that the next claim turn drains; a held send whose
+//!   well before the safety pass of the relay loop: the notice that the test
+//!   drains, the notice that the commit watch of a client's dispatch sends,
+//!   and, with no watch, the notice that the next claim turn drains; a held send whose
 //!   notice went out while no worker listened is relayed by the pass at the
 //!   start of the next worker's relay loop, and one whose notice was lost by
 //!   the safety pass of that loop;
@@ -382,7 +382,8 @@ async fn a_held_send_is_relayed_at_its_relay_notice_well_before_the_recovery_tur
         .expect("the relay follows the hold");
     assert!(
         relayed_after < notice_bound(),
-        "relayed {relayed_after:?} after the hold; the recovery turn relays every 30 s"
+        "relayed {relayed_after:?} after the hold; the safety pass of the relay loop comes \
+         every {RELAY_LISTEN_SAFETY_PASS_EVERY:?}"
     );
 
     let stopped = worker.stop().await;
@@ -493,7 +494,7 @@ async fn relay_delay(
 /// The relay notice of a held call is owed in the caller's transaction; the
 /// client's dispatch watches that transaction, and its commit drains the
 /// notice. No drain of the test runs: the worker relays the call at that
-/// notice, well before its safety poll and its recovery turn.
+/// notice, well before its safety poll.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_call_of_a_clients_transaction_is_relayed_at_the_notice_that_its_commit_sends() {
     let database = TestDatabase::create_empty().await;
@@ -508,7 +509,7 @@ async fn a_held_call_of_a_clients_transaction_is_relayed_at_the_notice_that_its_
     assert!(
         relayed_after < notice_bound(),
         "relayed {relayed_after:?} after the hold; the claim poll is {CLAIM_POLL_INTERVAL:?} and \
-         the recovery turn relays every 30 s"
+         the safety pass of the relay loop comes every {RELAY_LISTEN_SAFETY_PASS_EVERY:?}"
     );
 
     let stopped = worker.stop().await;
@@ -521,7 +522,7 @@ async fn a_held_call_of_a_clients_transaction_is_relayed_at_the_notice_that_its_
 /// transaction, which no client dispatch watches) keeps its relay notice
 /// owed. Each claim turn of the worker drains the owed notices of every
 /// process, so the worker relays the call at its next claim turn: within
-/// one claim poll, well before its recovery turn.
+/// one claim poll.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_call_whose_commit_no_watch_saw_is_relayed_after_the_next_claim_turn() {
     let database = TestDatabase::create_empty().await;
@@ -536,7 +537,7 @@ async fn a_held_call_whose_commit_no_watch_saw_is_relayed_after_the_next_claim_t
     assert!(
         relayed_after < bound,
         "relayed {relayed_after:?} after the hold; a claim turn drains the owed notices within \
-         {bound:?}, and the recovery turn relays every 30 s"
+         {bound:?}"
     );
 
     let stopped = worker.stop().await;
@@ -623,7 +624,7 @@ async fn a_held_call_whose_notice_went_out_before_the_worker_listened_is_relayed
 
 /// The relay notice of a held call is lost: the database records no owed
 /// notice of the relay channel, so no process ever sends one. The safety pass
-/// of the relay loop relays the call, well before the recovery turn.
+/// of the relay loop relays the call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_call_with_no_relay_notice_is_relayed_at_the_safety_pass_of_the_relay_loop() {
     let database = TestDatabase::create_empty().await;
@@ -638,8 +639,7 @@ async fn a_held_call_with_no_relay_notice_is_relayed_at_the_safety_pass_of_the_r
     let bound = RELAY_LISTEN_SAFETY_PASS_EVERY + notice_bound();
     assert!(
         relayed_after < bound,
-        "relayed {relayed_after:?} after the hold; the safety pass comes within {bound:?}, and \
-         the recovery turn relays every 30 s"
+        "relayed {relayed_after:?} after the hold; the safety pass comes within {bound:?}"
     );
 
     let stopped = worker.stop().await;
@@ -714,35 +714,50 @@ async fn a_limited_send_of_a_callers_transaction_is_claimed_at_the_notice_of_its
     database.drop().await;
 }
 
-/// A delayed limited run becomes due with no notice: the worker finds it at
-/// the poll of its waiting runs, which is as long as its claim poll.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_delayed_limited_run_is_claimed_within_one_poll_after_its_due_time() {
+/// Sends `item`, due after one second, to a worker of `app` that has nothing
+/// else to do, and asserts that the worker claims it at its due time. No notice
+/// comes at a due time: the notice of the send goes out at once.
+async fn assert_claimed_at_its_due_time(
+    app: AppDefinitions,
+    item: impl FnOnce(i16) -> TaskSendItem,
+) {
     const DELAY: Duration = Duration::from_secs(1);
     let database = TestDatabase::create_empty().await;
     let dir = TestDir::new();
-    let app = definitions_with_a_limited_task();
     let (worker, pid_file, class, pool) = idle_worker_of(app, &database, &dir).await;
 
-    let mut item = limited_send(class);
+    let mut item = item(class);
     item.due = TaskSendDue::AfterDelay(DELAY);
     let sent_from = database_now(&database).await;
     let task_run_id = send_item_when_open(&pool, &item).await;
+    send_owed_notices(&database).await;
     let record = ended_run(&pool, task_run_id).await;
     pool.close();
     assert_eq!(record.outcome, RunEndKind::Completed);
     let delay = claim_delay(&database, task_run_id, sent_from).await;
-    let bound = DELAY + CLAIM_POLL_INTERVAL + notice_bound();
+    let bound = DELAY + notice_bound();
     assert!(
         (DELAY..bound).contains(&delay),
-        "claimed {delay:?} after the send, due after {DELAY:?}; the recovery turn arrives the due \
-         runs every 30 s"
+        "claimed {delay:?} after the send, due after {DELAY:?}; the safety poll is \
+         {CLAIM_POLL_INTERVAL:?}"
     );
 
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);
     assert_nothing_left(Path::new(&pid_file), &[&database]).await;
     database.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delayed_run_is_claimed_at_its_due_time_by_a_worker_with_nothing_else_to_do() {
+    let send = |class| TaskSendItem::new(TASK_NAME, class, br#"{"n":1}"#.to_vec());
+    assert_claimed_at_its_due_time(definitions(), send).await;
+}
+
+/// A worker arrives the run at its run limit when it is due, then claims it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delayed_limited_run_is_claimed_at_its_due_time_by_a_worker_with_nothing_else_to_do() {
+    assert_claimed_at_its_due_time(definitions_with_a_limited_task(), limited_send).await;
 }
 
 /// Writes, in one transaction, the end notice of `count` made-up workflow runs

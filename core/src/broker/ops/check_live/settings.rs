@@ -14,6 +14,7 @@
 use std::time::Duration;
 
 use super::{LiveFinding, SynchronousCommit, SynchronousReplicationGap, WakeUpTimeLimit};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, TypedStatement};
@@ -68,18 +69,18 @@ fn replication_gap(settings: &ServerSettings) -> Option<SynchronousReplicationGa
 
 /// The `synchronous_commit` of the text that the server reports.
 ///
-/// Errors: [`BrokerError::HistoryReadContract`] for a text that is no setting
-/// value of the server.
-fn parse_synchronous_commit(text: &str) -> Result<SynchronousCommit, BrokerError> {
+/// Errors: the text is no value of the setting.
+fn parse_synchronous_commit(text: &str) -> Result<SynchronousCommit, ContractBreach> {
     match text {
         "off" => Ok(SynchronousCommit::Off),
         "local" => Ok(SynchronousCommit::Local),
         "remote_write" => Ok(SynchronousCommit::RemoteWrite),
         "on" => Ok(SynchronousCommit::On),
         "remote_apply" => Ok(SynchronousCommit::RemoteApply),
-        other => Err(BrokerError::HistoryReadContract(format!(
-            "the server reports synchronous_commit {other:?}"
-        ))),
+        other => Err(ContractBreach::does_not_decode(
+            "the server setting synchronous_commit",
+            format!("{other:?} is no value of it"),
+        )),
     }
 }
 

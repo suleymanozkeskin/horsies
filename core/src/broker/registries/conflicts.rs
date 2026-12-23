@@ -3,7 +3,8 @@
 //!
 //! Each function compares a stored definition with a declared one and writes
 //! nothing. The registration calls them inside its transaction; the live check
-//! calls them on rows that it reads. One rule has two callers.
+//! calls them on rows that it reads. One rule has two callers. Both read the
+//! wait edges of a version with the one statement here.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,8 +15,11 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeSet;
+
 use super::{
-    ExecutionMode, RegistrationError, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    RegistrationError, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitEdgeKind,
+    WaitEdgeSpec, WaitTarget, WorkflowForm,
 };
 use crate::workflow_engine::hooks::target_ids::HOOK_TARGET_ROWS_MAXIMUM;
 
@@ -130,6 +134,25 @@ pub(crate) fn compare_task_run_limit(
     })
 }
 
+/// Compares the stored form of the workflow `workflow_name` with the declared
+/// one. A workflow keeps its form: a new version does not change it. Pure.
+///
+/// Errors: [`RegistrationError::WorkflowFormConflict`].
+pub(crate) fn compare_workflow_form(
+    workflow_name: &str,
+    stored: WorkflowForm,
+    declared: WorkflowForm,
+) -> Result<(), RegistrationError> {
+    match stored == declared {
+        true => Ok(()),
+        false => Err(RegistrationError::WorkflowFormConflict {
+            workflow_name: workflow_name.to_owned(),
+            stored,
+            declared,
+        }),
+    }
+}
+
 /// The scalar definition of a workflow version that a declaration may not
 /// change, in the form of the stored columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +249,119 @@ pub(crate) fn compare_version_definition(
     Ok(())
 }
 
+/// Compares the stored run hooks of the version `version` of `workflow_name`
+/// with the declared ones: the ids of the hook targets in the order of the
+/// hooks; `None`: no hook. Pure.
+///
+/// Errors: [`RegistrationError::VersionDefinitionConflict`] on
+/// `hook_target_ids`.
+pub(crate) fn compare_version_hooks(
+    workflow_name: &str,
+    version: i16,
+    stored: Option<&[i32]>,
+    declared: Option<&[i32]>,
+) -> Result<(), RegistrationError> {
+    match stored == declared {
+        true => Ok(()),
+        false => Err(RegistrationError::VersionDefinitionConflict {
+            workflow_name: workflow_name.to_owned(),
+            version,
+            field: "hook_target_ids",
+            detail: format!("stored {stored:?}, declared {declared:?}"),
+        }),
+    }
+}
+
+/// The stored wait edges of the workflow versions `$1`, each with the name of
+/// its target. A name row is never deleted and never renamed, so the names
+/// tell two edges apart as the ids do.
+pub(crate) const READ_VERSION_WAIT_EDGES_SQL: &str =
+    "SELECT w.workflow_version_id, w.edge_kind, w.target_kind, coalesce(t.name, f.name) AS target \
+     FROM horsies.horsies_workflow_version_waits w \
+     LEFT JOIN horsies.horsies_task_names t \
+       ON w.target_kind = 1 AND t.task_name_id = w.target_id \
+     LEFT JOIN horsies.horsies_workflows f \
+       ON w.target_kind = 2 AND f.workflow_id = w.target_id \
+     WHERE w.workflow_version_id = ANY ($1::integer[])";
+
+/// The wait edge of a row of [`READ_VERSION_WAIT_EDGES_SQL`]. Pure.
+///
+/// Errors: [`RegistrationError::StoredCodeUnexpected`] for a kind outside its
+/// closed set.
+pub(crate) fn stored_wait_edge(
+    edge_kind: i16,
+    target_kind: i16,
+    target: String,
+) -> Result<WaitEdgeSpec, RegistrationError> {
+    let edge_kind = match edge_kind {
+        1 => WaitEdgeKind::Step,
+        2 => WaitEdgeKind::Observed,
+        code => {
+            return Err(RegistrationError::StoredCodeUnexpected {
+                column: "edge_kind",
+                code,
+            })
+        }
+    };
+    let target = match target_kind {
+        1 => WaitTarget::Task(target),
+        2 => WaitTarget::Workflow(target),
+        code => {
+            return Err(RegistrationError::StoredCodeUnexpected {
+                column: "target_kind",
+                code,
+            })
+        }
+    };
+    Ok(WaitEdgeSpec { edge_kind, target })
+}
+
+/// Compares the stored wait edges of the version `version` of `workflow_name`
+/// (its step definitions and its observed definitions) with the declared ones.
+/// Pure.
+///
+/// Errors: [`RegistrationError::VersionDefinitionConflict`] on `wait_edges`,
+/// with the edges that only one of the two has.
+pub(crate) fn compare_version_wait_edges(
+    workflow_name: &str,
+    version: i16,
+    stored: &BTreeSet<WaitEdgeSpec>,
+    declared: &BTreeSet<WaitEdgeSpec>,
+) -> Result<(), RegistrationError> {
+    if stored == declared {
+        return Ok(());
+    }
+    let list = |edges: Vec<String>| match edges.is_empty() {
+        true => "nothing".to_owned(),
+        false => edges.join(", "),
+    };
+    let only_stored = stored.difference(declared).map(wait_edge_text).collect();
+    let only_declared = declared.difference(stored).map(wait_edge_text).collect();
+    Err(RegistrationError::VersionDefinitionConflict {
+        workflow_name: workflow_name.to_owned(),
+        version,
+        field: "wait_edges",
+        detail: format!(
+            "only stored: {}; only declared: {}",
+            list(only_stored),
+            list(only_declared)
+        ),
+    })
+}
+
+/// The edge in the words of a declaration. Pure.
+fn wait_edge_text(edge: &WaitEdgeSpec) -> String {
+    let role = match edge.edge_kind {
+        WaitEdgeKind::Step => "step",
+        WaitEdgeKind::Observed => "observed",
+    };
+    let kind = match edge.target {
+        WaitTarget::Task(_) => "task",
+        WaitTarget::Workflow(_) => "workflow",
+    };
+    format!("the {role} {kind} `{}`", edge.target.name())
+}
+
 /// Who owns a stored schedule name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScheduleOwner {
@@ -268,5 +404,66 @@ pub(crate) fn refuse_hook_target_rows_above_maximum(rows: i64) -> Result<(), Reg
     match rows > HOOK_TARGET_ROWS_MAXIMUM {
         true => Err(RegistrationError::EndHookTargetMaximumReached { rows }),
         false => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::wait_edges_of;
+    use super::*;
+
+    fn edge(edge_kind: i16, target_kind: i16, name: &str) -> WaitEdgeSpec {
+        stored_wait_edge(edge_kind, target_kind, name.to_owned()).expect("a known kind")
+    }
+
+    #[test]
+    fn a_stored_wait_edge_reads_as_the_edge_that_its_declaration_gives() {
+        let targets = [
+            WaitTarget::Task("charge".to_owned()),
+            WaitTarget::Workflow("audit".to_owned()),
+        ];
+        assert_eq!(
+            wait_edges_of(&targets, &targets),
+            [
+                edge(1, 1, "charge"),
+                edge(1, 2, "audit"),
+                edge(2, 1, "charge"),
+                edge(2, 2, "audit"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stored_wait_edge_of_an_unknown_kind_is_refused_with_its_column() {
+        for (edge_kind, target_kind, wanted) in [(3, 1, "edge_kind"), (1, 0, "target_kind")] {
+            let read = stored_wait_edge(edge_kind, target_kind, "charge".to_owned());
+            assert!(
+                matches!(
+                    read,
+                    Err(RegistrationError::StoredCodeUnexpected { column, .. }) if column == wanted
+                ),
+                "{read:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn changed_wait_edges_are_named_by_the_side_that_has_them() {
+        let stored = BTreeSet::from([edge(1, 1, "charge"), edge(2, 2, "audit")]);
+        let declared = BTreeSet::from([edge(1, 1, "charge"), edge(1, 1, "send_receipt")]);
+        let refused = compare_version_wait_edges("order", 1, &stored, &declared);
+        assert!(
+            matches!(
+                &refused,
+                Err(RegistrationError::VersionDefinitionConflict {
+                    field: "wait_edges",
+                    detail,
+                    ..
+                }) if detail == "only stored: the observed workflow `audit`; \
+                                 only declared: the step task `send_receipt`"
+            ),
+            "{refused:?}"
+        );
+        assert!(compare_version_wait_edges("order", 1, &stored, &stored).is_ok());
     }
 }

@@ -4,6 +4,7 @@
 use super::*;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::{ChildLayout, PoolFailure, SlotPhase};
+use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::liveness::LivenessState;
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +20,13 @@ fn booting_board() -> Arc<PoolBoard> {
         shared_async: 0,
         shared_thread: 0,
     }))
+}
+
+/// The failure of the pools after a start hook of a child failed.
+fn hook_failed() -> PoolFailure {
+    PoolFailure::ChildHookFailed {
+        detail: BootFailureDetail::cut("it panicked: no cache"),
+    }
 }
 
 fn serving_phase() -> SlotPhase {
@@ -98,7 +106,7 @@ fn a_claim_loop_that_just_turned_is_live() {
 fn readiness_needs_serving_pools_a_serving_child_and_an_open_claim_gate() {
     let open = ClaimGateState::Open;
     assert_eq!(
-        ready_of(PoolHealth::Failed(PoolFailure::ChildHookFailed), 2, open),
+        ready_of(PoolHealth::Failed(hook_failed()), 2, open),
         ReadyAnswer::PoolsFailed
     );
     assert_eq!(
@@ -148,6 +156,6 @@ fn the_readiness_of_the_claim_loop_reads_the_board_and_the_claim_gate() {
     state.close_claim_gate();
     assert_eq!(closed.ready(), ReadyAnswer::ClaimGateClosed);
 
-    board.fail(PoolFailure::ChildHookFailed);
+    board.fail(hook_failed());
     assert_eq!(probes.ready(), ReadyAnswer::PoolsFailed);
 }

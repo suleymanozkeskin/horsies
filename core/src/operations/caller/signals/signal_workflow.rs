@@ -98,17 +98,17 @@ impl SignalWorkflowInCaller {
         self
     }
 
+    /// Runs this signal on the transaction of `run`.
     pub(crate) async fn apply_with_codec<T: CallerTransaction>(
         self,
         codec: &dyn crate::core::value_codec::ValueCodec,
-        caller: &mut T,
+        mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<SignalInCallerAnswer>, crate::refusal::Failure> {
         let site = CallSite {
             call: CallName::Signal,
             access: StatementAccess::CallerTransaction,
             lost_reply: LostReplyRepair::ReadOnly,
         };
-        let mut run = CallerRun::new(caller);
         match &self.storage {
             Storage::Horsies { app_database } => {
                 let prepared = self
@@ -235,6 +235,6 @@ impl CallerOperation for SignalWorkflowInCaller {
         on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, CallerCommit<SignalInCallerAnswer>> {
-        Box::pin(self.apply_with_codec(on.codec().as_ref(), caller))
+        Box::pin(self.apply_with_codec(on.codec().as_ref(), CallerRun::of_client(caller, on)))
     }
 }

@@ -24,13 +24,15 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeSet;
+
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    column, first_row, one_row, query_in, query_unnamed_in, StatementLog,
+    column, first_row, one_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::DurableBodyError;
@@ -87,6 +89,54 @@ impl ObservedDefinition<'_> {
             Self::Task { name } | Self::Workflow { name } => name.to_owned(),
         }
     }
+}
+
+static OBSERVED_IDS: TypedStatement = TypedStatement::new(
+    "durable_observed_definition_ids",
+    "SELECT e.target_kind, e.target_id FROM horsies.horsies_workflow_version_waits e \
+     WHERE e.workflow_version_id = $1 AND e.edge_kind = $2",
+    &[ParameterType::Int4, ParameterType::Int2],
+);
+
+/// The definitions in a version's `observed_definitions`, by id.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ObservedIds {
+    pub task_name_ids: BTreeSet<i32>,
+    pub workflow_ids: BTreeSet<i32>,
+}
+
+/// Reads the whole `observed_definitions` of the version, for a call that
+/// checks many runs.
+///
+/// Errors: a failed statement, or a row with a target kind that the table does
+/// not have.
+pub(crate) async fn observed_ids_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_version_id: i32,
+    deadline: WorkDeadline,
+) -> Result<ObservedIds, BrokerError> {
+    let statement = OBSERVED_IDS
+        .bind()
+        .value(&workflow_version_id)
+        .value(&EDGE_KIND_OBSERVED)
+        .finish();
+    let mut observed = ObservedIds::default();
+    for row in &query_in(tx, log, &statement, deadline).await? {
+        let target_id: i32 = column(row, &OBSERVED_IDS, "target_id")?;
+        match column::<i16>(row, &OBSERVED_IDS, "target_kind")? {
+            1 => observed.task_name_ids.insert(target_id),
+            2 => observed.workflow_ids.insert(target_id),
+            other => {
+                return Err(RowDecodeError::Shape {
+                    statement: OBSERVED_IDS.name(),
+                    reason: format!("a wait edge has the target kind {other}"),
+                }
+                .into());
+            }
+        };
+    }
+    Ok(observed)
 }
 
 /// Whether a definition is in a version's `observed_definitions`.
@@ -148,12 +198,6 @@ pub(crate) fn not_observed(step_seq: i32, definition: ObservedDefinition<'_>) ->
         target: definition.detail_target(),
     })
 }
-
-static LEAF_PRESENT: TypedStatement = TypedStatement::new(
-    "durable_observed_task_leaf_present",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
-    &[ParameterType::Text],
-);
 
 /// Checks the definition of the run that received a signal whose reply a
 /// change member waits for. A receiver with no row is not checked: the member
@@ -223,16 +267,9 @@ pub(crate) async fn watched_task_in(
         return Ok(WatchedTask::NoRow);
     };
     let leaf = retention_leaf_name("horsies_task_runs", run.task_run_id, class_id, meta)?;
-    let present = query_in(
-        tx,
-        log,
-        &LEAF_PRESENT.bind().value(&leaf).finish(),
-        deadline,
-    )
-    .await?;
-    let present = one_row(present, &LEAF_PRESENT)?;
-    if !column::<bool>(&present, &LEAF_PRESENT, "present")? {
-        return Ok(WatchedTask::NoRow);
+    match hold_leaf_in(tx, log, &leaf, deadline).await? {
+        LeafPresence::Present => {}
+        LeafPresence::Missing => return Ok(WatchedTask::NoRow),
     }
     let sql = format!(
         "SELECT tn.name FROM horsies.{leaf} r JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
@@ -251,7 +288,7 @@ pub(crate) async fn watched_task_in(
     match first_row(rows) {
         Some(row) => Ok(WatchedTask::Found {
             name: row.try_get("name").map_err(|cause| {
-                BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
+                BrokerError::from(RowDecodeError::Column {
                     statement: "durable_observed_task_name",
                     column: "name",
                     cause,

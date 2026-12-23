@@ -362,7 +362,8 @@ fn quarantine_defect(call: CallName, detail: &QuarantineDetail) -> BodyCallActio
         | QuarantineDetail::EndHookTargetNotInDefinitions { .. }
         | QuarantineDetail::StepStartDeploymentProblem { .. }
         | QuarantineDetail::ObservedRunNotInDefinitions { .. }
-        | QuarantineDetail::SentRunNotInDefinitions { .. } => BodyCallAction::Defect {
+        | QuarantineDetail::SentRunNotInDefinitions { .. }
+        | QuarantineDetail::DatabaseStatementRefused { .. } => BodyCallAction::Defect {
             subject: format!("ctx.{}", call.wire_text()),
             cause: format!(
                 "the run is quarantined ({}): {}",

@@ -229,7 +229,7 @@ A body reads a stop request with `attempt.stopRequest()`. What stops the body de
 |------|----------------|------------------|-------------------|
 | `"SHARED_ASYNC"` | The body has `cancelGrace` to stop. JavaScript cannot stop a running function: a body that goes on keeps its seat until it settles or its child process is gone. The child process takes no new run, and a new one replaces it. See [A Shared Async Body That Does Not Stop](/horsies/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). | As after a cancel. | The worker waits for the body, up to `shutdownWaitLimit`. |
 | `"SHARED_THREAD"` | The body runs on. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `maxDrainTime` later at the latest. | The worker waits for the body, up to `shutdownWaitLimit`. |
-| `"ISOLATED"` | The child process is killed when `cancelGrace` passes. With `onStopRequest: "LEAVE_TO_BODY"` the body stops itself. | The child process is killed at once. The body gets **no** stop request. | The worker waits for the body, up to `shutdownWaitLimit`. |
+| `"ISOLATED"` | The child process is killed when `cancelGrace` passes. With `onStopRequest: "LEAVE_TO_BODY"` the body stops itself. | As after a cancel. With `onStopRequest: "LEAVE_TO_BODY"` the child process is killed 5 seconds after the timeout. | The worker waits for the body, up to `shutdownWaitLimit`. |
 
 See [Cancellation](/horsies/typescript/tasks/cancellation/#how-a-running-body-stops).
 

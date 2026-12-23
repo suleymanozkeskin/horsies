@@ -18,7 +18,7 @@
 
 use serde::Serialize;
 
-use crate::broker::core_rows::RowDecodeError;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::operations::reads::ExpectedForm;
@@ -106,9 +106,11 @@ impl ExpectedWorkflowRun {
 }
 
 fn another_definition(found: &str) -> Result<DefinitionFit, BrokerError> {
-    let found = RegisteredName::new(found.to_owned()).map_err(|cause| RowDecodeError::Shape {
-        statement: "durable_expected_run_definition",
-        reason: format!("the definition name {found:?} of a run is no registered name: {cause}"),
+    let found = RegisteredName::new(found.to_owned()).map_err(|cause| {
+        ContractBreach::does_not_decode(
+            format!("the stored definition name {found:?} of a run"),
+            cause,
+        )
     })?;
     Ok(DefinitionFit::AnotherDefinition { found })
 }

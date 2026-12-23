@@ -11,7 +11,7 @@ tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransact
 
 ## The Call
 
-`connection` is a driver client with `query(text, params)`, for example a `pg` `Client` that is connected to the horsies database. The body gets a `CallerTransaction` named `tx`. `tx.connection` is the same connection, for your own SQL.
+`connection` is a driver client with `query(text, params)`, for example a `pg` `Client` that is connected to the horsies database. The body gets a `CallerTransaction` named `tx`. `tx.connection` is the same connection, for your own SQL. On a connection of another horsies database a call is refused with `CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
 `place_order.ts`:
 
@@ -171,6 +171,10 @@ In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCoun
 | `CALL_NOT_YET_APPLIED` | The transaction committed. horsies has not applied the call yet. |
 | `CALL_NOT_COMMITTED` | The transaction rolled back. The call never applies. |
 | The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. |
+
+A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
+
+Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `ID_RANGE_CLOSED`, and the run is not made.
 
 ## A Separate Application Database
 

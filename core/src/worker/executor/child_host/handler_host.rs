@@ -38,8 +38,8 @@ use super::handlers::{
     HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS, HANDLER_STATISTICS_INTERVAL,
 };
 use super::host::{
-    boot_failed, run_start_hook, shortage_or, start_child_runtime, AfterHookFailure, ChildHostExit,
-    ChildStartFacts, CHILD_START_HOOK_BOUND,
+    boot_failed, log_no_spans, run_start_hook, shortage_or, start_child_runtime, start_hook_failed,
+    AfterHookFailure, ChildHostExit, ChildStartFacts, CHILD_START_HOOK_BOUND,
 };
 use super::link::{start_control_thread, Flushed, FrameWriter, LeaseIntake};
 use super::relay::ReplyIntake;
@@ -127,22 +127,18 @@ pub(super) fn boot_and_serve_handlers_on(
     let ended_spans = match span_scope_of(runtime, ended_spans, worker_setting) {
         Ok(scope) => scope,
         Err(error) => {
-            return boot_failed(
-                socket,
-                ReportedBootCause::AppLoadFailed,
-                "SpanExporterUnusable",
-                &error.to_string(),
-            );
+            log_no_spans(&error);
+            EndedSpanScope::NoSpans
         }
     };
-    if let Err(exit) = run_start_hook(
+    if let Err(failed) = run_start_hook(
         runtime,
         start_hook,
         ChildStartFacts::Handler,
         CHILD_START_HOOK_BOUND,
         AfterHookFailure::HandlerChildStaysDown,
     ) {
-        return exit;
+        return start_hook_failed(socket, &failed);
     }
     let running = match handlers.start(HANDLER_QUEUE_EVENTS) {
         Ok(running) => running,
@@ -186,7 +182,7 @@ pub(super) fn boot_and_serve_handlers_on(
 /// `runtime`.
 ///
 /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
-/// cannot be built. The cause repeats, so the boot fails.
+/// cannot be built. The child then makes no span ([`log_no_spans`]).
 pub(super) fn span_scope_of(
     runtime: &tokio::runtime::Runtime,
     source: HandlerSpanSource,

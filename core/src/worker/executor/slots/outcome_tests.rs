@@ -1171,10 +1171,7 @@ async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlo
     let cap = std::num::NonZeroUsize::new(256).expect("256");
     let held_ends = crate::worker::held_ends::test_held_ends_bounded(
         cap,
-        crate::worker::held_ends::HeldEndsBounds::of(
-            cap,
-            crate::worker::held_ends::HELD_ENDS_BYTE_BOUND,
-        ),
+        crate::worker::held_ends::HELD_ENDS_BYTE_BOUND,
         crate::worker::liveness::LivenessState::new(tokio_util::sync::CancellationToken::new())
             .gate(),
     );

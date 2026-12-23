@@ -1,6 +1,6 @@
 //! The checks of the live check that read the registry and the open runs:
-//! dropped versions, awaited signals, referenced tasks, graph builders, run
-//! limit seeds, and the codec sample.
+//! dropped versions, awaited signals, referenced tasks, graph builders and run
+//! limit seeds.
 
 #![deny(
     clippy::too_many_lines,
@@ -11,19 +11,13 @@
     clippy::unused_result_ok
 )]
 
-use uuid::Uuid;
-
 use super::{
-    bound, count_of, DecodeSample, LiveFinding, TaskReference, FINDINGS_PER_CHECK_MAXIMUM,
-    OPEN_RUN_COUNT_MAXIMUM,
+    bound, count_of, LiveFinding, TaskReference, FINDINGS_PER_CHECK_MAXIMUM, OPEN_RUN_COUNT_MAXIMUM,
 };
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     RegistrationRequest, RunLimitScope, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
-};
-use crate::core::value_codec::{
-    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 
@@ -136,19 +130,6 @@ static LIMIT_SEEDS: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::Int8,
     ],
-);
-
-static RESULT_SAMPLE: TypedStatement = TypedStatement::new(
-    "check_live_result_sample",
-    concat!(
-        "SELECT ",
-        stored_result_sample_columns!(),
-        stored_result_sample_from!(),
-        "WHERE e.result IS NOT NULL \
-         ORDER BY e.task_run_id DESC \
-         LIMIT $1::bigint"
-    ),
-    &[ParameterType::Int8],
 );
 
 /// The findings of the registry checks, in the order of the checks.
@@ -353,36 +334,6 @@ async fn limit_seeds(
             live_max_open: column(row, &LIMIT_SEEDS, "max_open")?,
             seed_max_open: column(row, &LIMIT_SEEDS, "seed")?,
         });
-    }
-    Ok(findings)
-}
-
-/// Decodes a bounded sample of the newest stored task results with the app's
-/// codec. A result whose key was erased is not a problem.
-pub(super) async fn codec_findings(
-    pool: &CorePool,
-    log: StatementLog,
-    codec: Option<&dyn ValueCodec>,
-    sample: DecodeSample,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &RESULT_SAMPLE, deadline).await?;
-    let limit = bound(sample.values());
-    let read = RESULT_SAMPLE.bind().value(&limit).finish();
-    let rows = query_on(&mut conn, log, &read, deadline).await?;
-    let mut findings = Vec::new();
-    for row in &rows {
-        let task_run_id: Uuid = column(row, &RESULT_SAMPLE, "task_run_id")?;
-        let stored: Vec<u8> = column(row, &RESULT_SAMPLE, "result")?;
-        let owner_root: Option<Uuid> = column(row, &RESULT_SAMPLE, "owner_root_workflow_run_id")?;
-        let chain_root: Option<Uuid> = column(row, &RESULT_SAMPLE, "rerun_root_task_run_id")?;
-        let codec_root = value_tree_root(owner_root, chain_root, task_run_id);
-        let context = CodecContext::new(CodecRole::Output, codec_root);
-        match decode_stored_bytes(codec, &stored, &context) {
-            Ok(_plain) => {}
-            Err(ValueCodecError::Erased(_)) => {}
-            Err(cause) => findings.push(LiveFinding::ValueCodecCannotDecode { task_run_id, cause }),
-        }
     }
     Ok(findings)
 }

@@ -1272,6 +1272,9 @@ pub(crate) fn quarantine_reason_to_core(
         QuarantineReason::StepStartDeploymentProblem => {
             horsies_core::catalog::QuarantineReason::StepStartDeploymentProblem
         }
+        QuarantineReason::DatabaseStatementRefused => {
+            horsies_core::catalog::QuarantineReason::DatabaseStatementRefused
+        }
     }
 }
 
@@ -1321,6 +1324,9 @@ pub(crate) fn quarantine_reason_of_core(
         }
         horsies_core::catalog::QuarantineReason::StepStartDeploymentProblem => {
             QuarantineReason::StepStartDeploymentProblem
+        }
+        horsies_core::catalog::QuarantineReason::DatabaseStatementRefused => {
+            QuarantineReason::DatabaseStatementRefused
         }
     }
 }

@@ -1,9 +1,10 @@
-//! The health report: the facts of the workers and seven checks.
+//! The health report: the facts of the workers and eight checks.
 //!
 //! Each check is a pure decision over a fact type of this module
 //! (`decide_*`); a decision names no clock and reads nothing. The reads that
 //! this module owns ([`read_health`]) fill the facts of the schema, the
-//! workers and the ending runs. The facts of the event feed and of the
+//! workers and the ending runs. The coverage of the due work is the one of the
+//! live check ([`read_class_coverage`]). The facts of the event feed and of the
 //! retention ranges come from [`super::health_facts`], which reads them with
 //! the modules that own those tables; the decisions and their constants stay
 //! here.
@@ -25,8 +26,10 @@ use std::time::Duration;
 use super::child_exits::{read_child_exits, ChildExitsError, WorkerChildExits};
 use super::health_facts::{read_health_inputs, FeedSequencerWatch, HealthInputsError};
 use super::worker_facts::{read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow};
+use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
+use crate::broker::class_coverage_reads::read_class_coverage;
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, non_negative_age_seconds, one_row, query_on,
+    checkout_batch, column, count_column, non_negative_age_seconds, one_row, query_on, ReadUnit,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -88,6 +91,7 @@ pub enum HealthCheckName {
     FeedSequencerLag,
     PinnedRanges,
     EndingRuns,
+    UnservedRoutes,
 }
 
 /// The outcome of one check.
@@ -107,7 +111,7 @@ pub struct HealthCheck {
 }
 
 /// The health report: the worker facts, how the child processes of the
-/// workers ended, and the seven checks.
+/// workers ended, and the eight checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthReport {
     pub workers: WorkerFactsRead,
@@ -198,7 +202,8 @@ pub enum PinnedRangeFacts {
     },
 }
 
-/// The future ranges of one retention class.
+/// The future ranges of one retention class. A class that is kept for ever has
+/// one range that never ends, and it is ahead once its partitions exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClassHorizonFacts {
     pub retention_class_id: i16,
@@ -467,6 +472,41 @@ pub fn decide_ending_runs(facts: &EndingRunFacts) -> HealthCheck {
     )
 }
 
+/// `UnservedRoutes`: fails when due work waits on a route (a queue and an
+/// execution mode) that no live worker serves, or whose serving live workers have
+/// no seat in service. `streams` are the routes with due work.
+pub fn decide_unserved_routes(streams: &[StreamCoverage]) -> HealthCheck {
+    let unserved: Vec<String> = streams
+        .iter()
+        .filter_map(|stream| {
+            let route = format!(
+                "{} work of queue {}",
+                stream.execution.as_str(),
+                stream.queue
+            );
+            match stream.coverage {
+                StreamCoverageState::Served { .. } => None,
+                StreamCoverageState::Unserved => Some(format!("{route} (no live worker)")),
+                StreamCoverageState::NoCapacity { workers } => Some(format!(
+                    "{route} (no seat in service on its {workers} live workers)"
+                )),
+            }
+        })
+        .collect();
+    let detail = match unserved.is_empty() {
+        true => format!(
+            "live workers serve the {} routes with due work",
+            streams.len()
+        ),
+        false => format!("due work waits for a worker: {}", named(&unserved)),
+    };
+    verdict(
+        !unserved.is_empty(),
+        HealthCheckName::UnservedRoutes,
+        detail,
+    )
+}
+
 /// All the facts of one health report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthFacts {
@@ -474,6 +514,8 @@ pub struct HealthFacts {
     pub workers: WorkerFactsRead,
     pub child_exits: Vec<WorkerChildExits>,
     pub ending: EndingRunFacts,
+    /// The coverage of each route with due work.
+    pub routes: Vec<StreamCoverage>,
     pub inputs: HealthInputs,
 }
 
@@ -488,6 +530,7 @@ pub fn build_health_report(facts: HealthFacts) -> HealthReport {
         decide_feed_sequencer_lag(&facts.inputs.feed.sequencer),
         decide_pinned_ranges(&facts.inputs.retention.pinned),
         decide_ending_runs(&facts.ending),
+        decide_unserved_routes(&facts.routes),
     ];
     HealthReport {
         workers: facts.workers,
@@ -554,8 +597,8 @@ pub struct HealthReadSettings<'watch> {
 }
 
 /// Reads the facts of the schema, the workers, the child process exits, the
-/// ending runs, the event feed and the retention ranges, and decides the
-/// seven checks. Writes nothing.
+/// ending runs, the due work, the event feed and the retention ranges, and decides the
+/// eight checks. Writes nothing.
 ///
 /// A first read of a `sequencer_watch` sees a pending group for the first
 /// time, so its waiting time is 0: the sequencer check fails only after a
@@ -571,12 +614,14 @@ pub async fn read_health(
     let workers = read_worker_facts(pool, log).await?;
     let child_exits = read_child_exits(pool, log).await?;
     let ending = read_ending_facts(pool, log).await?;
+    let coverage = read_class_coverage(pool, log, ReadUnit::Caller).await?;
     let inputs = read_health_inputs(pool, log, &settings).await?;
     Ok(build_health_report(HealthFacts {
         schema,
         workers,
         child_exits,
         ending,
+        routes: coverage.streams,
         inputs,
     }))
 }

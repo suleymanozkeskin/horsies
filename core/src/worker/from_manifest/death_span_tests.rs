@@ -105,6 +105,11 @@ async fn scene_with_a_begun_attempt_of_a_beating_worker() -> Scene {
     let _first_stopped = first.stop().await;
     pause_the_default_queue(&database, false).await;
     let lost_worker_id = register_lost_worker(&database).await;
+    crate::test_support::set_death_spans(
+        database.url(),
+        Duration::from_micros(short_timing_recovery().death_span_micros()),
+    )
+    .await;
     begin_the_run_on(&database, &pool, lost_worker_id, run).await;
     let serving = RunningWorker::start(
         short_timing_manifest(&database, Path::new(&directory.file("serving.pid"))),

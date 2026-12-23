@@ -22,7 +22,7 @@ use super::test_fixture::{
     range_of, rows_of, valid_purge_indexes, Members, PinnedLeaf, DAY_SECONDS, KEEP, MAIN,
     PASS_LIMIT, PAST_PERIOD_DAYS,
 };
-use super::{run_purge_pass, PurgeEnd, PurgeOptions, RangePurgeOutcome, SealOutcome};
+use super::{run_purge_pass, PurgeEnd, PurgeOptions, PurgePlaces, RangePurgeOutcome, SealOutcome};
 use crate::broker::claims::{release_begun_attempt, ReleaseBegunAttemptOutcome};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
@@ -155,8 +155,9 @@ async fn live_tree_kept_ended_purged() {
 /// Runs passes until one purged a range with at least one committed batch;
 /// returns that range pass.
 async fn first_purging_pass(pool: &CorePool, options: &PurgeOptions) -> super::RangePurged {
+    let mut places = PurgePlaces::default();
     for _ in 0..PASS_LIMIT {
-        let report = run_purge_pass(pool, StatementLog::Off, options)
+        let report = run_purge_pass(pool, StatementLog::Off, options, &mut places)
             .await
             .expect("a purge pass");
         let purged = report.ranges.into_iter().find_map(|outcome| match outcome {
@@ -166,7 +167,8 @@ async fn first_purging_pass(pool: &CorePool, options: &PurgeOptions) -> super::R
             | RangePurgeOutcome::ClosedWithoutLiveWork { .. }
             | RangePurgeOutcome::NoLongerEligible { .. }
             | RangePurgeOutcome::LeafNotAttached { .. }
-            | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. } => None,
+            | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. }
+            | RangePurgeOutcome::IndexWorkHeldByAnotherWorker { .. } => None,
         });
         if let Some(purged) = purged {
             return purged;
@@ -360,7 +362,7 @@ async fn send_plain_task(fx: &TaskSendFixture, class: i16) -> Uuid {
 }
 
 /// The rows of the plain task runs `ids` over the six task fact tables.
-async fn plain_rows_of(client: &Client, ids: &[Uuid]) -> i64 {
+pub(super) async fn plain_rows_of(client: &Client, ids: &[Uuid]) -> i64 {
     let mut total = 0_i64;
     for spec in TASK_FACT_TABLES {
         let sql = format!(
