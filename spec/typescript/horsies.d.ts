@@ -778,6 +778,9 @@ export interface TaskRunIsStepOfWorkflowRun extends FlatReason<"TASK_RUN_IS_STEP
 }
 /** A run cannot command itself; return or end from its body. */
 export interface CommandOnOwnRun extends FlatReason<"COMMAND_ON_OWN_RUN", "AFTER_CALL_CHANGE"> {}
+/** Only from `attempt.app`: the attempt that made the call ended or lost its claim before the call committed. Nothing was
+ * written. */
+export interface AttemptLostClaim extends FlatReason<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
 /** The command id was used for another command. A command id belongs to one command. */
 export interface CommandIdReused extends FlatReason<"COMMAND_ID_REUSED", "AFTER_CALL_CHANGE"> {}
 /** (`unblock`) The run is not quarantined now. */
@@ -914,6 +917,7 @@ export type Reason =
   | CancelRefusedTaskRunning
   | TaskRunIsStepOfWorkflowRun
   | CommandOnOwnRun
+  | AttemptLostClaim
   | CommandIdReused
   | NotQuarantined
   | QuarantineNotCurrent
@@ -967,6 +971,7 @@ export type ReasonCode =
   | "CANCEL_REFUSED_TASK_RUNNING"
   | "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
   | "COMMAND_ON_OWN_RUN"
+  | "ATTEMPT_LOST_CLAIM"
   | "COMMAND_ID_REUSED"
   | "NOT_QUARANTINED"
   | "QUARANTINE_NOT_CURRENT"
@@ -2720,6 +2725,7 @@ export type HeldSendBatchKeyedReason =
   | ApplyRefused<ApplyRefusedFaults>;
 /** Every reason of `NOT_SENT`. */
 export type NotSentReason =
+  | AttemptLostClaim
   | SendReason
   | SendKeyedReason
   | SendBatchReason
@@ -2840,6 +2846,7 @@ export type HeldStartBatchKeyedReason =
   | ApplyRefused<ApplyRefusedFaults>;
 /** Every reason of `NOT_STARTED`. */
 export type NotStartedReason =
+  | AttemptLostClaim
   | StartReason
   | StartKeyedReason
   | StartBatchReason
@@ -2956,6 +2963,7 @@ export type OutboxSignalReason = OutboxCallTransactionFailure | OutboxCallFaults
 export type HeldSignalReason = SignalTargetReason | ValueErased | ApplyRefused<ApplyRefusedFaults>;
 /** Every reason of `NOT_SIGNALED`. */
 export type NotSignaledReason =
+  | AttemptLostClaim
   | SignalReason
   | RepeatSignalReason
   | RecordedSignalReason
@@ -3227,14 +3235,14 @@ export type MoveToVersionReason =
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal
   | CommandMoveVersionFaults;
-/** The reasons of a command of the app (`"APP"`), of `attempt.app` (`"NO_WAIT"`: a run cannot command itself), or of a
- * durable body (`"RECORDED"`: a recorded call answers no passing fault). */
+/** The reasons of a command of the app (`"APP"`), of `attempt.app` (`"NO_WAIT"`: a run cannot command itself, and the
+ * attempt must hold its claim), or of a durable body (`"RECORDED"`: a recorded call answers no passing fault). */
 type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
 type CommandReasonOf<Self extends CommandCaller, Domain extends Reason, Faults extends Reason, RecordedFaults extends Reason> =
   Self extends "APP"
     ? Domain | CommandIdReused | Faults
     : Self extends "NO_WAIT"
-      ? Domain | CommandIdReused | CommandOnOwnRun | Faults
+      ? Domain | CommandIdReused | CommandOnOwnRun | AttemptLostClaim | Faults
       : Domain | CommandOnOwnRun | RecordedFaults;
 /** A command answers its own fact `A`, `ALREADY_IN_TARGET_STATE` (when `Already` is), `NOT_APPLIED`, or (outside a
  * durable body) `MAYBE_APPLIED`. */
@@ -3250,6 +3258,7 @@ export type NotAppliedReason =
   | RequestEndReason
   | MoveToVersionReason
   | CommandOnOwnRun
+  | AttemptLostClaim
   | RecordedCommandFaults
   | RecordedRequestEndFaults
   | RecordedMoveVersionFaults
@@ -4301,76 +4310,95 @@ export interface SignalOptions {
 /** The options of a signal-or-start: the start, the key, and the signal. */
 export interface SignalOrStartOptions extends KeyedStartOptions, SignalOptions {}
 
+/** Who makes a write call: the app (`"APP"`) or `attempt.app` (`"NO_WAIT"`). */
+type WriteCaller = "APP" | "NO_WAIT";
+/** The refusal `Refused` of a call whose attempt lost its claim: only a call of `attempt.app` gives it. */
+type LostClaimOf<Self extends WriteCaller, Refused> = Self extends "NO_WAIT" ? Refused : never;
+/** The refusal of a lost claim, in the form of the repeat outcome `O`. A lost rerun is no call of `attempt.app`. */
+type LostClaimOfRepeat<O> = O extends { readonly kind: "NOT_SENT" }
+  ? NotSent<AttemptLostClaim>
+  : O extends { readonly kind: "NOT_STARTED" }
+    ? NotStarted<AttemptLostClaim>
+    : O extends { readonly kind: "NOT_SIGNALED" }
+      ? NotSignaled<AttemptLostClaim>
+      : never;
+
+/** The outcomes that `repeat` can give to the caller `Self`. A rerun is no call of `attempt.app`, so its `repeat` refuses
+ * a `MAYBE_RERUN` by type. */
+type RepeatOutcomeFor<Self extends WriteCaller> = Self extends "NO_WAIT"
+  ? { readonly kind: Exclude<OutcomeKind, "RERUN" | "NOT_RERUN" | "MAYBE_RERUN"> }
+  : unknown;
+
 /** The calls that do not wait for another run, on the app and on `attempt.app`. horsies repeats a lost write and
  * retries a passing fault inside `giveUpAfter`, always with the same run id. */
-interface WriteCalls {
+interface WriteCalls<Self extends WriteCaller> {
   /** Sends a task run with no key. A lost reply is repaired by `app.repeat`. */
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: SendOptions,
-  ): Promise<SendOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<SendOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
   /** Sends a task run with a key: `KEY_CONFLICT` is one more outcome, and a lost reply is repaired by the same call. */
   sendKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options: KeyedSendOptions,
-  ): Promise<KeyedSendOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<KeyedSendOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
   /** Sends every item in one transaction, or none (1 to 1,000 items). An item has no key. */
   sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
-  ): Promise<SendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<SendBatchOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
   /** Sends every keyed item in one transaction, or none (1 to 1,000 items). */
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
-  ): Promise<KeyedSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<KeyedSendBatchOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
   /** Starts a workflow run with no key. A graph run is built by its first wake-up. */
   start<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: StartOptions,
-  ): Promise<StartOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<StartOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   start<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options?: StartOptions,
-  ): Promise<StartOutcome<GraphRunRef<I, O>>>;
+  ): Promise<StartOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options: KeyedStartOptions,
-  ): Promise<KeyedStartOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<KeyedStartOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options: KeyedStartOptions,
-  ): Promise<KeyedStartOutcome<GraphRunRef<I, O>>>;
+  ): Promise<KeyedStartOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   /** Starts every item in one transaction, or none (1 to 1,000 items). */
   startBatch<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<StartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<StartBatchOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatch<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<StartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<StartBatchOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<KeyedStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<KeyedStartBatchOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatchKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<KeyedStartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<KeyedStartBatchOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   /** Sends a signal with no reply type to a workflow run. The lost reply follows the dedup key. */
   signal<N extends string, P, const Opt extends SignalOptions = {}>(
     run: AnyWorkflowRunRef,
     signal: SignalDefinition<N, P, never>,
     payload: NoInfer<P>,
     options?: Opt,
-  ): Promise<SignalOutcome<SignalSent, SignalLostReply<Opt>>>;
+  ): Promise<SignalOutcome<SignalSent, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaled<AttemptLostClaim>>>;
   /** Sends a signal with the reply type `R` to a durable-function run (a graph takes no reply). Wait for the reply with
    * `app.waitReply(signaled.sent, ...)`. */
   signal<N extends string, P, R, const Opt extends SignalOptions = {}>(
@@ -4378,7 +4406,7 @@ interface WriteCalls {
     signal: SignalDefinition<N, P, R>,
     payload: NoInfer<P>,
     options?: Opt,
-  ): Promise<SignalOutcome<SentAnswer<R>, SignalLostReply<Opt>>>;
+  ): Promise<SignalOutcome<SentAnswer<R>, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaled<AttemptLostClaim>>>;
   /** In one transaction: signals the open run of the key, or starts a run with the key and the signal. The lost reply
    * follows the dedup key. */
   signalOrStart<I, O, E, N extends string, P, R, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
@@ -4387,14 +4415,14 @@ interface WriteCalls {
     signal: SignalDefinition<N, P, R>,
     payload: NoInfer<P>,
     options: Opt,
-  ): Promise<SignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>, SignalLostReply<Opt>>>;
+  ): Promise<SignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
   signalOrStart<I, O, N extends string, P, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, never>,
     payload: NoInfer<P>,
     options: Opt,
-  ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent, SignalLostReply<Opt>>>;
+  ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
   /** One read of the state of another run (not for polling loops in a task body). */
   state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunState>>;
   state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunState>>;
@@ -4408,12 +4436,13 @@ interface WriteCalls {
    * call if it committed, else it applies the same request now, with the same run id. A lost write with a key is
    * repaired by the same call again, so the type refuses it here; so is the `MAYBE_…` of a command, a schedule create,
    * a schedule fire and a `signalOrStart` (see each outcome). */
-  repeat<O>(maybe: Repeatable<O>): Promise<O>;
+  repeat<O extends RepeatOutcomeFor<Self>>(maybe: Repeatable<O>): Promise<O | LostClaimOf<Self, LostClaimOfRepeat<O>>>;
 }
 
 /** The calls of a task body that send, start, signal, read once or command. It has no wait: a body must not hold its
- * seat while another run needs one. */
-export interface NoWaitApp extends WriteCalls, RunCommands<"NO_WAIT"> {}
+ * seat while another run needs one. A call commits only while the attempt holds its claim: after that it gives
+ * `ATTEMPT_LOST_CLAIM`, and nothing was written. */
+export interface NoWaitApp extends WriteCalls<"NO_WAIT">, RunCommands<"NO_WAIT"> {}
 
 /** One attempt of a task run, as its body sees it. */
 export interface Attempt {
@@ -5619,7 +5648,7 @@ export interface WorkerStopped {
 /** The app (async only). Every call names its target first. A call of the app inside a worker child process is a
  * defect: code in a worker uses its own caller (`attempt.app`, the workflow context). It closes at the end of an
  * `await using` block. */
-export interface Horsies extends WriteCalls, RunCommands<"APP"> {
+export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   readonly schedules: Schedules;
   readonly queues: Queues;
   readonly limits: Limits;
@@ -7971,15 +8000,16 @@ export type ServeDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" | "DATABASE_SERVER_VERSION_UNSUPPORTED"
-  | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT" | "WORKFLOW_FORM_CONFLICT"
-  | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "REGISTRY_ID_RANGE_EXHAUSTED"
-  | "END_HOOK_TARGET_MAXIMUM_REACHED" | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
-  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX"
-  | "WORKER_ALLOWED_CPUS_UNREADABLE" | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE"
-  | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED"
-  | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED"
-  | "CHILD_BASELINE_OVER_LIMIT" | "SESSION_URL_KEEPS_NO_SESSION_STATE" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
-  | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK" | "QUEUE_NOT_REGISTERED";
+  | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT"
+  | "WORKFLOW_FORM_CONFLICT" | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA"
+  | "REGISTRY_ID_RANGE_EXHAUSTED" | "END_HOOK_TARGET_MAXIMUM_REACHED" | "APP_DATABASE_IS_HORSIES_DATABASE"
+  | "APP_DATABASE_OUTBOX_SCHEMA_OLD" | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" | "WORKER_HOST_NAME_INVALID"
+  | "WORKER_PLACEMENT_NOT_ON_LINUX" | "WORKER_ALLOWED_CPUS_UNREADABLE" | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE"
+  | "WORKER_CPU_TOPOLOGY_UNREADABLE" | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM"
+  | "WORKER_THREAD_CPUS_REFUSED" | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
+  | "CHILD_SLOT_DEFECTS_REPEATED" | "CHILD_BASELINE_OVER_LIMIT" | "SESSION_URL_KEEPS_NO_SESSION_STATE"
+  | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED" | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK"
+  | "QUEUE_NOT_REGISTERED";
 export type ServeInvalid = "WORKER_CONFIG_MISSING" | "WORKER_ENTRY_NOT_RERUNNABLE";
 export type ServeFaults = TransientError<ServeTransient> | DeployError<ServeDeploy> | InvalidCall<ServeInvalid>;
 
@@ -8004,9 +8034,9 @@ export type TestCreateDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" | "DATABASE_SERVER_VERSION_UNSUPPORTED"
-  | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT" | "WORKFLOW_FORM_CONFLICT"
-  | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "REGISTRY_ID_RANGE_EXHAUSTED"
-  | "END_HOOK_TARGET_MAXIMUM_REACHED";
+  | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT"
+  | "WORKFLOW_FORM_CONFLICT" | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA"
+  | "REGISTRY_ID_RANGE_EXHAUSTED" | "END_HOOK_TARGET_MAXIMUM_REACHED";
 export type TestCreateInvalid = "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "COUNT_OUT_OF_RANGE";
 export type TestCreateFaults =
   | TransientError<TestCreateTransient> | DeployError<TestCreateDeploy> | InvalidCall<TestCreateInvalid>;
@@ -8175,19 +8205,20 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 // profile task_run_end
 export type TaskRunEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
-  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR"
-  | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED"
-  | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE"
-  | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT"
-  | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY"
-  | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED"
-  | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET"
-  | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
+  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR"
+  | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED"
+  | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED"
+  | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND"
+  | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT"
+  | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED"
+  | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 export type TaskRunEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8200,20 +8231,20 @@ export type TaskRunEndReason =
 // profile step_end
 export type StepEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
-  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR"
-  | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED"
-  | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE"
-  | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT"
-  | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY"
-  | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED"
-  | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET"
-  | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "STEP_INPUT_REFUSED"
-  | "RUN_LIMIT_FULL";
+  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR"
+  | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED"
+  | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED"
+  | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND"
+  | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT"
+  | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED"
+  | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
 export type StepEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8254,20 +8285,21 @@ export type ChildEndReason =
 // profile node_end
 export type NodeEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
-  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR"
-  | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED"
-  | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE"
-  | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT"
-  | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY"
-  | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED"
-  | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET"
-  | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "FAILED_BY_OPERATOR"
-  | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT";
+  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR"
+  | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED"
+  | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED"
+  | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND"
+  | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT"
+  | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED"
+  | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
+  | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT";
 export type NodeEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"

@@ -226,7 +226,8 @@ async fn waiter_owed_an_end(h: &GraphTestHarness) -> (Uuid, Uuid) {
     (waiter, target)
 }
 
-/// A session that holds the wake-up entry of `run` with a row lock: a pass
+/// A session that holds the wake-up entry of `run` with `FOR SHARE`, which stops
+/// the `FOR NO KEY UPDATE` of an arm (`FOR KEY SHARE` lets it pass): a pass
 /// that wakes `run` waits for it after its lock S of `run`, its waiter row
 /// delete and its item.
 async fn gate_on_wake_up_entry(h: &GraphTestHarness, run: Uuid) -> Holder {
@@ -234,7 +235,7 @@ async fn gate_on_wake_up_entry(h: &GraphTestHarness, run: Uuid) -> Holder {
     gate.begin().await;
     let held = gate
         .query(
-            "SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR KEY SHARE",
+            "SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR SHARE",
             &[&run],
         )
         .await;

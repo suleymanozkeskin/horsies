@@ -3,7 +3,6 @@
 export * from "../api/types.ts";
 
 export type {
-  AttemptLostClaim,
   BatchItem,
   CapNamespace,
   ChangeOfNamespace,

@@ -1112,6 +1112,7 @@ impl CorePool {
             plan: self.plan,
             feed_tap: self.feed_tap.get().cloned(),
             commit_bell: self.commit_bell.get().cloned(),
+            claim_of_call: super::claim_of_call::claim_of_running_call(),
             #[cfg(test)]
             statements_sent: Arc::clone(&self.statements_sent),
             #[cfg(test)]
@@ -1324,6 +1325,10 @@ pub struct PooledConnection {
     pub(super) feed_tap: Option<Arc<FeedTap>>,
     /// The commit bell of the pool at the checkout of this connection.
     pub(super) commit_bell: Option<Arc<tokio::sync::Notify>>,
+    /// The claim that each commit on this connection holds
+    /// ([`super::claim_of_call`]): the one of the call that checked it out;
+    /// `None` for work that is no call of an attempt.
+    pub(super) claim_of_call: Option<super::claim_of_call::ClaimOfCall>,
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
     /// The server process id that the step gate of this checkout read
