@@ -4,6 +4,7 @@
 //! - A body that bounds its own calls to horsies by a timer goes on, and the other runs of its process go on.
 //! - A chunk that the body writes after a write that it dropped is stored.
 //! - The work that a body starts sees the stop request of its attempt.
+//! - A send through `attempt.app` of an attempt that lost its claim writes nothing and answers the lost claim.
 //! - The timeout of a run does not count the encode of its output: a body that returned in time completes its run.
 
 use std::path::{Path, PathBuf};
@@ -12,9 +13,10 @@ use std::time::{Duration, Instant};
 
 use horsies::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, CancelScope, Client, Config, Database,
-    Definitions, Execution, IsolatedProcesses, NoError, OutputWaitAnswer, PublishedValue, Retry,
-    SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StopRequestAnswer,
-    Task, TaskCall, TaskRunRef, TaskSpec, Value, Worker, blocking,
+    Definitions, Execution, IsolatedProcesses, NoError, NoWaitSendReason, OutputWaitAnswer,
+    PublishedValue, Retry, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
+    SharedThreadProcesses, StopRequestAnswer, Task, TaskCall, TaskRunRef, TaskSpec, Value, Worker,
+    blocking,
 };
 use horsies_test_support::checks::Checks;
 use horsies_test_support::database::TestDatabase;
@@ -262,6 +264,35 @@ impl Task for ReturnsInItsOwnProcess {
     }
 }
 
+/// Sends through `attempt.app` when the file `<marker>.send_now` exists, and writes what the send answered.
+struct SendsWhenTold;
+
+#[horsies::task]
+impl Task for SendsWhenTold {
+    const NAME: &'static str = "attempt_live_sends_when_told";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(60)).retry(Retry::none())
+    }
+    async fn run(attempt: Attempt, marker: String) -> Result<String, AttemptStop<NoError>> {
+        written(&marker, "started");
+        while !Path::new(&format!("{marker}.send_now")).exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let late = Neighbour::call(marker.clone()).delay(Duration::from_secs(3_600));
+        let answered = match attempt.app().send(late).await {
+            SendOutcome::NotSent(NoWaitSendReason::AttemptLostClaim(_lost)) => {
+                "the attempt lost its claim".to_owned()
+            }
+            other => format!("{other:?}"),
+        };
+        written(&marker, &answered);
+        Ok("sent".to_owned())
+    }
+}
+
 /// Writes `text` into the file `path` in one step (a rename), so that a reader never sees a part of it.
 fn written(path: &str, text: &str) {
     let part = format!("{path}.part");
@@ -279,6 +310,7 @@ fn definitions() -> Definitions {
         .task::<ReturnsOnAnAsyncSeat>()
         .blocking_task::<ReturnsOnAThreadSeat>()
         .task::<ReturnsInItsOwnProcess>()
+        .task::<SendsWhenTold>()
 }
 
 /// One process of each kind, so that the shared runs of a mode are neighbours.
@@ -312,7 +344,11 @@ fn main() {
         }),
         Err(_not_a_worker) => {
             type Check = (&'static str, fn() -> Result<(), String>);
-            let checks: [Check; 5] = [
+            let checks: [Check; 6] = [
+                (
+                    "a_send_of_an_attempt_that_lost_its_claim_writes_nothing_and_answers_the_lost_claim",
+                    || runtime().block_on(send_after_a_lost_claim()),
+                ),
                 (
                     "a_body_that_bounds_its_calls_by_a_timer_goes_on_and_so_do_its_neighbours",
                     || runtime().block_on(bounded_calls()),
@@ -503,6 +539,41 @@ async fn chunk_after_a_dropped_write() -> Result<(), String> {
             "1:last" | "1:dropped 2:last" | "1:last 2:dropped",
         ) => Ok(()),
         (end, chunks) => Err(format!("the run: {end}, its chunks: {chunks}")),
+    }
+}
+
+async fn send_after_a_lost_claim() -> Result<(), String> {
+    let database = TestDatabase::create().await;
+    let markers = Markers::create(&database);
+    let client = client_of(&database);
+    let _worker = WorkerProcess::start(database.url());
+    let marker = markers.path("late");
+    let _run = sent(&client, || SendsWhenTold::call(marker.clone())).await?;
+    let _started = marker_text(&marker, "").await?;
+    let session = database.connect().await;
+    // State 3 is an entry whose attempt runs: another claim takes it.
+    let taken = session
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue \
+             SET claim_generation = nextval('horsies.horsies_claim_generation') WHERE state = 3",
+            &[],
+        )
+        .await
+        .expect("give the entry another claim");
+    written(&format!("{marker}.send_now"), "");
+    let answered = marker_text(&marker, "started").await?;
+    let entries: i64 = session
+        .query_one("SELECT count(*) FROM horsies.horsies_attempt_queue", &[])
+        .await
+        .expect("count the entries")
+        .get(0);
+    client.close().await;
+    match (taken, answered.as_str(), entries) {
+        // The one entry is the one of the sender itself.
+        (1, "the attempt lost its claim", 1) => Ok(()),
+        other => Err(format!(
+            "entries taken, answer, entries after it: {other:?}"
+        )),
     }
 }
 
