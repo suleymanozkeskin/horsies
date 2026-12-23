@@ -10,7 +10,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::HashMap;
 
 use axum::extract::{RawQuery, State};
 use axum::routing::get;
@@ -146,7 +146,7 @@ fn span_at(
 /// were sent before the read, or they are workflow runs, and they count for the
 /// whole time. With them, the last point has the line that the limit has now.
 fn other_lines(limit: &LimitSpans) -> Vec<KeyLine> {
-    let mut read: BTreeMap<Uuid, u32> = BTreeMap::new();
+    let mut read: HashMap<Uuid, u32> = HashMap::new();
     for span in &limit.spans {
         if span.standing == SpanStanding::InLine {
             *read.entry(span.key_digest).or_default() += 1;
@@ -165,39 +165,55 @@ fn other_lines(limit: &LimitSpans) -> Vec<KeyLine> {
         .collect()
 }
 
-/// The load of a limit at the instants of the window.
-struct LoadOfLimit<'a> {
-    limit: &'a LimitSpans,
-    reuse: TimeDelta,
+/// The load of `limit` at `instants`, whose last one is `as_of`. Each run is
+/// looked at once for each instant, and each key is found once for each run.
+fn points_of(
+    limit: &LimitSpans,
+    instants: &[DateTime<Utc>],
     as_of: DateTime<Utc>,
-    others: Vec<KeyLine>,
-}
-
-impl LoadOfLimit<'_> {
-    fn point(&self, at: DateTime<Utc>) -> LoadPointView {
-        let (mut held, mut cooling, mut waiting) = (0, 0, 0);
-        let mut keys = BTreeSet::new();
-        for span in &self.limit.spans {
-            match span_at(span, self.reuse, at, self.as_of) {
+) -> Vec<LoadPointView> {
+    // A reuse time past the range of a time difference never ends.
+    let reuse = TimeDelta::from_std(limit.place_reuse).unwrap_or(TimeDelta::MAX);
+    let mut points: Vec<LoadPointView> = instants
+        .iter()
+        .map(|at| LoadPointView {
+            at: *at,
+            held: 0,
+            cooling: 0,
+            waiting: 0,
+            ceiling: 0,
+        })
+        .collect();
+    // For each key, the instants at which a run of it holds, cools or waits.
+    let mut in_use: HashMap<Uuid, Vec<bool>> = HashMap::new();
+    let unused = || vec![false; instants.len()];
+    for span in &limit.spans {
+        let key = in_use.entry(span.key_digest).or_insert_with(unused);
+        for (point, key_in_use) in points.iter_mut().zip(key) {
+            match span_at(span, reuse, point.at, as_of) {
                 SpanAt::Nothing => continue,
-                SpanAt::Waits => waiting += 1,
-                SpanAt::Holds => held += 1,
-                SpanAt::Cools => cooling += 1,
+                SpanAt::Waits => point.waiting += 1,
+                SpanAt::Holds => point.held += 1,
+                SpanAt::Cools => point.cooling += 1,
             }
-            let _new = keys.insert(span.key_digest);
-        }
-        for line in &self.others {
-            waiting += line.in_line;
-            let _new = keys.insert(line.key_digest);
-        }
-        LoadPointView {
-            at,
-            held,
-            cooling,
-            waiting,
-            ceiling: i64::try_from(keys.len()).unwrap_or(i64::MAX) * i64::from(self.limit.max_open),
+            *key_in_use = true;
         }
     }
+    for line in other_lines(limit) {
+        in_use
+            .entry(line.key_digest)
+            .or_insert_with(unused)
+            .fill(true);
+        for point in &mut points {
+            point.waiting += line.in_line;
+        }
+    }
+    for key in in_use.values() {
+        for (point, key_in_use) in points.iter_mut().zip(key) {
+            point.ceiling += i64::from(limit.max_open) * i64::from(*key_in_use);
+        }
+    }
+    points
 }
 
 /// The value at `percent` of the sorted `waits`: the smallest value that at
@@ -239,19 +255,12 @@ pub(crate) fn load_view(read: &LimitLoadRead) -> LoadView {
         .iter()
         .filter_map(|limit| {
             let runs = limit.spans.iter().filter(|span| span.is_drawn).count();
-            let load = LoadOfLimit {
-                limit,
-                // A reuse time past the range of a time difference never ends.
-                reuse: TimeDelta::from_std(limit.place_reuse).unwrap_or(TimeDelta::MAX),
-                as_of: read.as_of,
-                others: other_lines(limit),
-            };
             // A limit with no drawn run has no load over the drawn time.
             (runs > 0).then(|| LimitLoadView {
                 name: limit.limit_name.clone(),
                 runs,
                 wait: wait_of(&limit.spans),
-                points: instants.iter().map(|at| load.point(*at)).collect(),
+                points: points_of(limit, &instants, read.as_of),
             })
         })
         .collect();
