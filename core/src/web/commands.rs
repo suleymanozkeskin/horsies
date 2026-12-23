@@ -39,7 +39,7 @@ use crate::operations::commands::{
     VersionNumber, WorkflowCommandFacts,
 };
 use crate::operations::ops::DrainWorker;
-use crate::operations::reads::ExpectedDefinition;
+use crate::operations::reads::{ExpectedDefinition, ExpectedForm};
 use crate::operations::CallCopy;
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
@@ -408,6 +408,7 @@ async fn workflow_command(
     let facts = WorkflowCommandFacts {
         run,
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         command_id: head.command_id,
         reason: head.reason,
     };

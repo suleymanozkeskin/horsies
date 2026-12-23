@@ -40,7 +40,7 @@ use super::{
     RecordedStepWrite, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, roll_back};
+use crate::broker::core_rows::roll_back;
 use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{
     cancel_task_run_in_tx, check_cancel_reason, CancelScope, CancelTaskRunError,
@@ -231,8 +231,11 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -250,16 +253,7 @@ impl DurableContext {
                 RecordedWorkflowCommand::Refused(CommandRefusal::RunOfAnotherDefinition { found })
             }
             (LocatedWorkflowTarget::Located(loc), DefinitionFit::Fits) => {
-                let command = WorkflowRunCommand {
-                    target: loc,
-                    command_id: self.recorded_command_id(step_seq),
-                    operator_reason: reason.to_owned(),
-                    issuer: CommandIssuer::DurableRun {
-                        workflow_run_id: self.wake_up.workflow_run_id(),
-                        step_seq,
-                    },
-                    action,
-                };
+                let command = self.command_of_step(step_seq, loc, action, reason);
                 let outcome = run_command_locked_in_tx(&mut tx, self.log, &command, deadline).await;
                 recorded_command_of(&command, outcome)?
             }
@@ -281,6 +275,27 @@ impl DurableContext {
 }
 
 impl DurableContext {
+    /// The command `action` on the run `target`, issued by the step `step_seq` of
+    /// this run.
+    fn command_of_step(
+        &self,
+        step_seq: i32,
+        target: WorkflowRunLocation,
+        action: WorkflowRunCommandAction,
+        reason: &str,
+    ) -> WorkflowRunCommand {
+        WorkflowRunCommand {
+            target,
+            command_id: self.recorded_command_id(step_seq),
+            operator_reason: reason.to_owned(),
+            issuer: CommandIssuer::DurableRun {
+                workflow_run_id: self.wake_up.workflow_run_id(),
+                step_seq,
+            },
+            action,
+        }
+    }
+
     /// The locks of a recorded command or a recorded end request on a
     /// located target: the run rows of this run and of the target in id
     /// order, then lock X of both in key order with this run's fence. No row
@@ -531,8 +546,11 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await

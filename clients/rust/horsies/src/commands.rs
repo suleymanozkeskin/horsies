@@ -29,6 +29,7 @@ use crate::reasons::*;
 use crate::refusal_map::{
     AnyRefusal, FromAnyRefusal, RefusalForm, any_refusal, from_any, refusal_of,
 };
+use crate::run_ops::NamedWorkflow;
 use crate::runs::*;
 use crate::state_map::command_applied_of;
 use crate::wire::{self, Args};
@@ -328,10 +329,11 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
     }
 }
 
-fn workflow_args(id: &WorkflowRunId, name: &str, reason: &str) -> Args {
+fn workflow_args(id: &WorkflowRunId, named: NamedWorkflow<'_>, reason: &str) -> Args {
     Args::new()
         .typed("run", &id.to_core())
-        .plain("expected", wire::expected_member(name))
+        .plain("expected", wire::expected_member(named.name))
+        .typed("form", &named.form)
         .plain("reason", json!(reason))
 }
 
@@ -346,12 +348,12 @@ fn running_steps_text(steps: RunningSteps) -> &'static str {
 pub(crate) async fn cancel_workflow<N: FromAnyRefusal>(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     how: RunningSteps,
     reason: &str,
 ) -> CommandOutcome<N> {
     let args =
-        workflow_args(id, name, reason).plain("running_steps", json!(running_steps_text(how)));
+        workflow_args(id, named, reason).plain("running_steps", json!(running_steps_text(how)));
     let request = match request_of::<_, N>(args.read::<EndingArgs>(CallName::CancelRun)) {
         Ok(request) => request,
         Err(refused) => return refused.into(),
@@ -366,11 +368,11 @@ pub(crate) async fn cancel_workflow<N: FromAnyRefusal>(
 pub(crate) async fn fail_workflow<N: FromAnyRefusal>(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     running_steps: RunningSteps,
     reason: &str,
 ) -> CommandOutcome<N> {
-    let args = workflow_args(id, name, reason)
+    let args = workflow_args(id, named, reason)
         .plain("running_steps", json!(running_steps_text(running_steps)));
     let request = match request_of::<_, N>(args.read::<EndingArgs>(CallName::FailWorkflowRun)) {
         Ok(request) => request,
@@ -386,10 +388,10 @@ pub(crate) async fn fail_workflow<N: FromAnyRefusal>(
 pub(crate) async fn pause_workflow<N: FromAnyRefusal>(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     reason: &str,
 ) -> CommandOutcome<N> {
-    let read = workflow_args(id, name, reason).read::<WorkflowRunArgs>(CallName::PauseWorkflowRun);
+    let read = workflow_args(id, named, reason).read::<WorkflowRunArgs>(CallName::PauseWorkflowRun);
     let request = match request_of::<_, N>(read) {
         Ok(request) => request,
         Err(refused) => return refused.into(),
@@ -404,10 +406,11 @@ pub(crate) async fn pause_workflow<N: FromAnyRefusal>(
 pub(crate) async fn resume_workflow<N: FromAnyRefusal>(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     reason: &str,
 ) -> CommandOutcome<N> {
-    let read = workflow_args(id, name, reason).read::<WorkflowRunArgs>(CallName::ResumeWorkflowRun);
+    let read =
+        workflow_args(id, named, reason).read::<WorkflowRunArgs>(CallName::ResumeWorkflowRun);
     let request = match request_of::<_, N>(read) {
         Ok(request) => request,
         Err(refused) => return refused.into(),
@@ -422,11 +425,11 @@ pub(crate) async fn resume_workflow<N: FromAnyRefusal>(
 pub(crate) async fn unblock_workflow<N: FromAnyRefusal>(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     quarantine: &QuarantineId,
     reason: &str,
 ) -> CommandOutcome<N> {
-    let args = workflow_args(id, name, reason).typed("quarantine", &quarantine.to_core());
+    let args = workflow_args(id, named, reason).typed("quarantine", &quarantine.to_core());
     let request = match request_of::<_, N>(args.read::<UnblockArgs>(CallName::UnblockWorkflowRun)) {
         Ok(request) => request,
         Err(refused) => return refused.into(),
@@ -441,7 +444,7 @@ pub(crate) async fn unblock_workflow<N: FromAnyRefusal>(
 pub(crate) async fn request_end<N: FromAnyRefusal>(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     window: Duration,
     reason: &str,
 ) -> EndRequestOutcome<N> {
@@ -450,7 +453,7 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
         Ok(value) => value,
         Err(invalid) => return not_applied::<N>(invalid).into(),
     };
-    let args = workflow_args(id, name, reason).plain("window", window);
+    let args = workflow_args(id, named, reason).plain("window", window);
     let request = match request_of::<_, N>(args.read::<RequestEndArgs>(call)) {
         Ok(request) => request,
         Err(refused) => return refused.into(),
@@ -472,11 +475,11 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
 pub(crate) async fn move_to_version<N: FromAnyRefusal>(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     version: u16,
     reason: &str,
 ) -> VersionMoveOutcome<N> {
-    let args = workflow_args(id, name, reason).plain("version", json!(version));
+    let args = workflow_args(id, named, reason).plain("version", json!(version));
     let request =
         match request_of::<_, N>(args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion)) {
             Ok(request) => request,

@@ -41,12 +41,13 @@ use super::{
     VersionMoveEvent,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_in, roll_back};
+use crate::broker::core_rows::{column, first_row, query_in, roll_back};
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::QuarantineReason;
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
+use crate::workflow_engine::durable::context_database::PoolUse;
 use crate::workflow_engine::durable::frontier::{
     settle_run_not_active, turn_outcome_of_release, DurableContext, VersionMeta,
 };
@@ -322,8 +323,11 @@ impl DurableContext {
     /// a lost fence; a failed statement.
     async fn commit_version_move(&mut self, pair: VersionPair) -> Result<(), DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &VERSION_MOVE_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&VERSION_MOVE_CHECKOUT, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -516,7 +520,12 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
         steps_recorded,
         next_route_id: None,
     };
-    let released = yield_wake_up(&ctx.pool, ctx.log, &request).await?;
+    let released = yield_wake_up(
+        ctx.database.pool_for(PoolUse::EndOfWakeUp),
+        ctx.log,
+        &request,
+    )
+    .await?;
     turn_outcome_of_release(claim.begun, released, outcome)
 }
 
@@ -539,8 +548,11 @@ async fn refuse_move(
     difference: MoveDifference,
     steps_recorded: i32,
 ) -> Result<RefusalWrite, BrokerError> {
-    let deadline = ctx.pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(&ctx.pool, &VERSION_MOVE_CHECKOUT, deadline).await?;
+    let deadline = ctx.database.work_deadline();
+    let mut conn = ctx
+        .database
+        .for_a_transaction(&VERSION_MOVE_CHECKOUT, deadline)
+        .await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
