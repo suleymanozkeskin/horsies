@@ -676,7 +676,7 @@ async fn claim_under_permits<K: ClaimKind>(
     }
     commit_or_error(tx, deadline).await?;
     Ok(PassParts {
-        left: left_under_permits(&taken, answered_at),
+        left: left_under_permits(&taken, &bindings.exhausted_queue_ids, answered_at),
         claimed: taken.claimed,
         worker_live: true,
         cluster_permits_exhausted: false,
@@ -702,14 +702,18 @@ fn left_without_permits<C>(
 
 /// What a take under permits, answered at `answered_at`, left in its routes. A
 /// take that claimed an entry can have left a due one: the pass claims only
-/// under the stripes that no other session had locked. Pure.
-fn left_under_permits<C>(taken: &TakeRows<C>, answered_at: Instant) -> LeftInRoutes {
-    match taken.claimed.is_empty() {
-        true => LeftInRoutes::NoneDue(NextDue::from_seconds_away(
-            taken.flags.next_due_seconds,
-            answered_at,
-        )),
-        false => LeftInRoutes::MoreCanBeDue,
+/// under the stripes that no other session had locked. The take read no entry of the
+/// queues `exhausted_queue_ids`, which had no free permit. Pure.
+fn left_under_permits<C>(
+    taken: &TakeRows<C>,
+    exhausted_queue_ids: &[i16],
+    answered_at: Instant,
+) -> LeftInRoutes {
+    let next_due = NextDue::from_seconds_away(taken.flags.next_due_seconds, answered_at);
+    match (taken.claimed.is_empty(), exhausted_queue_ids.is_empty()) {
+        (false, _) => LeftInRoutes::MoreCanBeDue,
+        (true, true) => LeftInRoutes::NoneDue(next_due),
+        (true, false) => LeftInRoutes::QueueWithoutPermit(next_due),
     }
 }
 

@@ -151,12 +151,15 @@ impl StepRest {
         }
     }
 
-    /// Whether due entries can wait for a seat: a turn saw no end of them, or a
-    /// turn read none. Every entry that became due after the step rang, or its
+    /// Whether due entries can wait for a seat: a turn saw no end of them, a turn
+    /// left out a queue with no free permit, or a turn read none. The run that frees
+    /// a seat gave its permit back before. Every entry that became due after the step rang, or its
     /// due time is known. Pure.
     pub(super) fn needs_a_seat(&self) -> bool {
         self.left.values().any(|left| match left {
-            LeftInRoutes::MoreCanBeDue | LeftInRoutes::NotRead => true,
+            LeftInRoutes::MoreCanBeDue
+            | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::NotRead => true,
             LeftInRoutes::NoneDue(_) => false,
         })
     }
@@ -193,11 +196,17 @@ impl StepRest {
     }
 
     /// Whether a run of `turn` at `now` can find work that no doorbell tells:
-    /// it never ran, its last run left more due entries or read none, or its
+    /// it never ran, its last run left more due entries, left out a queue with no
+    /// free permit or read none, or its
     /// later due time came. Pure.
     fn can_find_work(&self, turn: ClaimTurn, now: Instant) -> bool {
         match self.left.get(&turn) {
-            None | Some(LeftInRoutes::MoreCanBeDue | LeftInRoutes::NotRead) => true,
+            None
+            | Some(
+                LeftInRoutes::MoreCanBeDue
+                | LeftInRoutes::QueueWithoutPermit(_)
+                | LeftInRoutes::NotRead,
+            ) => true,
             Some(LeftInRoutes::NoneDue(NextDue::At(due_at))) => *due_at <= now,
             Some(LeftInRoutes::NoneDue(NextDue::NoneWaits)) => false,
         }
@@ -207,8 +216,10 @@ impl StepRest {
 /// The later due time that a turn left, if it knows one. Pure.
 const fn later_due_time(left: LeftInRoutes) -> Option<Instant> {
     match left {
-        LeftInRoutes::NoneDue(NextDue::At(due_at)) => Some(due_at),
+        LeftInRoutes::NoneDue(NextDue::At(due_at))
+        | LeftInRoutes::QueueWithoutPermit(NextDue::At(due_at)) => Some(due_at),
         LeftInRoutes::NoneDue(NextDue::NoneWaits)
+        | LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits)
         | LeftInRoutes::MoreCanBeDue
         | LeftInRoutes::NotRead => None,
     }
@@ -428,5 +439,24 @@ mod tests {
             AfterStep::WaitForWork(unread),
             "no due entry was left"
         );
+    }
+
+    /// A queue with no free permit was left out: the next step reads it again, a freed
+    /// seat ends the wait for it, and a later due time of the other queues still does.
+    #[test]
+    fn a_turn_that_left_out_a_queue_without_a_permit_runs_again_and_keeps_its_due_time() {
+        let base = Instant::now();
+        let due_at = base + Duration::from_secs(1);
+        let mut rest = drained(base);
+        rest.note(
+            ClaimTurn::AttemptsOf(ASYNC),
+            LeftInRoutes::QueueWithoutPermit(NextDue::At(due_at)),
+        );
+
+        assert!(rest.needs_a_seat());
+        assert_eq!(rest.wait_end(), due_at);
+        let chosen = rest.choose(&BUDGETS, &RungTurns::default(), base);
+        assert!(chosen.has(ClaimTurn::AttemptsOf(ASYNC)));
+        assert!(!chosen.has(ClaimTurn::AttemptsOf(ISOLATED)));
     }
 }
