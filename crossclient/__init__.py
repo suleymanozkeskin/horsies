@@ -1,9 +1,8 @@
-"""The cross-client test harnesses of horsies: parity, perf and the
-stored-form vectors, each with its own tests.
+"""The perf harness of horsies with its tests, and the bounds that the clients
+and the core share.
 
-The harnesses use test support of the Python client: ``sqlalchemy_url`` and
-``session_database.base_database_url`` of its package ``tests``, which is in
-``clients/python/``. An import of this package appends that folder to
+The harness uses test support of the Python client: its package ``tests``,
+which is in ``clients/python/``. An import of this package appends that folder to
 ``sys.path``, so every entry point of a harness finds the package ``tests``:
 a pytest run, ``python -m crossclient.perf``, and the processes that a harness
 starts with this package on their import path. The folder goes last, not

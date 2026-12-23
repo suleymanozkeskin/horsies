@@ -161,6 +161,7 @@ def test_a_graph_node_with_a_node_outcome_check_input_passes_and_a_wrong_inner_v
     )
     def wrong_inner(g: GraphBuilder, data: Num) -> GraphEnd[str]:
         _ = data
+        # SAFETY: the wrong inner type is the subject of this test: the check must answer NODE_INPUT_TYPE_MISMATCH.
         text = g.task('text', error_text_task, ErrorText(outcome=horsies.Completed('bad')))  # type: ignore[arg-type] -- intentional wrong inner type to verify NODE_INPUT_TYPE_MISMATCH
         return g.end(output=text, completes_when=AllOf(text))
 

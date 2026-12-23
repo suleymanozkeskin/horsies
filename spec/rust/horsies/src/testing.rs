@@ -53,10 +53,13 @@ impl TestSettings {
     pub fn new(database_url: impl Into<String>) -> TestSettings {
         unimplemented!("API design crate")
     }
-    /// 1 to 1,000.
+    /// 1 to 1,000. A value outside the range is refused by `TestRuntime::run` (`CountOutOfRange`).
     pub fn wake_up_crash_limit(self, limit: u32) -> TestSettings {
         unimplemented!("API design crate")
     }
+    /// The bound that a call of the test runtime's client repairs a lost reply within. A bound of 0 is one try, as in
+    /// every client. A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic
+    /// with `HorsiesDefect`).
     pub fn give_up_after(self, bound: Duration) -> TestSettings {
         unimplemented!("API design crate")
     }
@@ -102,6 +105,9 @@ impl TestRuntime {
     /// fails after a body that worked gives `Err(TestRuntimeReason.into())`; after a body that failed, the body's
     /// failure is the answer and the close failure is written to the test's standard error with its subject and
     /// cause (the test database is disposable).
+    ///
+    /// A body that panics does not close the runtime: its schema stays in the test database. A client that the body
+    /// keeps (a clone of `app()`) past the end of the body is a defect at the close.
     pub async fn run<T, E, F>(
         definitions: Definitions,
         settings: TestSettings,
@@ -147,7 +153,8 @@ impl TestRuntime {
     pub async fn lose_worker(&self) -> Result<(), TestServiceReason> {
         unimplemented!("API design crate")
     }
-    /// Runs `stand_in` in place of the body of async task `D` (a fake of an outside call, never of horsies).
+    /// Runs `stand_in` in place of the body of async task `D` (a fake of an outside call, never of horsies). A
+    /// `stand_in` that panics ends its attempt with `UNHANDLED_EXCEPTION`, as a body that panics.
     pub fn with_body<D: Task, F, Fut>(&self, stand_in: F)
     where
         F: Fn(Attempt, D::Input) -> Fut + Send + Sync + 'static,
@@ -155,7 +162,8 @@ impl TestRuntime {
     {
         unimplemented!("API design crate")
     }
-    /// Runs `stand_in` in place of the body of blocking task `D`.
+    /// Runs `stand_in` in place of the body of blocking task `D`. A `stand_in` that panics ends its attempt with
+    /// `UNHANDLED_EXCEPTION`, as a body that panics.
     pub fn with_blocking_body<D: BlockingTask, F>(&self, stand_in: F)
     where
         F: Fn(blocking_forms::Attempt, D::Input) -> Result<D::Output, AttemptStop<D::Error>>

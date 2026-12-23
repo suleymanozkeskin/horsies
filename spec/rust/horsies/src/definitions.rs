@@ -135,7 +135,8 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 pub enum OnStopRequest {
     /// The child process is killed after the cancel grace.
     KillAfterGrace,
-    /// The body reads `attempt.stop_request()` and stops itself; no kill.
+    /// The body reads `attempt.stop_request()` and stops itself. The child process is killed only when the body goes on
+    /// for 5 s after the timeout of the task.
     LeaveToBody,
 }
 
@@ -617,14 +618,15 @@ impl<R> Clone for DefinitionRef<R> {
 
 impl<R> Copy for DefinitionRef<R> {}
 
-/// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads, the step
-/// targets it names and the builder call sites. Only the attribute writes it.
+/// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads and the step
+/// targets it names. Only the attribute writes it.
 #[derive(Debug, Clone, Copy)]
 pub struct BodyFacts {
     _written_by_the_attribute: (),
 }
 
 impl BodyFacts {
+    /// The facts of a body that names no patch and no step target.
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute() -> BodyFacts {
         BodyFacts {
@@ -638,8 +640,10 @@ impl BodyFacts {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A task with an `async fn` body (a shared async seat or an isolated child process). The impl takes
-/// `#[horsies::task]`, which writes `TASK_ATTRIBUTE` and denies `unused_must_use` on `run`. Its timeout is 1 s to
-/// 49.7 days; a length in a definition is whole microseconds, at most 100,000 years.
+/// `#[horsies::task]`, which writes `TASK_ATTRIBUTE` and denies `unused_must_use` on `run`. Its timeout is 1 s to 49.7
+/// days. A length in a definition is whole microseconds in a signed 64-bit number (at most 9,223,372,036,854,775,807
+/// microseconds, about 292,000 years); a deadline is at most 100,000 years, and a cancel grace is at most the 64-bit
+/// maximum. `horsies::check` and `Client::create` refuse a length outside its bound with `VALUE_OUT_OF_BOUND`.
 pub trait Task: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     type Input: Value;
@@ -1149,7 +1153,10 @@ macro_rules! durable_function_spec {
             pub fn max_steps_per_segment(self, steps: u32) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            /// Declares a definition that the body waits on through dynamic dispatch, for the run-limit cycle check.
+            /// Declares a definition that the body scan cannot name: a step or a child that the body calls through a
+            /// helper or a variable (for the run-limit cycle check), and each run that the body reads (`ctx.state`,
+            /// `ctx.published`) or waits on (`ChangeOf`). A read or a wait of a run whose definition is not declared
+            /// quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
             pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> $spec<D> {
                 unimplemented!("API design crate")
             }

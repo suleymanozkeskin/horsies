@@ -536,10 +536,10 @@ impl notice_route::NoticeSink for TellsNotices {
     }
 }
 
-/// A bell that no sequencer hears: these tests send no `feed_written` frame.
-struct SilentBell;
+/// The bell of a worker that orders no feed.
+struct NoFeedSequencer;
 
-impl notice_route::FeedBell for SilentBell {
+impl notice_route::FeedBell for NoFeedSequencer {
     fn ring(&self) {}
 }
 
@@ -558,7 +558,7 @@ async fn channel_of_the_test(
     spawned.socket = parent_end;
     let notices = notice_route::NoticeRoute::SinkAndBell(
         Arc::new(TellsNotices(notices)),
-        Arc::new(SilentBell),
+        Arc::new(NoFeedSequencer),
     );
     let channel = ChildChannel::attach_routing(
         spawned,

@@ -45,7 +45,7 @@ Words for the status:
 | ------ | ------- |
 | Proven | Every listed test exists by name in this tree, ran, and passed. The column "Not covered by the proof" is empty |
 | Partly proven | Every listed test ran and passed. The column "Not covered by the proof" lists intended behaviour that no test checks |
-| Proven by scenario | The listed live-worker scenario tests in the catalog assert the claim. They were read from the scenario catalog for this page and not rerun for it |
+| Proven by scenario | The listed live-worker scenario tests (`tests/e2e/scenarios/`) assert the claim. They were not rerun for this page |
 
 A claim with no test that ran and passed is not in a table. It is in [Not Proven](#not-proven).
 
@@ -64,7 +64,7 @@ The status states the Python client only. Tests of the core, of the Rust client 
 
 - The Python tests in the [Proof Index](#proof-index) ran on 2026-12-18 from `clients/python` in the 0.9.0 tree, one test at a time, against PostgreSQL 18.2 on macOS arm64 with Python 3.13.5.
 - The core tests, the Rust tests, the TypeScript tests and the fault harness did not run for this page. They are named, with no result.
-- Rows marked "Proven by scenario" name live-worker scenario tests from the scenario catalog; they were not rerun for this page.
+- Rows marked "Proven by scenario" name live-worker scenario tests. They were not rerun for this page.
 
 To run one Python proof:
 
@@ -83,14 +83,14 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 | `attempt-lost-with-worker` | `L2`, `R10`, `RR4`, `C19` | A running task whose worker is killed ends `NotCompleted` with the system failure `ATTEMPT_LOST_WITH_WORKER`, when a worker runs after the kill. When the retry policy of the task retries a lost attempt, the task completes on another worker, and the attempt rows name the first worker first and the other worker last. | Another worker (or the same worker, started again) runs after the kill. No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-attempt-lost-with-worker)) | The time between the kill and the end (set by the death span of the worker). A network cut, a paused database and an out-of-memory kill of a child. |
 | `claim-ahead-runs-once` | `C1`, `R7` | A task that a worker claimed ahead and did not start runs once, on a live worker, after the first worker is killed. A second worker that starts while the first holds a claim ahead does not run the body again. With short leases and two workers that claim ahead, each body runs once. | No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-claim-ahead-runs-once)) | A lost reply of a start. |
 | `child-crash-one-attempt` | `X1`, `R14`, `R15` | A crash of a child process in the middle of a body gives one attempt and one start. A run of tasks that each kill their own child fails each task as a crash, and the worker keeps serving. | None. | Partly proven. 2 tests, all passed ([index](#proof-child-crash-one-attempt)) | The bound of a task that crashes at each attempt, end to end. |
-| `timeout-and-containment` | `X1`, `X5`, `X6`, `R16` | A timeout in one child leaves the healthy sibling children running. A task that times out fails without a retry, and the worker then runs the next task. The kill at the timeout reaches the subprocesses that the task started. A thread task past its timeout ends when its body returns, its neighbour is not lost, and the next task runs on a new child. | None. | Partly proven. 4 tests, all passed ([index](#proof-timeout-and-containment)) | No neighbour outlives `max_drain_time`; no `TASK_STUCK` case in this row. The blocked-loop culprit is proven by MOD-02 (`tests/e2e/scenarios/test_mod_02_noisy.py`). |
+| `timeout-and-containment` | `X1`, `X5`, `X6`, `R16` | A timeout in one child leaves the healthy sibling children running. A task that times out fails without a retry, and the worker then runs the next task. The kill at the timeout reaches the subprocesses that the task started. A thread task past its timeout ends when its body returns, its neighbour is not lost, and the next task runs on a new child. | None. | Partly proven. 4 tests, all passed ([index](#proof-timeout-and-containment)) | No neighbour outlives `max_drain_time`; no `TASK_STUCK` case in this row. The scenario test `tests/e2e/scenarios/test_mod_02_noisy.py` covers the culprit of a blocked loop. |
 | `parent-death` | `L11` | A child process exits within 3 s when its worker parent is killed while the task runs. | None. | Partly proven. 1 test, all passed ([index](#proof-parent-death)) | A parent that is paused instead of killed. |
 | `drain-on-stop` | `L12`, `R13` | After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` or `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A task that holds the GIL past the claim lease is not failed as stale. | None. | Proven. 3 tests, all passed ([index](#proof-drain-on-stop)) | None |
 | `cancel-running` | `C16`, `X12` | A cancel that a running body refuses leaves the body running. A cancel that stops it ends the run `Cancelled`. A cancel of a thread run that waits for a seat ends it `Cancelled`, and its body never starts. The body reads the cause `TIMEOUT_PASSED` after a timeout, and a later cancel does not change that cause. | None. | Partly proven. 3 tests, all passed ([index](#proof-cancel-running)) | A lost cancel notice. |
-| `fencing-token` | `C19`, `RR5` | A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. Two reads of the token in one attempt give the same token. See [Fencing Token](/horsies/concepts/fencing-token/). | You compare the tokens of one operation key only. | Proven by scenario. TSK-01 asserts two reads in one attempt agree; 3 earlier tests passed ([index](#proof-fencing-token)) | The token across a rerun. A store that refuses a stale write after a real pause. |
+| `fencing-token` | `C19`, `RR5` | A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. Two reads of the token in one attempt give the same token. See [Fencing Token](/horsies/concepts/fencing-token/). | You compare the tokens of one operation key only. | Proven by scenario. 1 scenario test asserts that two reads in one attempt agree; 3 other tests passed ([index](#proof-fencing-token)) | The token across a rerun. A store that refuses a stale write after a real pause. |
 | `queue-and-cluster-caps` | `C4`, `C5` | A cluster cap holds the number of running tasks across two workers. A queue cap holds the number of running tasks of that queue across two workers. | None. | Partly proven. 2 tests, all passed ([index](#proof-queue-and-cluster-caps)) | Queue priority has no proof of its ordering wording. |
 | `database-outage-worker-stays` | `L4`, `L5` | A worker whose database does not answer keeps running for 6 s, and logs that it tries again with the connection error. | None. | Partly proven. 1 test, all passed ([index](#proof-database-outage-worker-stays)) | The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: it is stored once, or the task ends as an attempt lost with its worker. |
-| `two-token-reads-in-attempt` | `C19` | Two reads of the fencing token in one attempt give the same token; the body raises if they differ. | None. | Proven by scenario. TSK-01 ([index](#proof-two-token-reads-in-attempt)) | None |
+| `two-token-reads-in-attempt` | `C19` | Two reads of the fencing token in one attempt give the same token; the body raises if they differ. | None. | Proven by scenario. 1 test ([index](#proof-two-token-reads-in-attempt)) | None |
 
 ## Graphs
 
@@ -116,22 +116,20 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 | `end-request-and-operator-commands` | `P8-7`, `G7`, `G19`, `R33p`, `R42p` | `app.request_end` delivers the request to `EndRequest.arrival()`, and `end_run_cancelled()` ends the run `Cancelled`. `pause` and `resume` move a run to paused and back. A run that crashed its turn up to the limit is quarantined, and the operator commands `fail` and `cancel` end a quarantined run. | The crash limit of the worker policy bounds the turns. | Partly proven. 2 tests, all passed ([index](#proof-end-request-and-operator-commands)) | Quarantine by a real process crash. `move_to_version`. |
 | `run-limit-wait-cycle-refused` | `P8-1` | Two durable functions with a run limit that run each other are refused when the app is created, with `RUN_LIMIT_WAIT_CYCLE` for each limit. | None. | Proven. 1 test, all passed ([index](#proof-run-limit-wait-cycle-refused)) | None |
 | `database-step-atomic` | `O05p`, `O06p`, `O07p` | A database step runs its SQL and `tx.send` in one transaction inside a durable function on a live worker. A `tx.send_batch` in a database step completes every batch run. A `tx.send` commits or rolls back with the caller SQL. | The horsies tables are in the database of the step. | Partly proven. 3 tests, all passed ([index](#proof-database-step-atomic)) | A `tx.send_batch` in a database step is proven in integration only. |
-
-| `replay-sends-no-step-again` | `D04p` | A replay of a recorded step sends no task again. | None. | Proven by scenario. CTL-06 and FLT-07 ([index](#proof-replay-sends-no-step-again)) | None |
-| `journal-mismatch` | `D44p`, `D31p` | A changed call sequence blocks the run at the first changed position. No run fails, and no step runs twice. | None. | Proven by scenario. VER-02 ([index](#proof-journal-mismatch)) | None |
-| `versions-and-move-to-version` | `D40p`, `P8-10` | A start of a version that no worker registers is refused. A run keeps its version. `move_to_version` switches a run after a verified replay and leaves it intact on refusal. | None. | Proven by scenario. VER-03 ([index](#proof-versions-and-move-to-version)) | None |
-| `patches-across-a-deploy` | `D43p` | The replay of a run that was recorded before a patch answers `false` for the patch; a new run gets the patch. | None. | Proven by scenario. VER-01 ([index](#proof-patches-across-a-deploy)) | None |
-| `worker-kill-during-a-turn` | `D01p`, `G19`, `D60p` | A worker kill during a turn of a durable function retries the turn; a run that crashes its turns up to the limit is quarantined. | The crash limit of the worker policy bounds the turns. | Proven by scenario. CMP-01 and FLT-06 ([index](#proof-worker-kill-during-a-turn)) | None |
+| `replay-sends-no-step-again` | `D04p` | A replay of a recorded step sends no task again. | None. | Proven by scenario. 2 tests ([index](#proof-replay-sends-no-step-again)) | None |
+| `journal-mismatch` | `D44p`, `D31p` | A changed call sequence quarantines the run at the first changed position. No run fails, and no step runs twice. | None. | Proven by scenario. 1 test ([index](#proof-journal-mismatch)) | None |
+| `versions-and-move-to-version` | `D40p`, `P8-10` | A start of a version that no worker registers is refused. A run keeps its version. `move_to_version` switches a run after a verified replay and leaves it intact on refusal. | None. | Proven by scenario. 1 test ([index](#proof-versions-and-move-to-version)) | None |
+| `patches-across-a-deploy` | `D43p` | The replay of a run that was recorded before a patch answers `false` for the patch; a new run gets the patch. | None. | Proven by scenario. 1 test ([index](#proof-patches-across-a-deploy)) | None |
+| `worker-kill-during-a-turn` | `D01p`, `G19`, `D60p` | A worker kill during a turn of a durable function retries the turn; a run that crashes its turns up to the limit is quarantined. | The crash limit of the worker policy bounds the turns. | Proven by scenario. 2 tests ([index](#proof-worker-kill-during-a-turn)) | None |
 
 ## Caller Transaction and Outbox
 
 | Id | Promise ids | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | -- | --------- | ------------ | ------------ | ---------------- |
 | `send-and-rerun-in-caller-transaction` | `R07p`, `O15p`, `O22p` | A committed rerun in a caller transaction is a new task that names its source, and it is not visible before the commit. A rolled back rerun writes nothing. A send or a rerun after a failed statement is refused as an aborted transaction (`TRANSACTION_ALREADY_ABORTED`) and writes nothing. A blocking `transaction(...)` commits a send with the caller SQL and rolls it back on abort. | The horsies tables are in the database of the transaction. The commit of the caller is not lost. | Partly proven. 3 tests, all passed ([index](#proof-send-and-rerun-in-caller-transaction)) | A connection lost before the commit, on a real database failure. |
-
-| `outbox-relay` | `O18p`, `O16p`, `O17p`, `O21p`, `O19p` | A call in a transaction on another database is written into `horsies_app_outbox` of that database, and a relay applies it after the commit. `call_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call. | The app declares the separate database as an app database. | Proven by scenario. TXN-02, TXN-03 and the caller-transaction live tests ([index](#proof-outbox-relay)) | None |
-| `unkeyed-send-in-transaction` | `O22p` | On the horsies database, an unkeyed send runs inline in your transaction. | The horsies tables are in the database of the transaction. | Proven by scenario. TXN-01 and TXN-02 ([index](#proof-unkeyed-send-in-transaction)) | A connection lost before the commit on a real database failure. |
-| `keyed-send-start-signal-in-transaction` | `R07p`, `O15p`, `O16p` | A keyed send, a start and a signal in your transaction are held in `horsies_caller_commands`, and a relay of the worker applies them after your commit. | The horsies tables or a declared app database hold the call. | Proven by scenario. TXN-01 and the caller-transaction live tests ([index](#proof-keyed-send-start-signal-in-transaction)) | None |
+| `outbox-relay` | `O18p`, `O16p`, `O17p`, `O21p`, `O19p` | A call in a transaction on another database is written into `horsies_app_outbox` of that database, and a relay applies it after the commit. `call_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call. | The app declares the separate database as an app database. | Proven by scenario. 4 tests ([index](#proof-outbox-relay)) | None |
+| `unkeyed-send-in-transaction` | `O22p` | On the horsies database, an unkeyed send runs inline in your transaction. | The horsies tables are in the database of the transaction. | Proven by scenario. 2 tests ([index](#proof-unkeyed-send-in-transaction)) | A connection lost before the commit on a real database failure. |
+| `keyed-send-start-signal-in-transaction` | `R07p`, `O15p`, `O16p` | A keyed send, a start and a signal in your transaction are held in `horsies_caller_commands`, and a relay of the worker applies them after your commit. | The horsies tables or a declared app database hold the call. | Proven by scenario. 4 tests ([index](#proof-keyed-send-start-signal-in-transaction)) | None |
 
 ## Schedules
 
@@ -146,7 +144,6 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 | `key-replay-window` | `S4`, `R03p`, `P8-9` | A key replays inside its keep window after the run ended. A keep of zero frees the key at the end. | The key is inside its keep window. | Partly proven. 1 test, all passed ([index](#proof-key-replay-window)) | A key after retention removed the run. |
 | `key-conflict-writes-nothing` | `S5` | A second keyed send with another input is a key conflict that names the first run. The conflict is the same answer each time, and it writes no run. The same input again gives the first run. | The key is inside its keep window. | Proven. 1 test, passed ([index](#proof-key-conflict-writes-nothing)) | None |
 | `schema-admission` | - | A send to an installed database that is in another state (an edited checksum, the family of another client, a newer schema, no family row) is refused with its deploy code and writes nothing. A later migration that stays compatible with the build admits the database. | None. | Partly proven. 2 tests, all passed ([index](#proof-schema-admission)) | A process of an earlier build that starts after a migration, under load. |
-
 | `configuration-refused-at-create` | - | Each invalid value that the specification lists is an `InvalidConfig` at create. | None. | Proven. Unit and integration tests ([index](#proof-configuration-refused-at-create)) | None |
 
 ## Proof Index
@@ -215,7 +212,7 @@ Each entry lists the Python tests of one row with the result of the run that thi
 - `tests/e2e/test_cluster_live.py::test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run`: passed
 - `tests/integration/test_ss2_bounds_tokens_and_payloads.py::test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_and_the_run_id_stays_the_same` (3 parameters: `isolated_def`, `isolated_async`, `thread`): passed
 
-- `tests/e2e/scenarios/test_tsk_01_capture.py::test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_tsk_01_capture.py::test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts`: not rerun for this page
 
 ### Proof: queue-and-cluster-caps
 
@@ -368,64 +365,64 @@ Each entry lists the Python tests of one row with the result of the run that thi
 
 <a id="proof-two-token-reads-in-attempt"></a>
 
-- `tests/e2e/scenarios/test_tsk_01_capture.py::test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_tsk_01_capture.py::test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts`: not rerun for this page
 
 ### Proof: outbox-relay
 
 <a id="proof-outbox-relay"></a>
 
-- `tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database`: named by the catalog (not rerun for this page)
-- `tests/e2e/scenarios/test_ctl_payouts.py::test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline`: named by the catalog (not rerun for this page)
-- `tests/e2e/test_caller_transactions_live.py::test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_an_old_table`: named by the catalog (not rerun for this page)
-- `tests/e2e/test_caller_transactions_live.py::test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_sends`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database`: not rerun for this page
+- `tests/e2e/scenarios/test_ctl_payouts.py::test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline`: not rerun for this page
+- `tests/e2e/test_caller_transactions_live.py::test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_an_old_table`: not rerun for this page
+- `tests/e2e/test_caller_transactions_live.py::test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_sends`: not rerun for this page
 
 ### Proof: unkeyed-send-in-transaction
 
 <a id="proof-unkeyed-send-in-transaction"></a>
 
-- `tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction`: named by the catalog (not rerun for this page)
-- `tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction`: not rerun for this page
+- `tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database`: not rerun for this page
 
 ### Proof: keyed-send-start-signal-in-transaction
 
 <a id="proof-keyed-send-start-signal-in-transaction"></a>
 
-- `tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction`: named by the catalog (not rerun for this page)
-- `tests/e2e/test_caller_transactions_live.py::test_a_keyed_send_in_two_transactions_runs_once`: named by the catalog (not rerun for this page)
-- `tests/e2e/test_caller_transactions_live.py::test_start_in_a_caller_transaction`: named by the catalog (not rerun for this page)
-- `tests/e2e/test_caller_transactions_live.py::test_signal_in_a_caller_transaction`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction`: not rerun for this page
+- `tests/e2e/test_caller_transactions_live.py::test_a_keyed_send_in_two_transactions_runs_once`: not rerun for this page
+- `tests/e2e/test_caller_transactions_live.py::test_start_in_a_caller_transaction`: not rerun for this page
+- `tests/e2e/test_caller_transactions_live.py::test_signal_in_a_caller_transaction`: not rerun for this page
 
 ### Proof: replay-sends-no-step-again
 
 <a id="proof-replay-sends-no-step-again"></a>
 
-- `tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill`: named by the catalog (not rerun for this page)
-- `tests/e2e/scenarios/test_faults.py::test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill`: not rerun for this page
+- `tests/e2e/scenarios/test_faults.py::test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same`: not rerun for this page
 
 ### Proof: journal-mismatch
 
 <a id="proof-journal-mismatch"></a>
 
-- `tests/e2e/scenarios/test_ver_02_claims.py::test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restore_them`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_ver_02_claims.py::test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restore_them`: not rerun for this page
 
 ### Proof: versions-and-move-to-version
 
 <a id="proof-versions-and-move-to-version"></a>
 
-- `tests/e2e/scenarios/test_ver_03_pricing.py::test_ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_ver_03_pricing.py::test_ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version`: not rerun for this page
 
 ### Proof: patches-across-a-deploy
 
 <a id="proof-patches-across-a-deploy"></a>
 
-- `tests/e2e/scenarios/test_ver_01_loans.py::test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_ver_01_loans.py::test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one`: not rerun for this page
 
 ### Proof: worker-kill-during-a-turn
 
 <a id="proof-worker-kill-during-a-turn"></a>
 
-- `tests/e2e/scenarios/test_composition.py::test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill`: named by the catalog (not rerun for this page)
-- `tests/e2e/scenarios/test_flt_06_poison_wake_up.py::test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour`: named by the catalog (not rerun for this page)
+- `tests/e2e/scenarios/test_composition.py::test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill`: not rerun for this page
+- `tests/e2e/scenarios/test_flt_06_poison_wake_up.py::test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour`: not rerun for this page
 
 ### Proof: configuration-refused-at-create
 
@@ -485,14 +482,14 @@ These tests exist by name in this tree. They did not run for this page, so they 
 Each item is the intended behaviour. No test that ran for this page checks it. A named test (core, Rust or TypeScript) exists for some items. It did not run.
 
 - **Transaction pooler.** A worker behind a transaction pooler with a direct session URL runs a task and a graph. The test `test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results` in `clients/python/tests/e2e/test_second_set_live.py` is skipped unless `HORSIES_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler.
-- **A signal at the moment of a suspend.** The signal is not lost and not used twice. The catalog scenarios send signals around the suspend, not into the suspend commit; no test races a signal against a suspend.
+- **A signal at the moment of a suspend.** The signal is not lost and not used twice. The live-worker scenario tests send signals around the suspend, not into the suspend commit. No test races a signal against a suspend.
 - **A loss of the database during an end write.** The effect on the result that a body returned during an outage has no test.
 - **Replication and failover.** A failover loses no commit under synchronous replication. Under asynchronous replication a failover can lose the last commits. See [Deployment Topology](/horsies/operations/deployment-topology/). The fault manifest names `sync-replication-no-loss` and `async-failover-loss-bounded`; no test ran for this page.
 - **The fencing token across a rerun.** The token of a rerun is greater than every attempt before it. Core tests `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` and `the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain`: not run. The live rerun scenarios do not read the token of a rerun.
 
 ## The Fault Harness
 
-The directory `faults/` holds a Docker harness. It injects a kill, a pause, a network cut (Toxiproxy), a restart or a failover into real processes, and checks invariants after the fault. `faults/manifest.toml` maps 45 guarantee ids to 450 proof entries. An entry has a runner: `cargo` (197), `pytest` (76), `ts-e2e` (49), `ts-unit` (5), `harness-row` (114) or `missing` (9). The runner `missing` marks a proof that is not built: it reports `NOT_EXERCISED`.
+The directory `faults/` holds a Docker harness. It injects a kill, a pause, a network cut (Toxiproxy), a restart or a failover into real processes, and checks invariants after the fault. `faults/manifest.toml` maps 45 guarantee ids to 450 proof entries. An entry has a runner: `cargo` (197), `pytest` (76), `ts-e2e` (49), `ts-unit` (5), `harness-row` (116) or `missing` (7). The runner `missing` marks a proof that is not built: it reports `NOT_EXERCISED`.
 
 The harness did not run for this page. Its manifest still uses the guarantee ids of the 0.8 line, for example `crash-at-most-once` and `task-end-survives-outage`. In this tree:
 

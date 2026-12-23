@@ -16,13 +16,13 @@ The core serves its metrics as Prometheus endpoints and pushes nothing. For an O
 
 | Job | Scrapes | Address in the file |
 |-----|---------|---------------------|
-| `horsies-worker` | The metrics endpoint of a worker: the metrics port of `Telemetry` | `127.0.0.1:9464` |
+| `horsies-worker` | The metrics endpoint of a worker: the metrics port of `Telemetry` | `localhost:9464` |
 | `horsies-fleet` | The fleet metrics: `GET <mount>/metrics` of the web UI | `127.0.0.1:9465` |
 
 Change the targets to fit your deployment:
 
 - The worker endpoint binds `localhost` only. The Collector must run on the same host as the worker, or in the same network namespace (a sidecar container). A target on the address of another host or of a pod cannot reach the endpoint. See [Metrics](/horsies/observability/metrics/).
-- `localhost` can resolve to `::1` first, and the worker then binds `::1`. Write the target as `localhost:9464`.
+- `localhost` can resolve to `::1` first, and the worker then binds `::1`. So the target of a worker is `localhost:<port>`, not `127.0.0.1:<port>`.
 - The fleet job scrapes the path `/metrics` of its target. A web UI mounted at `/ops` serves the fleet metrics at `/ops/metrics`: add `metrics_path: /ops/metrics` to the job.
 
 ```yaml

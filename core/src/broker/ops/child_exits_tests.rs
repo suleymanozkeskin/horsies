@@ -17,7 +17,7 @@ use crate::catalog::ChildProcessExitKind;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// Inserts one incident of `worker_id`, `minutes_ago` minutes old.
-async fn insert_incident(
+pub(crate) async fn insert_incident(
     client: &tokio_postgres::Client,
     worker_id: i32,
     exit_kind: i16,

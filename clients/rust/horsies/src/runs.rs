@@ -228,11 +228,12 @@ impl<'de> serde::Deserialize<'de> for EncodedValue {
     }
 }
 
-/// The declared error's data existed and was erased by retention.
+/// The declared error's data existed and was erased: its codec key was destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ErrorDataErased;
 
-/// The data of a declared error left encoded: no data, encoded data, or data erased by retention.
+/// The data of a declared error left encoded: no data, encoded data, or data erased because its codec key was
+/// destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodedErrorData {
     NoData,
@@ -1564,7 +1565,7 @@ impl fmt::Display for AttemptEndCode {
     }
 }
 
-/// One attempt of a task run: open, released at a drain, or ended. An attempt that is not ended has no end and no exit
+/// One attempt of a task run: open, released at a drain, or ended. An open or released attempt has no end and no exit
 /// facts; they exist only in an ended attempt.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttemptFacts {
@@ -1728,8 +1729,8 @@ pub enum StepFacts {
 }
 
 impl fmt::Display for StepFacts {
-    /// The text form: `OPEN <state>`, `ENDED <state> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`, `ENDED SUCCEEDED
-    /// COMPLETED`).
+    /// The text form: `OPEN <state>`, `ENDED <state word of the end> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`,
+    /// `ENDED SUCCEEDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.state))),
@@ -1776,7 +1777,9 @@ impl StepFacts {
         }
     }
 
-    /// Where the step is in its life: the code of every variant (`Skipped` and `Released` carry no field for it).
+    /// Where the step is in its life, as a state word: the field of an open step, the one state of a skipped or released
+    /// step, and for an ended step the word of its end (`Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every
+    /// other end is `Failed`).
     pub fn state(&self) -> StepStateCode {
         match self {
             Self::Open(step) => step.state.into(),
@@ -1796,7 +1799,7 @@ impl StepFacts {
         }
     }
 
-    /// When the step ended; `None` while it is open, was skipped or was released.
+    /// When the step ended; `None` for a step that has not ended (open, skipped or released).
     pub fn ended_at(&self) -> Option<Timestamp> {
         match self {
             Self::Ended(step) => Some(step.ended_at),
@@ -1815,8 +1818,8 @@ fn step_state_of_end(end: RunEndKind) -> StepStateCode {
     }
 }
 
-/// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made, the
-/// statement that its kind has no run, or the statement that it has not made its run yet.
+/// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made, or the
+/// statement that it has none or has not made it yet.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepOpen {

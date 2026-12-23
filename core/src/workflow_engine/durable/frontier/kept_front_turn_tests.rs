@@ -29,7 +29,9 @@ async fn steps_in_a_row(ctx: &mut DurableContext) -> Result<DurableBodyResult, D
         let request = DurableTaskRequest::new("work.echo", b"1".to_vec());
         match ctx.run_task(request).await? {
             DurableStepOutcome::Succeeded(output) => outputs.extend(output),
-            ended => panic!("the step ended {ended:?}"),
+            ended @ (DurableStepOutcome::Failed { .. }
+            | DurableStepOutcome::Cancelled { .. }
+            | DurableStepOutcome::Released { .. }) => panic!("the step ended {ended:?}"),
         }
     }
     Ok(DurableBodyResult::Completed(outputs))

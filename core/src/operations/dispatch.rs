@@ -117,15 +117,11 @@ pub(crate) async fn apply_losing_armed_reply<O: CoreOperation>(
     }
 }
 
-/// The log target of the record of a failed progress write.
-const PROGRESS_WRITE_FAILED: &str = "horsies.progress_write";
-
 /// Records the failure `cause` of the progress write at `subject`: a log
 /// record with the call, the target and the cause. It changes nothing else:
 /// the call answers success.
 fn record_progress_write_failure(subject: &RefusalSubject, cause: &RefusalKind, detail: &str) {
     tracing::warn!(
-        target: PROGRESS_WRITE_FAILED,
         call = subject.call.wire_value(),
         target_run = ?subject.target,
         cause = cause.code().wire_value(),

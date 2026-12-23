@@ -555,7 +555,7 @@ export interface EncodedValue {
   readonly text: string;
   readonly sizeBytes: number;
 }
-/** The declared error's data existed and was erased by retention. */
+/** The declared error's data existed and was erased: its codec key was destroyed. */
 export interface ErrorDataErased {
   readonly kind: "ERROR_DATA_ERASED";
 }
@@ -563,7 +563,7 @@ export interface ErrorDataErased {
 export interface EncodedError {
   readonly kind: "ENCODED_ERROR";
   readonly code: string;
-  /** The encoded data (absent: the error carries no data; `ErrorDataErased`: its data was erased by retention). */
+  /** The encoded data (absent: the error carries no data; `ErrorDataErased`: its codec key was destroyed). */
   readonly data?: EncodedValue | ErrorDataErased | undefined;
 }
 
@@ -2273,8 +2273,8 @@ export interface MaybeCommitted<T> extends Outcome<"MAYBE_COMMITTED"> {
   readonly reason: OutcomeUnknowable;
   readonly value: T;
 }
-/** The outcome of `app.inTransaction` (horsies sends BEGIN and
- * COMMIT in TypeScript; the outcome names are not in the model). A write of three facts, plus `ROLLED_BACK`. */
+/** The outcome of `app.inTransaction` (horsies owns `BEGIN` and `COMMIT` in TypeScript, because node-pg has no
+ * transaction scope): a write of three facts, plus `ROLLED_BACK`. */
 export type TransactionOutcome<T> = Committed<T> | RolledBack<T> | NotCommitted | MaybeCommitted<T>;
 
 // ── commands ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2740,7 +2740,7 @@ export type StartBatchReason = BatchItemRefused | BatchItemRunLimitFull | StartB
 export type StartBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | StartBatchKeyedFaults;
 export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatStartFaults;
 export type RepeatStartBatchReason = RepeatRefusedFirstCallNotCommitted | BatchItemRunLimitFull | RepeatStartBatchFaults;
-/** `ctx.start` takes the codes of `recorded_send` (the model gives a start the same checks as a send). */
+/** `ctx.start` takes the codes of a recorded send: a start has the same checks as a send. */
 export type RecordedStartReason = RunLimitFull | RecordedSendFaults;
 export type RecordedStartKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
 export type TransactionStartReason = TxStartTransactionFailure | TxStartFaults;
@@ -3428,8 +3428,8 @@ export type RetentionApi = {
 
 
 /** Where a body runs. Required on every task and workflow; there is no default. Every TypeScript body is
- * async, so the body cannot say whether it needs a thread seat; the word names the seat too (the model's `SHARED`
- * is `"SHARED_ASYNC"` or `"SHARED_THREAD"` here; the typing test's form).
+ * async, so the body cannot say whether it needs a thread seat; the word names the seat too: a shared child process has an
+ * async seat and a thread seat.
  * - `"SHARED_ASYNC"`: an async seat of a shared child process.
  * - `"SHARED_THREAD"`: a thread seat (a worker thread) of a shared child process. A thread cannot be cancelled.
  * - `"ISOLATED"`: alone in a child process. */
@@ -4521,8 +4521,8 @@ export interface WorkNode<O, E, N extends RunEndReason = NodeEndReason | NodeSki
   /** A stand-in for the outcome of the node, only for a field of the input of another node. */
   outcome(): NodeOutcome<O, E, N>;
 }
-/** A node that runs a child graph run: a work node whose end join is one more way to end with no output. 
- * the graph child node has its own type name, as in Python, so its outcome set is named. */
+/** A node that runs a child graph run: a work node whose end join is one more way to end with no output. The
+ * a graph child node has its own type name, as in Python, so its outcome set is named. */
 export type GraphChildNode<O> = WorkNode<O, never, GraphNodeEndReason>;
 /** A node that waits for one signal (with no reply) until `until`. If `until` passes first, the node fails
  * (`SIGNAL_WAIT_TIMED_OUT`): a node that reads its `value()` is skipped, and an `.ended()` join goes on. */
@@ -5010,9 +5010,10 @@ export interface DefinitionDefaults {
   readonly subject: CheckSubject;
   readonly used: readonly [UsedDefault, ...UsedDefault[]];
 }
-/** `check` found no problem. `findings` lists what it could not check (for example a body with no source).
+/** `check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
+ * not read (for example a body with no source) and an outcome that a body drops.
  * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
- * the definitions. */
+ * the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`. */
 export interface CheckPassed {
   readonly definitions: number;
   readonly buildersRun: number;
@@ -5358,8 +5359,7 @@ export interface Feed {
   currentPosition(): Promise<Found<FeedPosition> | NotRead<OpsReadFaults>>;
 }
 
-/** The monitoring web UI, to mount in the server of the caller: one HTTP request in, one response out. 
- * kept as in v9 (the model lists no TypeScript form; never remove a kept capability). */
+/** The monitoring web UI, to mount in the server of the caller: one HTTP request in, one response out. */
 export interface WebUi {
   handle(request: {
     readonly method: string;
@@ -5456,8 +5456,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   /** Runs `body` in a transaction of the caller on the horsies database: horsies sends `BEGIN`, runs the body, and
    * sends `COMMIT`. A failed call in the body leaves the transaction able only to roll back, so its row and its runs
    * are stored together, or not at all, also when the body forgets the failure. An exception that the body throws
-   * (for example of the driver) rolls back and is thrown again; it is not a horsies failure. The outcome
-   * is a `TransactionOutcome`. */
+   * (for example of the driver) rolls back and is thrown again; it is not a horsies failure. */
   inTransaction<Conn extends CallerConnection, T>(
     connection: Conn,
     body: (tx: CallerTransaction<Conn>) => Promise<T>,
@@ -5566,7 +5565,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   /** The runs that the end hooks of the run started. */
   endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReason>>;
   /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. The
-   * option names the form (`step` for a durable-function run, `node` for a graph run; v9 took `string | number`), so a
+   * option names the form (`step` for a durable-function run, `node` for a graph run), so a
    * node id on a durable-function run is a type error. */
   endHooks(
     run: AnyDurableRunRef,
@@ -8349,5 +8348,7 @@ export type checkApi = {
 export declare namespace h {
   type infer<S> = Inferred<S>;
 }
-/** The queue of a definition that names none: name `default`, priority 50, `Cap.UNLIMITED`. */
-export type QueueWithDefault = QueueApi & { readonly DEFAULT: Queue };
+export type QueueWithDefault = QueueApi & {
+  /** The queue of a definition that names none: name `default`, priority 50, `Cap.UNLIMITED`. */
+  readonly DEFAULT: Queue;
+};

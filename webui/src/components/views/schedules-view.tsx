@@ -21,9 +21,11 @@ export function SchedulesView(): ReactNode {
   const { meta } = useMeta();
   const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const pages = usePages<DataSchedule>(
-    'schedules',
+    ['schedules'],
     { owner: owner === '' ? null : owner, size: 100 },
-    listSchedules
+    listSchedules,
+    // A fire comes by an event, and a schedule is no run.
+    () => false
   );
   return (
     <div className="flex flex-col gap-4">

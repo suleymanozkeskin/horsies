@@ -32,18 +32,24 @@ use crate::refusal::{Refusal, SubjectTarget};
 use super::auth::{
     WebAuthorizationPolicy, WebRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
 };
+use super::child_exits;
 use super::commands;
 use super::common::{ApiCode, ApiError};
 use super::feed_stream;
-use super::fleet_route::{fleet_metrics, FleetMetrics};
+use super::fleet_now;
+use super::fleet_route::{fleet_metrics, FleetReads};
 use super::handler::Actions;
+use super::name_list;
 use super::ops_routes;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
+use super::run_history;
+use super::schedule_fires;
 use super::schema::{SchemaState, SchemaStatus};
 use super::spa::{
     inject, normalize_base_path, safe_asset_path, AssetStore, WebUiConfig, ASSETS_MISSING_DETAIL,
 };
+use super::step_timing;
 
 /// The body of `/api/meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -95,8 +101,8 @@ pub(crate) struct WebState {
     pub segment_limits: Arc<BTreeMap<(String, i16), u32>>,
     /// The first-seen times of the pending feed groups, kept across health reads.
     pub sequencer_watch: Arc<FeedSequencerWatch>,
-    /// The last render of the fleet gauges of `/metrics`.
-    pub fleet: Arc<FleetMetrics>,
+    /// The kept reads of the fleet, for `/metrics` and `/api/fleet`.
+    pub fleet: Arc<FleetReads>,
 }
 
 /// The call whose refusals are the refusals of a connect (`DeployError |
@@ -226,6 +232,12 @@ pub(crate) struct MountPath(pub(crate) String);
 pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()
         .merge(ops_routes::ops_router())
+        .merge(name_list::router())
+        .merge(child_exits::router())
+        .merge(schedule_fires::router())
+        .merge(step_timing::router())
+        .merge(run_history::router())
+        .merge(fleet_now::router())
         .route("/meta", get(read_meta))
         .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));

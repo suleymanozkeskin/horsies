@@ -57,7 +57,7 @@ async function describe(app: Horsies, run: RunRefOf<typeof checkedJob>): Promise
 
 | Call | Gives |
 |---|---|
-| `app.state(run)` | `FOUND` with a task state or a workflow state: state, queue, origin, times, deadline, operation key, limit place; a workflow adds `allowedCommands`, version, form, pending version move. |
+| `app.state(run)` | `FOUND` with a task state or a workflow state: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowedCommands`, version, form, pending version move. |
 | `app.input(run)` | `FOUND` with the input, typed from the ref. |
 | `app.attempts(taskRun)` | `FOUND` with an array of attempts: `OPEN`, `RELEASED_AT_DRAIN` or `ENDED` (`end`, `endedHow`, exit facts). Every state and attempt has a `text` form (`ENDED FAILED`). |
 | `app.steps(workflowRun, { pageSize })` | `FOUND` with a page of step facts: `OPEN` (state `PENDING`, `READY`, `STARTED`), `ENDED`, `SKIPPED`, `RELEASED`. |
@@ -109,7 +109,7 @@ function runText(summary: RunSummary): string {
 
 - Filters: `RunFilter.taskRuns({ task, state, end, before })` (open task runs), `workflowRuns({ workflow, state, end, before })`,
   `quarantined({ workflow, reasons, before })`, `notCompletedTaskRuns({ task, before })`, `notCompletedWorkflowRuns({ workflow, before })`,
-  `liveTaskRuns({ task })` (claimed and running), `childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)`.
+  `liveTaskRuns({ task })` (claimed, running and cancelling), `childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)`.
 - A name string matches every registered version of a workflow. A definition matches one version.
 - `pageSize` is 1 to 1,000. Page with `after: page.nextPage` until it is absent. A bounded scan (`liveTaskRuns`) can give a short or empty page while `nextPage` is set (`scanLimitReached`): keep paging.
 - Completed task runs are not in the list: read them from the event feed.
@@ -186,12 +186,12 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
 - `app.ops.health()` gives `FOUND` with a report: one entry per worker (`WORKER_FACTS` with its snapshot, or `WORKER_WITHOUT_SNAPSHOT`) and a list of named checks
   (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or `FAILING`, with a detail.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
-- `app.ops.drainWorker(workerId, { reason })` asks a worker to finish its running work and claim nothing new. Its attempts that began are released with no failure and no retry.
+- `app.ops.drainWorker(workerId, { reason })` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
 - `app.ops.checkLive()` runs the live checks (see `configs.md`). `app.ops.registeredWorkflow(name)` lists the registered versions of a workflow.
 
 ## Quarantine: a workflow run that cannot go on
 
-The engine quarantines a workflow run when a replay differs from the record, a body threw a defect, a step input changed, or a wake-up crashed too many times.
+The engine quarantines a workflow run when a replay differs from the record, a body threw an exception, a step input changed, a recorded value does not decode, or a wake-up crashed too many times.
 A quarantined run is not failed. It waits for an operator. Read the reason, fix the cause, then command the run.
 
 ```ts
@@ -241,18 +241,18 @@ async function repairIfQuarantined(app: Horsies, run: DurableRunRef<unknown, unk
 
 ## Web UI
 
-`app.ops.webUi({ allowCommands: false })` gives a handler: `await webUi.handle({ method, path, headers, body })` gives `{ status, headers, body }`.
+`app.ops.webUi({ allowCommands: false })` gives a handler: `await webUi.handle({ method, path, headers, body })` gives `{ status, headers, body }`. The page reads an event stream, and one request of it waits up to 20 s: set the idle limit of your server above that (`Bun.serve({ idleTimeout: 30, ... })`; the default of Bun is 10 s).
 Call it from the request handler of your HTTP server. `allowCommands: false` is read only.
 It needs an app from `Horsies.create`: the app of a test runtime has no web UI (a call is a defect).
 
-- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size` and `after` in the query.
+- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size` and `after` in the query. The JSON writes a run id as `toText()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - A command (pause, resume, cancel, unblock, queue pause) is a `POST` that carries the header `x-horsies-intent: action`. Without it the request is refused before any command runs.
 - Put authentication in front of the handler: the handler has none. Give `allowCommands: true` only behind it.
 
 ## Telemetry
 
 `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Horsies.create(..., { telemetry })`.
-Logs are text by default. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
+Logs are text by default. The worker process and a process that only sends write the records of the levels WARNING and ERROR to stderr. A child process of the worker writes INFO too. The level has no setting. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
 `app.ops.onNotice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime

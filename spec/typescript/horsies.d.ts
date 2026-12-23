@@ -595,7 +595,7 @@ export interface EncodedValue {
   readonly text: string;
   readonly sizeBytes: number;
 }
-/** The declared error's data existed and was erased by retention. */
+/** The declared error's data existed and was erased: its codec key was destroyed. */
 export interface ErrorDataErased {
   readonly kind: "ERROR_DATA_ERASED";
 }
@@ -603,7 +603,7 @@ export interface ErrorDataErased {
 export interface EncodedError {
   readonly kind: "ENCODED_ERROR";
   readonly code: string;
-  /** The encoded data (absent: the error carries no data; `ErrorDataErased`: its data was erased by retention). */
+  /** The encoded data (absent: the error carries no data; `ErrorDataErased`: its codec key was destroyed). */
   readonly data?: EncodedValue | ErrorDataErased | undefined;
 }
 /** The code of any reason. Each reason narrows it to its own closed list. */
@@ -1205,11 +1205,13 @@ export type QuarantineReason =
   | "STEP_INPUT_CHANGED"
   /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
-  /** A step references a task or workflow missing from `Definitions`. */
+  /** A step references a task or workflow that is not registered, or that the version does not list as a step
+   * target (`waitsOn` adds a target that the body scan cannot see). */
   | "STEP_NOT_IN_DEFINITIONS"
   /** A recorded send or start references a task or workflow missing from `Definitions`. */
   | "SENT_RUN_NOT_IN_DEFINITIONS"
-  /** A recorded read or `ChangeOf` wait references a task or workflow missing from `Definitions`. */
+  /** A recorded read or `ChangeOf` wait names a run of a definition that the version does not list (`waitsOn` adds a
+   * target that the body scan cannot see). */
   | "OBSERVED_RUN_NOT_IN_DEFINITIONS"
   /** The segment reached `maxStepsPerSegment` without rolling over via `ctx.newSegment`. */
   | "SEGMENT_FULL"
@@ -2209,8 +2211,8 @@ export interface DeferredRerunKeyed<R = AnyRunRef> extends DeferredCallOf<"RERUN
 type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 /** A stored held call read back by `DeferredCall.parse`, with its values left encoded: the closed union of the held
  * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. A rerun is one variant per
- * verb (its run is a task-run ref or a workflow-run ref), so the kinds are the model's twelve; Rust splits it by the
- * form of the source run. */
+ * verb (its run is a task-run ref or a workflow-run ref), so there are twelve kinds; the Rust client splits them by
+ * the form of the source run. */
 export type DeferredCall =
   | DeferredSend<EncodedTaskRunRef>
   | DeferredSendKeyed<EncodedTaskRunRef>
@@ -2596,9 +2598,11 @@ export interface ReplayReport {
 export interface ReplayClean extends Outcome<"REPLAY_CLEAN"> {
   readonly report: ReplayReport;
 }
-/** This build would quarantine open runs. It wins over `REPLAY_INCOMPLETE` when both hold. */
+/** This build would quarantine open runs (`groups`). It wins over `REPLAY_INCOMPLETE` when both hold. `report` holds
+ * the counts of the test. */
 export interface ReplayFoundProblems extends Outcome<"REPLAY_FOUND_PROBLEMS"> {
   readonly groups: readonly [ReplayQuarantineGroup, ...ReplayQuarantineGroup[]];
+  readonly report: ReplayReport;
 }
 /** No problem found, but some runs could not be tested or were above `maxRuns`. */
 export interface ReplayIncomplete extends Outcome<"REPLAY_INCOMPLETE"> {
@@ -2774,7 +2778,7 @@ export type StartBatchReason = BatchItemRefused | BatchItemRunLimitFull | StartB
 export type StartBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | StartBatchKeyedFaults;
 export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatStartFaults;
 export type RepeatStartBatchReason = RepeatRefusedFirstCallNotCommitted | BatchItemRunLimitFull | RepeatStartBatchFaults;
-/** `ctx.start` takes the codes of `recorded_send` (the model gives a start the same checks as a send). */
+/** `ctx.start` takes the codes of a recorded send: a start has the same checks as a send. */
 export type RecordedStartReason = RunLimitFull | RecordedSendFaults;
 export type RecordedStartKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
 export type TransactionStartReason = TxStartTransactionFailure | TxStartFaults;
@@ -3469,8 +3473,8 @@ export declare const Retention: {
 };
 
 /** Where a body runs. Required on every task and workflow; there is no default. Every TypeScript body is
- * async, so the body cannot say whether it needs a thread seat; the word names the seat too (the model's `SHARED`
- * is `"SHARED_ASYNC"` or `"SHARED_THREAD"` here).
+ * async, so the body cannot say whether it needs a thread seat; the word names the seat too: a shared child process has an
+ * async seat and a thread seat.
  * - `"SHARED_ASYNC"`: an async seat of a shared child process.
  * - `"SHARED_THREAD"`: a thread seat (a worker thread) of a shared child process. A thread cannot be cancelled.
  * - `"ISOLATED"`: alone in a child process. */
@@ -4660,7 +4664,7 @@ export interface WorkNode<O, E, N extends RunEndReason = NodeEndReason | NodeSki
   outcome(): NodeOutcome<O, E, N>;
 }
 /** A node that runs a child graph run: a work node whose end join is one more way to end with no output. The
- * the graph child node has its own type name, as in Python, so its outcome set is named. */
+ * a graph child node has its own type name, as in Python, so its outcome set is named. */
 export type GraphChildNode<O> = WorkNode<O, never, GraphNodeEndReason>;
 /** A node that waits for one signal (with no reply) until `until`. If `until` passes first, the node fails
  * (`SIGNAL_WAIT_TIMED_OUT`): a node that reads its `value()` is skipped, and an `.ended()` join goes on. */
@@ -5153,7 +5157,8 @@ export interface DefinitionDefaults {
   readonly subject: CheckSubject;
   readonly used: readonly [UsedDefault, ...UsedDefault[]];
 }
-/** `check` found no problem. `findings` lists what it could not check (for example a body with no source).
+/** `check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
+ * not read (for example a body with no source) and an outcome that a body drops.
  * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
  * the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`. */
 export interface CheckPassed {
@@ -5503,8 +5508,7 @@ export interface Feed {
   currentPosition(): Promise<Found<FeedPosition> | NotRead<OpsReadFaults>>;
 }
 
-/** The monitoring web UI, to mount in the server of the caller: one HTTP request in, one response out. The model
- * lists no TypeScript form; a kept capability stays. */
+/** The monitoring web UI, to mount in the server of the caller: one HTTP request in, one response out. */
 export interface WebUi {
   handle(request: {
     readonly method: string;

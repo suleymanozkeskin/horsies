@@ -5,6 +5,7 @@
 // are UTC instants as text. A stored value is a size or an erasure; the one
 // value that a view shows is a published value.
 
+import type { WorkflowRunNotice } from './history-events';
 import type {
   ActionsDisabledReason,
   ActionSwitch,
@@ -14,6 +15,7 @@ import type {
   ChildState,
   EndingTaskPolicy,
   ExecutionMode,
+  FeedEventKind,
   GraphBuildStage,
   HookNotStartedCause,
   LimitPlace,
@@ -64,10 +66,83 @@ export interface Page<T> {
 
 export type ValueView = { kind: 'stored'; bytes: number } | { kind: 'erased' };
 
+/** One part of the fleet reading. A part that fails fails alone. */
+export type Part<T> = { kind: 'READ'; value: T } | { kind: 'FAILED' };
+
+/** The tasks or the wake-ups of one class that a worker can claim now. */
+export interface WaitingCount {
+  queue: string;
+  execution: ExecutionMode;
+  count: number;
+  /** Whether more wait than `count`: the read stops there. */
+  capped: boolean;
+}
+
+export interface OldestWaiting {
+  queue: string;
+  execution: ExecutionMode;
+  age_ms: number;
+}
+
+/** Live task runs that no worker can claim now. */
+export interface HeldTasks {
+  queue: string;
+  execution: ExecutionMode;
+  state:
+    /** They wait for a place of a run limit, or for their start time. */
+    | 'NOT_CLAIMABLE_YET'
+    | 'WAITS_FOR_WORKFLOW_RUN'
+    | 'CLAIMED'
+    | 'RUNNING'
+    | 'CANCELLING';
+  count: number;
+}
+
+export type ClassCoverage =
+  | { kind: 'served'; workers: number; capacity: number }
+  | { kind: 'no_capacity'; workers: number }
+  | { kind: 'unserved' };
+
+export interface FleetCoverage {
+  checked_at: Instant;
+  live_workers: number;
+  classes: { queue: string; execution: ExecutionMode; coverage: ClassCoverage }[];
+}
+
+/** What the whole cluster does now. */
+export interface Fleet {
+  /** The age of the reading. The pauses are read with each request. */
+  age_ms: number;
+  queues: string[];
+  waiting_tasks: Part<WaitingCount[]>;
+  held_tasks: Part<HeldTasks[]>;
+  oldest_tasks: Part<OldestWaiting[]>;
+  wake_ups: Part<{ waiting: WaitingCount[]; oldest: OldestWaiting[] }>;
+  open_workflow_runs: Part<{ name: WorkflowRunState; count: number }[]>;
+  open_waits: Part<{ name: StepKind; count: number }[]>;
+  coverage: Part<FleetCoverage>;
+  paused_queues: PausedQueue[];
+}
+
+/** The registered names of one kind, in name order. */
+export interface NameList {
+  names: string[];
+  /** Whether more names are registered than the list holds. */
+  truncated: boolean;
+}
+
 export interface TaskEntry {
   task_run_id: string;
   retention_class_id: number;
   task_name: string;
+  /** `null`: the run of a step inside a wake-up, which has no queue. */
+  queue_name: string | null;
+  /** The current attempt, or the one that ended the run. */
+  attempt: number | null;
+  worker_id: number | null;
+  claimed_at: Instant | null;
+  began_at: Instant | null;
+  error_code: string | null;
   origin: TaskRunOrigin;
   priority: number;
   max_attempts: number;
@@ -116,6 +191,17 @@ export interface EndedRun {
   error_data: ValueView | null;
 }
 
+/** What started a run. */
+export type StartedBy =
+  /** A call of the app, outside any run. */
+  | { kind: 'APP' }
+  | { kind: 'SCHEDULE'; name: string }
+  | { kind: 'TASK_RUN'; run_id: string }
+  /** `step_seq` is `null` for the end hook of the run itself. */
+  | { kind: 'WORKFLOW_RUN'; run_id: string; step_seq: number | null }
+  /** A rerun that no durable function made: the record names no starter. */
+  | { kind: 'NONE' };
+
 export interface TaskRun {
   task_run_id: string;
   retention_class_id: number;
@@ -127,7 +213,7 @@ export interface TaskRun {
   origin: TaskRunOrigin;
   workflow_run_id: string | null;
   step_seq: number | null;
-  sent_by_workflow_run_id: string | null;
+  started_by: StartedBy;
   rerun_of_task_run_id: string | null;
   rerun_root_task_run_id: string | null;
   trace_id: string | null;
@@ -251,6 +337,7 @@ export interface WorkflowRun {
   version: number;
   form: WorkflowForm;
   origin: WorkflowOrigin;
+  started_by: StartedBy;
   /** The run key. `null` with `idempotency_key_erased` false: the run has none. */
   idempotency_key: string | null;
   idempotency_key_erased: boolean;
@@ -269,6 +356,8 @@ export interface WorkflowRun {
   /** The facts of the quarantine in words; for a journal mismatch, the
    * recorded call and the call of the code. */
   quarantine_detail: string | null;
+  /** The step that the quarantine names, when its reason is about one. */
+  quarantine_step_seq: number | null;
   /** The id of the current quarantine, which an unblock names. */
   quarantine_id: number | null;
   quarantined_at: Instant | null;
@@ -299,11 +388,37 @@ export interface WorkflowRun {
   failure: { code: string; message: string | null; data: ValueView | null } | null;
 }
 
+/** The turn of the run that recorded a step. */
+export type StepTurn =
+  | { kind: 'ENDED'; generation: number }
+  /** The turn has not ended. */
+  | { kind: 'RUNNING' }
+  /** The turn ended before the oldest turn that the detail lists. */
+  | { kind: 'OLDER_THAN_LISTED' };
+
+/** The child workflow run of a step. */
+export interface ChildRun {
+  state: WorkflowRunState;
+  open_steps: number;
+  ended_steps: number;
+  /** The ended steps that failed. */
+  failed_steps: number;
+}
+
 export interface Step {
   step_seq: number;
   node_id: string | null;
   kind: StepKind;
   state: StepState;
+  /** The task of its task run, or the workflow of the run that it started or
+   *  signalled. */
+  name: string | null;
+  /** The segment of a durable function that recorded it. */
+  segment: number | null;
+  turn: StepTurn;
+  /** The steps that a wait waits for. */
+  wait_members: number[];
+  child: ChildRun | null;
   task_run_id: string | null;
   child_workflow_run_id: string | null;
   /** A sleep: its wake time. A wait: its deadline. */
@@ -314,6 +429,41 @@ export interface Step {
   remaining_dependencies: number | null;
   /** The code of the error of a failed step. */
   error_code: string | null;
+}
+
+/** One event of a workflow run. */
+export interface HistoryEvent {
+  at: Instant;
+  event: WorkflowRunNotice;
+}
+
+/** How an attempt of a step stands. */
+export type AttemptEnd =
+  | { kind: 'OPEN' }
+  /** A later attempt replaced it. */
+  | { kind: 'RETRIED'; ended_at: Instant; error_code: string }
+  | { kind: 'FINAL'; ended_at: Instant; outcome: RunEndKind; error_code: string | null };
+
+export interface AttemptTimes {
+  attempt: number;
+  /** The due time of the task run, or the end of the backoff before it. */
+  due_at: Instant;
+  claimed_at: Instant | null;
+  began_at: Instant | null;
+  worker_id: number | null;
+  end: AttemptEnd;
+}
+
+export interface StepTimes {
+  step_seq: number;
+  attempts: AttemptTimes[];
+}
+
+/** The times of the attempts of the steps that have a task run. */
+export interface StepTiming {
+  steps: StepTimes[];
+  /** Whether retried attempts of the first steps are left out. */
+  attempts_truncated: boolean;
 }
 
 export type GraphNodeKind = 'TASK' | 'CHILD_WORKFLOW' | 'SLEEP' | 'SIGNAL_WAIT' | 'JOIN';
@@ -369,7 +519,10 @@ export interface EndHook {
 
 export interface WorkflowDetail {
   run: WorkflowRun;
+  /** The nodes of a graph, or the steps of the current segment of a durable function. */
   steps: Step[];
+  /** Ended segments of the run have older steps, which the list does not hold. */
+  steps_truncated: boolean;
   graph: GraphNode[] | null;
   open_waits: OpenWait[];
   /** The newest signals, in the order of their arrival. */
@@ -416,12 +569,56 @@ export interface DataSchedule {
   catch_up: number;
   retention_class_id: number;
   next_fire_at: Instant;
+  /** The coming fire times that the request asked for; none while paused. */
+  next_fires: Instant[];
   last_fire_at: Instant | null;
   /** The run that the last fire started. */
   last_fire_subject_id: string | null;
   paused_at: Instant | null;
   fire_count: number;
   skipped_since_fire: number;
+}
+
+/** Why a fire time made no run. */
+export type FireRefusal =
+  | 'ID_RANGE_CLOSED'
+  | 'RUN_LIMIT_FULL'
+  | 'QUEUE_NOT_SERVED_FOR_TASK_MODE'
+  | 'VALUE_OVER_REGISTERED_LIMIT'
+  | 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN'
+  | 'LIMIT_KEY_INVALID'
+  | 'STORED_INPUT_UNREADABLE';
+
+export type FiredRun =
+  | { kind: 'OPEN'; state: TaskRunState | WorkflowRunStateCode }
+  | { kind: 'ENDED'; end_kind: RunEndKind; ended_at: Instant };
+
+/** One fire time of a schedule. */
+export type ScheduleFire =
+  | {
+      kind: 'FIRED';
+      fire_time: Instant;
+      run_id: string;
+      target_name: string;
+      fired_by: 'SCHEDULER' | 'COMMAND';
+      run: FiredRun;
+      /** The fire times passed over since the fire before this one. */
+      skipped_before: number;
+    }
+  | { kind: 'REFUSED'; fire_time: Instant; cause: FireRefusal; skipped_before: number };
+
+/** The deaths of the child processes of one worker with one exit kind. */
+export interface ChildExitGroup {
+  worker_id: number;
+  exit_kind: ChildExitKind;
+  /** The signal number or the exit code of the latest death. */
+  latest_exit_value: number | null;
+  incidents: number;
+  latest_at: Instant;
+}
+
+export interface ChildExits {
+  groups: ChildExitGroup[];
 }
 
 export interface PausedQueue {
@@ -485,6 +682,8 @@ export interface Worker {
 export interface WorkerFactsRead {
   workers: Worker[];
   database_time: Instant;
+  /** How long the web server waited for the database. */
+  database_round_trip_ms: number;
 }
 
 /** The load of a worker in one bucket of a window: the most of each number
@@ -585,7 +784,7 @@ export interface RunPage extends Page<RunSummary> {
 }
 
 export type LimitStanding =
-  | { kind: 'holds_place'; place: number }
+  | { kind: 'holds_place'; place: number; taken_at: Instant }
   | { kind: 'waits_for_place'; arrival_seq: number };
 
 export interface LimitedRun {
@@ -602,7 +801,7 @@ export interface LimitRunsPage extends Page<LimitedRun> {
 
 /** One event of a feed group: ids and codes only. */
 export interface FeedEvent {
-  kind: string;
+  kind: FeedEventKind;
   subject: string | null;
   other: string | null;
   code: number;

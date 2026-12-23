@@ -368,14 +368,13 @@ fn execute(app: &dyn CliApp, program: &str, arguments: &[String], streams: &mut 
 
 /// Runs the command that the process arguments name on `client`, and gives the exit status of the process.
 ///
-/// - `worker`: serves until a stop signal or a drain request. Exit 0 when the worker stopped; 2 when the worker config
-///   is missing; 3 for a deployment problem, which includes a stored schema that serves only newer builds, at start or
-///   while the worker runs; 4 when the database is unreachable (`WorkerExitCode::of_serve_reason`). A liveness
-///   self-stop ends the process with 5 from inside the worker. `Client::create` refuses an invalid config before
-///   `run` starts.
+/// - `worker`: serves until a stop signal or a drain request. Exit 0 when the worker stopped; the `WorkerExitCode`
+///   number for a refused serve (2 worker config missing, 3 deployment problem, which includes a stored schema that
+///   serves only newer builds at start or while the worker runs, 4 database unreachable). A liveness self-stop ends
+///   the process with 5 from inside the worker. `Client::create` refuses an invalid config before `run` starts.
 /// - `check`: checks the definitions with no database. Exit 0 for no finding, 1 for findings only, 2 for a problem.
-///   It prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard
-///   output, and each problem and finding on standard error.
+///   It prints `check passed: <definitions> definitions, <builders> builders` and each default that a definition uses
+///   (`[DEFAULT] <option> (<subject>): <value>`) on standard output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 1 or 2 as
 ///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it. The warnings of the core
 ///   go to standard error, unless the process has a `tracing` subscriber of its own.

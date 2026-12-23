@@ -1,0 +1,159 @@
+//! The facts of a step in the detail of a workflow run: the name of its run,
+//! the turn that recorded it, the members of a wait, and its child run.
+
+use std::time::Duration;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::{json, Value};
+
+use super::db_tests::{get, handler_on};
+use super::view::{quarantined_step, StepTurnView};
+use super::StatusCode;
+use crate::broker::ops::workflow_view::StepFacts;
+use crate::broker::workflow_history::WakeUpRow;
+use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
+use crate::catalog::WakeUpEndCode;
+use crate::workflow_engine::durable::waits::{WaitMember, WaitUntil};
+use crate::workflow_engine::durable::{
+    DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest, DurableTaskRequest,
+};
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+use crate::workflow_engine::port_tests::run_end_support::durable_spec;
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig,
+};
+use crate::workflow_engine::quarantine::detail::{NextCall, QuarantineDetail};
+
+/// Starts a task and a child run, and waits for both.
+fn starts_two_and_waits(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let task = ctx
+            .start_task(DurableTaskRequest::new("t.a", b"{}".to_vec()))
+            .await?;
+        let child = ctx
+            .start_child(DurableChildRequest::new("dur.child", b"{}".to_vec()))
+            .await?;
+        let an_hour = GraphTimerTarget::after_duration(Duration::from_secs(3_600));
+        let members = [WaitMember::Step(task), WaitMember::Step(child)];
+        let _ended = ctx.wait_first(&members, WaitUntil::Bound(an_hour)).await?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+fn publishes_and_sleeps(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _published = ctx.publish("stage", b"1").await?;
+        ctx.sleep(DurableSleepRequest::after(Duration::from_secs(3_600)))
+            .await?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+#[tokio::test]
+async fn a_step_shows_its_name_its_turn_its_wait_members_and_its_child_run() {
+    let config = HarnessConfig::default()
+        .with_workflow(durable_spec("dur.parent"))
+        .with_workflow(durable_spec("dur.child").with_published_value("stage"));
+    let h = GraphTestHarness::new(config).await;
+    let run = h.start_graph("dur.parent", 1, b"{}").await;
+    let _parent = h.durable_turn_of("dur.parent", starts_two_and_waits).await;
+    let _child = h.durable_turn_of("dur.child", publishes_and_sleeps).await;
+
+    let (status, detail) = get(&handler_on(h.db.url()), &format!("/api/workflows/{run}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let steps = detail["steps"].as_array().expect("the steps");
+    let names: Vec<&Value> = steps.iter().map(|step| &step["name"]).collect();
+    assert_eq!(names, [&json!("t.a"), &json!("dur.child"), &Value::Null]);
+    let generation = &detail["wake_ups"][0]["generation"];
+    for step in steps {
+        assert_eq!(step["segment"], 1, "{step}");
+        assert_eq!(
+            step["turn"],
+            json!({"kind": "ENDED", "generation": generation})
+        );
+    }
+    assert_eq!(steps[2]["wait_members"], json!([1, 2]));
+    assert_eq!(steps[0]["wait_members"], json!([]));
+    assert_eq!(steps[0]["child"], Value::Null);
+    assert_eq!(
+        steps[1]["child"],
+        json!({"state": "ACTIVE", "open_steps": 1, "ended_steps": 1, "failed_steps": 0})
+    );
+    h.teardown().await;
+}
+
+fn at(second: i64) -> DateTime<Utc> {
+    DateTime::UNIX_EPOCH + TimeDelta::seconds(second)
+}
+
+/// A step that the wake-up with the span `span` recorded at `second`.
+fn step(span: i64, second: i64) -> StepFacts {
+    StepFacts {
+        step_seq: 1,
+        kind: WorkflowStepKind::PublishedValue,
+        state: WorkflowStepState::Succeeded,
+        name: None,
+        segment: Some(1),
+        wake_up_span_id: span,
+        wait_members: Vec::new(),
+        child: None,
+        task_run_id: None,
+        child_workflow_run_id: None,
+        due_at: None,
+        started_at: None,
+        ended_at: None,
+        recorded_at: at(second),
+        remaining_dependencies: None,
+        error_code: None,
+    }
+}
+
+/// Turn `generation`, with the span of ten times its number: it began at that
+/// second of its number times ten and took five seconds.
+fn turn(generation: i64) -> WakeUpRow {
+    WakeUpRow {
+        generation,
+        span_id: generation * 10,
+        began_at: at(generation * 10),
+        ended_at: at(generation * 10 + 5),
+        worker_id: 1,
+        steps_recorded: 1,
+        ended_how: WakeUpEndCode::Suspended,
+        exit_kind: None,
+        exit_value: None,
+    }
+}
+
+#[test]
+fn the_turn_of_a_step_is_listed_running_or_older_than_the_list() {
+    let listed = [turn(3), turn(4)];
+
+    let of = |span, second| StepTurnView::of(&step(span, second), &listed);
+
+    assert_eq!(of(30, 31), StepTurnView::Ended { generation: 3 });
+    assert_eq!(of(50, 51), StepTurnView::Running);
+    assert_eq!(of(20, 21), StepTurnView::OlderThanListed);
+    assert_eq!(StepTurnView::of(&step(10, 11), &[]), StepTurnView::Running);
+}
+
+#[test]
+fn a_quarantine_names_its_step_when_its_reason_is_about_one() {
+    let full = QuarantineDetail::SegmentFull {
+        step_seq: 41,
+        segment: 2,
+        step_limit: 40,
+    };
+    let swallowed = QuarantineDetail::DurableSuspendSwallowed {
+        suspended_step: 7,
+        next_call: NextCall::BodyReturned,
+    };
+    let crashed = QuarantineDetail::WakeUpCrashLimitReached {
+        crash_count: 5,
+        crash_limit: 5,
+    };
+
+    assert_eq!(quarantined_step(&full), Some(41));
+    assert_eq!(quarantined_step(&swallowed), Some(7));
+    assert_eq!(quarantined_step(&crashed), None);
+}

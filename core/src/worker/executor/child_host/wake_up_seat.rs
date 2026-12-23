@@ -152,8 +152,7 @@ pub(super) struct ChildWakeUpCore {
     /// parent has not got yet; none when the parent does not forward
     /// notices.
     notice_tap: NoticeTap,
-    /// Rung by each commit of the pool of the wake-ups and of the pool of the
-    /// database steps.
+    /// Rung by each commit of the pool and of the pool of the steps.
     committed: Arc<Notify>,
 }
 
@@ -301,15 +300,14 @@ fn tap_new_pool(pool: &CorePool, tap: &Arc<FeedTap>) {
     }
 }
 
-/// Rings `committed` at each commit of `pool`.
+/// Lets each commit of `pool` ring `bell`.
 ///
 /// # Panics
 ///
 /// When `pool` has a bell: it was built for this child just before.
-fn ring_at_commits_of_new_pool(pool: &CorePool, committed: &Arc<Notify>) {
-    match pool.ring_at_commits(Arc::clone(committed)) {
-        Ok(()) => {}
-        Err(_refused_bell) => unreachable!("a pool of a child is made here and gets its bell once"),
+fn ring_at_commits_of_new_pool(pool: &CorePool, bell: &Arc<Notify>) {
+    if pool.ring_at_commits(Arc::clone(bell)).is_err() {
+        unreachable!("a pool of a child is made here and gets its bell once");
     }
 }
 
