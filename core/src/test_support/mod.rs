@@ -246,7 +246,7 @@ pub(crate) async fn set_run_depth(client: &tokio_postgres::Client, run: uuid::Uu
     client
         .batch_execute(
             "ALTER TABLE horsies.horsies_workflow_runs \
-             DROP CONSTRAINT horsies_workflow_runs_parent_shape",
+             DROP CONSTRAINT IF EXISTS horsies_workflow_runs_parent_shape",
         )
         .await
         .expect("drop the constraint of the depth");

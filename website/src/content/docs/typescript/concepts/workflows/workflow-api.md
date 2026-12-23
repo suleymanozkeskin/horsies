@@ -370,7 +370,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 
 ## End Hooks
 
-An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too. A node that is skipped starts no hook. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
+An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
 
 - `EndHook.task(task, { deadline })` starts a task run. `deadline` is more than 0, or absent for none.
 - `EndHook.workflow(definition)` starts a run of a durable function or a graph.

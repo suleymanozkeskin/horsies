@@ -19,7 +19,7 @@
 use crate::workflow_engine::durable::invalid_call::{
     refused_by_codec, step_input_failure, InvalidDurableCall, StepHandleArgument,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -144,11 +144,12 @@ use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd, GraphTimerTarget,
 };
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookRun};
+use crate::workflow_engine::hooks::refused_step::{RefusedStart, RefusedStepInput};
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
-use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan};
+use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, EndedSteps, StepHookPlan};
 use crate::workflow_engine::hooks::target_ids::HookTargetCache;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, ScopeKey, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
@@ -1117,9 +1118,11 @@ impl LeafNames {
 // ---------------------------------------------------------------------------
 
 /// The end of a task step that failed at its start, so it has no task run.
-struct TaskStepEndedAtStart {
+struct TaskStepEndedAtStart<'a> {
     step_seq: i32,
     input_digest: Uuid,
+    /// The input of the step in its stored form, for its end hooks.
+    stored_input: &'a [u8],
     /// The database time of the start, which is the end too.
     ended_at: DateTime<Utc>,
     ended_rank: i32,
@@ -1544,6 +1547,7 @@ impl DurableContext {
                     let ended = TaskStepEndedAtStart {
                         step_seq,
                         input_digest,
+                        stored_input: &encoded_input,
                         ended_at: db_now,
                         ended_rank: run.next_ended_rank,
                         code: DeadlineCause::DeadlinePassedBeforeAttempt.as_str(),
@@ -1647,8 +1651,13 @@ impl DurableContext {
                             deadline,
                         )
                         .await?;
+                        let refusal = RefusedStart {
+                            input: RefusedStepInput::Stored(&encoded_input),
+                            error: &env,
+                        };
+                        let step = (step_seq, refusal);
                         let plan = hook_plan.as_ref();
-                        self.start_refusal_hooks_in(&mut tx, step_seq, plan, db_now, deadline)
+                        self.start_refusal_hooks_in(&mut tx, step, plan, db_now, deadline)
                             .await?;
                         return Ok((
                             RecordedStepRow {
@@ -2120,14 +2129,14 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
-                self.start_refusal_hooks_in(
-                    &mut tx,
-                    step_seq,
-                    hook_plan.as_ref(),
-                    db_now,
-                    deadline,
-                )
-                .await?;
+                let refusal = RefusedStart {
+                    input: RefusedStepInput::Stored(&encoded_input),
+                    error: &env,
+                };
+                let step = (step_seq, refusal);
+                let plan = hook_plan.as_ref();
+                self.start_refusal_hooks_in(&mut tx, step, plan, db_now, deadline)
+                    .await?;
                 return Ok((
                     RecordedStepRow {
                         step_seq,
@@ -2324,8 +2333,13 @@ impl DurableContext {
                             deadline,
                         )
                         .await?;
+                        let refusal = RefusedStart {
+                            input: RefusedStepInput::Stored(&encoded_input),
+                            error: &env,
+                        };
+                        let step = (step_seq, refusal);
                         let plan = hook_plan.as_ref();
-                        self.start_refusal_hooks_in(&mut tx, step_seq, plan, db_now, deadline)
+                        self.start_refusal_hooks_in(&mut tx, step, plan, db_now, deadline)
                             .await?;
                         return Ok((
                             RecordedStepRow {
@@ -4761,18 +4775,23 @@ impl DurableContext {
     }
 
     /// Starts the end hooks of the step `step_seq`, which `tx` wrote as failed
-    /// at its start: they run for each end of the step.
+    /// at its start: they run for each end of the step. Each hook run stores
+    /// `refusal`, because the step has no task run and no child run to read.
     async fn start_refusal_hooks_in(
         &self,
         tx: &mut Transaction<'_>,
-        step_seq: i32,
+        (step_seq, refusal): (i32, RefusedStart<'_>),
         plan: Option<&StepHookPlan>,
         now: DateTime<Utc>,
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         if let Some(plan) = plan {
+            let steps = EndedSteps {
+                ended: &[step_seq],
+                refused: &BTreeMap::from([(step_seq, refusal)]),
+            };
             let _reports = plan
-                .start_for_ended_in(tx, self.log, &[step_seq], now, deadline)
+                .start_for_ended_and_refused_in(tx, self.log, steps, now, deadline)
                 .await?;
         }
         Ok(())
@@ -4925,7 +4944,7 @@ impl DurableContext {
     async fn fail_task_step_at_start_in(
         &self,
         tx: &mut Transaction<'_>,
-        ended: TaskStepEndedAtStart,
+        ended: TaskStepEndedAtStart<'_>,
         metadata: DurableStepMetadata,
         hooks: &DeclaredEndHooks,
         deadline: WorkDeadline,
@@ -4952,8 +4971,12 @@ impl DurableContext {
             deadline,
         )
         .await?;
-        let ended_at = ended.ended_at;
-        self.start_refusal_hooks_in(tx, ended.step_seq, hook_plan.as_ref(), ended_at, deadline)
+        let refusal = RefusedStart {
+            input: RefusedStepInput::Stored(ended.stored_input),
+            error: &envelope,
+        };
+        let step = (ended.step_seq, refusal);
+        self.start_refusal_hooks_in(tx, step, hook_plan.as_ref(), ended.ended_at, deadline)
             .await?;
         let step = RecordedStepRow {
             step_seq: ended.step_seq,
@@ -7186,10 +7209,10 @@ async fn durable_run_input(
         schedule_name: run.schedule_name.as_deref(),
     };
     match owner.input_form()? {
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let stored = StoredHookInput {
                 hook_run: HookRun::Workflow(run.id),
-                reference: &run.input,
+                stored: &run.input,
             };
             let text = resolve_end_hook_input_text(pool, log, stored, Some(codec)).await?;
             Ok(text.map_err(|cause| cause.to_string()))

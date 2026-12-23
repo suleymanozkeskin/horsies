@@ -2662,10 +2662,10 @@ async fn build_input_on(
         schedule_name: run.schedule_name.as_deref(),
     };
     match owner.input_form()? {
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let stored = StoredHookInput {
                 hook_run: HookRun::Workflow(run.id),
-                reference: &run.input,
+                stored: &run.input,
             };
             let mut tx = conn.begin(IsolationLevel::RepeatableRead, deadline).await?;
             let text = resolve_end_hook_input_text_in(&mut tx, log, stored, codec, deadline).await;

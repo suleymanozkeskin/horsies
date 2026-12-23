@@ -70,6 +70,7 @@ use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
     GraphNodeKind, GraphTaskNodeSpec, ShapeNodeMeta,
 };
+use crate::workflow_engine::hooks::refused_step::RefusedStepInput;
 use crate::workflow_engine::limit_keying::{LimitKeying, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     DetailProblem, QuarantineDetail, StepCallKind, UnreadableRecord,
@@ -566,6 +567,7 @@ impl RootStartContext<'_> {
 
 /// Identifies a root step whose input is being assembled from static input and
 /// upstream bindings.
+#[derive(Clone, Copy)]
 struct RootInputSpec<'a> {
     step_seq: i32,
     bindings: &'a [NodeInputBinding],
@@ -760,6 +762,24 @@ async fn assemble_root_input_in(
     .map_err(|cause| RootInputRefusal::of(&cause, spec.what, spec.step_seq)))
 }
 
+/// Holds `input` for the end hooks of the step `step_seq`, whose start the caller
+/// refuses. A step with no end hook needs no input after its refusal.
+fn hold_for_its_hooks(
+    ctx: &RootStartContext<'_>,
+    outcomes: &mut StepOutcomes,
+    step_seq: i32,
+    input: RefusedStepInput,
+) {
+    if has_end_hooks(ctx, step_seq) {
+        outcomes.hold_refused_input(step_seq, input);
+    }
+}
+
+fn has_end_hooks(ctx: &RootStartContext<'_>, step_seq: i32) -> bool {
+    let node = ctx.shape.node(step_seq);
+    node.is_some_and(|node| !node.hook_target_ids.is_empty())
+}
+
 /// The input of a root, or the answer of its start when it cannot start with
 /// it: the step failed with `STEP_INPUT_REFUSED` for an input above the stored
 /// value limit, a quarantine for an input that does not read.
@@ -783,6 +803,7 @@ async fn root_input_in(
             Ok(Err(DispatchStepResult::Quarantine(detail)))
         }
         Err(RootInputRefusal::TooLarge { actual, limit }) => {
+            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::NotStored);
             let code = BuiltInCode::StepInputRefused;
             let message =
                 format!("the step input of {actual} bytes is above the limit of {limit} bytes");
@@ -1436,6 +1457,7 @@ pub(super) async fn prepare_task_root_in(
             Err(answer) => return Ok(answer),
         };
     let Ok(initial_deadline) = resolve_step_deadline(spec.deadline, ctx.db_now) else {
+        hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
         let message = "task step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
@@ -1449,6 +1471,7 @@ pub(super) async fn prepare_task_root_in(
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
         Arrival::Refused => {
+            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
             let (code, message) = (BuiltInCode::RunLimitFull, "run limit is full (REFUSE)");
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
         }
@@ -1488,18 +1511,38 @@ pub(super) async fn prepare_task_root_in(
 }
 
 /// Fails child step `step_seq` at once with `CHILD_DEPTH_LIMIT_REACHED` when
-/// its child would nest deeper than the tree maximum; answers whether it did.
+/// its child would nest deeper than the tree maximum; answers whether it did. The
+/// input of a step with end hooks is assembled first: they get it.
 async fn refuse_deep_child_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     run: &mut WorkflowRunLeafRow,
     steps: &mut BTreeMap<i32, StepRow>,
     outcomes: &mut StepOutcomes,
-    step_seq: i32,
+    spec: RootInputSpec<'_>,
 ) -> Result<Option<DispatchStepResult>, BrokerError> {
+    let step_seq = spec.step_seq;
     let child_depth = run.depth.saturating_add(1);
     if u16::try_from(child_depth).unwrap_or(u16::MAX) <= WORKFLOW_TREE_DEPTH_MAXIMUM {
         return Ok(None);
+    }
+    if has_end_hooks(ctx, step_seq) {
+        let rank_bound = run.next_ended_rank;
+        let assembled = assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, spec).await?;
+        let input = match assembled {
+            Ok((input, _plain)) => RefusedStepInput::Stored(input),
+            Err(refusal) => {
+                tracing::warn!(
+                    workflow_run_id = %run.id,
+                    step_seq,
+                    ?refusal,
+                    "a child step past the tree depth has an input that does not store: the \
+                     code of its end hooks does not run"
+                );
+                RefusedStepInput::NotStored
+            }
+        };
+        outcomes.hold_refused_input(step_seq, input);
     }
     record_immediate_step_failure_in(
         tx,
@@ -1589,7 +1632,8 @@ pub(super) async fn prepare_child_root_in(
     step_seq: i32,
     spec: &GraphChildNodeSpec,
 ) -> Result<DispatchStepResult, BrokerError> {
-    if let Some(failed) = refuse_deep_child_in(tx, ctx, run, steps, outcomes, step_seq).await? {
+    let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "child step");
+    if let Some(failed) = refuse_deep_child_in(tx, ctx, run, steps, outcomes, input_spec).await? {
         return Ok(failed);
     }
     let Some(meta) = ctx
@@ -1600,7 +1644,6 @@ pub(super) async fn prepare_child_root_in(
         return Ok(deployment_problem(step_seq, not_registered));
     };
     let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
-    let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "child step");
     let (input, plain_input) =
         match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
             Ok(assembled) => assembled,
@@ -1608,6 +1651,7 @@ pub(super) async fn prepare_child_root_in(
         };
     let Ok(initial_deadline) = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now)
     else {
+        hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
         let message = "child workflow step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
@@ -1621,6 +1665,7 @@ pub(super) async fn prepare_child_root_in(
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
         Arrival::Refused => {
+            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
             let code = BuiltInCode::RunLimitFull;
             let message = "child workflow run limit is full (REFUSE)";
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;

@@ -1967,6 +1967,11 @@ function reviveStepEndHookInput(
   }
 
   const run = makeWorkflowRunIdFromWire(runText.value);
+
+  if (!("input" in obj)) {
+    return hookMalformed("end hook input: no member input: the start of the step was refused, and no row could hold its input");
+  }
+
   const input = fromWireJsonValue(inputSchema, obj["input"]);
 
   if (!input.ok) {

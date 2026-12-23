@@ -1586,10 +1586,10 @@ async fn claimed_input(
         schedule_name: input_row.schedule_name.as_deref(),
     };
     match owner.input_form()? {
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let input = StoredHookInput {
                 hook_run: HookRun::Task(entry.task_run_id),
-                reference: stored,
+                stored,
             };
             let text = resolve_end_hook_input_text(pool, log, input, codec).await?;
             Ok(match text {

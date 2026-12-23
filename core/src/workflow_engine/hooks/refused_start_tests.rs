@@ -28,7 +28,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
 /// Runs one wake-up of a new `dur.main` run with `body`. The run completes.
-async fn run_of(
+pub(super) async fn run_of(
     h: &GraphTestHarness,
     depth: i16,
     body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
@@ -36,12 +36,22 @@ async fn run_of(
     let run = h.start_graph("dur.main", 1, b"{}").await;
     let client = crate::test_support::connect(h.db.url()).await;
     crate::test_support::set_run_depth(&client, run, depth).await;
+    run_begun_with(h, &DurableRunOptions::for_test_url(h.db.url()), body).await;
+    run
+}
+
+/// Runs the next due durable wake-up with `body` and `options`. Its run completes.
+pub(super) async fn run_begun_with(
+    h: &GraphTestHarness,
+    options: &DurableRunOptions,
+    body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+) {
     let begun = begin_durable(h).await;
     let report = run_durable_wake_up(
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::for_test_url(h.db.url()),
+        options,
         body,
     )
     .await
@@ -51,7 +61,43 @@ async fn run_of(
         "{:?}",
         report.outcome
     );
-    run
+}
+
+/// A run of `t.a` with `input` whose deadline has passed, with the end hook `hook`.
+pub(super) fn late_task(input: &[u8], hook: &str) -> DurableTaskRequest {
+    let mut late = DurableTaskRequest::new("t.a", input.to_vec());
+    late.deadline = Some(TaskSendDeadline::At {
+        instant: chrono::Utc::now() - chrono::Duration::hours(1),
+        scope: DeadlineScope::BeforeFirstAttempt,
+    });
+    late.end_hooks = vec![task_target(hook, None)];
+    late
+}
+
+/// A new run takes the one place of the limit of `t.refused`, and keeps it.
+pub(super) async fn hold_the_place(h: &GraphTestHarness) {
+    let holder = h.start_graph("dur.main", 1, b"{}").await;
+    let begun = begin_durable(h).await;
+    let held = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::for_test_url(h.db.url()),
+        |ctx| {
+            Box::pin(async move {
+                let place = DurableTaskRequest::new("t.refused", b"1".to_vec());
+                let _open = ctx.run_task(place).await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the wake-up of the holder");
+    assert!(
+        matches!(held.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{holder} holds the place: {:?}",
+        held.outcome
+    );
 }
 
 /// The code of a step that failed.
@@ -76,13 +122,7 @@ async fn a_task_step_whose_deadline_passed_before_its_start_starts_its_hooks() {
     let h = harness().await;
     let run = run_of(&h, 0, |ctx| {
         Box::pin(async move {
-            let mut late = DurableTaskRequest::new("t.a", b"1".to_vec());
-            late.deadline = Some(TaskSendDeadline::At {
-                instant: chrono::Utc::now() - chrono::Duration::hours(1),
-                scope: DeadlineScope::BeforeFirstAttempt,
-            });
-            late.end_hooks = vec![task_target("t.hook", None)];
-            let ended = ctx.run_task(late).await?;
+            let ended = ctx.run_task(late_task(b"1", "t.hook")).await?;
             assert_eq!(failure_of(&ended), "DEADLINE_PASSED_BEFORE_ATTEMPT");
             Ok(DurableBodyResult::Completed(b"1".to_vec()))
         })
@@ -97,28 +137,7 @@ async fn a_task_step_whose_deadline_passed_before_its_start_starts_its_hooks() {
 #[tokio::test]
 async fn a_task_step_that_a_full_run_limit_refuses_starts_its_hooks() {
     let h = harness().await;
-    let holder = h.start_graph("dur.main", 1, b"{}").await;
-    let begun = begin_durable(&h).await;
-    let held = run_durable_wake_up(
-        Arc::clone(&h.pool),
-        StatementLog::Off,
-        &begun,
-        &DurableRunOptions::for_test_url(h.db.url()),
-        |ctx| {
-            Box::pin(async move {
-                let place = DurableTaskRequest::new("t.refused", b"1".to_vec());
-                let _open = ctx.run_task(place).await?;
-                Ok(DurableBodyResult::Completed(b"1".to_vec()))
-            })
-        },
-    )
-    .await
-    .expect("the wake-up of the holder");
-    assert!(
-        matches!(held.outcome, DurableTurnOutcome::Suspend { .. }),
-        "{holder} holds the place: {:?}",
-        held.outcome
-    );
+    hold_the_place(&h).await;
     let run = run_of(&h, 0, |ctx| {
         Box::pin(async move {
             let mut refused = DurableTaskRequest::new("t.refused", b"1".to_vec());

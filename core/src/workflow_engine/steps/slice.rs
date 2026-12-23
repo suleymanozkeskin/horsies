@@ -83,7 +83,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, ShapePersistOutcome,
 };
 use crate::workflow_engine::hooks::model::HookOwnerRun;
-use crate::workflow_engine::hooks::steps::StepHookPlan;
+use crate::workflow_engine::hooks::steps::{EndedSteps, StepHookPlan};
 use crate::workflow_engine::join_tree::JoinEval;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
@@ -528,9 +528,14 @@ async fn write_slice_in(
     ))
     .await?;
     let ended = steps_ended_since(not_ended, &state.steps.rows);
+    let refused = state.outcomes.refused_starts();
+    let ends = EndedSteps {
+        ended: &ended,
+        refused: &refused,
+    };
     let start_hooks = state
         .hooks
-        .start_for_ended_in(tx, log, &ended, db_now, deadline);
+        .start_for_ended_and_refused_in(tx, log, ends, db_now, deadline);
     let _hook_reports = Box::pin(start_hooks).await?;
     let steps_recorded = state.steps.recorded;
     Ok(match decision {

@@ -904,6 +904,59 @@ def test_codec_step_end_hook_input_decode() -> None:
     assert step_input.end == Completed(_NestedAddress(city='Lyon', zip_code='69001'))
 
 
+_REFUSED_START: dict[str, object] = {
+    'run_id': str(_SAMPLE_UUID),
+    'step_seq': 4,
+    'step_state': 'FAILED',
+    'work': {'kind': 'NO_RUN'},
+    'ended_at': _SAMPLE_DT_UTC.isoformat(),
+}
+"""The hook input text of a step whose start was refused, with no input, cause and outcome."""
+
+
+@pytest.mark.parametrize(
+    ('code', 'end_cause', 'end_kind'),
+    [
+        ('RUN_LIMIT_FULL', {'kind': 'STORED_ERROR'}, StepEndKind.FAILED),
+        ('CHILD_DEPTH_LIMIT_REACHED', {'kind': 'STORED_ERROR'}, StepEndKind.FAILED),
+        (
+            'DEADLINE_PASSED_BEFORE_ATTEMPT',
+            {'kind': 'DEADLINE', 'code': 'DEADLINE_PASSED_BEFORE_ATTEMPT'},
+            StepEndKind.DEADLINE_PASSED,
+        ),
+    ],
+)
+def test_the_hook_input_of_a_refused_start_has_the_input_and_the_end_of_the_step(
+    code: str, end_cause: dict[str, object], end_kind: StepEndKind
+) -> None:
+    """A step whose start was refused has no run; its hook gets the input and the code of the refusal."""
+    wire: dict[str, object] = {
+        **_REFUSED_START,
+        'input': {'city': 'Paris', 'zip_code': '75001'},
+        'end_cause': end_cause,
+        'outcome': {'kind': 'ERROR', 'code': code, 'message': 'refused'},
+    }
+    decoded = _dec_parsed(wire, StepEndHookInput[_NestedAddress, int, Never])
+    assert isinstance(decoded, StepEndHookInput)
+    # SAFETY: the decoded value is the step end hook input with the types that the decoder was given
+    step_input = cast('StepEndHookInput[_NestedAddress, int, Never]', decoded)
+    assert step_input.input == _NestedAddress(city='Paris', zip_code='75001')
+    assert step_input.end_kind is end_kind
+    assert isinstance(step_input.end, NotCompleted)
+    assert step_input.end.reason.code.value == code
+
+
+def test_the_hook_input_of_a_refused_start_with_no_input_is_refused() -> None:
+    """The core leaves the input out when no row could hold it: also a hook that takes `None` gets the refusal."""
+    wire: dict[str, object] = {
+        **_REFUSED_START,
+        'end_cause': {'kind': 'STORED_ERROR'},
+        'outcome': {'kind': 'ERROR', 'code': 'STEP_INPUT_REFUSED', 'message': 'refused'},
+    }
+    decoded = decode_parsed(wire, StepEndHookInput[object, int, Never])
+    assert decoded == Err(MemberMissing('StepEndHookInput', 'input'))
+
+
 @pytest.mark.parametrize(
     ('role', 'raw_root', 'expected_root_type'),
     [

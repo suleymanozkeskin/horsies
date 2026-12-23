@@ -970,6 +970,9 @@ core/src/workflow_engine/hooks/reference.rs	RUN_END_LENGTH	usize	20	no
 core/src/workflow_engine/hooks/reference.rs	STEP_END_LENGTH	usize	24	no
 core/src/workflow_engine/hooks/reference.rs	SUBJECT_RUN_END	u8	1	no
 core/src/workflow_engine/hooks/reference.rs	SUBJECT_STEP_END	u8	2	no
+core/src/workflow_engine/hooks/refused_step.rs	INPUT_NOT_STORED	u8	0	no
+core/src/workflow_engine/hooks/refused_step.rs	INPUT_STORED	u8	1	no
+core/src/workflow_engine/hooks/refused_step.rs	REFUSED_STEP_END_FORMAT	u8	0xE2	no
 core/src/workflow_engine/hooks/run_end.rs	ENDING_CAUSE_MISSING_SQLSTATE	&str	"22H01"	no
 core/src/workflow_engine/hooks/start.rs	DEADLINE_BEFORE_EVERY_ATTEMPT	i16	2	no
 core/src/workflow_engine/hooks/start.rs	LIMIT_SUBJECT_TASK_RUN	i16	1	no

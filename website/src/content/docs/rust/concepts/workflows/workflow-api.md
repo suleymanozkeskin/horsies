@@ -315,7 +315,7 @@ task input is `RunEndHookInput<In, T, E>` for a durable function or `GraphRunEnd
 `.run`, `.input`, `.end` and `.end_kind()`. A step hook has `StepEndHookInput`: use
 `ctx.run_step_with_end_hooks(call, [hook])` and `g.task_with_end_hooks(id, call, [hook])`. A hook target is a queued
 task or a workflow (`EndHook::workflow(Target::definition())`). At most 8 hooks per definition. Read the hook runs
-with `app.end_hooks(&run)`. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too. A node that is skipped starts no hook.
+with `app.end_hooks(&run)`. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook.
 
 ## Register and Start
 

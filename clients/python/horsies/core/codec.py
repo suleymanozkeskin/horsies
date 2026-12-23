@@ -2374,7 +2374,10 @@ def _decode_step_end_hook_input(
     if not isinstance(run_id_str, str) or not isinstance(step_seq, int) or not isinstance(step_state, str):
         return Err(MemberMissing('StepEndHookInput', 'run_id, step_seq or step_state'))
     run_id = WorkflowRunId._from_uuid(uuid.UUID(run_id_str))
-    decoded_input = decode_parsed(d.get('input'), in_tp)
+    if 'input' not in d:
+        # The start of the step was refused, and no row could hold its input.
+        return Err(MemberMissing('StepEndHookInput', 'input'))
+    decoded_input = decode_parsed(d['input'], in_tp)
     if isinstance(decoded_input, Err):
         return Err(decoded_input.error.under('input'))
     end_cause = d.get('end_cause')

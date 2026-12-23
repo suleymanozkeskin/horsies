@@ -1843,10 +1843,10 @@ async fn run_input_in(
     let stored: Vec<u8> = row_col(row, STATEMENT, "input")?;
     match owner.input_form().map_err(BrokerError::from)? {
         StoredInputForm::Value(context) => decode_value_with_erasure(codec, &stored, &context),
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let input = StoredHookInput {
                 hook_run: HookRun::Workflow(workflow_run_id),
-                reference: &stored,
+                stored: &stored,
             };
             match resolve_end_hook_input_text_in(tx, log, input, codec, deadline).await? {
                 Ok(text) => Ok(DecodedValue::Decoded(text)),
@@ -3106,14 +3106,16 @@ async fn resolve_cancelled_work_in(
     };
     match resolve_end_hook_input_in(tx, log, reference, deadline).await {
         Ok(ResolvedEndHookInput::Step(step)) => Ok(Some(step.end_cause)),
-        Ok(ResolvedEndHookInput::Run(_)) => Err(ContractBreach::impossible(
-            format!(
-                "step {step_seq} of workflow run {}",
-                location.workflow_run_id
-            ),
-            "the read of its end gave the end of the run",
-        )
-        .into()),
+        Ok(ResolvedEndHookInput::Run(_) | ResolvedEndHookInput::RefusedStep(_)) => {
+            Err(ContractBreach::impossible(
+                format!(
+                    "step {step_seq} of workflow run {}",
+                    location.workflow_run_id
+                ),
+                "the read of the rows of its end gave the end of another subject",
+            )
+            .into())
+        }
         Err(ResolveEndHookInputError::SubjectNotResolvable { .. }) => Ok(None),
         Err(ResolveEndHookInputError::Database(error)) => Err(error.into()),
     }

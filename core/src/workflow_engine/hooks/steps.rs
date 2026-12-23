@@ -19,7 +19,10 @@ use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::hooks::model::{
     EndHookList, HookOwnerRun, HookStartReport, HookSubject,
 };
-use crate::workflow_engine::hooks::start::{start_hooks_of_ends_in, EndedSubject, HookStartBatch};
+use crate::workflow_engine::hooks::refused_step::RefusedStart;
+use crate::workflow_engine::hooks::start::{
+    start_hooks_of_ends_in, EndedSubject, HookStartBatch, SubjectEnd,
+};
 use crate::workflow_engine::hooks::targets::{read_hook_targets_in, HookTargets};
 
 static LOCK_LIMIT_KEYS_ASCENDING: TypedStatement = TypedStatement::new(
@@ -36,6 +39,15 @@ static LOCK_LIMIT_KEYS_ASCENDING: TypedStatement = TypedStatement::new(
         ParameterType::UuidArray,
     ],
 );
+
+/// The steps that a transaction ended.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EndedSteps<'a> {
+    pub ended: &'a [i32],
+    /// The steps of `ended` whose start the transaction refused. No row holds their
+    /// end for a hook.
+    pub refused: &'a BTreeMap<i32, RefusedStart<'a>>,
+}
 
 /// The hooks of the steps that a transaction may end, with their targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +105,8 @@ impl StepHookPlan {
     /// Starts the hooks of each step of `ended` that has a list in the plan, with
     /// set statements ([`start_hooks_of_ends_in`]): a caller names every step that
     /// its transaction ended in one call. The caller wrote the end of each step of
-    /// `ended` in this transaction.
+    /// `ended` in this transaction, and refused the start of none of them
+    /// ([`Self::start_for_ended_and_refused_in`]).
     pub(crate) async fn start_for_ended_in(
         &self,
         tx: &mut Transaction<'_>,
@@ -102,7 +115,26 @@ impl StepHookPlan {
         now: DateTime<Utc>,
         deadline: WorkDeadline,
     ) -> Result<Vec<(i32, HookStartReport)>, BrokerError> {
-        let hooked: Vec<(i32, &EndHookList)> = ended
+        let steps = EndedSteps {
+            ended,
+            refused: &BTreeMap::new(),
+        };
+        self.start_for_ended_and_refused_in(tx, log, steps, now, deadline)
+            .await
+    }
+
+    /// As [`Self::start_for_ended_in`], for a transaction that can refuse the start
+    /// of a step: the hook runs of such a step store its end.
+    pub(crate) async fn start_for_ended_and_refused_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        steps: EndedSteps<'_>,
+        now: DateTime<Utc>,
+        deadline: WorkDeadline,
+    ) -> Result<Vec<(i32, HookStartReport)>, BrokerError> {
+        let hooked: Vec<(i32, &EndHookList)> = steps
+            .ended
             .iter()
             .filter_map(|step_seq| self.lists.get(step_seq).map(|list| (*step_seq, list)))
             .collect();
@@ -116,6 +148,10 @@ impl StepHookPlan {
                     step_seq: *step_seq,
                 },
                 list,
+                end: match steps.refused.get(step_seq) {
+                    Some(refused) => SubjectEnd::OfRefusedStart(*refused),
+                    None => SubjectEnd::InItsRows,
+                },
             })
             .collect();
         let batch = HookStartBatch {

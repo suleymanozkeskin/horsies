@@ -1465,9 +1465,17 @@ where
     .serialize(serializer)
 }
 
+/// The work of an ended step.
 #[derive(Debug, Deserialize)]
-struct StepWorkWire {
-    id: String,
+#[serde(tag = "kind")]
+enum StepWorkWire {
+    #[serde(rename = "TASK_RUN")]
+    TaskRun {},
+    #[serde(rename = "CHILD_RUN")]
+    ChildRun { id: String },
+    /// The start of the step was refused, so it has no run.
+    #[serde(rename = "NO_RUN")]
+    NoRun {},
 }
 
 #[derive(Debug, Deserialize)]
@@ -1502,7 +1510,13 @@ where
     let step = u32::try_from(header.step_seq)
         .map_err(|_| de::Error::custom(format!("invalid step_seq {}", header.step_seq)))?;
     let end = if header.step_state == "RELEASED" {
-        let child = parse_hook_run_id::<D::Error>(&header.work.id)?;
+        let StepWorkWire::ChildRun { id } = &header.work else {
+            return Err(de::Error::custom(format!(
+                "a released step has the work {:?}, which is no child run",
+                header.work
+            )));
+        };
+        let child = parse_hook_run_id::<D::Error>(id)?;
         crate::context::StepEnd::ChildReleased {
             child,
             released_at: header.ended_at,
@@ -2088,6 +2102,70 @@ mod tests {
             }
             other => panic!("another end: {other:?}"),
         }
+    }
+
+    /// The text that the core writes for a step whose start was refused.
+    fn refused_start_text(code: &str, cause: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "end_hook_input": 2,
+            "subject": "STEP_END",
+            "run_id": uuid::Uuid::from_u128(0xC0DE).to_string(),
+            "step_seq": 4,
+            "step_state": "FAILED",
+            "end_cause": cause,
+            "work": { "kind": "NO_RUN" },
+            "input": { "order": 2 },
+            "outcome": { "kind": "ERROR", "code": code, "message": "refused" },
+            "ended_at": "2026-12-16T10:00:00.000001Z",
+        })
+    }
+
+    #[test]
+    fn the_hook_input_of_a_step_whose_start_was_refused_has_the_input_and_the_code() {
+        register_error::<Declined>();
+        type ChildHook = StepEndHookInput<OrderInput, u32, Declined, DurableChildEndReason>;
+        for code in ["RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED"] {
+            let text = refused_start_text(code, &serde_json::json!({ "kind": "STORED_ERROR" }));
+            let read = serde_json::from_value::<ChildHook>(text).expect("the text reads");
+            assert_eq!((read.step, read.input), (4, OrderInput { order: 2 }));
+            match read.end {
+                StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted {
+                    reason: DurableChildEndReason::SystemFailure(found),
+                }))) => assert_eq!(ReasonCode::from(found.code).as_str(), code),
+                other => panic!("{code}: another end: {other:?}"),
+            }
+        }
+        let cause = "DEADLINE_PASSED_BEFORE_ATTEMPT";
+        let text = refused_start_text(
+            cause,
+            &serde_json::json!({ "kind": "DEADLINE", "code": cause }),
+        );
+        let read = serde_json::from_value::<StepHook>(text).expect("the text reads");
+        assert!(
+            matches!(
+                &read.end,
+                StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted {
+                    reason: StepEndReason::DeadlinePassed(_),
+                })))
+            ),
+            "{:?}",
+            read.end
+        );
+    }
+
+    /// The core leaves the input out when no row could hold it.
+    #[test]
+    fn the_hook_input_of_a_refused_start_with_no_input_is_refused() {
+        let mut text = refused_start_text(
+            "STEP_INPUT_REFUSED",
+            &serde_json::json!({ "kind": "STORED_ERROR" }),
+        );
+        let _input = text.as_object_mut().expect("an object").remove("input");
+        let refused = serde_json::from_value::<StepHook>(text).expect_err("no input");
+        assert!(
+            refused.to_string().contains("missing field `input`"),
+            "{refused}"
+        );
     }
 
     #[test]
