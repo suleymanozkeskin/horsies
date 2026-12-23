@@ -188,6 +188,18 @@ uses = [
 ]
 
 [[bound]]
+name = "DECLARATION_SEARCH_CHARACTERS"
+value = 1024
+unit = "characters"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How far before the call that makes a definition the check of a TypeScript program looks for the name of its variable. A name that stands further away is `NOT_KNOWN`, and the scan compares the name of the definition, as for a source that it cannot read. The bound keeps the search off the text of a bundle that is one line."
+reason_source = "clients/typescript/horsies/src/check/declared_names.ts (the comment of the constant)"
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/check/declared_names.ts", name = "DECLARATION_CHARACTERS", expr = "1_024" },
+]
+
+[[bound]]
 name = "RECORD_READERS_KEPT_MAXIMUM"
 value = 1024
 unit = "count"
@@ -1451,6 +1463,27 @@ file = "clients/typescript/horsies/src/tools/bin.ts"
 scopes = ["CHECK_CRASHED_EXIT_STATUS"]
 values = [70]
 reason = "The process exit code of a check that an error ended (`EX_SOFTWARE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/worker-exit.ts"
+scopes = ["WORKER_DEFECT_EXIT_STATUS"]
+values = [70]
+reason = "The process exit code of a worker that a defect ended (`EX_SOFTWARE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/bin.ts"
+scopes = ["<module>"]
+values = [2]
+reason = "The command stands at position 2 of `process.argv`, after the runtime and the file."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/check/unlisted_sends.ts"
+scopes = ["declaredDefinition"]
+values = [2, 3]
+reason = "The groups 2 and 3 of a pattern: the name in double quotes, or in single quotes."
 
 [[structural]]
 language = "typescript"
