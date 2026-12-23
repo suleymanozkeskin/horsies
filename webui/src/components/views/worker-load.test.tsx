@@ -39,7 +39,7 @@ describe('the charts of a worker', () => {
     expect(labels).toEqual([
       ['busy, mean', 'busy, most', 'claimed', 'all seats'],
       ['child processes', 'worker process'],
-      ['worker process'],
+      ['worker process', 'child processes: not recorded'],
     ]);
   });
 
