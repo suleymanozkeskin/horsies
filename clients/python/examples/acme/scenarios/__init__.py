@@ -213,12 +213,11 @@ def reserve_order_id(
     *,
     limit: int = 500,
 ) -> StoreResult[str | None]:
-    """Advance the order sequence until an id whose draws match `wanted`.
+    """Move the order sequence on until an id whose draws match `wanted`.
 
     Outcomes are a stable hash of the order id, so a scenario that needs a
-    declined payment cannot force one onto an arbitrary order : it has to go
-    find an id the issuer will decline. Burning sequence numbers is the orders that
-    it places are ordinary orders, with the failures that their ids give them.
+    declined payment looks for an id that the issuer declines. The order it
+    then places is an ordinary order.
     """
     for _attempt in range(limit):
         match store.next_order_number():
@@ -284,7 +283,7 @@ def load_catalog_or_explain() -> StoreResult[list[CatalogEntry]]:
     """Read the catalog, or explain that the seed scenario has not run."""
     match store.list_catalog():
         case Err(error):
-            say(f'cannot read the catalog: {error.operation} : {error.message}')
+            say(f'cannot read the catalog: {error.operation}: {error.message}')
             say('run the seed scenario first')
             return Err(error)
         case Ok(catalog):

@@ -7,10 +7,10 @@ tables and the ``acme_*`` tables live in that one database.
 
 Resolution order, first match wins:
 
-1. ``ACME_DATABASE_URL`` in the environment — used verbatim.
-2. ``ACME_DATABASE_URL`` in the repository ``.env`` — used verbatim.
+1. ``ACME_DATABASE_URL`` in the environment, used as it is.
+2. ``ACME_DATABASE_URL`` in the repository ``.env``, used as it is.
 3. ``DATABASE_URL`` in the environment, with its database name replaced by
-   ``acme_demo`` — reuses the local credentials already configured for
+   ``acme_demo``. This reuses the local credentials already configured for
    horsies development without touching that database.
 4. ``DATABASE_URL`` in the repository ``.env``, same replacement.
 5. :data:`DEFAULT_DATABASE_URL`.
@@ -58,7 +58,7 @@ class DatabaseSettings:
     """Database the showcase writes to."""
 
     source: str
-    """Which resolution rule produced :attr:`url` — printed by the scenarios."""
+    """Which resolution rule produced :attr:`url`, printed by the scenarios."""
 
 
 def _repository_root() -> Path | None:
@@ -157,7 +157,7 @@ def _validate_url(url: str, source: str) -> str:
     """Return the database name, rejecting URLs horsies cannot use."""
     if not url.startswith(f'{PSYCOPG_SCHEME}://'):
         raise SettingsError(
-            f'{source} must start with "{PSYCOPG_SCHEME}://" — got "{url}". '
+            f'{source} must start with "{PSYCOPG_SCHEME}://": got "{url}". '
             'horsies takes a postgresql:// URL that names no driver.',
         )
     database_name = urlsplit(url).path.lstrip('/')

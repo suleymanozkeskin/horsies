@@ -73,7 +73,7 @@ def perform(envelope: WorkEnvelope, *parts: str) -> int:
 
 
 def stall(stall_ms: int) -> int:
-    """Sleep for a fixed duration — the stuck-render / hung-API path."""
+    """Sleep for a fixed duration: a render that hangs."""
     if stall_ms < 0:
         raise ValueError(f'stall_ms must be >= 0, got {stall_ms}')
     time.sleep(stall_ms / 1000.0)

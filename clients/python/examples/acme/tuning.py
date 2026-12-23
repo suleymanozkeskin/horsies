@@ -2,8 +2,8 @@
 """Every rate and duration the showcase uses, in one file.
 
 Nothing outside this module hard-codes a probability, an interval, or a
-sleep. Re-balancing the demo — faster orders, rarer declines, longer
-picking — is an edit here and nowhere else.
+sleep. Re-balancing the demo (faster orders, rarer declines, longer
+picking) is an edit here and nowhere else.
 
 Failure rates are the fraction of *domain identifiers* that draw a given
 fault, not a per-execution coin flip: `simulate` hashes the id, so the same
@@ -23,7 +23,7 @@ CATALOG_SIZE: Final[int] = 60
 """Products the `seed` scenario loads."""
 
 CATALOG_STOCK_PER_SKU: Final[int] = 500
-"""Units stocked per product — deep enough that a 10-minute run never drains it."""
+"""Units stocked per product: deep enough that a 10-minute run never drains it."""
 
 DISCONTINUED_SKU_COUNT: Final[int] = 4
 """Products seeded with zero stock; the shortfall draw routes orders to them."""
@@ -44,7 +44,7 @@ STEADY_MAX_INTERARRIVAL_SECONDS: Final[int] = 8
 demand factor below, so orders arrive further apart."""
 
 STEADY_TIMEZONE: Final[str] = 'Europe/Berlin'
-"""Shop-local clock for the demand curve — warehouses and couriers are EU."""
+"""Shop-local clock for the demand curve: warehouses and couriers are EU."""
 
 STEADY_HOURLY_DEMAND: Final[list[float]] = [
     0.25, 0.18, 0.14, 0.12, 0.12, 0.15,  # 00-05  night trough
@@ -54,9 +54,8 @@ STEADY_HOURLY_DEMAND: Final[list[float]] = [
 ]
 """Demand factor per shop-local hour, linearly interpolated between hours.
 1.0 runs at the peak pace; 0.12 stretches inter-arrival ~8x. The curve is a
-retail day: quiet nights, a lunch bump, and an evening peak — so the
-dashboard's throughput charts show a real daily rhythm, and the capped
-queues visibly breathe with it."""
+retail day: quiet nights, a lunch bump, and an evening peak, so the
+load on the capped queues follows a day."""
 
 STEADY_RIPPLE_PERIOD_MINUTES: Final[int] = 45
 STEADY_RIPPLE_AMPLITUDE: Final[float] = 0.20
@@ -69,7 +68,7 @@ PSP_UNAVAILABLE_RATE: Final[float] = 0.20
 """Orders whose first authorization attempts hit an unreachable payment provider."""
 
 PSP_FAILING_ATTEMPTS: Final[int] = 2
-"""How many authorization attempts a PSP outage survives before it clears —
+"""How many authorization attempts a PSP outage survives before it clears:
 the retry policy below must allow at least this many."""
 
 CARD_DECLINE_RATE: Final[float] = 0.08
@@ -273,7 +272,7 @@ PRICE_SYNC_MINUTE_STEP: Final[int] = 15
 
 COURIERS: Final[list[str]] = ['fleetline', 'northgate', 'palermo-express']
 EXPRESS_RATE: Final[float] = 0.30
-"""Orders shipped express — changes the child workflow's build parameters."""
+"""Orders shipped express: changes the input of the child graph."""
 
 WAREHOUSES: Final[list[str]] = ['LEI-1', 'ROT-2', 'IST-3']
 PICK_STATIONS: Final[list[str]] = ['A1', 'A2', 'B1', 'B2', 'C1']
@@ -312,7 +311,7 @@ BUNDLE_MIN_QUANTITY: Final[int] = 2
 
 BUNDLE_PRICE_FLOOR_CENTS: Final[int] = 1_000
 """Bundled lines below this price earn no share of the bundle pot. An order
-whose every bundled line is under the floor divides the pot by zero — the
+whose every bundled line is under the floor divides the pot by zero: the
 bundle-pricing bug. `MIN_PRICE_CENTS` sits above the floor, so only the
 clearance-priced orders below reach it."""
 
@@ -324,7 +323,7 @@ CLEARANCE_PRICE_CENTS: Final[int] = 690
 
 LOYALTY_POINTS_PER_EURO: Final[int] = 2
 LOYALTY_LIFETIME_MAX: Final[int] = 9_000
-"""Lifetime points a normal customer draws — below the platinum threshold."""
+"""Lifetime points a normal customer draws: below the platinum threshold."""
 
 LOYALTY_LIFETIME_BUG_MIN: Final[int] = 10_000
 LOYALTY_LIFETIME_BUG_MAX: Final[int] = 40_000

@@ -3,7 +3,7 @@
 
 Acme Clothing's state is real: products, stock, orders, lines, payments, and
 shipments are rows, and every task in the showcase reads or writes them. That
-is what makes the failures honest — an out-of-stock line fails because the
+is what makes the failures real: an out-of-stock line fails because the
 row says so, and a second capture is refused by a unique constraint, not by a
 scripted branch.
 
@@ -321,7 +321,7 @@ def adjust_stock(sku: str, delta: int) -> StoreResult[bool]:
 
 
 def next_order_number() -> StoreResult[int]:
-    """Next value of the order sequence — stable ids without collisions."""
+    """Next value of the order sequence: stable ids without collisions."""
 
     def work(connection: psycopg.Connection[DictRow]) -> int:
         with connection.cursor() as cursor:

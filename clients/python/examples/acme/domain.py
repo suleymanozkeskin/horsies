@@ -211,7 +211,7 @@ class StockLevel(BaseModel):
 
 
 class CatalogEntry(BaseModel):
-    """A product joined to its stock level — what the order builder shops from."""
+    """A product joined to its stock level: what the order builder shops from."""
 
     product: Product
     stock: StockLevel
@@ -323,7 +323,7 @@ class PaymentAuthorization(BaseModel):
 
 
 class PaymentCapture(BaseModel):
-    """Settled funds — the flagship workflow's output."""
+    """Settled funds: the output of the order graph."""
 
     order_id: str
     capture_id: str
@@ -379,7 +379,7 @@ class ShippingLabel(BaseModel):
 
 
 class TrackingSeed(BaseModel):
-    """The tracking code handed to the customer — the child workflow's output."""
+    """The tracking code handed to the customer: the output of the child graph."""
 
     order_id: str
     courier: str
