@@ -129,9 +129,9 @@ before you upgrade a 0.8 deployment.
 - **A task body sends and starts through its attempt.** The calls are on
   `attempt.app` (Rust: `attempt.app()`), and none of them waits for another
   run. A call that writes commits only while the attempt holds its claim. After
-  that it writes nothing and gives `ATTEMPT_LOST_CLAIM`. In 0.8.2 a body called
-  the task or the app itself, and an attempt that had lost its claim could still
-  send. In 0.9.0 a call of the app inside a worker child process is a defect.
+  that it writes nothing and gives `ATTEMPT_LOST_CLAIM`. In 0.8.2 a body could
+  call `.send()` of another task, and that send had no tie to the attempt. In
+  0.9.0 a call of the app inside a worker child process is a defect.
   Migration: use `attempt.app` in each body, or `ctx` in a durable function.
 - **`exception_mapper` and `default_unhandled_error_code` are removed.** An
   exception that leaves a body ends the attempt with `UNHANDLED_EXCEPTION`.
