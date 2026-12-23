@@ -346,11 +346,7 @@ async fn a_wait_whose_time_passes_cancels_its_child_run() {
                         .await?;
                     *child.lock().expect("child") = started.child_workflow_run_id;
                     let answer = ctx
-                        .wait_first_at_target(
-                            &[step(started)],
-                            until_bound(),
-                            OtherMembers::Stop,
-                        )
+                        .wait_first_at_target(&[step(started)], until_bound(), OtherMembers::Stop)
                         .await?;
                     answers.lock().expect("answers").push(word(&answer));
                     Ok(DurableBodyResult::Completed(b"null".to_vec()))

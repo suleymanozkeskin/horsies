@@ -274,7 +274,11 @@ pub(super) fn another_input(op: &DurableReplayOp) -> String {
         DurableReplayOp::Sleep { .. } => {
             "the sleep has another length or another end than in the record.".to_owned()
         }
-        DurableReplayOp::WaitFirst { .. } | DurableReplayOp::WaitAll { .. } => format!(
+        DurableReplayOp::WaitFirst { .. } => format!(
+            "{call} has another member, another match key, another time limit or another choice for \
+             its other members than in the record."
+        ),
+        DurableReplayOp::WaitAll { .. } => format!(
             "{call} has another member, another match key or another time limit than in the record."
         ),
         DurableReplayOp::RecordedCall { .. } => {
