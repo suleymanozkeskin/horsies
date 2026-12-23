@@ -43,6 +43,9 @@ use crate::workflow_engine::run_ending::EnterEndingAnswer;
 /// The name of the statement that locks the run row of its leaf.
 const LOCK_RUN_LEAF_STATEMENT: &str = "paused_queue_timers_lock_run_leaf";
 
+/// The due waiting wake-ups on paused queues whose run has a timer that passed.
+/// A wake-up in state 1 is neither claimed nor parked (CHECKs of the table); the
+/// statement says both, because that is the predicate of the claim index.
 static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
     "paused_queue_timers_scan",
     "SELECT e.workflow_run_id, e.retention_class_id \
@@ -50,6 +53,8 @@ static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
      JOIN horsies.horsies_workflow_runs r \
        ON r.id = e.workflow_run_id AND r.retention_class_id = e.retention_class_id \
      WHERE e.state = 1 \
+       AND e.claimed_at IS NULL \
+       AND e.parked_at IS NULL \
        AND e.due_at <= horsies.horsies_now() \
        AND r.state IN (1, 2, 3, 6) \
        AND least(r.deadline, r.end_window_ends_at) <= horsies.horsies_now() \
@@ -357,4 +362,33 @@ fn decode_locked_run(row: &tokio_postgres::Row) -> Result<LockedRunTimers, RowDe
         end_window_ends_at: leaf_column(row, "end_window_ends_at")?,
         timer_passed: leaf_column(row, "timer_passed")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::queue_plans::{
+        fill_wake_up_queue, plan_in_a_core_session, reads_index,
+    };
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    /// The scan reads the entries of the paused queues by the claim index, not the
+    /// whole wake-up queue.
+    #[tokio::test]
+    async fn the_timer_scan_reads_the_paused_queues_by_the_claim_index() {
+        let fx = TaskSendFixture::new().await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        fill_wake_up_queue(&client).await;
+
+        let plan = plan_in_a_core_session(&client, SCAN_PAUSED_QUEUE_TIMERS.sql()).await;
+
+        assert!(
+            reads_index(&plan, "horsies_wake_up_queue_claim"),
+            "{plan:#?}"
+        );
+        assert!(
+            !reads_index(&plan, "horsies_wake_up_queue_pkey"),
+            "{plan:#?}"
+        );
+    }
 }
