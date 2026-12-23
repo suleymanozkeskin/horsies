@@ -33,9 +33,11 @@ export const STANDING_KEY: KeyItem[] = [
 /** The holders of a limit first, then its waiters in arrival order. */
 export function LimitRuns({ name, onOpen }: { name: string; onOpen: (run: RunToOpen) => void }): ReactNode {
   const pages = usePages<LimitedRun>(
-    `limit-runs-${name}`,
+    ['limit-runs', name],
     { size: 100 },
-    params => listLimitRuns(name, params)
+    params => listLimitRuns(name, params),
+    // Each run that holds or waits for a place is live.
+    () => true
   );
   return (
     <section className="content-surface flex flex-col gap-2 rounded-xl p-4" aria-label={`Runs of ${name}`}>
@@ -99,7 +101,7 @@ export function LimitRuns({ name, onOpen }: { name: string; onOpen: (run: RunToO
 /** The run limits, and the runs of the one that the reader selected. */
 function RunLimits({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const [selected, setSelected] = useState<string | null>(null);
-  const pages = usePages<RunLimit>('run-limits', { size: 100 }, listRunLimits);
+  const pages = usePages<RunLimit>(['run-limits'], { size: 100 }, listRunLimits, limit => limit.holders + limit.waiters > 0);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Run limits">{pages.entries.length} loaded</PageHeader>

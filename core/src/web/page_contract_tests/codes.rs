@@ -11,7 +11,9 @@ use crate::catalog::{
 };
 use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::{ExecutionMode, TaskRunOrigin};
+use crate::feed::packed::FeedEventKind;
 use crate::web::app::ActionsDisabledReason;
+use crate::web::feed_stream::kind_text;
 use crate::web::run_parts::delivery_text;
 use crate::web::schema::SchemaState;
 use crate::web::view::{step_kind_text, step_state_text};
@@ -274,6 +276,11 @@ fn worker_and_page_lists() -> Vec<CodeList> {
                 ActionsDisabledReason::DeploymentSwitch,
                 next_disabled_reason,
             ),
+        ),
+        CodeList::texts(
+            "FEED_EVENT_KINDS",
+            "FeedEventKind",
+            FeedEventKind::ALL.map(|kind| kind_text(kind).to_owned()),
         ),
     ]
 }

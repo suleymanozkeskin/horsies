@@ -103,7 +103,7 @@ function RunLists({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const [end, setEnd] = useState('');
   const entry = RUN_LISTS.find(candidate => candidate.list === list);
   const takes = entry?.takes ?? [];
-  const pages = usePages<RunSummary>('runs', runFilters(list, name, end), listRuns);
+  const pages = usePages<RunSummary>(['runs'], runFilters(list, name, end), listRuns, run => run.end === null);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Runs">{pages.entries.length} loaded</PageHeader>

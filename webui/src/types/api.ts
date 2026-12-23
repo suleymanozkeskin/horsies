@@ -15,6 +15,7 @@ import type {
   ChildState,
   EndingTaskPolicy,
   ExecutionMode,
+  FeedEventKind,
   GraphBuildStage,
   HookNotStartedCause,
   LimitPlace,
@@ -799,7 +800,7 @@ export interface LimitRunsPage extends Page<LimitedRun> {
 
 /** One event of a feed group: ids and codes only. */
 export interface FeedEvent {
-  kind: string;
+  kind: FeedEventKind;
   subject: string | null;
   other: string | null;
   code: number;

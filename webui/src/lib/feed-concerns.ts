@@ -1,0 +1,83 @@
+// Which events of the feed concern which answer that the page keeps. An event
+// makes the page read again only the answers that it can change.
+
+import type { FeedEvent } from '@/types/api';
+
+/** What a kept answer is about: the first part of its query key. */
+export type QueryTopic =
+  | 'health'
+  | 'limit-runs'
+  | 'meta'
+  | 'paused-queues'
+  | 'quarantines'
+  | 'run-limits'
+  | 'run-related'
+  | 'runs'
+  | 'schedules'
+  | 'task'
+  | 'tasks'
+  | 'worker-history'
+  | 'workers'
+  | 'workflow'
+  | 'workflows';
+
+/** The key of a kept answer: its topic, then its run id or its filters. */
+export type TopicKey = readonly [QueryTopic, ...unknown[]];
+
+// Every query of the page has a topic key, so a new query does not compile
+// before this file says which events concern it.
+declare module '@tanstack/react-query' {
+  interface Register {
+    queryKey: TopicKey;
+  }
+}
+
+/** Whether `event` is about the run `runId`: its subject, or the run that
+ *  owns, sent, started or was the source of it. */
+function names(event: FeedEvent, runId: unknown): boolean {
+  return event.subject === runId || event.other === runId;
+}
+
+/** Whether `event` can change the answer with the key `key`. */
+export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
+  switch (topic) {
+    case 'task':
+    case 'workflow':
+    case 'run-related':
+      return names(event, detail);
+    case 'tasks':
+      return (
+        event.kind === 'TASK_RUN_SENT' ||
+        event.kind === 'TASK_RUN_ENDED' ||
+        event.kind === 'ATTEMPT_SUPERSEDED'
+      );
+    case 'workflows':
+    case 'quarantines':
+      return event.kind === 'WORKFLOW_RUN_STARTED' || event.kind === 'WORKFLOW_RUN_EVENT';
+    case 'run-limits':
+    case 'limit-runs':
+    case 'runs':
+      return (
+        event.kind === 'TASK_RUN_SENT' ||
+        event.kind === 'TASK_RUN_ENDED' ||
+        event.kind === 'WORKFLOW_RUN_STARTED' ||
+        event.kind === 'WORKFLOW_RUN_EVENT'
+      );
+    // A fire sends a task run or starts a workflow run, or it is refused.
+    case 'schedules':
+      return (
+        event.kind === 'TASK_RUN_SENT' ||
+        event.kind === 'WORKFLOW_RUN_STARTED' ||
+        event.kind === 'SCHEDULE_FIRE_REFUSED'
+      );
+    case 'health':
+    case 'workers':
+    case 'worker-history':
+      return event.kind === 'CHILD_PROCESS_INCIDENT';
+    // The feed has no event for a pause of a queue; the command that pauses it
+    // reads the pauses again.
+    case 'paused-queues':
+    case 'meta':
+      return false;
+  }
+}

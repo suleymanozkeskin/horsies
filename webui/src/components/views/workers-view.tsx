@@ -13,14 +13,13 @@ import { ErrorState } from '@/components/views/error-state';
 import { childCounts, SEAT_KEY, SeatBar } from '@/components/views/marks';
 import { Chip, errorText, Key } from '@/components/views/shared';
 import { formatRelative } from '@/lib/format-duration';
+import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { statusLabel } from '@/lib/status-utils';
 import { CommandButton } from '@/components/views/command-button';
 import { WorkerLoadPanel } from '@/components/views/worker-load';
 import { useMeta } from '@/hooks/use-meta';
 import { drainWorker, listPausedQueues, listWorkers } from '@/services/api';
 import type { ChildFacts, ChildState, Worker, WorkerLiveness } from '@/types/api';
-
-const REFRESH_MS = 10_000;
 
 /** The chip of a liveness: its color, and the words that explain it. */
 export function livenessChip(liveness: WorkerLiveness): { color: string; hint: string } {
@@ -165,12 +164,12 @@ export function WorkersView(): ReactNode {
   const workers = useQuery({
     queryKey: ['workers', withGone],
     queryFn: () => listWorkers({ dead: withGone }),
-    refetchInterval: REFRESH_MS,
+    refetchInterval: SNAPSHOT_REFRESH_MS,
   });
   const queues = useQuery({
     queryKey: ['paused-queues'],
     queryFn: listPausedQueues,
-    refetchInterval: REFRESH_MS,
+    refetchInterval: SNAPSHOT_REFRESH_MS,
   });
   if (workers.error !== null) {
     return <ErrorState message={errorText(workers.error)} onRetry={() => void workers.refetch()} />;
