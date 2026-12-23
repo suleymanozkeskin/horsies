@@ -33,13 +33,23 @@ pub(super) struct Ending {
     pub(super) running_steps: RunningSteps,
 }
 
+/// Who paused a run (`pause_reason`). A resume of the parent ends a pause of the
+/// parent only; a resume of the run itself ends both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PausedBy {
+    /// A command on the run.
+    Itself,
+    /// The pause of the parent, which the run applied at a wake-up.
+    Parent,
+}
+
 /// The state of an open run (`horsies_workflow_runs.state` 1 to 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Standing {
     Active,
-    Paused,
+    Paused(PausedBy),
     Quarantined,
-    QuarantinedWhilePaused,
+    QuarantinedWhilePaused(PausedBy),
     Ending(Ending),
     QuarantinedWhileEnding(Ending),
 }
@@ -123,19 +133,19 @@ pub(super) const fn commanded(standing: Standing, command: Command) -> Commanded
         Command::Unblock => unblocked(standing),
         Command::UnblockOfAnother => match standing {
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_) => {
                 Commanded::Refused(NothingChanged::QuarantineNotCurrent)
             }
-            Standing::Active | Standing::Paused | Standing::Ending(_) => {
+            Standing::Active | Standing::Paused(_) | Standing::Ending(_) => {
                 Commanded::Refused(NothingChanged::NotQuarantined)
             }
         },
         Command::MoveToOwnVersion => match standing {
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused => {
+            | Standing::QuarantinedWhilePaused(_) => {
                 Commanded::Refused(NothingChanged::AlreadyInTargetState)
             }
             Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => {
@@ -147,10 +157,10 @@ pub(super) const fn commanded(standing: Standing, command: Command) -> Commanded
 
 const fn paused(standing: Standing) -> Commanded {
     match standing {
-        Standing::Active => Commanded::Applied(Standing::Paused),
-        Standing::Paused => Commanded::Refused(NothingChanged::AlreadyInTargetState),
+        Standing::Active => Commanded::Applied(Standing::Paused(PausedBy::Itself)),
+        Standing::Paused(_) => Commanded::Refused(NothingChanged::AlreadyInTargetState),
         Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::Ending(_)
         | Standing::QuarantinedWhileEnding(_) => {
             Commanded::Refused(NothingChanged::NotAllowedInState)
@@ -160,8 +170,8 @@ const fn paused(standing: Standing) -> Commanded {
 
 const fn resumed(standing: Standing) -> Commanded {
     match standing {
-        Standing::Paused => Commanded::Applied(Standing::Active),
-        Standing::QuarantinedWhilePaused => Commanded::Applied(Standing::Quarantined),
+        Standing::Paused(_) => Commanded::Applied(Standing::Active),
+        Standing::QuarantinedWhilePaused(_) => Commanded::Applied(Standing::Quarantined),
         Standing::Active => Commanded::Refused(NothingChanged::AlreadyInTargetState),
         Standing::Quarantined | Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => {
             Commanded::Refused(NothingChanged::NotAllowedInState)
@@ -172,9 +182,9 @@ const fn resumed(standing: Standing) -> Commanded {
 const fn failed(standing: Standing, running_steps: RunningSteps) -> Commanded {
     match standing {
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => Commanded::Applied(Standing::Ending(Ending {
+        | Standing::QuarantinedWhilePaused(_) => Commanded::Applied(Standing::Ending(Ending {
             to: EndsAs::Failed,
             running_steps,
         })),
@@ -187,9 +197,9 @@ const fn failed(standing: Standing, running_steps: RunningSteps) -> Commanded {
 const fn unblocked(standing: Standing) -> Commanded {
     match standing {
         Standing::Quarantined => Commanded::Applied(Standing::Active),
-        Standing::QuarantinedWhilePaused => Commanded::Applied(Standing::Paused),
+        Standing::QuarantinedWhilePaused(by) => Commanded::Applied(Standing::Paused(by)),
         Standing::QuarantinedWhileEnding(ending) => Commanded::Applied(Standing::Ending(ending)),
-        Standing::Active | Standing::Paused | Standing::Ending(_) => {
+        Standing::Active | Standing::Paused(_) | Standing::Ending(_) => {
             Commanded::Refused(NothingChanged::NotQuarantined)
         }
     }
@@ -200,9 +210,9 @@ const fn unblocked(standing: Standing) -> Commanded {
 const fn cancelled(standing: Standing, asked: RunningSteps) -> Commanded {
     match standing {
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => Commanded::Applied(Standing::Ending(Ending {
+        | Standing::QuarantinedWhilePaused(_) => Commanded::Applied(Standing::Ending(Ending {
             to: EndsAs::Cancelled,
             running_steps: asked,
         })),

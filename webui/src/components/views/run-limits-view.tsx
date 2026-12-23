@@ -143,7 +143,7 @@ function LimitDetail({ limit, answer, onOpen }: { limit: RunLimit; answer: Limit
           All runs
         </Button>
         {load !== undefined && window !== null && (
-          <Hint text="The load and the waits are those of its runs among the newest task runs. A workflow run keeps no time of its place, so it is not in them." className="ml-auto text-xs text-muted-foreground">
+          <Hint text="How many of the newest task runs have this limit. The chart draws their time, and p50 and p99 are their waits." className="ml-auto text-xs text-muted-foreground">
             {load.runs.toLocaleString('en-US')} task runs since {formatTime(window.oldest_sent_at)}
           </Hint>
         )}
@@ -152,7 +152,7 @@ function LimitDetail({ limit, answer, onOpen }: { limit: RunLimit; answer: Limit
       {lines !== null && window !== null && <LimitLoadChart lines={lines} windowRuns={window.runs} />}
       {window !== null && load === undefined && (
         <p className="text-xs text-muted-foreground">
-          <Hint text="The load over time counts task runs only. A workflow run keeps no time of its place.">
+          <Hint text="The chart draws the time of task runs. An ended workflow run keeps no time of its place.">
             no task run of this limit among the newest {window.runs.toLocaleString('en-US')}
           </Hint>
         </p>

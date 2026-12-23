@@ -1,8 +1,10 @@
-//! The limited task runs of the newest task runs, with the times from which
-//! the load of a run limit over time follows: when each run became due, was
-//! claimed and ended. One statement for every limit. Reads only.
+//! The runs from which the load of each run limit over time follows: the
+//! limited runs of the newest task runs with the times at which each became due,
+//! was claimed and ended, the other live holders, and the line of each key now.
+//! One statement for every limit. Reads only.
 //!
-//! A workflow run keeps no time of its place, so it is not in this read.
+//! An ended workflow run is not in this read. A live one is: as a holder since
+//! it holds its place, or in the line of its key.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,51 +22,128 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
-/// The limited runs of the newest `$1` task runs, one probe of the queue and
-/// of the ends for each. The facts of the window are on every row, so a window
-/// with no limited run gives one row with no limit.
+/// The most rows that the read takes of the live holders and of the keys with a
+/// line, each. Engine tuning: past it the end of the chart is below the counts
+/// of the limit, and the read stays short.
+const LIVE_ROWS_MAXIMUM: u32 = 10_000;
+
+/// Three parts from one snapshot, for the limits by name:
+///
+/// 1. the limited runs of the newest `$1` task runs, with one probe of the
+///    queue, of the places and of the ends for each; the newest `$2` are drawn;
+/// 2. the live holders of a place that part 1 does not hold;
+/// 3. the wait line of each key.
+///
+/// The facts of the window are on every row, so a window with no limited run
+/// gives one row with no part.
 static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
     "limit_load_list_limited_runs",
-    "WITH recent AS MATERIALIZED ( \
+    "WITH newest AS MATERIALIZED ( \
          SELECT t.id, t.retention_class_id, t.run_limit_id, t.limit_key_digest, t.due_at, \
                 t.sent_at \
            FROM horsies.horsies_task_runs t \
           ORDER BY t.id DESC, t.retention_class_id DESC LIMIT $1 \
      ), \
+     recent AS MATERIALIZED ( \
+         SELECT n.*, row_number() OVER (ORDER BY n.id DESC, n.retention_class_id DESC) <= $2 \
+                    AS is_drawn \
+           FROM newest n \
+     ), \
      read_window AS ( \
-         SELECT count(*)::int8 AS runs, min(sent_at) AS oldest_sent_at FROM recent \
+         SELECT count(*) FILTER (WHERE is_drawn)::int8 AS runs, \
+                min(sent_at) FILTER (WHERE is_drawn) AS oldest_sent_at, \
+                min(sent_at) AS read_since \
+           FROM recent \
+     ), \
+     parts AS ( \
+         SELECT 1::int2 AS part, r.run_limit_id, r.limit_key_digest AS key_digest, r.id, \
+                r.is_drawn, r.due_at, q.state AS live_state, p.taken_from, \
+                coalesce(q.claimed_at, e.claimed_at) AS claimed_at, e.ended_at, \
+                NULL::int8 AS in_line \
+           FROM recent r \
+           LEFT JOIN LATERAL (SELECT x.state, x.claimed_at FROM horsies.horsies_attempt_queue x \
+                               WHERE x.task_run_id = r.id LIMIT 1) q ON true \
+           LEFT JOIN LATERAL (SELECT x.taken_from FROM horsies.horsies_run_limit_places x \
+                               WHERE q.state IS NOT NULL AND x.holder_id = r.id LIMIT 1) p ON true \
+           LEFT JOIN LATERAL (SELECT x.claimed_at, x.ended_at \
+                                FROM horsies.horsies_task_run_ends x \
+                               WHERE x.task_run_id = r.id \
+                                 AND x.retention_class_id = r.retention_class_id LIMIT 1) e ON true \
+          WHERE r.run_limit_id IS NOT NULL \
+         UNION ALL \
+         (SELECT 2::int2, h.run_limit_id, h.key_digest, h.holder_id, false, \
+                 CASE WHEN h.holder_kind = 1 THEN w.read_since \
+                      ELSE least(h.taken_from, horsies.horsies_now()) END, \
+                 NULL::int2, h.taken_from, NULL::timestamptz, NULL::timestamptz, NULL::int8 \
+            FROM horsies.horsies_run_limit_places h CROSS JOIN read_window w \
+           WHERE h.holder_id IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM recent r WHERE r.id = h.holder_id) \
+           LIMIT $3) \
+         UNION ALL \
+         (SELECT 3::int2, k.run_limit_id, k.key_digest, NULL::uuid, false, NULL::timestamptz, \
+                 NULL::int2, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, \
+                 k.waiters::int8 \
+            FROM horsies.horsies_run_limit_keys k WHERE k.waiters > 0 LIMIT $3) \
      ) \
      SELECT w.runs, w.oldest_sent_at, horsies.horsies_now() AS as_of, \
             l.name AS limit_name, l.max_open, \
             round(extract(epoch FROM l.place_reuse_after) * 1000000)::int8 AS reuse_micros, \
-            r.limit_key_digest, r.due_at, coalesce(q.claimed_at, e.claimed_at) AS claimed_at, \
-            e.ended_at \
+            s.part, s.key_digest, s.is_drawn, s.due_at, s.live_state, s.taken_from, \
+            s.claimed_at, s.ended_at, s.in_line \
        FROM read_window w \
-       LEFT JOIN (recent r JOIN horsies.horsies_run_limits l \
-                    ON l.run_limit_id = r.run_limit_id) ON true \
-       LEFT JOIN LATERAL (SELECT x.claimed_at FROM horsies.horsies_attempt_queue x \
-                           WHERE x.task_run_id = r.id LIMIT 1) q ON true \
-       LEFT JOIN LATERAL (SELECT x.claimed_at, x.ended_at FROM horsies.horsies_task_run_ends x \
-                           WHERE x.task_run_id = r.id \
-                             AND x.retention_class_id = r.retention_class_id LIMIT 1) e ON true \
-      ORDER BY l.name, r.id",
-    &[ParameterType::Int8],
+       LEFT JOIN (parts s JOIN horsies.horsies_run_limits l \
+                    ON l.run_limit_id = s.run_limit_id) ON true \
+      ORDER BY l.name, s.part, s.id",
+    &[
+        ParameterType::Int8,
+        ParameterType::Int8,
+        ParameterType::Int8,
+    ],
 );
 
-/// One limited task run.
+/// Where a run of a limit stands, with the times that its load follows from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SpanStanding {
+    /// It waits in the line of its key since its due time.
+    InLine,
+    /// It holds a place. It may run from `taken_from`; while that time is
+    /// ahead, the place still cools down.
+    HoldsPlace {
+        taken_from: DateTime<Utc>,
+    },
+    /// Its start time has not come, or the arrival pass has not seen it yet: it
+    /// holds nothing of its key.
+    NotArrived,
+    Ended {
+        ended_at: DateTime<Utc>,
+    },
+}
+
+/// One run of a limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LimitedSpan {
     pub key_digest: Uuid,
+    /// Whether it is one of the runs whose time the chart draws.
+    pub is_drawn: bool,
+    /// Since when it can wait. A task run that was sent before the read has the
+    /// start of the read here, and a workflow run the time of its place.
     pub due_at: DateTime<Utc>,
-    /// The latest claim. `None`: no worker has claimed the run, or it ended
-    /// with no claim.
+    /// The latest claim. `None`: no worker has claimed it.
     pub claimed_at: Option<DateTime<Utc>>,
-    pub ended_at: Option<DateTime<Utc>>,
+    pub standing: SpanStanding,
 }
 
-/// The limited runs of one limit, the oldest first.
+/// The runs in the line of a key now, task runs and workflow runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyLine {
+    pub key_digest: Uuid,
+    pub in_line: u32,
+}
+
+/// The runs of one limit, and the line of each of its keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LimitSpans {
     pub limit_name: String,
@@ -72,12 +151,13 @@ pub(crate) struct LimitSpans {
     /// How long a place stays taken from its take, at the least.
     pub place_reuse: Duration,
     pub spans: Vec<LimitedSpan>,
+    pub lines: Vec<KeyLine>,
 }
 
-/// The limited runs of the window, by the name of their limit.
+/// The runs of the limits, by the name of their limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LimitLoadRead {
-    /// The task runs that the window holds, limited or not.
+    /// The task runs whose time is drawn, limited or not.
     pub runs: i64,
     /// `None`: the database has no task run.
     pub oldest_sent_at: Option<DateTime<Utc>>,
@@ -85,19 +165,35 @@ pub(crate) struct LimitLoadRead {
     pub limits: Vec<LimitSpans>,
 }
 
-/// Reads the limited runs of the newest `window_runs` task runs.
+/// How many task runs the load reads, and how many of them it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LoadWindow {
+    /// The newest runs whose time is drawn.
+    pub drawn: u32,
+    /// The newest runs that are read. The older part of them holds the runs that
+    /// were sent before the drawn time and waited or ran into it.
+    pub read: u32,
+}
+
+/// Reads the runs of every limit for `window`.
 ///
 /// Errors: a failed checkout or statement, or a row that does not decode.
 pub(crate) async fn read_limit_load(
     pool: &CorePool,
     log: StatementLog,
-    window_runs: u32,
+    window: LoadWindow,
 ) -> Result<LimitLoadRead, BrokerError> {
     let stmt = &LIST_LIMITED_RUNS;
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, stmt, deadline).await?;
-    let window = i64::from(window_runs);
-    let bound = stmt.bind().value(&window).finish();
+    let (read_runs, drawn_runs) = (i64::from(window.read), i64::from(window.drawn));
+    let live_rows = i64::from(LIVE_ROWS_MAXIMUM);
+    let bound = stmt
+        .bind()
+        .value(&read_runs)
+        .value(&drawn_runs)
+        .value(&live_rows)
+        .finish();
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
     let first = rows.first().ok_or_else(|| shape("the window has no row"))?;
     let mut read = LimitLoadRead {
@@ -109,18 +205,34 @@ pub(crate) async fn read_limit_load(
     for row in &rows {
         let name: Option<String> = column(row, stmt, "limit_name")?;
         let Some(name) = name else { continue };
-        let span = span_of(row)?;
-        match read.limits.last_mut() {
-            Some(limit) if limit.limit_name == name => limit.spans.push(span),
-            Some(_) | None => read.limits.push(LimitSpans {
-                limit_name: name,
-                max_open: column(row, stmt, "max_open")?,
-                place_reuse: reuse_of(column(row, stmt, "reuse_micros")?)?,
-                spans: vec![span],
-            }),
+        let limit = limit_of(&mut read.limits, name, row)?;
+        let part: i16 = column(row, stmt, "part")?;
+        match part {
+            1 | 2 => limit.spans.push(span_of(row)?),
+            3 => limit.lines.push(line_of(row)?),
+            other => return Err(shape(&format!("the part {other} is not known"))),
         }
     }
     Ok(read)
+}
+
+/// The limit `name` at the end of `limits`: the rows come in the order of the
+/// names, so a new name is a new limit.
+fn limit_of<'a>(
+    limits: &'a mut Vec<LimitSpans>,
+    name: String,
+    row: &Row,
+) -> Result<&'a mut LimitSpans, BrokerError> {
+    if limits.last().is_none_or(|limit| limit.limit_name != name) {
+        limits.push(LimitSpans {
+            limit_name: name,
+            max_open: column(row, &LIST_LIMITED_RUNS, "max_open")?,
+            place_reuse: reuse_of(column(row, &LIST_LIMITED_RUNS, "reuse_micros")?)?,
+            spans: Vec::new(),
+            lines: Vec::new(),
+        });
+    }
+    limits.last_mut().ok_or_else(|| shape("no limit was added"))
 }
 
 fn shape(reason: &str) -> BrokerError {
@@ -137,12 +249,33 @@ fn reuse_of(micros: Option<i64>) -> Result<Duration, BrokerError> {
         .map_err(|_| shape("the reuse time of a place is negative"))
 }
 
+/// The state code of an entry that waits in the line of its key.
+const IN_LINE: i16 = AttemptQueueState::WaitsForLimitPlace.to_db_code();
+
 fn span_of(row: &Row) -> Result<LimitedSpan, RowDecodeError> {
     let stmt = &LIST_LIMITED_RUNS;
+    let ended_at: Option<DateTime<Utc>> = column(row, stmt, "ended_at")?;
+    let taken_from: Option<DateTime<Utc>> = column(row, stmt, "taken_from")?;
+    let live_state: Option<i16> = column(row, stmt, "live_state")?;
+    let standing = match (ended_at, taken_from, live_state) {
+        (Some(ended_at), _, _) => SpanStanding::Ended { ended_at },
+        (None, Some(taken_from), _) => SpanStanding::HoldsPlace { taken_from },
+        (None, None, Some(IN_LINE)) => SpanStanding::InLine,
+        (None, None, Some(_) | None) => SpanStanding::NotArrived,
+    };
     Ok(LimitedSpan {
-        key_digest: column(row, stmt, "limit_key_digest")?,
+        key_digest: column(row, stmt, "key_digest")?,
+        is_drawn: column(row, stmt, "is_drawn")?,
         due_at: column(row, stmt, "due_at")?,
         claimed_at: column(row, stmt, "claimed_at")?,
-        ended_at: column(row, stmt, "ended_at")?,
+        standing,
+    })
+}
+
+fn line_of(row: &Row) -> Result<KeyLine, BrokerError> {
+    let in_line: i64 = column(row, &LIST_LIMITED_RUNS, "in_line")?;
+    Ok(KeyLine {
+        key_digest: column(row, &LIST_LIMITED_RUNS, "key_digest")?,
+        in_line: u32::try_from(in_line).map_err(|_| shape("the line of a key is no count"))?,
     })
 }

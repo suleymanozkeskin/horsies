@@ -193,9 +193,10 @@ impl RunningScheduler {
     }
 }
 
-/// Three schedules that stay due: the id range of today is not made for two of
-/// them, and a later deploy made the task of the third one a database step
-/// task. A tick reads two schedules, the oldest due ones first.
+/// Three schedules that cannot fire: the id range of today is not made for two of
+/// them, which stay due, and a later deploy made the task of the third one a
+/// database step task, so its fire is refused. A tick reads two schedules, the
+/// oldest due ones first.
 #[tokio::test]
 async fn schedules_that_cannot_fire_never_keep_another_schedule_from_its_turn() {
     let fx = TaskSendFixture::new().await;
@@ -223,10 +224,11 @@ async fn schedules_that_cannot_fire_never_keep_another_schedule_from_its_turn() 
     assert_eq!(
         (
             stuck.slots_deferred,
+            stuck.slots_refused,
             stuck.failures.len(),
             stuck.slots_fired
         ),
-        (2, 1, 0),
+        (2, 1, 0, 0),
         "{stuck:?}"
     );
     let healthy = Scheduled::each_minute(&fx, "healthy", "plain_task")
