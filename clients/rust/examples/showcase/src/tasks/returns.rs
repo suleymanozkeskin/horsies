@@ -1,10 +1,10 @@
 //! Return tasks: receipt, inspection, and the restock or write-off.
 //!
-//! A damaged item is an error of the inspection. The settle node takes a
-//! failed dependency too, so it writes the item off.
+//! A damaged item is an error of the inspection. The workflow says what the
+//! settle task does with the item.
 
 use chrono::Utc;
-use horsies::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
+use horsies::{Attempt, AttemptStop, Execution, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{AcmeCode, Inspection, RestockDecision, ReturnCase, ReturnReceipt};
@@ -122,14 +122,20 @@ impl Task for InspectItem {
     }
 }
 
+/// What the settle task does with a returned item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettleAction {
+    Restock,
+    WriteOff,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestockOrWriteoffInput {
     pub return_id: String,
-    pub inspection: NodeOutcomeValue<Inspection, AcmeCode>,
+    pub action: SettleAction,
 }
 
-/// Restock a resellable item, or write a damaged one off. The workflow runs
-/// this node when the inspection failed too.
+/// Restock a returned item, or write it off.
 pub struct RestockOrWriteoff;
 
 #[horsies::task]
@@ -151,17 +157,15 @@ impl Task for RestockOrWriteoff {
     ) -> Result<RestockDecision, AttemptStop<AcmeCode>> {
         let store = task_store().await?;
         let case = return_case(&store, &input.return_id).await?;
-        let outcome = match input.inspection.into_inner() {
-            NodeOutcome::Completed(_) => {
+        let outcome = match input.action {
+            SettleAction::Restock => {
                 let _adjusted = store
                     .adjust_stock(&case.sku, case.quantity)
                     .await
                     .map_err(|error| store_failure("adjust_stock", error))?;
                 RESTOCKED
             }
-            NodeOutcome::Failed(_)
-            | NodeOutcome::NotCompleted(_)
-            | NodeOutcome::NodeNotEnded(_) => WRITTEN_OFF,
+            SettleAction::WriteOff => WRITTEN_OFF,
         };
         let _closed = store
             .close_return(&input.return_id, &outcome.to_owned())
