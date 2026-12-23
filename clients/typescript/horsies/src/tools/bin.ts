@@ -454,6 +454,7 @@ function crashOfCommand(command: string | undefined): Crash {
       return { name: "CHECK_CRASHED", exitStatus: CHECK_CRASHED_EXIT_STATUS };
     case "worker":
       return { name: "WORKER_DEFECT", exitStatus: WORKER_DEFECT_EXIT_STATUS };
+    case undefined:
     default:
       return { name: "horsies", exitStatus: 1 };
   }
