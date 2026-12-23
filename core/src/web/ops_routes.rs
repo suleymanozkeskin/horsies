@@ -31,7 +31,7 @@ use crate::broker::ops::limits::{
 use crate::broker::ops::list_runs::{
     RunFilter, RunListCursor, RunListRequest, RunPageScan, RunState, RunSubject,
 };
-use crate::broker::ops::worker_facts::read_worker_facts;
+use crate::broker::ops::worker_facts::read_listed_workers;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::RunEndKind;
 use crate::operations::commands::ListLimitMembers;
@@ -153,7 +153,7 @@ async fn workers(
     };
     let pools = state.open().await?;
     let pool = pools.main();
-    let read = read_worker_facts(pool, LOG)
+    let listed = read_listed_workers(pool, LOG)
         .await
         .map_err(|error| worker_facts_error(&error))?;
     let asked = Instant::now();
@@ -161,7 +161,7 @@ async fn workers(
         .await
         .map_err(|error| ApiError::from_broker("database time", &error))?;
     let round_trip = asked.elapsed();
-    Ok(Json(worker_facts_view(&read, dead, time, round_trip)))
+    Ok(Json(worker_facts_view(&listed, dead, time, round_trip)))
 }
 
 // ---- run lists ----

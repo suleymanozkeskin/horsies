@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { settingTime, startedWith } from '@/lib/started-with';
+import { settingTime, startedWith, startLine } from '@/lib/started-with';
 import { workerConfiguration } from '@/test/server-views';
 import type { WorkerConfiguration } from '@/types/api';
 
@@ -53,5 +53,14 @@ describe('what a worker started with', () => {
       ['queues, by priority', 1],
       ['life', 2],
     ]);
+  });
+});
+
+describe('the line of a card', () => {
+  it('has the main settings, and a limit of the children only when all have the same', () => {
+    expect(startLine(CONFIGURATION)).toBe('beat 30s · 5m at a stop · 0 claims past the seats · turns 2s linger, 1m at most');
+    const same = { ...PROFILE, shared_async: { ...PROFILE.shared_async!, replaced_after_tasks: 100 }, turns: null };
+    expect(startLine({ ...CONFIGURATION, profile: same })).toBe('beat 30s · 5m at a stop · 0 claims past the seats · 100 tasks a child');
+    expect(startLine({ ...CONFIGURATION, profile: null })).toBe('no profile · claim lease 1m');
   });
 });
