@@ -656,3 +656,34 @@ async fn the_load_counts_an_ended_workflow_run_and_ends_at_the_counts_of_now() {
     assert!(before_the_end > 0, "{:?}", flows.points);
     h.teardown().await;
 }
+
+/// Three runs of a workflow with one place: the turn of the first one runs, and
+/// the other two are in the line of the limit. The queues, the caps and the
+/// seats have one moment.
+#[tokio::test]
+async fn the_fleet_has_the_turns_that_run_and_the_ones_that_wait_for_a_limit_place() {
+    let h = harness_with_a_limited_workflow().await;
+    for _ in 0..3 {
+        start_limited(&h).await;
+    }
+    let turn = h.begin_next_wake_up_of("dur.limited").await;
+
+    let web = CountedWeb::on(h.db.url()).await;
+    let (_, fleet) = web.count("/api/fleet").await;
+
+    let turns = |name: &str| {
+        let counts = fleet["wake_ups"]["value"][name].as_array();
+        let counts = counts.unwrap_or_else(|| panic!("the turns: {fleet}"));
+        counts
+            .iter()
+            .map(|class| class["count"].as_u64())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(turns("held"), [Some(1)]);
+    assert_eq!(turns("waits_for_limit_place"), [Some(2)]);
+    let busy = &fleet["busy_seats"]["value"];
+    assert_eq!(busy[0]["worker_id"], json!(h.ids.worker_id), "{fleet}");
+    assert_eq!((&busy[0]["busy"], &busy[1]), (&json!(1), &Value::Null));
+    assert!(!turn.workflow_run_id.is_nil());
+    h.teardown().await;
+}

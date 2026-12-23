@@ -1,7 +1,7 @@
 ---
 title: Heartbeats & Recovery
 section: shared
-summary: How horsies finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease and the death span - which Worker settings set them, and what a lost run does with a retry policy.
+summary: How horsies finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease, the death span and the settle span - which Worker settings set them, and what a lost run does with a retry policy.
 related: [worker-architecture, execution-modes, concurrency, ../tasks/retry-policy, ../concepts/fencing-token]
 tags: [workers, heartbeats, recovery, crash, reaper, lease]
 ---
@@ -58,18 +58,26 @@ Each worker writes its own death span into its row when it starts, and every rea
 
 The 5 s are the time that the worker has to kill its children. With the defaults the death span is 185 s. `horsies check` refuses a `Worker` whose `self_stop_after` is not above `beat_interval` (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`).
 
-Because the death span is longer than the time after which a silent worker stops itself, a worker that is still alive and can reach the database is never declared dead. A worker that is declared dead stops at its next beat.
+Because the death span is longer than the time after which a silent worker stops itself, a worker that is still alive and can reach the database is never declared dead. A worker that is declared dead stops at its next beat. The reaper also sends it a notice, so a worker that is awake sends that beat at once. A worker whose wall clock jumps ahead of its monotonic clock sends a beat at once too.
 
 Then the reaper settles the work of the dead worker:
 
-| State of the work | What the reaper does |
-|-------------------|----------------------|
-| Claimed, not begun | Gives it back to the queue. The run is `WAITING` again. This is no end and no retry, and the attempt number does not grow. |
-| Running attempt | Ends it `ATTEMPT_LOST_WITH_WORKER`. The retry policy decides whether a new attempt follows. |
-| Running attempt that was stop-requested | Ends it cancelled. No retry. |
-| A claimed workflow wake-up | Releases it. Another worker takes it. |
+| State of the work | When | What the reaper does |
+|-------------------|------|----------------------|
+| Claimed, not begun | At once | Gives it back to the queue. The run is `WAITING` again. This is no end and no retry, and the attempt number does not grow. |
+| Running attempt | After the settle span | Ends it `ATTEMPT_LOST_WITH_WORKER`. The retry policy decides whether a new attempt follows. |
+| Running attempt that was stop-requested | After the settle span | Ends it cancelled. No retry. |
+| A workflow wake-up that began | After the settle span | Releases it. Another worker takes it. |
 
-A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most. For a workflow wake-up that is claimed and not begun, the time counts from the last beat of the worker. A begun wake-up stays with its worker until the reaper declares the worker dead. A worker that stops also gives back each run that it claimed and did not begin.
+```text
+settle span = beat_interval + 5 s
+```
+
+A worker that stood still, for example in a paused virtual machine, can wake up after it was declared dead. The settle span is the time that this worker needs to learn it at its next beat and to end its child processes. So the retry of a lost attempt does not begin beside the earlier attempt. The worker writes the span into its row when it starts. With the defaults it is 35 s, so the running work of a dead worker is recovered 220 s after its last beat, plus up to about two beat intervals.
+
+A machine that stood still longer than both spans, and whose clocks did not show it, can still run the earlier attempt up to its next beat: the [fencing token](/horsies/concepts/fencing-token/) then protects your store.
+
+A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most. For a workflow wake-up that is claimed and not begun, the time counts from the last beat of the worker. A begun wake-up stays with its worker until the settle span after the declaration of its death. A worker that stops also gives back each run that it claimed and did not begin.
 
 The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
 
@@ -263,7 +271,7 @@ attempt 1: ENDED BY_HORSIES ATTEMPT_LOST_WITH_WORKER
 attempt 2: ENDED COMPLETED
 ```
 
-Worker 2 declares worker 1 dead within about one death span plus a few beats after the kill. The death span of this worker is 10 s (`3 + 1 + 5 + 1`), and `beat_interval` is 1 s, so the declaration comes after about 10 s. The reaper reads the beat counter at every beat interval, and it declares the death at the first read that is a death span later. Attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
+Worker 2 declares worker 1 dead within about one death span plus a few beats after the kill. The death span of this worker is 10 s (`3 + 1 + 5 + 1`), and `beat_interval` is 1 s, so the declaration comes after about 10 s. The reaper reads the beat counter at every beat interval, and it declares the death at the first read that is a death span later. The settle span is 6 s (`1 + 5`). After it, attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
 
 ## Next Steps
 

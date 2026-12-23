@@ -16,14 +16,14 @@ use crate::harness::{POLL, producer, wait_until, when_range_open};
 use crate::invariants;
 use crate::ledger;
 use crate::liveness::{
-    BEAT_INTERVAL, CLAIM_LEASE, DEATH_SPAN, LIVENESS_MARGIN, MAX_DRAIN_TIME, SELF_STOP_AFTER,
+    BEAT_INTERVAL, CLAIM_LEASE, LIVENESS_MARGIN, MAX_DRAIN_TIME, SELF_STOP_AFTER,
     SHUTDOWN_WAIT_LIMIT, STEP_BOUND, WAKE_UP_CRASH_LIMIT,
 };
 
 /// From a worker kill to the end of a run whose lost work recovery ended: the death watch and the time that the
 /// work after recovery needs on a loaded machine.
 pub const RECOVERED_WORK_BOUND: Duration =
-    Duration::from_secs(DEATH_SPAN.as_secs() + 3 * BEAT_INTERVAL.as_secs() + STEP_BOUND.as_secs());
+    Duration::from_secs(DEATH_WATCH_BOUND.as_secs() + STEP_BOUND.as_secs());
 
 /// The silent span after which a peer declares a worker dead: the profile's four terms.
 pub const DEATH_SPAN_OF_PROFILE: Duration = Duration::from_secs(
@@ -33,9 +33,18 @@ pub const DEATH_SPAN_OF_PROFILE: Duration = Duration::from_secs(
         + LIVENESS_MARGIN.as_secs(),
 );
 
-/// From the SIGKILL of a worker to the end of its attempts: the death span and a few beat intervals.
+/// The span between the declaration of the death of a worker and the end of its attempts: a worker that still runs has
+/// it to learn of its death and to end its child processes.
+pub const SETTLE_SPAN_OF_PROFILE: Duration =
+    Duration::from_secs(BEAT_INTERVAL.as_secs() + crate::liveness::CHILD_KILL_WAIT.as_secs());
+
+/// From the last beat of a worker to the end of its attempts at the earliest: the death span and the settle span.
+pub const RECOVERY_SPAN_OF_PROFILE: Duration =
+    Duration::from_secs(DEATH_SPAN_OF_PROFILE.as_secs() + SETTLE_SPAN_OF_PROFILE.as_secs());
+
+/// From the SIGKILL of a worker to the end of its attempts: both spans and a few beat intervals.
 pub const DEATH_WATCH_BOUND: Duration =
-    Duration::from_secs(DEATH_SPAN_OF_PROFILE.as_secs() + 3 * BEAT_INTERVAL.as_secs());
+    Duration::from_secs(RECOVERY_SPAN_OF_PROFILE.as_secs() + 4 * BEAT_INTERVAL.as_secs());
 
 /// The state of a worker and the time of its last beat, as `ops().health()` reads them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

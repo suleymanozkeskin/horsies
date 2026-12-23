@@ -10,7 +10,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as harness from "./harness.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as invariants from "./invariants.ts";
-import { BEAT_INTERVAL_SECONDS, DEATH_SPAN_MS } from "./programs/common.ts";
+import { BEAT_INTERVAL_SECONDS, DEATH_SPAN_MS, SETTLE_SPAN_MS } from "./programs/common.ts";
 
 export { maxOverlap } from "./helpers_g.ts";
 
@@ -21,9 +21,12 @@ export const STEP_BOUND_MS = harness.durationMs(harness.STEP_BOUND);
 export const DEATH_SPAN_OF_PROFILE_MS = DEATH_SPAN_MS;
 export const DEATH_SPAN_OF_PROFILE = H.Duration.milliseconds(DEATH_SPAN_OF_PROFILE_MS);
 
-export const DEATH_WATCH_BOUND_MS = DEATH_SPAN_OF_PROFILE_MS + 3 * BEAT_INTERVAL_SECONDS * 1000;
+/** From the last beat of a worker to the end of its attempts at the earliest: the death span and the settle span. */
+export const RECOVERY_SPAN_OF_PROFILE_MS = DEATH_SPAN_OF_PROFILE_MS + SETTLE_SPAN_MS;
+
+export const DEATH_WATCH_BOUND_MS = RECOVERY_SPAN_OF_PROFILE_MS + 4 * BEAT_INTERVAL_SECONDS * 1000;
 export const DEATH_WATCH_BOUND = H.Duration.milliseconds(DEATH_WATCH_BOUND_MS);
-/** From the SIGKILL of a worker to the end of its attempts: the death span and three beat intervals. */
+/** From the SIGKILL of a worker to the end of its attempts: the death span, the settle span and four beat intervals. */
 
 export const RECOVERED_WORK_BOUND_MS = DEATH_WATCH_BOUND_MS + STEP_BOUND_MS;
 export const RECOVERED_WORK_BOUND = H.Duration.milliseconds(RECOVERED_WORK_BOUND_MS);

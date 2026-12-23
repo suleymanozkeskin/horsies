@@ -538,7 +538,7 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
 #[tokio::test]
 async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     use crate::core::task::ExecutionMode;
-    use crate::telemetry::fleet::ClassKey;
+    use crate::telemetry::fleet::{ClassKey, ClusterCap, SeatedWork};
     use crate::telemetry::labels::LiveTaskStatus;
     use crate::test_support::sql;
 
@@ -570,6 +570,16 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
         .await
         .expect("update attempt state");
     }
+    // One permit of the capped queue is in use.
+    sql::query(
+        "UPDATE horsies.horsies_queue_permit_stripes s SET free = s.free - 1 \
+          FROM horsies.horsies_queue_permit_pools p \
+          JOIN horsies.horsies_queues q ON q.queue_id = p.queue_id \
+         WHERE s.pool_id = p.pool_id AND s.stripe = 1 AND q.name = 'capped'",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("take a permit");
 
     let reading = read_fleet(&fx.core).await;
     assert!(
@@ -607,6 +617,23 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     assert!(tasks
         .other
         .contains(&(default_iso, LiveTaskStatus::Running, 1)));
+    let caps: Vec<(&str, u64)> = tasks
+        .caps
+        .queues
+        .iter()
+        .map(|(queue, cap)| (queue.as_str(), cap.in_use))
+        .collect();
+    assert_eq!(caps, [("capped", 1)]);
+    assert_eq!(tasks.caps.cluster, ClusterCap::NoCap);
+    assert_eq!(
+        tasks.seated,
+        [SeatedWork {
+            worker_id: fx.ids.worker_id,
+            execution: ExecutionMode::Isolated,
+            count: 1,
+        }],
+        "a claimed attempt has no seat yet"
+    );
 }
 
 #[tokio::test]
@@ -709,8 +736,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     let w1 = fx.ids.worker_id;
     let w2: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, settle_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -718,8 +745,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     .expect("insert w2");
     let w_dead: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, settle_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1151,8 +1178,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     let w_down_1 = fx.ids.worker_id;
     let w_down_2: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, settle_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1160,8 +1187,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     .expect("w_down_2");
     let w_recovered: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, settle_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1169,8 +1196,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     .expect("w_recovered");
     let w_dead: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, settle_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)

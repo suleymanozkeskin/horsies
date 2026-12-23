@@ -14,6 +14,7 @@ use crate::broker::registries::{
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
     TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::db::CorePool;
@@ -62,6 +63,7 @@ impl TaskSendFixture {
                 process_name: "task-send-fixture".to_owned(),
                 capabilities: vec![1, 2, 3],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,

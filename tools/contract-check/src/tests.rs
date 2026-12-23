@@ -803,7 +803,9 @@ fn every_notice_channel_of_the_schema_and_of_the_core_is_listed() {
         .values()
         .flat_map(|text| notify_channels(text))
         .map(|channel| match channel {
-            NotifyChannel::Exact(name) | NotifyChannel::RoutePrefix(name) => name.to_owned(),
+            NotifyChannel::Exact(name)
+            | NotifyChannel::RoutePrefix(name)
+            | NotifyChannel::WorkerPrefix(name) => name.to_owned(),
         })
         .collect();
     for ending in ["CHANNEL", "CHANNEL_PREFIX", "DOORBELL_PREFIX"] {
@@ -823,7 +825,9 @@ fn every_notice_channel_of_the_schema_and_of_the_core_is_listed() {
     let mut listed: Vec<String> = NOTIFY_DECLARATIONS
         .iter()
         .map(|declaration| match declaration.channel {
-            NotifyChannel::Exact(name) | NotifyChannel::RoutePrefix(name) => name.to_owned(),
+            NotifyChannel::Exact(name)
+            | NotifyChannel::RoutePrefix(name)
+            | NotifyChannel::WorkerPrefix(name) => name.to_owned(),
         })
         .collect();
     listed.sort();
