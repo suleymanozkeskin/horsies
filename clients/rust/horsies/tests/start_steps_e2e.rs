@@ -153,9 +153,9 @@ fn definitions() -> Definitions {
     Definitions::new()
         .task::<Halve>()
         .task::<Third>()
-        .workflow::<FanOut>()
-        .workflow::<StartAndCount>()
-        .workflow::<MixesTwoTasks>()
+        .durable_function::<FanOut>()
+        .durable_function::<StartAndCount>()
+        .durable_function::<MixesTwoTasks>()
 }
 
 /// Runs `call` to its end, and gives its output as text, or the detail of its quarantine.
