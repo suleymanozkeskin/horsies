@@ -11,8 +11,10 @@ also asks for everything once in each poll interval, by the clock: the budget of
 A case with a `gap` is a known cost above its budget: a strict expected failure. The change that removes the cost makes
 the case pass, the strict mark then fails the run, and the change removes the mark.
 
-The transactions that a clock starts (the notice drains, the feed order of a busy worker) have no exact count for each
-unit, so no case names them.
+The feed order of a busy worker is started by a clock and has no exact count for each unit, so no case names it. A
+notice drain follows each commit that owes a notice, and two commits close together can share one: its budget is an upper
+bound too: one for each commit that owes a notice to a listener. A drain does not wait for the disk, so it is no part of
+the budget of durable commits. Each feed order owes a notice of its own, and the clock starts one drain in each poll interval.
 """
 
 from __future__ import annotations
@@ -46,6 +48,8 @@ class Kind(Enum):
     SIGNAL_READ = 'a read of one received signal'
     SINGLE_READ = 'another read of the engine in a transaction of its own'
     FEED_ORDER = 'a transaction that puts the feed in order'
+    NOTICE_DRAIN = 'a transaction that sends the owed notices'
+    DURABLE_COMMIT = 'a commit that waits for the disk'
 
     def matches(self, process: str, statements: list[str]) -> bool:
         first, last = statements[0], statements[-1]
@@ -69,6 +73,11 @@ class Kind(Enum):
                 return alone and first.startswith('SELECT s.payload, s.match_key_text')
             case Kind.SINGLE_READ:
                 return alone and 'horsies_send_owed_notices' not in first and not Kind.SIGNAL_READ.matches(process, statements)
+            case Kind.DURABLE_COMMIT:
+                parts = (Kind.CLAIM_ROUND, Kind.ATTEMPT_BEGIN, Kind.ATTEMPT_END, Kind.WAKE_UP_BEGIN, Kind.ENGINE_COMMIT)
+                return any(part.matches(process, statements) for part in parts)
+            case Kind.NOTICE_DRAIN:
+                return 'horsies.horsies_send_owed_notices(' in first
             case Kind.FEED_ORDER:
                 return process == 'parent' and 'horsies.horsies_feed_sequence(' in text
 
@@ -132,6 +141,15 @@ CASES: Final = (
     Case('chain', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
     Case('chain', Kind.WAKE_UP_BEGIN, 1, 'the end of a node makes one wake-up, which starts the next node'),
     Case('chain', Kind.SINGLE_READ, 0, 'the slice of the graph can read what it needs', READ_GAP),
+    Case(
+        'queued_steps', Kind.DURABLE_COMMIT, 4,
+        'the claim, the begin and the end of the attempt, and the record of the end with the start of the next step',
+        'the engine records the end of a step and starts the next step in two transactions',
+    ),
+    Case('tasks', Kind.NOTICE_DRAIN, 1, 'the end of the attempt owes the notice of its waiter'),
+    Case('queued_steps', Kind.NOTICE_DRAIN, 2, 'the start of the step and the end of its attempt each owe a notice'),
+    Case('children', Kind.NOTICE_DRAIN, 2, 'the start of the child and its end each owe a notice'),
+    Case('signals', Kind.NOTICE_DRAIN, 0, 'the reply to a caller owes no notice, and the caller sends the notice of its signal'),
     Case('signals', Kind.CLAIM_ROUND, 0, 'the run keeps its claim while it waits for a signal'),
     Case('signals', Kind.WAKE_UP_BEGIN, 0, 'a signal in the linger time goes on in the same wake-up'),
     Case('signals', Kind.SIGNAL_READ, 0, 'the load of the record reads every received signal of the segment'),
@@ -162,10 +180,17 @@ def transactions(reports: pathlib.Path, operation: str, units: int, kind: Kind) 
     return sum(shape['count'] for shape in shapes if kind.matches(shape['process'], shape['statements']))
 
 
-def claims_by_the_clock(reports: pathlib.Path, operation: str, units: int) -> int:
-    """The most claims that full rounds of the claim loop made in one window."""
+def by_the_clock(reports: pathlib.Path, operation: str, units: int, kind: Kind) -> int:
+    """The most transactions of `kind` in one window that no unit made: the full rounds of the claim loop with their
+    drains, and the drains of the feed orders."""
     rounds = int(report_of(reports, operation, units)['window_seconds'] // CLAIM_POLL_SECONDS) + 1
-    return rounds * CLAIMS_OF_A_FULL_ROUND
+    match kind:
+        case Kind.CLAIM_ROUND | Kind.DURABLE_COMMIT:
+            return rounds * CLAIMS_OF_A_FULL_ROUND
+        case Kind.NOTICE_DRAIN:
+            return rounds + transactions(reports, operation, units, Kind.FEED_ORDER)
+        case _:
+            return 0
 
 
 def _marked(case: Case) -> ParameterSet:
@@ -183,8 +208,8 @@ def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathl
         pytest.fail(f'no transaction of {case.operation} is recognised as {case.kind.value}: did its statement change?')
     counted, allowed = many - few, case.budget * (MANY - FEW)
     match case.kind:
-        case Kind.CLAIM_ROUND:
-            within = counted <= allowed + claims_by_the_clock(reports, case.operation, MANY)
+        case Kind.CLAIM_ROUND | Kind.NOTICE_DRAIN | Kind.DURABLE_COMMIT:
+            within = counted <= allowed + by_the_clock(reports, case.operation, MANY, case.kind)
         case _:
             within = counted == allowed
     assert within, (

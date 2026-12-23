@@ -265,7 +265,8 @@ impl DurableContext {
                 Some(recorded) => {
                     let now = attempt_now(&mut tx, self, deadline).await?;
                     let write = signal_or_start_write(step, &recorded, now)?;
-                    self.finish_recorded_call(tx, write, deadline).await?;
+                    self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
+                        .await?;
                     return Ok(recorded);
                 }
                 None => roll_back(tx, deadline).await?,
