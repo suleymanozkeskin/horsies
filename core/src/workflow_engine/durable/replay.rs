@@ -186,7 +186,31 @@ pub struct RecordedStepOutcomeRow {
     pub error_code_id: Option<i32>,
     pub error_code: Option<String>,
     pub envelope: Option<Vec<u8>>,
-    pub signal_seq: Option<i64>,
+    /// The signal that answered the wait; `None` for an outcome in `envelope`.
+    pub signal: Option<OutcomeSignal>,
+}
+
+/// The signal that an outcome row names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutcomeSignal {
+    /// Read together with the outcome row, in the statement that loads the
+    /// record of the segment.
+    Read(Box<StoredSignal>),
+    /// Only its sequence is known: a wait took it from the buffer in this
+    /// wake-up, or the load found no signal row of this sequence.
+    Named { signal_seq: i64 },
+}
+
+/// The stored values of a received signal, as the signal row holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSignal {
+    pub signal_seq: i64,
+    pub name: String,
+    pub payload: Vec<u8>,
+    pub match_key_text: Option<Vec<u8>>,
+    pub match_key_digest: Option<Uuid>,
+    pub arrived_at: DateTime<Utc>,
+    pub dedup_digest: Uuid,
 }
 
 // ---------------------------------------------------------------------------

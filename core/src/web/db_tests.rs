@@ -268,7 +268,7 @@ async fn the_registered_run_limits_are_listed_with_their_places_and_the_wait_lin
     let entries = body["entries"].as_array().expect("entries");
     assert_eq!(entries.len(), 3);
     assert_eq!(entries[0]["name"], "refuse_delayed");
-    assert_eq!(entries[0]["holders"], 0);
+    assert_eq!(entries[0]["held"], 0);
     assert_eq!(body["has_more"], true);
     let cursor = body["next_cursor"].as_str().expect("a cursor");
     let (next_status, next) =

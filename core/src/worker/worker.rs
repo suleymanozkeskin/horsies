@@ -13,9 +13,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    has_due_unclaimed_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimLimit,
-    ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, LeftInRoutes, NextDue,
-    WakeUpClaimRouteInput,
+    has_due_unclaimed_attempt, has_due_unclaimed_wake_up, renew_attempt_leases,
+    ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp,
+    LeftInRoutes, NextDue, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -857,6 +857,28 @@ impl WorkerCoordinator {
         )
         .await?;
         Ok(self.turn_of(pass))
+    }
+
+    /// Whether at least one due, unclaimed wake-up of the wake-up routes whose
+    /// execution mode is one of `modes` is ready to claim, but for the runs
+    /// `runs_held_by_worker`, which the claim skips.
+    ///
+    /// Errors: the statement failed; nothing was written.
+    pub async fn has_due_unclaimed_wake_up(
+        &self,
+        modes: &[ExecutionMode],
+        runs_held_by_worker: &[Uuid],
+    ) -> Result<bool, WorkerCoordinatorError> {
+        let routes: Vec<WakeUpClaimRouteInput> = self
+            .wake_up_routes
+            .iter()
+            .filter(|route| modes.contains(&route.execution_mode))
+            .copied()
+            .collect();
+        Ok(
+            has_due_unclaimed_wake_up(&self.main_pool, self.log, &routes, runs_held_by_worker)
+                .await?,
+        )
     }
 
     /// Whether at least one due, unclaimed attempt of the routes that `modes`

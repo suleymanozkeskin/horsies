@@ -235,7 +235,8 @@ _DEFAULT_CLUSTER._site = None
 class WorkflowPolicy:
     """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
     before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
-    flush cadence); `linger` 2 s (idle wait for quick completions before releasing seat; slice + linger < time limit).
+    flush cadence); `linger` 2 s (how long a wake-up keeps its seat for a
+    task step, a child run or a signal; a due run or task that finds no free seat takes it at once; slice + linger < time limit).
     Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s.
     """
 

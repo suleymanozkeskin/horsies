@@ -20,7 +20,7 @@ import {
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
-import { completedTask, limitRunsPage, quarantinedDurableRun } from '@/test/server-views';
+import { completedTask, limitRunsPage, quarantinedDurableRun, recentTasks } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({
   entries,
@@ -141,7 +141,7 @@ describe('the run detail', () => {
   });
 
   it.each([
-    ['the task runs', '/tasks', { '/tasks': page([taskEntry]) }, 'send_invoice'],
+    ['the task runs', '/tasks', { '/tasks/recent-summary': { ...recentTasks, entries: [taskEntry], matching: 1 } }, 'send_invoice'],
     ['the workflow runs', '/workflows', { '/workflows': page([workflowEntry]) }, 'onboarding'],
     ['the run lists', '/runs', { '/runs': page([runSummary]) }, 'send_invoice'],
     ['the quarantines', '/quarantines', { '/quarantines': page(quarantines.slice(0, 1)) }, 'onboarding'],

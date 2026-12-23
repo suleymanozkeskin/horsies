@@ -10,8 +10,9 @@ import { formatAxisTick } from '@/lib/format-duration';
  * longest bar. */
 export const TRACK = 'relative mr-16 block';
 
-/** The axis of the bars under it. `what`: what a bar is, for its tooltip. */
-export function LogAxis({ domain, what }: { domain: LogDomain; what: string }): ReactNode {
+/** The axis of the bars under it. `what`: what a bar is, for its tooltip. A
+ * `narrow` axis labels every second line, so that the labels do not touch. */
+export function LogAxis({ domain, what, narrow = false }: { domain: LogDomain; what: string; narrow?: boolean }): ReactNode {
   return (
     <Hint text={`${what} The axis is a log scale: each labeled line is far more than one step from the line before it.`}>
       <span className={`${TRACK} h-6`} data-axis="duration">
@@ -22,10 +23,10 @@ export function LogAxis({ domain, what }: { domain: LogDomain; what: string }): 
             style={{ left: `${logPct(ms, domain)}%` }}
           />
         ))}
-        {logMajorTicks(domain).map(ms => (
+        {logMajorTicks(domain).map((ms, place) => (
           <span key={ms} className="absolute bottom-0 h-[5px] w-px bg-tick" style={{ left: `${logPct(ms, domain)}%` }}>
             <span className="absolute bottom-2 left-0 -translate-x-1/2 font-mono text-10 whitespace-nowrap">
-              {formatAxisTick(ms)}
+              {(!narrow || place % 2 === 1) && formatAxisTick(ms)}
             </span>
           </span>
         ))}

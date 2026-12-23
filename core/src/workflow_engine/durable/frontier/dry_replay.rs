@@ -305,6 +305,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         notice_pump: Arc::clone(&inputs.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::new(HookTargetCache::new()),
+        listed_tasks: std::collections::HashMap::new(),
         registry_cache: Arc::new(
             crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
         ),
@@ -402,7 +403,7 @@ async fn read_journal(
     let outcomes = load_active_segment_outcomes_in(
         tx,
         log,
-        &leaves.outcomes_leaf,
+        leaves,
         run.workflow_run_id,
         run.retention_class_id,
         row.segment_first_seq,

@@ -16,17 +16,21 @@
 use tokio::time::Instant;
 
 use super::claimed::QueueNames;
-use super::step_rest::StepRest;
+use super::step_rest::{ClaimTurn, StepRest};
 use crate::broker::claims::{LeftInRoutes, NextDue};
 use crate::worker::children::{OnDemandIsolated, WorkerChildren};
 use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::on_demand::{RouteLook, WaitingWork};
+use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::worker::{WaitingIsolatedRoute, WorkerCoordinator};
 
 /// Looks at the isolated routes of a worker whose isolated child starts on
 /// demand, when a look is due, and starts the child when work waits and a shared
-/// seat is free. Notes in `rest` when the next look is due, and that work waits
-/// for a seat. Nothing for a worker with isolated children. A failed look is
+/// seat is free. Notes in `rest` when the next look is due, or that work waits
+/// for a seat. The claim turns of the isolated budget run while that child is
+/// free. Without it they can claim nothing, and the look finds their work, so a
+/// freed shared seat starts no step for them. Nothing for a worker with isolated
+/// children. A failed look is
 /// logged and changes nothing; the next look runs one interval later.
 pub(super) async fn look_for_isolated_work(
     coordinator: &WorkerCoordinator,
@@ -45,11 +49,24 @@ pub(super) async fn look_for_isolated_work(
             now + CLAIM_POLL_INTERVAL
         }
     };
-    rest.note(LeftInRoutes::NoneDue(NextDue::At(next_look)));
     children.start_on_demand_child_in_a_free_seat();
-    if on_demand.seat().waits_for_seat() {
-        rest.note(LeftInRoutes::NotRead);
-    }
+    let left = match on_demand.seat().waits_for_seat() {
+        true => LeftInRoutes::NotRead,
+        false => LeftInRoutes::NoneDue(NextDue::At(next_look)),
+    };
+    rest.note(ClaimTurn::LookForIsolatedWork, left);
+    let of_isolated_turns = match children.free_capacity().isolated {
+        0 => LeftInRoutes::NoneDue(NextDue::NoneWaits),
+        1.. => LeftInRoutes::NotRead,
+    };
+    rest.note(
+        ClaimTurn::WakeUpsOf(ExecutionMode::Isolated),
+        of_isolated_turns,
+    );
+    rest.note(
+        ClaimTurn::AttemptsOf(ExecutionMode::Isolated),
+        of_isolated_turns,
+    );
 }
 
 /// One look: what it found is noted at the seat of the child. The first look

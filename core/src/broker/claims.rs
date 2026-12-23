@@ -82,7 +82,7 @@ pub(crate) use replaced_wake_ups::tests::{break_the_wake_up_record, run_lost_in_
 pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
 pub(crate) use take::claim_attempts;
 pub use take::claim_wake_ups;
-pub(crate) use take::has_due_unclaimed_attempt;
+pub(crate) use take::{has_due_unclaimed_attempt, has_due_unclaimed_wake_up};
 pub(crate) use waiting_isolated::{waiting_isolated_route, IsolatedRoutes};
 
 /// Maximum skipped task name ids forwarded in one claim statement.
