@@ -35,11 +35,6 @@ pub struct LostCallFacts {
 /// A core refusal that has no reason in the API model. Each code has its own variant.
 #[derive(Debug, Clone)]
 pub enum CoreOnlyRefusal {
-    /// The attempt no longer holds its task run. `output.write` and `publish` give no outcome: horsies records it.
-    AttemptLostClaim {
-        subject: ReasonSubject,
-        detail: String,
-    },
     /// The output of the attempt is past its limit. Recorded by horsies; the write gives no outcome.
     OutputAfterLimit {
         subject: ReasonSubject,
@@ -62,7 +57,6 @@ impl CoreOnlyRefusal {
     /// The name of the core code, for a defect message.
     pub(crate) fn code_name(&self) -> &'static str {
         match self {
-            Self::AttemptLostClaim { .. } => "AttemptLostClaim",
             Self::OutputAfterLimit { .. } => "OutputAfterLimit",
             Self::InlineStepHasNoOutput { .. } => "InlineStepHasNoOutput",
             Self::SignalAlreadyReplied { .. } => "SignalAlreadyReplied",
@@ -99,6 +93,7 @@ pub enum AnyRefusal {
     TokenOfAnotherRun(TokenOfAnotherRun),
     WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     CommandIdReused(CommandIdReused),
     NewSegmentWithOpenSteps(NewSegmentWithOpenSteps),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
@@ -272,6 +267,7 @@ struct_from_any!(
     TokenOfAnotherRun,
     WaitTargetRunsInsideWakeUp,
     CommandOnOwnRun,
+    AttemptLostClaim,
     CommandIdReused,
     NewSegmentWithOpenSteps,
     VersionMoveChangesRunLimit,
@@ -483,7 +479,7 @@ pub(crate) fn any_refusal_parts(
             })
         }
         RefusalKind::AttemptLostClaim => {
-            AnyRefusal::CoreOnly(CoreOnlyRefusal::AttemptLostClaim { subject, detail })
+            AnyRefusal::AttemptLostClaim(AttemptLostClaim { subject, detail })
         }
         RefusalKind::OutputAfterLimit => {
             AnyRefusal::CoreOnly(CoreOnlyRefusal::OutputAfterLimit { subject, detail })
@@ -1048,7 +1044,7 @@ mod tests {
             (RefusalKind::OutcomeUnknownCallAgain, |form| {
                 matches!(form, RefusalForm::LostReplySameCall(_))
             }),
-            (RefusalKind::AttemptLostClaim, |form| {
+            (RefusalKind::OutputAfterLimit, |form| {
                 matches!(form, RefusalForm::CoreOnly(_))
             }),
             (RefusalKind::RunNotFound, |form| {
@@ -1167,7 +1163,6 @@ mod tests {
     #[test]
     fn each_refusal_without_a_reason_in_the_model_keeps_its_own_core_only_variant() {
         let cases = [
-            (RefusalKind::AttemptLostClaim, "AttemptLostClaim"),
             (RefusalKind::OutputAfterLimit, "OutputAfterLimit"),
             (RefusalKind::InlineStepHasNoOutput, "InlineStepHasNoOutput"),
         ];

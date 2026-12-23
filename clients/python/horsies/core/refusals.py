@@ -13,6 +13,7 @@ from horsies._catalog.wire_common import RefusalRecord, WireDecodeError, decode_
 from horsies._outcomes import BatchSent, BatchStarted, Ok, Rerun, Sent, Signaled, SignaledOpenRun, Started, StartedWithSignal
 from horsies._reasons import (
     ApplyRefused,
+    AttemptLostClaim,
     BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
@@ -162,6 +163,7 @@ _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
     'TokenOfAnotherRun': lambda s, d: TokenOfAnotherRun(subject=s, detail=d),
     'WaitTargetRunsInsideWakeUp': lambda s, d: WaitTargetRunsInsideWakeUp(subject=s, detail=d),
     'CommandOnOwnRun': lambda s, d: CommandOnOwnRun(subject=s, detail=d),
+    'AttemptLostClaim': lambda s, d: AttemptLostClaim(subject=s, detail=d),
     'CommandIdReused': lambda s, d: CommandIdReused(subject=s, detail=d),
     'VersionMoveChangesRunLimit': lambda s, d: VersionMoveChangesRunLimit(subject=s, detail=d),
     'FeedPositionAheadOfReader': lambda s, d: FeedPositionAheadOfReader(subject=s, detail=d),
@@ -180,7 +182,6 @@ _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
 
 _UNMAPPED_REASON_CLASSES: Final[frozenset[str]] = frozenset(
     {
-        'AttemptLostClaim',
         'OutputAfterLimit',
         'InlineStepHasNoOutput',
         'SignalAlreadyReplied',

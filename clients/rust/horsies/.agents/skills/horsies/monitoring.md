@@ -221,7 +221,7 @@ pub async fn repair_if_quarantined(app: &Client, run: &DurableRunRef<Job, i64, J
 ```
 
 - `unblock` returns the run to the state that it had (running, paused or ending). A quarantine id never becomes current again: read the state again after a change.
-- A run quarantined by `StepInputChanged` can move to a version that matches: `app.move_to_version(&run, version, reason)`. A graph run has no version move.
+- A run quarantined by `StepInputChanged` can move to a version that matches. Record the move first with `app.move_to_version(&run, version, reason)`, then unblock the run with `app.unblock(&run, &quarantine.id, reason)`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
 - Find them with `RunFilter::quarantined().name("name")`. Find them before a deploy with `app.ops().replay_test(max_runs)`.
 

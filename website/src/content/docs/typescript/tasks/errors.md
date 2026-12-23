@@ -153,6 +153,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `CancelRefusedTaskRunning` | `CANCEL_REFUSED_TASK_RUNNING` | `AFTER_TARGET_STATE_CHANGE` | The task body runs and the scope is `"ONLY_IF_NOT_RUNNING"`. Nothing changed. |
 | `TaskRunIsStepOfWorkflowRun` | `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` | `AFTER_CALL_CHANGE` | The task run is a step of a workflow run; command the workflow run. |
 | `CommandOnOwnRun` | `COMMAND_ON_OWN_RUN` | `AFTER_CALL_CHANGE` | A run cannot command itself; return or end from its body. |
+| `AttemptLostClaim` | `ATTEMPT_LOST_CLAIM` | `NEVER` | Only from attempt.app: the attempt that made the call ended or lost its claim before the call committed. Nothing was written. |
 | `CommandIdReused` | `COMMAND_ID_REUSED` | `AFTER_CALL_CHANGE` | The command id already names a different command; give each command its own id. |
 | `NotQuarantined` | `NOT_QUARANTINED` | `NEVER` | The run is not quarantined now. |
 | `QuarantineNotCurrent` | `QUARANTINE_NOT_CURRENT` | `NEVER` | The quarantine id is no longer current. |

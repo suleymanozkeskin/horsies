@@ -29,6 +29,7 @@ import {
 } from "../_catalog/producer_metrics.ts";
 import { kindOfMadeOutcome } from "../api/outcomes.ts";
 import type {
+  AttemptLostClaim,
   SendBatchKeyedReason,
   SendBatchReason,
   SendKeyedReason,
@@ -139,7 +140,7 @@ function instruments(): Instruments | undefined {
   }
 }
 
-/** Every reason of a send or a start of the app that wrote nothing. */
+/** Every reason of a send or a start of the app or of `attempt.app` that wrote nothing. */
 type NotWrittenReason =
   | SendReason
   | SendKeyedReason
@@ -148,7 +149,8 @@ type NotWrittenReason =
   | StartReason
   | StartKeyedReason
   | StartBatchReason
-  | StartBatchKeyedReason;
+  | StartBatchKeyedReason
+  | AttemptLostClaim;
 
 type RecordedWriteOutcome =
   | { readonly kind: "SENT" | "STARTED" | "BATCH_SENT" | "BATCH_STARTED" | "KEY_CONFLICT" | "MAYBE_SENT" | "MAYBE_STARTED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED" }
@@ -194,6 +196,8 @@ function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
           return "DEPLOY_ERROR";
         case "TRANSIENT_ERROR":
           return "TRANSIENT_ERROR";
+        case "ATTEMPT_LOST_CLAIM":
+          return "ATTEMPT_LOST_CLAIM";
         case "INVALID_CALL":
         case "BATCH_ITEM_REFUSED":
           return "INVALID_CALL";

@@ -8,7 +8,7 @@ import { Link } from '@tanstack/react-router';
 
 import { Hint } from '@/components/ui/hint';
 import { ChildDeaths } from '@/components/views/child-deaths';
-import { ChildProcesses, SEATS_KEY } from '@/components/views/child-processes';
+import { ChildProcesses, SEATS_KEY, SeatsAge } from '@/components/views/child-processes';
 import { QueuesPanel } from '@/components/views/queues-panel';
 import { NoRows, ReadPart } from '@/components/views/read-states';
 import { Key } from '@/components/views/shared';
@@ -96,6 +96,7 @@ function ProfileGroup({ profile, nowMs }: { profile: Profile; nowMs: number }): 
         {profile.name}
         <span className="font-sans text-xs font-normal text-muted-foreground tabular-nums">
           {busy} of {seats} seats busy
+          <SeatsAge snapshots={profile.workers.flatMap(({ snapshot }) => (snapshot === null ? [] : [snapshot.snapshot_at]))} />
         </span>
       </h2>
       <ul className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,34rem),1fr))]">

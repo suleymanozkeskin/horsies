@@ -85,7 +85,7 @@ async fn step_ends_fixture() -> GraphTestHarness {
 }
 
 /// The worker's end of a running step attempt, completed.
-fn step_end(h: &GraphTestHarness, running: &RunningTestAttempt) -> EndTaskRunItem {
+pub(super) fn step_end(h: &GraphTestHarness, running: &RunningTestAttempt) -> EndTaskRunItem {
     EndTaskRunItem {
         task_run_id: running.claimed.task_run_id,
         retention_class_id: running.claimed.retention_class_id,

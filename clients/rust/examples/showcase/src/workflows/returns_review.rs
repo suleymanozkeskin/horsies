@@ -1,18 +1,23 @@
-//! The returns workflow: receive the item, inspect it, then restock it or
-//! write it off. A damaged item fails the inspection; the settle node takes a
-//! failed dependency, so it writes the item off.
+//! The returns workflow: receive the item, inspect it, then restock it. A
+//! damaged item waits for a person, who writes it off or keeps the return
+//! open.
 
+use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use horsies::{
+    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, RunDeadline, RunStop, Signal,
+    StepError, Task, WorkflowContext,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::RestockDecision;
+use super::{ReviewStage, REVIEW_STAGE};
+use crate::domain::{AcmeCode, RestockDecision};
 use crate::tasks::returns::{
     InspectItem, InspectItemInput, ReceiveReturn, ReceiveReturnInput, RestockOrWriteoff,
-    RestockOrWriteoffInput,
+    RestockOrWriteoffInput, SettleAction,
 };
+use crate::tuning::HUMAN_DECISION_TIMEOUT;
 
 /// The params of one return.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,59 +28,84 @@ pub struct ReturnsParams {
     pub quantity: i32,
 }
 
+/// What a person does with a damaged item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReturnDecision {
+    WriteOff,
+    KeepOpen,
+}
+
+/// The decision about one damaged item. A run takes one.
+pub const RETURN_DECISION: Signal<ReturnDecision, Infallible> = Signal::new("return_decision", 1);
+
 /// The returns workflow. Its output is the restock decision.
 pub struct ReturnsReview;
 
 #[horsies::workflow]
-impl Graph for ReturnsReview {
+impl DurableFunction for ReturnsReview {
     const NAME: &'static str = "returns_review";
     const VERSION: u16 = 1;
     type Input = ReturnsParams;
     type Output = RestockDecision;
+    type Error = AcmeCode;
 
-    fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
             Execution::Shared,
             RunDeadline::After(Duration::from_secs(3_600)),
-            check_params(),
         )
+        .signal(RETURN_DECISION)
+        .publish(REVIEW_STAGE)
     }
 
-    fn build(g: &mut GraphBuilder, params: ReturnsParams) -> GraphEnd<RestockDecision> {
-        let receive = g.task(
-            "receive_return",
-            ReceiveReturn::call(ReceiveReturnInput {
-                return_id: params.return_id.clone(),
-                order_id: params.order_id,
-                sku: params.sku,
-                quantity: params.quantity,
-            }),
-        );
-        let inspect = g.task_after(
-            "inspect_item",
-            InspectItem::call(InspectItemInput {
-                return_id: params.return_id.clone(),
-            }),
-            AllOf::new().completed(&receive),
-        );
-        let settle = g.task_after(
-            "restock_or_writeoff",
-            RestockOrWriteoff::call(RestockOrWriteoffInput {
-                return_id: params.return_id,
-                inspection: inspect.outcome(),
-            }),
-            AllOf::new().ended(&inspect),
-        );
-        g.end(&settle, AllOf::new().completed(&settle))
-    }
-}
+    async fn run(
+        ctx: WorkflowContext,
+        params: ReturnsParams,
+    ) -> Result<RestockDecision, RunStop<AcmeCode>> {
+        let return_id = params.return_id.clone();
+        let receive = ReceiveReturn::call(ReceiveReturnInput {
+            return_id: params.return_id,
+            order_id: params.order_id,
+            sku: params.sku,
+            quantity: params.quantity,
+        });
+        match ctx.run_step(receive).await {
+            Ok(_receipt) => {}
+            Err(StepError::Failed(code)) => return Err(code.into()),
+            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
+        }
 
-/// The check case of the returns graph.
-pub fn check_params() -> ReturnsParams {
-    ReturnsParams {
-        return_id: "RET-CHECK".to_owned(),
-        order_id: "ACME-CHECK-0001".to_owned(),
-        sku: "ACME-SKU-0001".to_owned(),
-        quantity: 1,
+        let inspect = InspectItem::call(InspectItemInput {
+            return_id: return_id.clone(),
+        });
+        let action = match ctx.run_step(inspect).await {
+            Ok(_inspection) => SettleAction::Restock,
+            Err(StepError::Failed(AcmeCode::DamagedItem)) => {
+                ctx.publish(REVIEW_STAGE, ReviewStage::WaitingForPerson)
+                    .await;
+                match ctx
+                    .wait_first((RETURN_DECISION.arrival(),), HUMAN_DECISION_TIMEOUT)
+                    .await
+                {
+                    FirstOf1::First(received) => {
+                        ctx.publish(REVIEW_STAGE, ReviewStage::Decided).await;
+                        match received.payload {
+                            ReturnDecision::WriteOff => SettleAction::WriteOff,
+                            ReturnDecision::KeepOpen => return Err(AcmeCode::ReturnKeptOpen.into()),
+                        }
+                    }
+                    FirstOf1::TimeReached(_) => return Err(AcmeCode::ReturnDecisionExpired.into()),
+                }
+            }
+            Err(StepError::Failed(code)) => return Err(code.into()),
+            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
+        };
+
+        let settle = RestockOrWriteoff::call(RestockOrWriteoffInput { return_id, action });
+        match ctx.run_step(settle).await {
+            Ok(decision) => Ok(decision),
+            Err(StepError::Failed(code)) => Err(code.into()),
+            Err(StepError::NotCompleted(failure)) => Err(failure.into()),
+        }
     }
 }

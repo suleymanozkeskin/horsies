@@ -297,7 +297,7 @@ A command takes the run and a `reason` text (1 to 1,024 bytes). The reason is st
 | `app.fail(workflowRun, { reason, runningSteps })` | Workflow run | Ends the run `FAILED` and cancels its open steps. |
 | `app.unblock(workflowRun, { reason, quarantine })` | Workflow run | Lets a quarantined run go on after its cause is fixed. `quarantine` is its current `QuarantineId`. |
 | `app.requestEnd(durableRun, { reason, window })` | Durable run | Delivers the end request once. A run still open after `window` ends cancelled. A graph takes no end request. |
-| `app.moveToVersion(durableRun, { reason, version })` | Durable run | Moves an open run to another registered version. The next wake-up checks the move by replay. |
+| `app.moveToVersion(durableRun, { reason, version })` | Durable run | Moves an open run to another registered version. The next wake-up checks the move by replay. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock`. |
 | `app.queues.pause(name, { reason })`, `app.queues.resume(name, { reason })` | Queue | No new claims from the queue. Running attempts go on. |
 | `app.limits.setMaxOpen(name, { reason, maxOpen })` | Run limit | Changes the live bound. |
 

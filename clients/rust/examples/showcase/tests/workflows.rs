@@ -11,7 +11,7 @@ use acme_showcase::store::Store;
 use acme_showcase::tasks::promotions::{PrewarmSearch, PrewarmSearchInput};
 use acme_showcase::tasks::shipping::{BookCourier, BookCourierInput};
 use acme_showcase::workflows::order_fulfillment::{self, OrderFulfillment};
-use acme_showcase::workflows::ALL_WORKFLOW_NAMES;
+use acme_showcase::workflows::{ALL_WORKFLOW_NAMES, DURABLE_FUNCTION_NAMES};
 use acme_showcase::{simulate, tuning};
 use chrono::Utc;
 use horsies::{
@@ -208,7 +208,7 @@ fn all_showcase_workflows_validate() {
     let passed = horsies::check(&definitions()).expect("the definitions check");
     assert_eq!(
         passed.builders_run,
-        u32::try_from(ALL_WORKFLOW_NAMES.len()).unwrap_or(0)
+        u32::try_from(ALL_WORKFLOW_NAMES.len() - DURABLE_FUNCTION_NAMES.len()).unwrap_or(0)
     );
     assert!(order_fulfillment::check_order().lines.len() >= tuning::MIN_LINES_PER_ORDER);
 }

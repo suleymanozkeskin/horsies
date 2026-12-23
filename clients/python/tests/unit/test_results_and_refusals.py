@@ -13,6 +13,7 @@ import pytest
 import horsies
 from horsies import (
     ApplyRefused,
+    AttemptLostClaim,
     BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
@@ -155,6 +156,7 @@ def test_refusal_base_fields_and_retry_conditions() -> None:
     [
         pytest.param('ScheduleNameTaken', ScheduleNameTakenWire, id='ScheduleNameTaken'),
         pytest.param('RunNotFound', RunNotFound, id='RunNotFound'),
+        pytest.param('AttemptLostClaim', AttemptLostClaim, id='AttemptLostClaim'),
         pytest.param('RunDroppedByRetention', RunDroppedByRetention, id='RunDroppedByRetention'),
         pytest.param('SignalRefusedWorkflowRunEnding', SignalRefusedWorkflowRunEnding, id='SignalRefusedWorkflowRunEnding'),
         pytest.param('ScheduleWasRemoved', ScheduleWasRemoved, id='ScheduleWasRemoved'),

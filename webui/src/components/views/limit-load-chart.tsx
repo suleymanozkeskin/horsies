@@ -125,7 +125,7 @@ export function LimitLoadChart({ lines, windowRuns }: { lines: LoadLines; window
         <h3 className="text-sm font-semibold">Places</h3>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
           <Hint
-            text="The chart draws the time of these runs. The runs that waited before it and still wait are in the line for the whole time. An ended workflow run is not counted: it keeps no time of its place."
+            text="The chart draws the time of these runs. The runs that waited before it and still wait are in the line for the whole time. Workflow runs count too."
             className="font-semibold"
           >
             time of the newest {windowRuns.toLocaleString('en-US')} task runs

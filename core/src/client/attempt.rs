@@ -25,6 +25,7 @@ use crate::broker::client_family::ClientFamily;
 use crate::client::client_core::{admitted_subject, check_open};
 use crate::client::connect_stage::StageCell;
 use crate::client::{Connected, FaultSeam};
+use crate::db::claim_of_call::{with_claim_of_call, ClaimOfCall, ClaimOfInlineStep};
 use crate::operations::wire::families::attempts::app::run_app_here;
 use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::families::attempts::run_attempt_wire;
@@ -350,6 +351,23 @@ impl AttemptHandle {
         }
     }
 
+    /// Runs `op`, a call of `attempt.app` that writes, in this process as this
+    /// attempt. No transaction of the call commits after the attempt lost its
+    /// claim: the end, the retry and the release of the attempt come wholly
+    /// before the call or wholly after it.
+    ///
+    /// Errors: the refusal of the call; `AttemptLostClaim` when the attempt no
+    /// longer holds its claim at the commit, with nothing written.
+    pub(crate) async fn run_writing_call<O: CoreOperation>(
+        &self,
+        op: O,
+    ) -> Result<O::Answer, Refusal> {
+        match claim_of(self.here().origin) {
+            Some(claim) => with_claim_of_call(claim, self.run_here(op)).await,
+            None => self.run_here(op).await,
+        }
+    }
+
     /// The parts of this attempt, which runs in this process. A relayed
     /// attempt is a defect here.
     pub(crate) fn here(&self) -> AttemptHere<'_> {
@@ -381,6 +399,21 @@ impl AttemptHandle {
             AttemptTransport::Direct { .. } => run_attempt_wire(call, self, family).await,
             AttemptTransport::Relay(link) => relayed_reply(link, call, family).await,
         }
+    }
+}
+
+/// The claim that the writes of a call from `origin` stand on; the app holds
+/// none. Pure.
+fn claim_of(origin: CallOrigin) -> Option<ClaimOfCall> {
+    match origin {
+        CallOrigin::App => None,
+        CallOrigin::Attempt(attempt) => Some(ClaimOfCall::Attempt(attempt.fence)),
+        CallOrigin::InlineStep(step) => Some(ClaimOfCall::InlineStep(ClaimOfInlineStep {
+            workflow_run_id: step.workflow_run.uuid(),
+            worker_id: step.wake_up.worker_id,
+            claim_generation: step.wake_up.claim_generation,
+            step_task_run_id: step.step_task_run.uuid(),
+        })),
     }
 }
 
