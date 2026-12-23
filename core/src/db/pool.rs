@@ -881,6 +881,25 @@ impl CorePool {
         CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime)
     }
 
+    /// A pool of one connection beside this one: the same server, settings and
+    /// bounds. Does no I/O. Its connection opens at the first checkout, on the
+    /// runtime of that checkout, and closes when the pool drops. For work that
+    /// must not wait for a connection of this pool.
+    pub(crate) fn one_connection_beside(&self) -> CorePool {
+        let plan = PoolPlan {
+            sizing: PoolSizing {
+                size: NonZeroU32::MIN,
+                reserve: Reserve::NoReserve,
+                kept_open: KeptOpen::NoConnections,
+            },
+            ..self.plan
+        };
+        CorePool::on_checkout_runtime(plan, Arc::clone(&self.connect))
+            .with_loop_work(self.deadlines.loop_work)
+            .with_unit_bound(self.deadlines.caller_unit)
+            .counting_evictions_in(Arc::clone(&self.evictions))
+    }
+
     /// [`CorePool::new`] with the connections on `home`.
     fn with_home(plan: PoolPlan, connect: Arc<ConnectPlan>, home: ConnectionHome) -> CorePool {
         let manager = CoreManager {

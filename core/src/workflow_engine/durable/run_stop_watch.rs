@@ -1,9 +1,9 @@
-//! The watch for the stop of a workflow run while the body of an inline step
-//! runs in its wake-up.
+//! The watch for the stop of a workflow run while the body of an inline step or
+//! of a database step runs in its wake-up.
 //!
 //! A run asks its running steps to stop when it accepted a cancel or a fail that
 //! includes the running tasks, or when its deadline or its end window passed. The next wake-up
-//! writes the ending. The body of an inline step holds the wake-up before it, so
+//! writes the ending. The body of such a step holds the wake-up before it, so
 //! the wake-up reads the request itself:
 //!
 //! - when work came for the run ([`WakeUpWorkBell`]): the command arms the
@@ -88,7 +88,7 @@ impl RunStopLook {
     }
 }
 
-/// The watch of one run for the time of one inline body.
+/// The watch of one run for the time of the body of one step.
 #[derive(Clone, Copy)]
 pub(crate) struct RunStopWatch<'a> {
     pub(crate) pool: &'a CorePool,
@@ -119,7 +119,7 @@ impl RunStopWatch<'_> {
                     tracing::warn!(
                         workflow_run_id = %self.run.workflow_run_id,
                         wake_up_generation = self.wake_up_generation,
-                        "an inline step could not read whether its run stops, and reads it again: \
+                        "a step could not read whether its run stops, and reads it again: \
                          {failed}"
                     );
                     FIRST_LOOK_AFTER

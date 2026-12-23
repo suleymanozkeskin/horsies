@@ -415,6 +415,7 @@ The tables of a database step are in the horsies database, and the database role
 | Returns a declared error, throws, or runs past its `timeout` | Roll back | Ends with that error. When the `retry` policy of the task lists the code, the body runs again in a new transaction. |
 | Returns after a refused call or a failed statement of its transaction | Roll back | Ends with `STEP_TRANSACTION_ABORTED`. A `retry` policy can list the code. |
 | Loses its connection, meets a deadlock or a serialization failure, or meets the time limit of the wake-up | Roll back | Is not recorded. The next wake-up runs the body again. This uses no attempt of the policy. |
+| Runs when its run is told to stop: a cancel or a fail that includes the running steps, or the deadline of the run | Roll back | horsies cancels the statement that runs. This attempt is not recorded, and the run ends. An end hook of the step runs only when an earlier attempt of the step is recorded. |
 
 So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
 
