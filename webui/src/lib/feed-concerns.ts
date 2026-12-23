@@ -10,6 +10,7 @@ export type QueryTopic =
   | 'meta'
   | 'paused-queues'
   | 'quarantines'
+  | 'recent-tasks'
   | 'run-limits'
   | 'run-related'
   | 'runs'
@@ -46,6 +47,7 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
     case 'run-related':
       return names(event, detail);
     case 'tasks':
+    case 'recent-tasks':
       return (
         event.kind === 'TASK_RUN_SENT' ||
         event.kind === 'TASK_RUN_ENDED' ||

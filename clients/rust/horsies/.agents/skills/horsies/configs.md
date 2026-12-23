@@ -109,6 +109,7 @@ pub fn full_worker() -> Worker {
   `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
+  `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
   `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
 - `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`.

@@ -34,7 +34,7 @@ use crate::workflow_engine::durable::frontier::{
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::observed_definitions::require_observed_receiver_in;
 use crate::workflow_engine::durable::replay::{
-    RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
+    OutcomeSignal, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision, StoredSignal,
 };
 use crate::workflow_engine::durable::waits::answers::{
     AnswerInserts, AnswerSizes, AnsweredWait, MemberPosition, RecordRoom,
@@ -716,8 +716,10 @@ impl DurableContext {
         let next_ended_rank = facts.rank + 1;
         self.update_run_counters(tx, open_steps, next_ended_rank, deadline)
             .await?;
-        let (signal_seq, envelope) = match answer {
-            WaitOutcomeValue::TakenSignal { signal_seq } => (Some(signal_seq), None),
+        let (signal, envelope) = match answer {
+            WaitOutcomeValue::TakenSignal { signal_seq } => {
+                (Some(OutcomeSignal::Named { signal_seq }), None)
+            }
             WaitOutcomeValue::Framed(envelope) => (None, Some(envelope)),
         };
         let mut row = wait_step_row(facts);
@@ -734,7 +736,7 @@ impl DurableContext {
                 error_code_id: None,
                 error_code: None,
                 envelope,
-                signal_seq,
+                signal,
             }),
             row,
             open_steps,
@@ -946,8 +948,15 @@ impl DurableContext {
             .cursor
             .raw_outcome(row.step_seq)
             .ok_or_else(|| record_unreadable(row.step_seq, "has no outcome row"))?;
-        if let Some(signal_seq) = raw.signal_seq {
-            return self.received_signal(plan, signal_seq).await.map(Some);
+        match &raw.signal {
+            Some(OutcomeSignal::Read(stored)) => {
+                return self.decode_received(plan, stored).map(Some);
+            }
+            Some(OutcomeSignal::Named { signal_seq }) => {
+                let stored = self.received_signal(*signal_seq).await?;
+                return self.decode_received(plan, &stored).map(Some);
+            }
+            None => {}
         }
         let envelope = raw
             .envelope
@@ -958,11 +967,9 @@ impl DurableContext {
         Ok(Some(EndedWait::Recorded(answer)))
     }
 
-    async fn received_signal(
-        &self,
-        plan: &WaitPlan,
-        signal_seq: i64,
-    ) -> Result<EndedWait, DurableBodyError> {
+    /// Reads the signal that a wait took from the buffer in this wake-up. The
+    /// load of the record brings every signal that was taken before.
+    async fn received_signal(&self, signal_seq: i64) -> Result<StoredSignal, DurableBodyError> {
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &WAIT_CHECKOUT, deadline).await?;
         let sql = format!(
@@ -992,22 +999,25 @@ impl DurableContext {
         .map_err(BrokerError::from)?;
         let row = first_row(rows)
             .ok_or_else(|| record_unreadable(0, "names a signal that has no row"))?;
-        self.decode_received(plan, signal_seq, &row)
+        Ok(StoredSignal {
+            signal_seq,
+            name: received_value(&row, "name")?,
+            payload: received_value(&row, "payload")?,
+            match_key_text: received_value(&row, "match_key_text")?,
+            match_key_digest: received_value(&row, "match_key_digest")?,
+            arrived_at: received_value(&row, "arrived_at")?,
+            dedup_digest: received_value(&row, "dedup_digest")?,
+        })
     }
 
     fn decode_received(
         &self,
         plan: &WaitPlan,
-        signal_seq: i64,
-        row: &Row,
+        stored: &StoredSignal,
     ) -> Result<EndedWait, DurableBodyError> {
-        let name: String = received_value(row, "name")?;
-        let key_digest: Option<uuid::Uuid> = received_value(row, "match_key_digest")?;
-        let payload = self.decode_value(
-            &received_value::<Vec<u8>>(row, "payload")?,
-            CodecRole::SignalPayload,
-        )?;
-        let member = signal_member_index(plan, &name, key_digest).ok_or_else(|| {
+        let (signal_seq, name) = (stored.signal_seq, stored.name.as_str());
+        let payload = self.decode_value(&stored.payload, CodecRole::SignalPayload)?;
+        let member = signal_member_index(plan, name, stored.match_key_digest).ok_or_else(|| {
             record_unreadable(
                 signal_seq.try_into().unwrap_or(0),
                 "took a signal that no member names",
@@ -1018,9 +1028,9 @@ impl DurableContext {
                 .map_err(|detail| record_unreadable(0, &detail))?;
             return Ok(EndedWait::EndRequest { member, requested });
         }
-        let match_key = match received_value::<Option<Vec<u8>>>(row, "match_key_text")? {
-            Some(stored) => {
-                let plain = self.decode_value(&stored, CodecRole::MatchKeyText)?;
+        let match_key = match &stored.match_key_text {
+            Some(text) => {
+                let plain = self.decode_value(text, CodecRole::MatchKeyText)?;
                 Some(
                     String::from_utf8(plain)
                         .map_err(|_| record_unreadable(0, "match key is not UTF-8"))?,
@@ -1034,8 +1044,8 @@ impl DurableContext {
                 signal_seq,
                 payload,
                 match_key,
-                sent_at: received_value(row, "arrived_at")?,
-                dedup_digest: received_value(row, "dedup_digest")?,
+                sent_at: stored.arrived_at,
+                dedup_digest: stored.dedup_digest,
             },
         })
     }

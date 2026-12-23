@@ -4867,7 +4867,8 @@ export interface Cluster {
  * - `wakeUpCrashLimit`: required consecutive wake-up crash limit before a workflow run is quarantined (1 to 1,000; also in `TestRuntime`).
  * - `wakeUpTimeLimit`: max total wall time of one workflow wake-up (1 s to 1 h; default 60 s).
  * - `wakeUpTimeSlice`: max CPU/step slice before checkpointing within a wake-up (1 s to 10 min; default 10 s).
- * - `linger`: how long a wake-up waits for fast-completing steps before suspending (0 to 60 s; default 2 s). */
+ * - `linger`: how long a wake-up keeps its seat for a task step, a child run or a signal (0 to 60 s; default 2 s).
+ *   A due run or task that finds no free seat takes the seat at once. */
 export interface WorkflowPolicy {
   readonly wakeUpCrashLimit: number;
   readonly wakeUpTimeLimit?: Duration | undefined;

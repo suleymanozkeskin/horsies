@@ -20,7 +20,9 @@ use uuid::Uuid;
 use super::tests::DurableFixture;
 use super::waits::{WaitMember, WaitUntil};
 use super::*;
+use crate::broker::claims::{has_due_unclaimed_wake_up, WakeUpClaimRouteInput};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::registries::ExecutionMode;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
@@ -124,4 +126,81 @@ async fn a_linger_of_a_run_with_no_bound_and_no_timer_reads_no_due_time() {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let next_due = next_due_of_linger(&fx, &begun, WaitUntil::NoTimeBound).await;
     assert_eq!(next_due, NextDue::NoDueTime);
+}
+
+/// Runs a child run and waits for it.
+async fn wait_for_a_child(ctx: &mut DurableContext) -> Result<DurableBodyResult, DurableBodyError> {
+    let child = DurableChildRequest::new("dur.child", b"1".to_vec());
+    let _outcome = ctx.run_child(child).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+/// A wake-up lingers for a child run whose wake-up is due, and suspends for one that
+/// is due only later: its end cannot come within the linger time.
+#[tokio::test]
+async fn a_wake_up_lingers_only_for_a_child_run_that_can_run_now() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let turn = || async {
+        let options = DurableRunOptions {
+            linger: LingerWindow::open_for(READ_DELAY),
+            ..DurableRunOptions::for_test_url(fx.db.url())
+        };
+        let pool = Arc::clone(&fx.pool);
+        run_durable_wake_up(pool, StatementLog::Off, &begun, &options, |ctx| {
+            Box::pin(wait_for_a_child(ctx))
+        })
+        .await
+        .expect("the body runs up to its wait")
+        .outcome
+    };
+    let now = turn().await;
+    assert!(
+        matches!(now, DurableTurnOutcome::Lingering { .. }),
+        "{now:?}"
+    );
+    let moved = fx
+        .db
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 hour' \
+             WHERE workflow_run_id <> $1",
+            &[&run],
+        )
+        .await
+        .expect("move the child run to a later time");
+    assert_eq!(moved, 1, "the child run has one entry");
+    let later = turn().await;
+    assert!(
+        matches!(later, DurableTurnOutcome::Suspend { .. }),
+        "{later:?}"
+    );
+}
+
+/// The check that asks a lingering wake-up for its seat: a waiting due run counts,
+/// a run that the worker holds and a claimed run do not.
+#[tokio::test]
+async fn a_due_run_is_unclaimed_until_a_worker_holds_or_claims_it() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let routes = [WakeUpClaimRouteInput {
+        route_id: fx.parent_route_id,
+        workflow_version_id: fx.parent_vid,
+        queue_id: fx.queue_id,
+        queue_priority: 50,
+        execution_mode: ExecutionMode::Isolated,
+    }];
+    let is_due = |held: Vec<Uuid>| {
+        let (pool, routes) = (Arc::clone(&fx.pool), &routes);
+        async move {
+            has_due_unclaimed_wake_up(&pool, StatementLog::Off, routes, &held)
+                .await
+                .expect("the due check")
+        }
+    };
+    assert!(is_due(Vec::new()).await);
+    assert!(!is_due(vec![run]).await, "the claim skips a held run");
+    let _begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert!(!is_due(Vec::new()).await, "a claimed run is not unclaimed");
 }

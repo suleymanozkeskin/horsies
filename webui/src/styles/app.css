@@ -71,7 +71,7 @@
 /* Shell geometry. The top bar is --shell-header tall and sits on the
    backdrop; the window starts under it and keeps --shell-gap from the other
    viewport edges. The window's <main> is the scroll container, with
-   --shell-pad-* padding. --shell-block is the viewport height that a page
+   --shell-pad-* padding. A page grows up to --shell-content-max. --shell-block is the viewport height that a page
    filling the window does not get. A capsule is --capsule-height tall, a
    control inside it --capsule-item, a segment inside a track
    --segment-item. */
@@ -80,6 +80,7 @@
   --shell-header: 3.5rem;
   --shell-pad-inline: 1.5rem;
   --shell-pad-block: 1.25rem;
+  --shell-content-max: 130rem;
   --shell-block: calc(
     var(--shell-header) + var(--shell-gap) + 2 * var(--shell-pad-block)
   );

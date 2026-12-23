@@ -191,7 +191,6 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
-        self.fence_new_work_before_side_effects().await?;
         let start = match self.prepare_frontier_start(request.start) {
             Ok(start) => start,
             Err(refused) => {
@@ -235,11 +234,9 @@ impl DurableContext {
         cause: String,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
         if let RecordedCallRefusal::DeploymentCause(deployment) = refusal {
-            return Err(deployment_quarantine(
-                step.step_seq,
-                StepCallKind::SignalOrStart,
-                deployment,
-            ));
+            let refused =
+                deployment_quarantine(step.step_seq, StepCallKind::SignalOrStart, deployment);
+            return Err(self.refusal_on_an_active_run(refused).await);
         }
         let recorded = RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(
             RecordedRunRefusal::InputRefused { cause },

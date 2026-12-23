@@ -2,6 +2,8 @@
 //!
 //! - The claim loop: before each claim turn it reads the claim gate (the
 //!   liveness gate and the held ends) and the free capacity of the pools.
+//!   It runs only the claim turns that a doorbell named or that left work
+//!   ([`StepRest::choose`]), and at least every [`CLAIM_POLL_INTERVAL`] all.
 //!   For each budget it claims and begins the due wake-ups of the routes
 //!   that the budget serves, strictly into its free seats, and dispatches
 //!   each begun wake-up to the pool of the budget at once
@@ -19,11 +21,12 @@
 //!   which the next claim turn answers too.
 //! - Linger preemption: after the claims, each budget whose pool holds
 //!   attempts past its free seats, and each budget with no free seat whose
-//!   task route doorbell rang, or whose attempt became due, since the last
-//!   claim step (an attempt of the budget waits and its claim finds no
+//!   doorbell rang, or whose attempt or wake-up became due, since the last
+//!   claim step (an entry of the budget waits and its claim finds no
 //!   seat), asks its wake-ups to
 //!   suspend at once if they linger ([`LiveWakeUps::preempt_lingering_of`]):
-//!   a lingering wake-up never holds the seat that its own step needs. A
+//!   a lingering wake-up never holds the seat that its own step or its child
+//!   run needs. A
 //!   lost doorbell costs at most the linger time.
 //! - The recovery turn, at the shortest of the check interval, the claim lease
 //!   and the beat interval ([`super::boot::recovery_turn_interval`]): the reaper pass of the
@@ -79,7 +82,7 @@ use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::claimed_ahead::ClaimedAhead;
 use super::confirmations::{dispatch_confirmation, Confirmation};
-use super::freed_seats::{FreedSeats, LeftOfRun};
+use super::freed_seats::{FreedSeats, LeftEntry, LeftOfRun};
 use super::notices::{
     relay_held_commands_at_notices, wake_waiting_runs_at_notices, HeldCommandRelayEnd,
     ServingNotices, WaitingRunNotices,
@@ -87,7 +90,7 @@ use super::notices::{
 use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
-use super::step_rest::{AfterStep, StepRest};
+use super::step_rest::{AfterStep, ChosenTurns, ClaimTurn, StepRest};
 use super::supervision::{
     on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
     SettleTasks, Supervision,
@@ -107,7 +110,7 @@ use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{BeginRoom, ClaimPassEnd, ClaimedAheadAttempt, UnbegunClaim};
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
-use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungBudgets};
+use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungTurns};
 use crate::worker::executor::handler_child::{WorkerDecidedEnd, WorkerEndedSpans};
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::route::ClaimPlan;
@@ -581,7 +584,8 @@ async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Superv
 /// notice of any process, so a notice that no other drain sent waits at
 /// most one claim poll.
 async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &CancellationToken) {
-    let mut rung = RungBudgets::default();
+    let mut rung = RungTurns::default();
+    let mut rest = StepRest::before_the_first_step(TokioInstant::now());
     let longest_wait = serving.coordinator.longest_claim_statement();
     while !stop.is_cancelled() {
         serving.coordinator.poke_owed_notices();
@@ -592,13 +596,14 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
             #[cfg(test)]
             super::loop_tasks::unit_runs(ServiceLoop::ClaimLoop);
             let endpoint = &step_serving.telemetry.endpoint;
-            let claim = claim_once(&step_serving, &rung_now, &step_stop);
+            let claim = claim_once(&step_serving, rest, &rung_now, &step_stop);
             endpoint.turning_while(longest_wait, claim).await
         })
         .await;
         match step {
-            AfterStep::ClaimAgain => {}
-            AfterStep::WaitForWork(rest) => {
+            AfterStep::ClaimAgain(left) => rest = left,
+            AfterStep::WaitForWork(left) => {
+                rest = left;
                 serving
                     .telemetry
                     .endpoint
@@ -693,29 +698,36 @@ async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
 /// wake-up claims of each budget, the begin of the claim-ahead attempts that
 /// a free seat takes, then one task claim turn of at most the free seats
 /// that no waiting wake-up holds and the claim-ahead room, the dispatch of
-/// each attempt, and the linger preemption of the budgets that need a seat
-/// (`rung`: the budgets whose task route doorbells rang before this step).
+/// each attempt, and the linger preemption of the budgets that need a seat.
+/// It runs only the claim turns that can find work ([`StepRest::choose`]):
+/// `rung` holds what rang since the last step, `rest` what the turns left.
 /// Gives what the claim loop does next ([`StepRest::after_claiming`]).
-async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationToken) -> AfterStep {
+async fn claim_once(
+    serving: &Serving,
+    mut rest: StepRest,
+    rung: &RungTurns,
+    stop: &CancellationToken,
+) -> AfterStep {
     match serving.coordinator.claim_gate() {
         ClaimGate::Open => {}
         ClaimGate::LivenessClosed
         | ClaimGate::HeldEndsFull { .. }
         | ClaimGate::HeldBytesFull { .. } => {
-            return AfterStep::WaitForWork(StepRest::of_closed_gate())
+            return AfterStep::WaitForWork(rest.of_closed_gate(TokioInstant::now()))
         }
     }
-    let mut rest = StepRest::default();
+    let budgets = serving.claim_plan.budgets();
+    let chosen = rest.choose(&budgets, rung, TokioInstant::now());
     let free = serving.children.free_capacity();
-    let begun = claim_wake_ups(serving, free, &mut rest, stop).await;
+    let begun = claim_wake_ups(serving, free, &chosen, &mut rest, stop).await;
     let begun_ahead = begin_claimed_ahead(serving, stop).await;
-    let dispatched = claim_tasks(serving, &mut rest, stop).await;
+    let dispatched = claim_tasks(serving, &chosen, &mut rest, stop).await;
     preempt_lingering_wake_ups(serving, free, rung).await;
     rest.after_claiming(begun.saturating_add(begun_ahead).saturating_add(dispatched))
 }
 
-/// The task claim of one step: one claim turn for each budget, of at most the
-/// free seats of that budget that no waiting attempt of the worker takes
+/// The task claim of one step: one claim turn for each budget whose turn is in
+/// `chosen`, of at most the free seats of that budget that no waiting attempt of the worker takes
 /// ([`ClaimedAhead::waiting_of`]), over the routes of the modes that the
 /// budget serves; then, when the claim-ahead room is not zero, one turn over
 /// every served mode of at most that room. Each claimed attempt that a free
@@ -723,7 +735,12 @@ async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationTo
 /// ([`ClaimedAhead`]). Returns how many it dispatched or kept, and notes in
 /// `rest` what its turns left. A failed turn is logged; the next step claims
 /// again.
-async fn claim_tasks(serving: &Serving, rest: &mut StepRest, stop: &CancellationToken) -> usize {
+async fn claim_tasks(
+    serving: &Serving,
+    chosen: &ChosenTurns,
+    rest: &mut StepRest,
+    stop: &CancellationToken,
+) -> usize {
     let mut free = serving.children.free_capacity();
     for budget in serving.claim_plan.budgets() {
         let waiting = serving.ahead.waiting_of(budget, serving.claim_plan);
@@ -731,31 +748,33 @@ async fn claim_tasks(serving: &Serving, rest: &mut StepRest, stop: &Cancellation
     }
     let mut dispatched = 0_usize;
     for budget in serving.claim_plan.budgets() {
+        let this_turn = ClaimTurn::AttemptsOf(budget);
+        if !chosen.has(this_turn) {
+            continue;
+        }
         let Some(room) = NonZeroUsize::new(open_seats(free, budget)) else {
-            rest.note(LeftInRoutes::NotRead);
+            rest.note(this_turn, LeftInRoutes::NotRead);
             continue;
         };
         let modes = serving.claim_plan.served_by(budget);
         let begin_room = begin_room_of(free, serving.claim_plan);
         let turn = claim_turn(serving, stop, ClaimedModes::Only(&modes), room, begin_room).await;
-        rest.note_attempts_of(budget, turn.left);
+        rest.note(this_turn, turn.left);
         free = free.less(budget, turn.seats_taken);
         dispatched = dispatched.saturating_add(turn.dispatched);
     }
-    if let Some(room) = NonZeroUsize::new(ahead_room(serving)) {
-        let begin_room = begin_room_of(free, serving.claim_plan);
-        let turn = claim_turn(
-            serving,
-            stop,
-            ClaimedModes::EveryServedMode,
-            room,
-            begin_room,
-        )
-        .await;
-        rest.note(turn.left);
-        dispatched = dispatched.saturating_add(turn.dispatched);
+    if !chosen.has(ClaimTurn::AttemptsAhead) {
+        return dispatched;
     }
-    dispatched
+    let Some(room) = NonZeroUsize::new(ahead_room(serving)) else {
+        rest.forget(ClaimTurn::AttemptsAhead);
+        return dispatched;
+    };
+    let begin_room = begin_room_of(free, serving.claim_plan);
+    let modes = ClaimedModes::EveryServedMode;
+    let turn = claim_turn(serving, stop, modes, room, begin_room).await;
+    rest.note(ClaimTurn::AttemptsAhead, turn.left);
+    dispatched.saturating_add(turn.dispatched)
 }
 
 /// What one task claim turn did.
@@ -893,37 +912,20 @@ async fn begin_claimed_ahead(serving: &Serving, stop: &CancellationToken) -> usi
 /// the claims of this step), a doorbell of one of its task routes rang
 /// (`rung`), and a due attempt of the budget is still unclaimed after the
 /// claim turn.
-async fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung: &RungBudgets) {
+async fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung: &RungTurns) {
     for budget in serving.claim_plan.budgets() {
         let waiting_past_free = serving
             .children
             .waiting_past_free_of(budget)
             .saturating_add(serving.ahead.waiting_of(budget, serving.claim_plan));
         let open_seats = open_seats(free, budget);
-        let doorbell = match rung.rang(budget) {
+        let doorbell = match rung.attempt_rang(budget) || rung.wake_up_rang(budget) {
             true => Doorbell::Rang,
             false => Doorbell::Quiet,
         };
         let unclaimed_due = match (waiting_past_free, open_seats, doorbell) {
             (0, 0, Doorbell::Rang) if serving.live_wake_ups.has_of(budget) => {
-                let modes = serving.claim_plan.served_by(budget);
-                match serving
-                    .coordinator
-                    .has_due_unclaimed_attempt(ClaimedModes::Only(&modes))
-                    .await
-                {
-                    Ok(true) => UnclaimedDue::Some,
-                    Ok(false) => UnclaimedDue::None,
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            ?budget,
-                            "could not check for unclaimed due attempts after a doorbell ({error}); \
-                             leaving lingering wake-ups alone"
-                        );
-                        UnclaimedDue::None
-                    }
-                }
+                unclaimed_due_of(serving, budget, rung).await
             }
             (0, 0, Doorbell::Rang) | (0, 0, Doorbell::Quiet) | (0, 1.., _) | (1.., _, _) => {
                 UnclaimedDue::None
@@ -1023,7 +1025,57 @@ pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
     usize::try_from(claim_ahead.saturating_sub(waiting)).unwrap_or(usize::MAX)
 }
 
-/// Claims and begins, for each budget of the claim plan, the due wake-ups
+/// Whether an attempt or a wake-up of `budget` is due and unclaimed, for each kind
+/// whose doorbell `rung` names.
+///
+/// Errors: a check failed; nothing was written.
+async fn has_unclaimed_due(
+    serving: &Serving,
+    budget: ExecutionMode,
+    rung: &RungTurns,
+) -> Result<bool, crate::worker::worker::WorkerCoordinatorError> {
+    let modes = serving.claim_plan.served_by(budget);
+    let coordinator = &serving.coordinator;
+    if rung.attempt_rang(budget)
+        && coordinator
+            .has_due_unclaimed_attempt(ClaimedModes::Only(&modes))
+            .await?
+    {
+        return Ok(true);
+    }
+    if !rung.wake_up_rang(budget) {
+        return Ok(false);
+    }
+    let held_runs = serving.dispatched.wake_ups.held_runs();
+    let held: Vec<Uuid> = held_runs.into_iter().collect();
+    coordinator.has_due_unclaimed_wake_up(&modes, &held).await
+}
+
+/// Whether an attempt or a wake-up of `budget`, of the kinds whose doorbells
+/// `rung` names, is due and unclaimed. A failed check is logged and finds none: the
+/// linger time is the bound.
+async fn unclaimed_due_of(
+    serving: &Serving,
+    budget: ExecutionMode,
+    rung: &RungTurns,
+) -> UnclaimedDue {
+    match has_unclaimed_due(serving, budget, rung).await {
+        Ok(true) => UnclaimedDue::Some,
+        Ok(false) => UnclaimedDue::None,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                ?budget,
+                "could not check for unclaimed due work after a doorbell ({error}); leaving \
+                 lingering wake-ups alone"
+            );
+            UnclaimedDue::None
+        }
+    }
+}
+
+/// Claims and begins, for each budget whose turn is in `chosen` (every budget
+/// after a reconcile, which can release entries), the due wake-ups
 /// of the routes that the budget serves, strictly into its open seats (zero
 /// prefetch), and dispatches each to the pool of the budget; a claimed
 /// fresh-process confirmation goes to the isolated pool not begun. Returns
@@ -1031,6 +1083,7 @@ pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
 async fn claim_wake_ups(
     serving: &Serving,
     free: FreeCapacity,
+    chosen: &ChosenTurns,
     rest: &mut StepRest,
     stop: &CancellationToken,
 ) -> usize {
@@ -1038,13 +1091,18 @@ async fn claim_wake_ups(
         WakeUpService::Dispatching(dispatch) => dispatch,
         WakeUpService::NotServed => return 0,
     };
-    if serving.coordinator.take_wake_up_claim_reconcile_needed() {
+    let reconciles = serving.coordinator.take_wake_up_claim_reconcile_needed();
+    if reconciles {
         reconcile_claimed_wake_ups_after_failed_claim(serving).await;
     }
     let mut begun = 0_usize;
     for budget in serving.claim_plan.budgets() {
+        let this_turn = ClaimTurn::WakeUpsOf(budget);
+        if !reconciles && !chosen.has(this_turn) {
+            continue;
+        }
         let turn = claim_wake_ups_of(serving, dispatch, budget, free, stop).await;
-        rest.note(turn.left);
+        rest.note(this_turn, turn.left);
         begun = begun.saturating_add(turn.begun);
     }
     begun
@@ -1150,7 +1208,7 @@ fn release_unbegun_wake_up(dispatch: &WakeUpDispatch, claimed: &ClaimedWakeUp) {
             .await;
         let key = WakeUpFenceKey::new(run, generation);
         count_release(&release, key, NotRunCause::PoolStopping, released);
-        forget_settled(&release, run, LeftOfRun::MaybeADueEntry);
+        forget_settled(&release, run, LeftOfRun::MaybeADueWakeUp);
     });
 }
 
@@ -1215,7 +1273,7 @@ fn release_on_a_task(serving: &Serving, unbegun: UnbegunClaim) {
         let due = unbegun.due;
         release_unbegun(writer, unbegun).await;
         match due {
-            ReleaseDue::AtOnce => freed.give_back(LeftOfRun::MaybeADueEntry),
+            ReleaseDue::AtOnce => freed.give_back(LeftOfRun::MaybeADueAttempt),
             // The release rang the route, and the claims read the due time.
             ReleaseDue::After(_) => {}
         }
@@ -1260,7 +1318,7 @@ fn settle_before_launch(serving: &Serving, owed: EndBeforeLaunch) {
             );
         }
         drop(hand_over);
-        freed.give_back(LeftOfRun::MaybeADueEntry);
+        freed.give_back(LeftOfRun::MaybeADueAttempt);
     });
 }
 
@@ -1523,10 +1581,10 @@ pub(crate) fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
     }
 }
 
-/// What a wait of the claim loop took: the budgets whose task route
-/// doorbells rang, and whether the listener reconnected.
+/// What a wait of the claim loop took: the claim turns that can find work, and
+/// whether the listener reconnected.
 struct TakenWakes {
-    rung: RungBudgets,
+    rung: RungTurns,
     gap: ListenerGap,
 }
 
@@ -1563,32 +1621,56 @@ async fn select_work_wake(
     }
 }
 
+/// Whether a claim can find work for a freed seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FreedSeatWork {
+    Some,
+    /// The seat stays free until the next wake.
+    None,
+}
+
 /// Whether a claim can find work for a seat that was freed after the step that
-/// left `rest`: due entries can wait for a seat, an attempt waits claimed ahead of
-/// the seats, or a run that the worker forgot left an entry that the step passed
-/// over. Without one of these the seat stays free until the next wake.
-fn a_freed_seat_can_take_work(serving: &Serving, rest: &StepRest) -> bool {
+/// left `rest`: due entries that the last turns left, an attempt claimed ahead, or
+/// an entry of a run that the worker forgot. The turns passed over such an entry
+/// and no notice comes for it, so the turns of its kind are noted in `rung`.
+fn freed_seat_work(serving: &Serving, rest: &StepRest, rung: &mut RungTurns) -> FreedSeatWork {
     let left = serving.freed.take_left();
-    left == LeftOfRun::MaybeADueEntry || rest.needs_a_seat() || serving.ahead.len() > 0
+    for budget in serving.claim_plan.budgets() {
+        match left.attempts {
+            LeftEntry::MaybeDue => rung.note_attempt_of(budget),
+            LeftEntry::None => {}
+        }
+        match left.wake_ups {
+            LeftEntry::MaybeDue => rung.note_wake_up_of(budget),
+            LeftEntry::None => {}
+        }
+    }
+    match (left.attempts, left.wake_ups) {
+        (LeftEntry::MaybeDue, _) | (_, LeftEntry::MaybeDue) => FreedSeatWork::Some,
+        (LeftEntry::None, LeftEntry::None) if rest.needs_a_seat() || serving.ahead.len() > 0 => {
+            FreedSeatWork::Some
+        }
+        (LeftEntry::None, LeftEntry::None) => FreedSeatWork::None,
+    }
 }
 
 /// Waits for a claim wake of `wakes`, a freed seat with work
-/// ([`a_freed_seat_can_take_work`]), a ready child, the first
-/// later due time of `rest`, [`CLAIM_POLL_INTERVAL`] or `stop`. After a
+/// ([`freed_seat_work`]), a ready child, the end of the wait of `rest`
+/// ([`StepRest::wait_end`]) or `stop`. After a
 /// doorbell or a reconnect it takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more
 /// pending wakes, which the next claim turn answers too. A listener that
 /// stopped is the death of the claim wake listener
-/// ([`ServiceLoop::ClaimWakeListener`]). Gives the budgets whose task route
-/// doorbells rang or whose attempts became due, and whether a gap of a
-/// reconnect was taken.
+/// ([`ServiceLoop::ClaimWakeListener`]). Gives the claim turns that can find
+/// work, and whether a gap of a reconnect was taken.
 async fn wait_for_work(
     serving: &Serving,
     wakes: &mut ClaimWakes,
     rest: &StepRest,
     stop: &CancellationToken,
 ) -> TakenWakes {
-    let wait_end = rest.wait_end(TokioInstant::now() + CLAIM_POLL_INTERVAL);
+    let wait_end = rest.wait_end();
     let board = serving.children.board();
+    let mut rung = RungTurns::default();
     let woke = loop {
         let woke = select_work_wake(stop, &serving.freed, board, wakes, wait_end).await;
         if woke != WorkWake::CapacityReleased {
@@ -1596,11 +1678,11 @@ async fn wait_for_work(
         }
         #[cfg(test)]
         super::seat_notify_probe::claim_loop_woke_on_a_freed_seat(&serving.dispatched);
-        if a_freed_seat_can_take_work(serving, rest) {
-            break woke;
+        match freed_seat_work(serving, rest, &mut rung) {
+            FreedSeatWork::Some => break woke,
+            FreedSeatWork::None => {}
         }
     };
-    let mut rung = RungBudgets::default();
     rest.ring_those_due_by(TokioInstant::now(), &mut rung);
     let mut gap = ListenerGap::NoGap;
     match woke {
@@ -1629,6 +1711,10 @@ async fn wait_for_work(
                 .deaths
                 .record_listener_stopped(ServiceLoop::ClaimWakeListener);
         }
+    }
+    match gap {
+        ListenerGap::Reconnected => rung.note_every_turn(),
+        ListenerGap::NoGap => {}
     }
     TakenWakes { rung, gap }
 }

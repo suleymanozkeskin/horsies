@@ -1131,6 +1131,68 @@ pub(crate) async fn has_due_unclaimed_attempt(
     Ok(column(&row, &HAS_DUE_UNCLAIMED_ATTEMPT, "has_due")?)
 }
 
+/// Whether any due, unclaimed, unparked wake-up of the given routes is ready to
+/// claim right now (the eligibility predicates of the simple take of wake-ups,
+/// minus permit pools and worker liveness).
+static HAS_DUE_UNCLAIMED_WAKE_UP: TypedStatement = TypedStatement::new(
+    "claims_has_due_unclaimed_wake_up",
+    "SELECT EXISTS ( \
+         SELECT 1 \
+         FROM unnest($1::int4[], $2::int2[]) AS r(route_id, queue_id) \
+         JOIN horsies.horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         AND EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_wake_up_queue e \
+             WHERE e.route_id = r.route_id \
+               AND e.priority = rp.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND e.workflow_run_id <> ALL($3::uuid[]) \
+         ) \
+     ) AS has_due",
+    &[
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+    ],
+);
+
+/// Whether at least one due wake-up of `routes` (not paused, not parked, and not
+/// of `runs_held_by_worker`, the runs whose earlier wake-up the claiming worker
+/// still holds) is still unclaimed.
+///
+/// Errors: [`BrokerError`] of the checkout or the statement; nothing was written.
+pub(crate) async fn has_due_unclaimed_wake_up(
+    pool: &CorePool,
+    log: StatementLog,
+    routes: &[WakeUpClaimRouteInput],
+    runs_held_by_worker: &[Uuid],
+) -> Result<bool, BrokerError> {
+    if routes.is_empty() {
+        return Ok(false);
+    }
+    let route_ids: Vec<i32> = routes.iter().map(|route| route.route_id).collect();
+    let queue_ids: Vec<i16> = routes.iter().map(|route| route.queue_id).collect();
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &HAS_DUE_UNCLAIMED_WAKE_UP, deadline).await?;
+    let bound = HAS_DUE_UNCLAIMED_WAKE_UP
+        .bind()
+        .value(&route_ids)
+        .value(&queue_ids)
+        .value(&runs_held_by_worker)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let row = one_row(rows, &HAS_DUE_UNCLAIMED_WAKE_UP)?;
+    Ok(column(&row, &HAS_DUE_UNCLAIMED_WAKE_UP, "has_due")?)
+}
+
 /// Claims up to `request.limit` due waiting wake-ups for `request.worker_id`,
 /// as [`claim_attempts`] claims attempts.
 pub async fn claim_wake_ups(

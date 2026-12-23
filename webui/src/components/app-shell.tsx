@@ -233,7 +233,9 @@ export function AppShell(): ReactNode {
       <div className="window-surface fixed inset-x-(--shell-gap) top-(--shell-header) bottom-(--shell-gap) flex flex-col overflow-hidden rounded-2xl">
         <div className="relative flex min-h-0 flex-1 flex-col">
           <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-(--shell-pad-inline) py-(--shell-pad-block)">
-            <Outlet />
+            <div className="mx-auto max-w-(--shell-content-max)">
+              <Outlet />
+            </div>
           </main>
           {/* Content that scrolls past the top padding fades out at the
               window edge. A sticky element stops below this band. */}

@@ -711,7 +711,7 @@ fn recorded_rows(
             error_code_id,
             error_code,
             envelope: Some(envelope),
-            signal_seq: None,
+            signal: None,
         },
     )
 }

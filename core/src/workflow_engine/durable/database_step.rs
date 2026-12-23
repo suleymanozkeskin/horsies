@@ -79,9 +79,7 @@
 use crate::client::IdClock;
 use crate::core::length::millis_rounded_up;
 use crate::workflow_engine::durable::inline_step::step_attempt_claimed_at;
-use crate::workflow_engine::durable::invalid_call::{
-    refused_by_codec, step_input_failure, InvalidDurableCall,
-};
+use crate::workflow_engine::durable::invalid_call::{refused_by_codec, InvalidDurableCall};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -132,7 +130,7 @@ use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
-use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask, STEP_TASK};
+use crate::workflow_engine::durable::step_definitions::{ListedTask, STEP_TASK};
 use crate::workflow_engine::durable::step_hooks::{
     read_declared_step_hook_plan_in, read_step_hook_plan_in,
 };
@@ -310,8 +308,6 @@ impl Default for DatabaseStepConfig {
 #[derive(Debug, Clone)]
 pub struct DatabaseStepRequest {
     pub workflow_run_id: Uuid,
-    /// The version of the run: its `step_definitions` must list the task.
-    pub workflow_version_id: i32,
     pub root_workflow_run_id: Uuid,
     pub retention_class_id: i16,
     pub worker_id: i32,
@@ -320,7 +316,10 @@ pub struct DatabaseStepRequest {
     pub segment: i32,
     pub step_seq: i32,
     pub task_name: String,
-    pub plain_input: Vec<u8>,
+    /// The registry facts of the task, from the definitions of the version.
+    pub(crate) task: ListedTask,
+    /// The input as the task run stores it.
+    pub(crate) encoded_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: DatabaseStepConfig,
     /// The trace of the run's start; the step's task run copies it.
@@ -841,9 +840,6 @@ enum AttemptEnd {
 /// The facts of the step that every attempt uses.
 struct PreparedStep {
     task_run_id: Uuid,
-    task_name_id: i32,
-    options_id: i32,
-    encoded_input: Vec<u8>,
     run_leaf: String,
     steps_leaf: String,
     outcomes_leaf: String,
@@ -991,17 +987,6 @@ async fn prepare_step(
     let req = call.req;
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
-    let input_context = CodecContext {
-        root: CodecRoot::workflow_run(req.root_workflow_run_id),
-        role: CodecRole::Input,
-    };
-    let encoded_input = encode_stored_bytes(
-        Some(call.codec),
-        &req.plain_input,
-        &input_context,
-        Some(req.config.stored_value_limit),
-    )
-    .map_err(|refusal| step_input_failure(req.step_seq, StepCallKind::RunDatabaseStep, &refusal))?;
     let deadline = call.target.pool.worker_parent_work_deadline();
     let classes =
         load_retention_classes_on(conn, call.log, &[req.retention_class_id], deadline).await?;
@@ -1010,24 +995,8 @@ async fn prepare_step(
     };
     let class = req.retention_class_id;
     let run = req.workflow_run_id;
-    let ListedTask {
-        task_name_id,
-        options_id,
-        stored_options: _,
-    } = listed_task_on(
-        conn,
-        call.log,
-        req.workflow_version_id,
-        req.step_seq,
-        &req.task_name,
-        deadline,
-    )
-    .await?;
     Ok(Some(PreparedStep {
         task_run_id,
-        task_name_id,
-        options_id,
-        encoded_input,
         run_leaf: retention_leaf_name("horsies_workflow_runs", run, class, meta)?,
         steps_leaf: retention_leaf_name("horsies_workflow_run_steps", run, class, meta)?,
         outcomes_leaf: retention_leaf_name("horsies_workflow_run_step_outcomes", run, class, meta)?,
@@ -2174,7 +2143,7 @@ async fn end_attempt_row_in(
         workflow_run_id: req.workflow_run_id,
         retention_class_id: req.retention_class_id,
         invocation: 3,
-        task_name_id: step.task_name_id,
+        task_name_id: call.req.task.task_name_id,
         worker_id: req.worker_id,
         claim_generation: req.claim_generation,
         claimed_at: step_attempt_claimed_at(open.attempt, req.wake_up_claimed_at, open.began_at),
@@ -2404,12 +2373,12 @@ async fn insert_task_run_in(
         .value(&step.task_run_id)
         .value(&req.workflow_run_id)
         .value(&began_at)
-        .value(&step.task_name_id)
-        .value(&step.options_id)
+        .value(&call.req.task.task_name_id)
+        .value(&call.req.task.options_id)
         .value(&req.step_seq)
         .value(&max_attempts)
         .value(&req.retention_class_id)
-        .value(&step.encoded_input)
+        .value(&call.req.encoded_input)
         .value(&req.trace_id)
         .value(&req.trace_carrier)
         .finish();

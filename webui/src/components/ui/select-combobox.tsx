@@ -80,6 +80,9 @@ interface SelectComboboxProps {
   placeholder?: string;
   /** Max options rendered at once. */
   cap?: number;
+  /** `pill`: no label over the trigger; the trigger shows the label until a
+   * value is chosen. */
+  look?: 'field' | 'pill';
   /** Trigger id; generated when omitted. */
   id?: string;
   className?: string;
@@ -98,6 +101,7 @@ export function SelectCombobox({
   onChange,
   placeholder = 'Search…',
   cap = DEFAULT_CAP,
+  look = 'field',
   id,
   className,
 }: SelectComboboxProps) {
@@ -115,7 +119,7 @@ export function SelectCombobox({
   const selected =
     value === null ? undefined : options.find(option => option.value === value);
   const displayLabel =
-    value === null ? emptyLabel : selected ? optionLabel(selected) : value;
+    value === null ? (look === 'pill' ? label : emptyLabel) : selected ? optionLabel(selected) : value;
 
   const changeOpen = (next: boolean): void => {
     setOpen(next);
@@ -133,7 +137,7 @@ export function SelectCombobox({
     <div className="flex flex-col gap-1">
       <span
         id={labelId}
-        className="text-xs font-medium text-muted-foreground"
+        className={cn('text-xs font-medium text-muted-foreground', look === 'pill' && 'sr-only')}
       >
         {label}
       </span>
@@ -150,6 +154,7 @@ export function SelectCombobox({
             size="sm"
             className={cn(
               'h-8 w-full justify-between gap-2 font-normal',
+              look === 'pill' && 'rounded-full border-hairline-strong px-3',
               value !== null && 'border-primary',
               className
             )}

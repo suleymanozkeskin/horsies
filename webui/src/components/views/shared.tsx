@@ -57,6 +57,8 @@ export function ShortId({ id }: { id: string }): ReactNode {
 /** One entry of a key: a swatch and the words for it, with a hint. */
 export interface KeyItem {
   label: string;
+  /** A number that the key shows after the words. */
+  value?: string;
   color: string;
   hint: string;
   /** `outline` draws an empty box: a free place, a step that did not start.
@@ -95,6 +97,7 @@ export function Key({ items }: { items: KeyItem[] }): ReactNode {
           <Hint text={item.hint} className="inline-flex items-center gap-1.5">
             <span className="inline-block size-2.5 rounded-sm" style={markStyle(item)} aria-hidden />
             {item.label}
+            {item.value !== undefined && <span className="font-mono tabular-nums">{item.value}</span>}
           </Hint>
         </li>
       ))}
