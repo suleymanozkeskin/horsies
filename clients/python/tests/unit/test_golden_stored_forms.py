@@ -10,6 +10,8 @@ each with the client's decoders:
 - a feed event wire value: `decode_feed_event_raw`;
 - the stored code names: the client enums.
 
+The other direction has the same vectors: `encode_value` writes the value of a stored value text with that text.
+
 A vector that the client decodes to another value is a client bug. Each one is listed in `KNOWN_DRIFT` with its
 reason and runs as a strict xfail, so the fix of the client turns the row red until the entry is removed.
 
@@ -43,6 +45,7 @@ from horsies._outcomes import Err, Ok
 from horsies.core.codec import (
     decode_error_outcome,
     decode_parsed,
+    encode_value,
     parse_json_bytes,
 )
 # SAFETY: the test pins the private stored-bytes helpers; no public name exposes them
@@ -251,6 +254,18 @@ def test_task_input_each_member_decodes_to_its_value(vector: Row) -> None:
     for parameter in parameters:
         name = _text(parameter, 'name')
         _decode_typed(parameter, members[name], f'{_text(vector, "name")}.{name}')
+
+
+WRITTEN_IN_ANOTHER_FORM: Final[dict[str, str]] = {}
+"""The vectors whose value the client writes with another text, and that text. Every client reads both as one value."""
+
+
+@pytest.mark.parametrize('vector', _cases('task_input', _rows(_TASK_INPUT, 'vectors')))
+def test_task_input_each_value_is_written_with_the_text_of_its_vector(vector: Row) -> None:
+    parameters = _rows(vector, 'parameters')
+    value = {_text(one, 'name'): _expected(_text(one, 'type'), one['value']) for one in parameters}
+    written = _unwrap(encode_value(value)).decode('utf-8')
+    assert written == WRITTEN_IN_ANOTHER_FORM.get(_text(vector, 'name'), _text(vector, 'text'))
 
 
 @pytest.mark.parametrize('refused', _rows(_TASK_INPUT, 'typed_refused_texts'), ids=lambda row: _text(row, 'name'))
