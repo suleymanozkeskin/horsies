@@ -16,6 +16,7 @@ mod fleet_route;
 mod handler;
 mod name_list;
 mod ops_routes;
+mod recent_tasks;
 mod refusal_answer;
 mod routes;
 mod run_filters;
@@ -60,6 +61,9 @@ mod db_tests;
 
 #[cfg(test)]
 mod read_count_tests;
+
+#[cfg(test)]
+mod recent_tasks_tests;
 
 #[cfg(test)]
 mod run_history_tests;

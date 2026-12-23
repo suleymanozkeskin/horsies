@@ -66,6 +66,74 @@ export interface Page<T> {
 
 export type ValueView = { kind: 'stored'; bytes: number } | { kind: 'erased' };
 
+/** Where a task run is, or how it ended. */
+export type RunStatus =
+  | 'WAITING'
+  | 'WAITS_FOR_PLACE'
+  | 'WAITS_FOR_WORKFLOW_RUN'
+  | 'CLAIMED'
+  | 'RUNNING'
+  | 'CANCELLING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'DEADLINE_PASSED';
+
+/** `DECLARED`: a code of the app. The others are codes of horsies. */
+export type ErrorFamily =
+  | 'DECLARED'
+  | 'OPERATIONAL'
+  | 'CONTRACT'
+  | 'RETRIEVAL'
+  | 'OUTCOME'
+  | 'OTHER';
+
+export interface StatusCount {
+  status: RunStatus;
+  count: number;
+}
+
+/** The counts of the runs that share a task, a queue or a worker. */
+export interface RunGroup {
+  name: string;
+  counts: StatusCount[];
+}
+
+/** The ends in one part of the time of the window. */
+export interface EndsPart {
+  from: Instant;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  deadline_passed: number;
+}
+
+/** The runs that a summary is about. */
+export type RecentWindow =
+  | { kind: 'EMPTY' }
+  | {
+      kind: 'NEWEST';
+      runs: number;
+      /** The window holds as many runs as it can: older runs can exist. */
+      full: boolean;
+      oldest_sent_at: Instant;
+      as_of: Instant;
+    };
+
+/** The newest task runs. Each group of counts leaves its own filter out. */
+export interface RecentTasks {
+  window: RecentWindow;
+  statuses: StatusCount[];
+  errors: { code: string; family: ErrorFamily; count: number }[];
+  tasks: RunGroup[];
+  queues: RunGroup[];
+  workers: RunGroup[];
+  ends: EndsPart[];
+  /** The runs that every filter takes. */
+  matching: number;
+  entries: TaskEntry[];
+}
+
 /** One part of the fleet reading. A part that fails fails alone. */
 export type Part<T> = { kind: 'READ'; value: T } | { kind: 'FAILED' };
 

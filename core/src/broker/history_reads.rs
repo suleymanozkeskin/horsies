@@ -199,6 +199,50 @@ static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// The newest task runs with the facts of a list row. Each `LATERAL ... LIMIT 1`
+/// keeps the plan at one probe for each run: with plain joins PostgreSQL reads
+/// the whole table of the ends once the window has about 10,000 runs.
+static LIST_RECENT_TASK_RUNS: TypedStatement = TypedStatement::new(
+    "history_reads_list_recent_task_runs",
+    "WITH recent AS MATERIALIZED ( \
+         SELECT t.id, t.retention_class_id, t.task_name_id, t.route_id, t.invocation, \
+                t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
+                t.rerun_of_task_run_id, t.rerun_root_task_run_id \
+           FROM horsies.horsies_task_runs t \
+          ORDER BY t.id DESC, t.retention_class_id DESC LIMIT $1 \
+     ) \
+     SELECT \
+         r.id, r.retention_class_id, r.task_name_id, tn.name AS task_name, \
+         r.origin, r.priority, r.max_attempts, r.sent_at, r.due_at, r.deadline, \
+         r.rerun_of_task_run_id, r.rerun_root_task_run_id, r.invocation, \
+         qu.name AS queue_name, \
+         coalesce(q.attempt, e.final_attempt) AS attempt, \
+         coalesce(q.worker_id, e.worker_id) AS worker_id, \
+         coalesce(q.claimed_at, e.claimed_at) AS claimed_at, \
+         coalesce(q.begun_at, e.began_at) AS began_at, \
+         ec.code AS error_code, \
+         q.state AS live_state, \
+         e.outcome AS end_outcome, \
+         e.ended_at AS ended_at, \
+         horsies.horsies_now() AS as_of \
+     FROM recent r \
+     JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
+     LEFT JOIN LATERAL ( \
+         SELECT x.state, x.attempt, x.worker_id, x.claimed_at, x.begun_at \
+           FROM horsies.horsies_attempt_queue x WHERE x.task_run_id = r.id LIMIT 1) q ON true \
+     LEFT JOIN LATERAL ( \
+         SELECT x.outcome, x.final_attempt, x.worker_id, x.claimed_at, x.began_at, x.ended_at, \
+                x.error_code_id \
+           FROM horsies.horsies_task_run_ends x \
+          WHERE x.task_run_id = r.id AND x.retention_class_id = r.retention_class_id \
+          LIMIT 1) e ON true \
+     LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = r.route_id \
+     LEFT JOIN horsies.horsies_queues qu ON qu.queue_id = cr.queue_id \
+     LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+     ORDER BY r.id DESC, r.retention_class_id DESC",
+    &[ParameterType::Int8],
+);
+
 static PROBE_TASK_KEY_ROW: TypedStatement = TypedStatement::new(
     "history_reads_probe_task_key_row",
     "SELECT \
@@ -2259,6 +2303,109 @@ fn listed_queue(row: &Row, stmt: &'static TypedStatement) -> Result<RunQueue, Br
     RunQueue::of(invocation, name).map_err(|error| shape(error.to_string()))
 }
 
+/// The listed task run of `row`, which selects the columns of a list row by
+/// their names.
+///
+/// Errors: a column that does not decode, or a stored code that is not known.
+fn listed_run(row: &Row, stmt: &'static TypedStatement) -> Result<TaskListEntry, BrokerError> {
+    let origin_raw: i16 = column(row, stmt, "origin")?;
+    let origin = TaskRunOrigin::from_db_code(origin_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: stmt.name(),
+            reason: format!("unknown task run origin {origin_raw}"),
+        })
+    })?;
+    let live_state_raw: Option<i16> = column(row, stmt, "live_state")?;
+    let end_outcome_raw: Option<i16> = column(row, stmt, "end_outcome")?;
+
+    let end_outcome = match end_outcome_raw {
+        None => None,
+        Some(raw) => Some(RunEndKind::from_db_code(raw).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: stmt.name(),
+                reason: format!("unknown task run end outcome {raw}"),
+            })
+        })?),
+    };
+
+    let state_code = match (live_state_raw, end_outcome) {
+        (Some(raw), _) => AttemptQueueState::from_db_code(raw)
+            .ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: stmt.name(),
+                    reason: format!("unknown live queue state {raw}"),
+                })
+            })?
+            .public_state_code(),
+        (None, Some(_)) => TaskRunStateCode::Ended,
+        (None, None) => TaskRunStateCode::Waiting,
+    };
+
+    Ok(TaskListEntry {
+        task_run_id: column(row, stmt, "id")?,
+        retention_class_id: column(row, stmt, "retention_class_id")?,
+        task_name_id: column(row, stmt, "task_name_id")?,
+        task_name: column(row, stmt, "task_name")?,
+        queue: listed_queue(row, stmt)?,
+        attempt: column(row, stmt, "attempt")?,
+        worker_id: column(row, stmt, "worker_id")?,
+        claimed_at: column(row, stmt, "claimed_at")?,
+        began_at: column(row, stmt, "began_at")?,
+        error_code: column(row, stmt, "error_code")?,
+        origin,
+        priority: column(row, stmt, "priority")?,
+        max_attempts: column(row, stmt, "max_attempts")?,
+        sent_at: column(row, stmt, "sent_at")?,
+        due_at: column(row, stmt, "due_at")?,
+        deadline: column(row, stmt, "deadline")?,
+        state_code,
+        end_outcome,
+        ended_at: column(row, stmt, "ended_at")?,
+        rerun_of_task_run_id: column(row, stmt, "rerun_of_task_run_id")?,
+        rerun_root_task_run_id: column(row, stmt, "rerun_root_task_run_id")?,
+    })
+}
+
+/// One of the newest task runs, with the wait that its public state hides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecentTaskRun {
+    pub run: TaskListEntry,
+    /// Whether the run waits for a place of its run limit.
+    pub waits_for_place: bool,
+    /// The database time of the read, the same for every run of it.
+    pub as_of: DateTime<Utc>,
+}
+
+/// Reads the newest `limit` task runs, newest first: one statement, and one
+/// probe of the queue and of the ends for each run, whatever the size of the
+/// tables.
+///
+/// Errors: a failed checkout or statement, or a row that does not decode.
+pub(crate) async fn read_recent_task_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    limit: u32,
+) -> Result<Vec<RecentTaskRun>, BrokerError> {
+    let stmt = &LIST_RECENT_TASK_RUNS;
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, stmt, deadline).await?;
+    let limit = i64::from(limit);
+    let bound = stmt.bind().value(&limit).finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    rows.iter()
+        .map(|row| {
+            let live_state: Option<i16> = column(row, stmt, "live_state")?;
+            let waits_for_place = live_state.and_then(AttemptQueueState::from_db_code)
+                == Some(AttemptQueueState::WaitsForLimitPlace);
+            Ok(RecentTaskRun {
+                run: listed_run(row, stmt)?,
+                waits_for_place,
+                as_of: column(row, stmt, "as_of")?,
+            })
+        })
+        .collect()
+}
+
 /// Lists task runs using bounded keyset pagination (`1..=PAGE_MAXIMUM = 1,000`),
 /// ordered descending by `(task_run_id DESC, retention_class_id DESC)`.
 pub async fn list_task_runs(
@@ -2323,67 +2470,7 @@ pub async fn list_task_runs(
     let mut entries = Vec::with_capacity(take_count);
 
     for row in rows.iter().take(take_count) {
-        let origin_raw: i16 = column(row, stmt, "origin").map_err(BrokerError::from)?;
-        let origin = TaskRunOrigin::from_db_code(origin_raw).ok_or_else(|| {
-            BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: stmt.name(),
-                reason: format!("unknown task run origin {origin_raw}"),
-            })
-        })?;
-        let live_state_raw: Option<i16> =
-            column(row, stmt, "live_state").map_err(BrokerError::from)?;
-        let end_outcome_raw: Option<i16> =
-            column(row, stmt, "end_outcome").map_err(BrokerError::from)?;
-
-        let end_outcome = match end_outcome_raw {
-            None => None,
-            Some(raw) => Some(RunEndKind::from_db_code(raw).ok_or_else(|| {
-                BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: stmt.name(),
-                    reason: format!("unknown task run end outcome {raw}"),
-                })
-            })?),
-        };
-
-        let state_code = match (live_state_raw, end_outcome) {
-            (Some(raw), _) => AttemptQueueState::from_db_code(raw)
-                .ok_or_else(|| {
-                    BrokerError::RowDecode(RowDecodeError::Shape {
-                        statement: stmt.name(),
-                        reason: format!("unknown live queue state {raw}"),
-                    })
-                })?
-                .public_state_code(),
-            (None, Some(_)) => TaskRunStateCode::Ended,
-            (None, None) => TaskRunStateCode::Waiting,
-        };
-
-        entries.push(TaskListEntry {
-            task_run_id: column(row, stmt, "id").map_err(BrokerError::from)?,
-            retention_class_id: column(row, stmt, "retention_class_id")
-                .map_err(BrokerError::from)?,
-            task_name_id: column(row, stmt, "task_name_id").map_err(BrokerError::from)?,
-            task_name: column(row, stmt, "task_name").map_err(BrokerError::from)?,
-            queue: listed_queue(row, stmt)?,
-            attempt: column(row, stmt, "attempt").map_err(BrokerError::from)?,
-            worker_id: column(row, stmt, "worker_id").map_err(BrokerError::from)?,
-            claimed_at: column(row, stmt, "claimed_at").map_err(BrokerError::from)?,
-            began_at: column(row, stmt, "began_at").map_err(BrokerError::from)?,
-            error_code: column(row, stmt, "error_code").map_err(BrokerError::from)?,
-            origin,
-            priority: column(row, stmt, "priority").map_err(BrokerError::from)?,
-            max_attempts: column(row, stmt, "max_attempts").map_err(BrokerError::from)?,
-            sent_at: column(row, stmt, "sent_at").map_err(BrokerError::from)?,
-            due_at: column(row, stmt, "due_at").map_err(BrokerError::from)?,
-            deadline: column(row, stmt, "deadline").map_err(BrokerError::from)?,
-            state_code,
-            end_outcome,
-            ended_at: column(row, stmt, "ended_at").map_err(BrokerError::from)?,
-            rerun_of_task_run_id: column(row, stmt, "rerun_of_task_run_id")
-                .map_err(BrokerError::from)?,
-            rerun_root_task_run_id: column(row, stmt, "rerun_root_task_run_id")
-                .map_err(BrokerError::from)?,
-        });
+        entries.push(listed_run(row, stmt)?);
     }
 
     let next_cursor = if has_more {

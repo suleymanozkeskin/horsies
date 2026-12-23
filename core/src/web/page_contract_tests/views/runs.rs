@@ -12,6 +12,10 @@ use crate::web::ops_routes::{
     LimitRunsView, LimitedRunView, QuarantineMarkView, RunKindView, RunPageView, RunSummaryView,
     StandingView, StateView,
 };
+use crate::web::recent_tasks::{
+    EndsView, ErrorCount, ErrorFamily, GroupView, RecentSummaryView, RunStatus, StatusCount,
+    WindowView,
+};
 use crate::web::schedule_fires::{FiredByView, FiredRunView, ScheduleFireView};
 use crate::web::started_by::StartedByView;
 use crate::web::time_text::{task_run_text, workflow_run_text, RunIdView};
@@ -383,6 +387,59 @@ fn schedules() -> PageView<ScheduleView> {
     page(vec![firing, paused])
 }
 
+/// The newest runs: one of each kind of count, and a full window.
+fn recent_tasks() -> RecentSummaryView {
+    let count = |status, count| StatusCount { status, count };
+    let group = |name: &str| GroupView {
+        name: name.to_owned(),
+        counts: vec![count(RunStatus::Completed, 8), count(RunStatus::Failed, 1)],
+    };
+    RecentSummaryView {
+        window: WindowView::Newest {
+            runs: 5_000,
+            full: true,
+            oldest_sent_at: at_second(0),
+            as_of: at_second(120),
+        },
+        statuses: vec![
+            count(RunStatus::WaitsForPlace, 2),
+            count(RunStatus::Completed, 8),
+        ],
+        errors: vec![ErrorCount {
+            code: "CARD_DECLINED".to_owned(),
+            family: ErrorFamily::Declared,
+            count: 1,
+        }],
+        tasks: vec![group("send_invoice")],
+        queues: vec![group("default")],
+        workers: vec![group("7")],
+        ends: vec![EndsView {
+            from: at_second(0),
+            completed: 8,
+            failed: 1,
+            cancelled: 0,
+            deadline_passed: 0,
+        }],
+        matching: 11,
+        entries: vec![failed_rerun_entry()],
+    }
+}
+
+/// The summary of a database with no task run.
+fn no_recent_tasks() -> RecentSummaryView {
+    RecentSummaryView {
+        window: WindowView::Empty,
+        statuses: Vec::new(),
+        errors: Vec::new(),
+        tasks: Vec::new(),
+        queues: Vec::new(),
+        workers: Vec::new(),
+        ends: Vec::new(),
+        matching: 0,
+        entries: Vec::new(),
+    }
+}
+
 fn schedule_fires() -> PageView<ScheduleFireView> {
     let fired = |run_id, run| ScheduleFireView::Fired {
         fire_time: at_second(0),
@@ -438,6 +495,8 @@ pub(super) fn examples() -> Vec<Example> {
         Example::of("limitRunsPage", "LimitRunsPage", &limit_runs()),
         Example::of("runLimitPage", "Page<RunLimit>", &run_limits()),
         Example::of("schedulePage", "Page<DataSchedule>", &schedules()),
+        Example::of("recentTasks", "RecentTasks", &recent_tasks()),
+        Example::of("noRecentTasks", "RecentTasks", &no_recent_tasks()),
         Example::of("scheduleFires", "Page<ScheduleFire>", &schedule_fires()),
     ]
 }

@@ -41,6 +41,7 @@ use super::fleet_route::{fleet_metrics, FleetReads};
 use super::handler::Actions;
 use super::name_list;
 use super::ops_routes;
+use super::recent_tasks;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
 use super::run_history;
@@ -238,6 +239,7 @@ pub(crate) fn build_router(state: WebState) -> Router {
         .merge(step_timing::router())
         .merge(run_history::router())
         .merge(fleet_now::router())
+        .merge(recent_tasks::router())
         .route("/meta", get(read_meta))
         .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));
