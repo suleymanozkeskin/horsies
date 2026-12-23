@@ -1,0 +1,454 @@
+// The newest task runs: how they stand, when they ended, which errors they
+// had, and the runs that the filters take. Every number and every row comes
+// from one answer.
+
+import { useState, type ReactNode } from 'react';
+
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { ArrowDown, ArrowUp, Layers } from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+import { Hint } from '@/components/ui/hint';
+import { SelectCombobox, type SelectOption } from '@/components/ui/select-combobox';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EndsChart, endsKey } from '@/components/views/ends-chart';
+import { ErrorState } from '@/components/views/error-state';
+import { RunLink, type RunToOpen } from '@/components/views/run-trail';
+import { errorText, Key, markStyle, StateChip, type KeyItem } from '@/components/views/shared';
+import { TaskDetailPanel } from '@/components/views/task-detail';
+import { LogAxis } from '@/components/views/log-axis';
+import { useNow } from '@/hooks/use-now';
+import { logDomain, logMajorTicks, logPct, type LogDomain } from '@/lib/duration-axis';
+import { formatMilliseconds, formatRelative, formatTime } from '@/lib/format-duration';
+import {
+  END_STATUSES,
+  FAMILY_WORDS,
+  familyColor,
+  LIVE_STATUSES,
+  NEWEST_FIRST,
+  NO_FILTERS,
+  PAGE_ROWS,
+  recentQuery,
+  ROWS_MAXIMUM,
+  rowTimes,
+  shownCounts,
+  sortAfter,
+  totalOf,
+  type RecentFilters,
+  type RecentSort,
+  type SortKey,
+} from '@/lib/recent-runs';
+import { LIVE_LIST_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
+import { statusColorVar, statusLabel } from '@/lib/status-utils';
+import { cn } from '@/lib/utils';
+import { getRecentTasks } from '@/services/api';
+import type { ErrorFamily, RecentTasks, RunGroup, RunStatus, StatusCount, TaskEntry } from '@/types/api';
+
+/** The clock of the times that go on. */
+const LIVE_TICK_MS = 1_000;
+
+const STATUS_HINTS: Record<RunStatus, string> = {
+  WAITING: 'Due, or due later, and no worker has claimed it.',
+  WAITS_FOR_PLACE: 'It waits for a place of its run limit.',
+  WAITS_FOR_WORKFLOW_RUN: 'It is parked until its workflow run goes on.',
+  CLAIMED: 'A worker holds it, and its body has not begun.',
+  RUNNING: 'Its body runs.',
+  CANCELLING: 'Its body was asked to stop.',
+  COMPLETED: 'It ended with a result.',
+  FAILED: 'It ended with an error after its last attempt.',
+  CANCELLED: 'It was cancelled.',
+  DEADLINE_PASSED: 'Its deadline passed before it ended.',
+};
+
+const WAITED: KeyItem = {
+  label: 'waited',
+  color: 'var(--phase-enqueued)',
+  style: 'hatched',
+  hint: 'From the due time of the run to its latest claim.',
+};
+const RAN: KeyItem = {
+  label: 'ran',
+  color: 'var(--phase-running)',
+  hint: 'From the begin of the latest attempt to its end.',
+};
+const FAILED_ATTEMPT: KeyItem = {
+  label: 'failed attempt',
+  color: 'var(--error)',
+  hint: 'An attempt that a retry followed, or the last one of a failed run.',
+};
+const ATTEMPT_LEFT: KeyItem = {
+  label: 'attempt left',
+  color: 'var(--border)',
+  style: 'outline',
+  hint: 'An attempt that the run may still use, or did not need.',
+};
+
+// ---- the counts ----
+
+function StatusCard({ count, on, onPick }: { count: StatusCount; on: boolean; onPick: () => void }): ReactNode {
+  return (
+    <Hint text={STATUS_HINTS[count.status]}>
+      <button
+        type="button"
+        aria-pressed={on}
+        onClick={onPick}
+        className={cn(
+          'content-surface inline-flex h-9 items-center gap-2 rounded-xl px-3 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
+          on ? 'bg-accent-surface ring-2 ring-ring' : 'hover:bg-surface-hover'
+        )}
+      >
+        <span className="size-2 rounded-full" style={{ background: statusColorVar(count.status) }} aria-hidden />
+        <span className="font-semibold tabular-nums">{count.count.toLocaleString('en-US')}</span>
+        <span className="text-xs text-muted-foreground">{statusLabel(count.status)}</span>
+      </button>
+    </Hint>
+  );
+}
+
+function StatusCards({
+  counts,
+  chosen,
+  onChoose,
+}: {
+  counts: StatusCount[];
+  chosen: RunStatus | null;
+  onChoose: (status: RunStatus | null) => void;
+}): ReactNode {
+  const group = (label: string, among: readonly RunStatus[]) => (
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={label}>
+      <span className="text-xs text-muted-foreground">{label}</span>
+      {shownCounts(counts, among).map(count => (
+        <StatusCard
+          key={count.status}
+          count={count}
+          on={chosen === count.status}
+          onPick={() => onChoose(chosen === count.status ? null : count.status)}
+        />
+      ))}
+    </div>
+  );
+  return (
+    <div className="flex flex-wrap gap-x-5 gap-y-2">
+      {group('now', LIVE_STATUSES)}
+      {group('ended', END_STATUSES)}
+    </div>
+  );
+}
+
+/** The families of the errors, each with the runs that have one. */
+function Families({ errors }: { errors: RecentTasks['errors'] }): ReactNode {
+  const counts = new Map<ErrorFamily, number>();
+  for (const { family, count } of errors) {
+    counts.set(family, (counts.get(family) ?? 0) + count);
+  }
+  const families = [...counts].sort(([, a], [, b]) => b - a);
+  return (
+    <ul className="flex flex-wrap gap-1.5" aria-label="Error families">
+      {families.map(([family, count]) => (
+        <li key={family}>
+          <Hint text={FAMILY_WORDS[family].hint} className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-3 py-1 text-xs">
+            <span className="size-2 rounded-full" style={{ background: familyColor(family) }} aria-hidden />
+            {FAMILY_WORDS[family].label}
+            <span className="font-semibold tabular-nums">{count.toLocaleString('en-US')}</span>
+          </Hint>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// ---- the filters ----
+
+const optionsOf = (groups: RunGroup[], label: (name: string) => string = name => name): SelectOption[] =>
+  groups.map(group => ({ value: group.name, label: label(group.name), count: totalOf(group.counts) }));
+
+function Filters({
+  answer,
+  filters,
+  onFilter,
+}: {
+  answer: RecentTasks;
+  filters: RecentFilters;
+  onFilter: (change: Partial<RecentFilters>) => void;
+}): ReactNode {
+  const errors = answer.errors.map(({ code, count, family }) => ({
+    value: code,
+    count,
+    adornment: <span className="size-2 rounded-full" style={{ background: familyColor(family) }} aria-hidden />,
+  }));
+  return (
+    <div className="flex flex-wrap items-end gap-2" role="group" aria-label="Filters">
+      <SelectCombobox label="task" emptyLabel="every task" options={optionsOf(answer.tasks)} value={filters.task} onChange={task => onFilter({ task })} />
+      <SelectCombobox label="queue" emptyLabel="every queue" options={optionsOf(answer.queues)} value={filters.queue} onChange={queue => onFilter({ queue })} />
+      <SelectCombobox label="worker" emptyLabel="every worker" options={optionsOf(answer.workers, name => `worker ${name}`)} value={filters.worker} onChange={worker => onFilter({ worker })} />
+      <SelectCombobox label="error" emptyLabel="every error" options={errors} value={filters.errorCode} onChange={errorCode => onFilter({ errorCode })} />
+      <Hint text="Only the runs with a second attempt.">
+        <button
+          type="button"
+          aria-pressed={filters.retriedOnly}
+          onClick={() => onFilter({ retriedOnly: !filters.retriedOnly })}
+          className={cn(
+            'inline-flex h-9 items-center rounded-full border border-hairline-strong px-3 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
+            filters.retriedOnly ? 'bg-accent-surface ring-2 ring-ring' : 'hover:bg-surface-hover'
+          )}
+        >
+          retried
+        </button>
+      </Hint>
+    </div>
+  );
+}
+
+// ---- the rows ----
+
+function SortHead({
+  label,
+  hint,
+  by,
+  sort,
+  onSort,
+  children,
+}: {
+  label: string;
+  hint: string;
+  by: SortKey;
+  sort: RecentSort;
+  onSort: (sort: RecentSort) => void;
+  children?: ReactNode;
+}): ReactNode {
+  const on = sort.key === by;
+  const Arrow = sort.dir === 'ASC' ? ArrowUp : ArrowDown;
+  return (
+    <TableHead aria-sort={on ? (sort.dir === 'ASC' ? 'ascending' : 'descending') : 'none'}>
+      <Hint text={hint}>
+        <button
+          type="button"
+          onClick={() => onSort(sortAfter(sort, by))}
+          className="inline-flex items-center gap-1 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {label}
+          {on && <Arrow className="size-3" aria-hidden />}
+        </button>
+      </Hint>
+      {children}
+    </TableHead>
+  );
+}
+
+/** One box for each attempt that the run may have. */
+function Attempts({ entry }: { entry: TaskEntry }): ReactNode {
+  const current = entry.attempt ?? 0;
+  const state = entry.end_outcome ?? entry.state;
+  const words = entry.attempt === null ? 'no attempt began' : `attempt ${current} of ${entry.max_attempts}`;
+  // A run with many attempts shows numbers: its boxes would not fit.
+  if (entry.max_attempts > 8) {
+    return <Hint text={words}><span className="tabular-nums">{current}/{entry.max_attempts}</span></Hint>;
+  }
+  return (
+    <Hint text={words} className="inline-flex gap-0.5">
+      <span className="sr-only">{words}</span>
+      {Array.from({ length: entry.max_attempts }, (_, index) => {
+        const attempt = index + 1;
+        const item = attempt < current ? FAILED_ATTEMPT : attempt === current ? { ...RAN, color: statusColorVar(state) } : ATTEMPT_LEFT;
+        return <span key={attempt} className="inline-block size-2 rounded-xs" style={markStyle(item)} aria-hidden />;
+      })}
+    </Hint>
+  );
+}
+
+function RowBars({ entry, domain, nowMs }: { entry: TaskEntry; domain: LogDomain; nowMs: number }): ReactNode {
+  const { waitedMs, ranMs } = rowTimes(entry, nowMs);
+  const words = `waited ${formatMilliseconds(waitedMs)}${ranMs === null ? '' : `, ran ${formatMilliseconds(ranMs)}`}`;
+  const bar = (item: KeyItem, ms: number) => (
+    <span className="block h-[5px] rounded-r-xs" style={{ width: `${logPct(ms, domain)}%`, ...markStyle(item) }} aria-hidden />
+  );
+  return (
+    <Hint text={words} className="relative mr-16 flex h-5 flex-col justify-center gap-0.5">
+      <span className="sr-only">{words}</span>
+      {logMajorTicks(domain).map(ms => (
+        <span key={ms} className="absolute inset-y-0 w-px bg-hairline" style={{ left: `${logPct(ms, domain)}%` }} aria-hidden />
+      ))}
+      {bar(WAITED, waitedMs)}
+      {ranMs !== null && bar(RAN, ranMs)}
+    </Hint>
+  );
+}
+
+function ErrorCode({ code, family }: { code: string; family: ErrorFamily }): ReactNode {
+  return (
+    <Hint text={`${FAMILY_WORDS[family].label}: ${FAMILY_WORDS[family].hint}`}>
+      <span className="rounded-sm border-l-2 bg-surface-muted px-1.5 py-0.5 font-mono text-xs" style={{ borderColor: familyColor(family) }}>
+        {code}
+      </span>
+    </Hint>
+  );
+}
+
+function Rows({
+  answer,
+  sort,
+  onSort,
+  selected,
+  onSelect,
+  onOpen,
+}: {
+  answer: RecentTasks;
+  sort: RecentSort;
+  onSort: (sort: RecentSort) => void;
+  selected: string | null;
+  onSelect: (runId: string) => void;
+  onOpen: (run: RunToOpen) => void;
+}): ReactNode {
+  const nowMs = useNow(answer.entries.some(isLive) ? LIVE_TICK_MS : undefined);
+  const times = answer.entries.map(entry => rowTimes(entry, nowMs));
+  const domain = logDomain(Math.max(0, ...times.map(({ waitedMs, ranMs }) => Math.max(waitedMs, ranMs ?? 0))));
+  const families = new Map(answer.errors.map(({ code, family }) => [code, family]));
+  const head = { sort, onSort };
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <SortHead label="state" hint="Sort by the state." by="STATUS" {...head} />
+          <SortHead label="task" hint="Sort by the task." by="TASK" {...head} />
+          <SortHead label="queue" hint="Sort by the queue." by="QUEUE" {...head} />
+          <SortHead label="attempts" hint="Sort by the attempt." by="ATTEMPT" {...head} />
+          <TableHead className="w-1/5">
+            <LogAxis domain={domain} what="How long a run waited and how long its latest attempt ran." />
+          </TableHead>
+          <TableHead>error</TableHead>
+          <SortHead label="worker" hint="Sort by the worker." by="WORKER" {...head} />
+          <SortHead label="sent" hint="Sort by the time of sending." by="SENT_AT" {...head} />
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {answer.entries.map(entry => (
+          <TableRow
+            key={entry.task_run_id}
+            data-state={selected === entry.task_run_id ? 'selected' : undefined}
+            className={cn('cursor-pointer', selected === entry.task_run_id && 'bg-accent-surface')}
+            onClick={() => onSelect(entry.task_run_id)}
+          >
+            <TableCell>
+              <StateChip state={entry.end_outcome ?? entry.state} />
+            </TableCell>
+            <TableCell className="font-mono text-xs">
+              <RunLink
+                run={{ kind: 'TASK_RUN', runId: entry.task_run_id, label: entry.task_name }}
+                onOpen={onOpen}
+              >
+                {entry.task_name}
+              </RunLink>
+              {entry.origin === 'WORKFLOW_STEP' && (
+                <Hint text="A step of a workflow run sent it." className="ml-1.5 inline-block align-middle">
+                  <Layers className="size-3 text-muted-foreground" aria-label="of a workflow" />
+                </Hint>
+              )}
+            </TableCell>
+            <TableCell className="text-muted-foreground">{entry.queue_name}</TableCell>
+            <TableCell>
+              <Attempts entry={entry} />
+            </TableCell>
+            <TableCell>
+              <RowBars entry={entry} domain={domain} nowMs={nowMs} />
+            </TableCell>
+            <TableCell>
+              {entry.error_code !== null && (
+                <ErrorCode code={entry.error_code} family={families.get(entry.error_code) ?? 'OTHER'} />
+              )}
+            </TableCell>
+            <TableCell className="text-muted-foreground tabular-nums">{entry.worker_id}</TableCell>
+            <TableCell className="text-muted-foreground tabular-nums" title={formatTime(entry.sent_at)}>
+              {formatRelative(entry.sent_at)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+const isLive = (entry: TaskEntry): boolean => entry.end_outcome === null;
+
+// ---- the page ----
+
+/** Which runs the page is about. */
+function WindowLine({ window }: { window: Extract<RecentTasks['window'], { kind: 'NEWEST' }> }): ReactNode {
+  const runs = window.runs.toLocaleString('en-US');
+  return (
+    <Hint
+      text={window.full ? `The page counts the newest ${runs} runs. Older runs are in the list of all runs.` : 'The page counts every run of the database.'}
+      className="text-sm text-muted-foreground"
+    >
+      newest <span className="font-semibold text-foreground tabular-nums">{runs}</span> since{' '}
+      <span className="tabular-nums">{formatTime(window.oldest_sent_at)}</span>
+    </Hint>
+  );
+}
+
+/** The newest runs. `onOpen` opens a run on a page of its own; a click on a
+ * row shows it beside the list. */
+export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
+  const [filters, setFilters] = useState<RecentFilters>(NO_FILTERS);
+  const [sort, setSort] = useState<RecentSort>(NEWEST_FIRST);
+  const [rows, setRows] = useState(PAGE_ROWS);
+  const [selected, setSelected] = useState<string | null>(null);
+  const asked = recentQuery(filters, sort, rows);
+  const query = useQuery({
+    queryKey: ['recent-tasks', asked],
+    queryFn: () => getRecentTasks(asked),
+    // A new filter keeps the rows of the last one until its answer is here.
+    placeholderData: keepPreviousData,
+    refetchInterval: ({ state }) =>
+      whileLive(state.data?.statuses.some(({ status, count }) => count > 0 && !END.has(status)) ?? false, LIVE_LIST_REFRESH_MS),
+  });
+  if (query.error !== null) {
+    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
+  }
+  const answer = query.data;
+  if (answer === undefined) {
+    return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
+  }
+  if (answer.window.kind === 'EMPTY') {
+    return <p className="p-4 text-sm text-muted-foreground">No task run was sent yet.</p>;
+  }
+  const change = (next: Partial<RecentFilters>): void => {
+    setFilters({ ...filters, ...next });
+    setRows(PAGE_ROWS);
+  };
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <WindowLine window={answer.window} />
+        <Filters answer={answer} filters={filters} onFilter={change} />
+      </div>
+      <StatusCards counts={answer.statuses} chosen={filters.status} onChoose={status => change({ status })} />
+      <div className="grid items-end gap-x-6 gap-y-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+        <EndsChart ends={answer.ends} />
+        <div className="flex flex-col gap-2">
+          <Key items={endsKey(answer.ends)} />
+          <Families errors={answer.errors} />
+        </div>
+      </div>
+      <div className={cn('grid items-start gap-5', selected !== null && 'xl:grid-cols-[minmax(0,1fr)_minmax(24rem,28rem)]')}>
+        <div className="flex min-w-0 flex-col gap-2">
+          <Key items={[WAITED, RAN, FAILED_ATTEMPT, ATTEMPT_LEFT]} />
+          <Rows answer={answer} sort={sort} onSort={setSort} selected={selected} onSelect={setSelected} onOpen={onOpen} />
+          {answer.entries.length === 0 && <p className="p-4 text-sm text-muted-foreground">No run matches these filters.</p>}
+          <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
+            <span className="tabular-nums">
+              {answer.entries.length.toLocaleString('en-US')} of {answer.matching.toLocaleString('en-US')}
+            </span>
+            {answer.entries.length < Math.min(answer.matching, ROWS_MAXIMUM) && (
+              <Button variant="outline" size="sm" onClick={() => setRows(Math.min(rows + PAGE_ROWS, ROWS_MAXIMUM))}>
+                Show more
+              </Button>
+            )}
+          </div>
+        </div>
+        {selected !== null && <TaskDetailPanel taskRunId={selected} />}
+      </div>
+    </div>
+  );
+}
+
+const END: ReadonlySet<RunStatus> = new Set(END_STATUSES);

@@ -1,9 +1,12 @@
-// Task runs: the list, and the run that a row opens.
+// Task runs: the newest ones with their counts, or all of them in the order of
+// sending, and the run that a row opens.
 
 import { useState, type ReactNode } from 'react';
 
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { RecentTaskRuns } from '@/components/views/recent-tasks';
 import { RunOpener } from '@/components/views/run-detail-view';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
 import { ListStates, StateChip } from '@/components/views/shared';
@@ -13,12 +16,12 @@ import { statusLabel } from '@/lib/status-utils';
 import { listTasks } from '@/services/api';
 import type { TaskEntry } from '@/types/api';
 
-function TaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
+/** Every task run, the newest first, page after page. */
+function AllTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const [liveOnly, setLiveOnly] = useState(false);
   const pages = usePages<TaskEntry>(['tasks'], { live_only: liveOnly, size: 50 }, listTasks, run => run.state !== 'ENDED');
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Task runs">{pages.entries.length} loaded</PageHeader>
       <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
@@ -67,6 +70,40 @@ function TaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
           </TableBody>
         </Table>
       </ListStates>
+    </div>
+  );
+}
+
+type Scope = 'newest' | 'all';
+
+const SCOPES: { scope: Scope; label: string; hint: string }[] = [
+  { scope: 'newest', label: 'newest', hint: 'The newest runs, with their counts, filters and sort.' },
+  { scope: 'all', label: 'all, in the order of sending', hint: 'Every run that the database holds, page after page.' },
+];
+
+const isScope = (text: string): text is Scope => SCOPES.some(({ scope }) => scope === text);
+
+function TaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
+  const [scope, setScope] = useState<Scope>('newest');
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-4">
+        <PageHeader title="Tasks" />
+        <ToggleGroup
+          type="single"
+          value={scope}
+          // A click on the chosen item gives an empty value: it stays chosen.
+          onValueChange={next => isScope(next) && setScope(next)}
+          aria-label="Which runs"
+        >
+          {SCOPES.map(({ scope: value, label, hint }) => (
+            <ToggleGroupItem key={value} value={value} title={hint}>
+              {label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      </div>
+      {scope === 'newest' ? <RecentTaskRuns onOpen={onOpen} /> : <AllTaskRuns onOpen={onOpen} />}
     </div>
   );
 }

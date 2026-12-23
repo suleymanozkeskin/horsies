@@ -5,12 +5,13 @@
 import { assertNever } from '@/lib/exhaustive';
 import type {
   RunEndKind,
+  RunStatus,
   TaskRunState,
   WorkflowRunState,
 } from '@/types/api';
 
 /** Every state of a task run or workflow run that a chip can show. */
-export type ChipState = TaskRunState | WorkflowRunState | RunEndKind;
+export type ChipState = TaskRunState | WorkflowRunState | RunEndKind | RunStatus;
 
 export function statusColorVar(state: ChipState): string {
   switch (state) {
@@ -30,6 +31,7 @@ export function statusColorVar(state: ChipState): string {
       return 'var(--error-dark)';
     case 'CLAIMED':
     case 'PAUSED':
+    case 'WAITS_FOR_PLACE':
       return 'var(--warning)';
     case 'EXPIRED':
     case 'DEADLINE_PASSED':
