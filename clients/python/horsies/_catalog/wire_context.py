@@ -3701,7 +3701,7 @@ def _enc_CtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder) -> dict[str, object
 def _dec_CtxRunStepAnsSucceeded(raw: object, dec: WireDecoder) -> CtxRunStepAnsSucceeded:
     obj = dec.expect_dict(raw, 'CtxRunStepAnsSucceeded')
     if 'output' not in obj:
-        raise dec.refused('missing member CtxRunStepAnsSucceeded.output')
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsSucceeded.output'))
     raw_v = obj['output']
     f_output = dec.expect_slot(raw_v, 'CtxRunStepAnsSucceeded.output')
     return CtxRunStepAnsSucceeded(
@@ -3712,7 +3712,7 @@ def _dec_CtxRunStepAnsSucceeded(raw: object, dec: WireDecoder) -> CtxRunStepAnsS
 def _dec_CtxRunStepAnsFailed(raw: object, dec: WireDecoder) -> CtxRunStepAnsFailed:
     obj = dec.expect_dict(raw, 'CtxRunStepAnsFailed')
     if 'error_code' not in obj:
-        raise dec.refused('missing member CtxRunStepAnsFailed.error_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsFailed.error_code'))
     raw_v = obj['error_code']
     f_error_code = dec.expect_str(raw_v, 'CtxRunStepAnsFailed.error_code')
     raw_v = obj.get('error_message')
@@ -3750,11 +3750,11 @@ def _dec_CtxRunStepAnsCancelled(raw: object, dec: WireDecoder) -> CtxRunStepAnsC
 def _dec_CtxRunStepAnsReleased(raw: object, dec: WireDecoder) -> CtxRunStepAnsReleased:
     obj = dec.expect_dict(raw, 'CtxRunStepAnsReleased')
     if 'child_run' not in obj:
-        raise dec.refused('missing member CtxRunStepAnsReleased.child_run')
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsReleased.child_run'))
     raw_v = obj['child_run']
     f_child_run = dec.expect_uuid(raw_v, 'CtxRunStepAnsReleased.child_run')
     if 'released_at' not in obj:
-        raise dec.refused('missing member CtxRunStepAnsReleased.released_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsReleased.released_at'))
     raw_v = obj['released_at']
     f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunStepAnsReleased.released_at')
     return CtxRunStepAnsReleased(
@@ -3774,17 +3774,17 @@ def _dec_CtxRunStepAns(raw: object, dec: WireDecoder) -> CtxRunStepAns:
         return _dec_CtxRunStepAnsCancelled(obj, dec)
     elif tag_val == 'released':
         return _dec_CtxRunStepAnsReleased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxRunStepAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRunStepAns'))
 
 
 def _dec_CtxStartStepAns(raw: object, dec: WireDecoder) -> CtxStartStepAns:
     obj = dec.expect_dict(raw, 'CtxStartStepAns')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxStartStepAns.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartStepAns.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxStartStepAns.step_seq')
     if 'kind' not in obj:
-        raise dec.refused('missing member CtxStartStepAns.kind')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartStepAns.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'QUEUED_TASK\', \'INLINE_TASK\', \'DATABASE_TASK\', \'CHILD_WORKFLOW\', \'SLEEP\', \'SIGNAL_WAIT\', \'RECORDED_COMMAND\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'SIGNAL_REPLY\', \'RECORDED_READ\', \'SIGNAL_OR_START\', \'WAIT_FIRST\', \'WAIT_ALL\', \'STOP_STEPS\', \'SIGNAL\', \'JOIN_NODE\', \'SEND\', \'START\']', dec.expect_choice(raw_v, ('QUEUED_TASK', 'INLINE_TASK', 'DATABASE_TASK', 'CHILD_WORKFLOW', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'SIGNAL_REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FIRST', 'WAIT_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN_NODE', 'SEND', 'START',), 'CtxStartStepAns.kind'))
     raw_v = obj.get('task_run_id')
@@ -3994,7 +3994,7 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItemNull(raw: object, dec: WireDec
 def _dec_CtxStepStatementAnsRowsRowsItemValuesItemText(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItemValuesItemText:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItemValuesItemText')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItemValuesItemText.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItemValuesItemText.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'CtxStepStatementAnsRowsRowsItemValuesItemText.value')
     return CtxStepStatementAnsRowsRowsItemValuesItemText(
@@ -4005,7 +4005,7 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItemText(raw: object, dec: WireDec
 def _dec_CtxStepStatementAnsRowsRowsItemValuesItemBytes(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItemValuesItemBytes:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItemValuesItemBytes')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItemValuesItemBytes.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItemValuesItemBytes.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'CtxStepStatementAnsRowsRowsItemValuesItemBytes.value')
     return CtxStepStatementAnsRowsRowsItemValuesItemBytes(
@@ -4016,7 +4016,7 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItemBytes(raw: object, dec: WireDe
 def _dec_CtxStepStatementAnsRowsRowsItemValuesItemInt64(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItemValuesItemInt64:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItemValuesItemInt64')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItemValuesItemInt64.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItemValuesItemInt64.value'))
     raw_v = obj['value']
     f_value = dec.expect_decimal_int(raw_v, 'CtxStepStatementAnsRowsRowsItemValuesItemInt64.value')
     return CtxStepStatementAnsRowsRowsItemValuesItemInt64(
@@ -4027,7 +4027,7 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItemInt64(raw: object, dec: WireDe
 def _dec_CtxStepStatementAnsRowsRowsItemValuesItemFloat64(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItemValuesItemFloat64:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItemValuesItemFloat64')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItemValuesItemFloat64.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItemValuesItemFloat64.value'))
     raw_v = obj['value']
     f_value = dec.expect_str(raw_v, 'CtxStepStatementAnsRowsRowsItemValuesItemFloat64.value')
     return CtxStepStatementAnsRowsRowsItemValuesItemFloat64(
@@ -4038,7 +4038,7 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItemFloat64(raw: object, dec: Wire
 def _dec_CtxStepStatementAnsRowsRowsItemValuesItemBool(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItemValuesItemBool:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItemValuesItemBool')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItemValuesItemBool.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItemValuesItemBool.value'))
     raw_v = obj['value']
     f_value = dec.expect_bool(raw_v, 'CtxStepStatementAnsRowsRowsItemValuesItemBool.value')
     return CtxStepStatementAnsRowsRowsItemValuesItemBool(
@@ -4049,7 +4049,7 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItemBool(raw: object, dec: WireDec
 def _dec_CtxStepStatementAnsRowsRowsItemValuesItemJson(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItemValuesItemJson:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItemValuesItemJson')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItemValuesItemJson.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItemValuesItemJson.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'CtxStepStatementAnsRowsRowsItemValuesItemJson.value')
     return CtxStepStatementAnsRowsRowsItemValuesItemJson(
@@ -4060,7 +4060,7 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItemJson(raw: object, dec: WireDec
 def _dec_CtxStepStatementAnsRowsRowsItemValuesItemTimestamp(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItemValuesItemTimestamp:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItemValuesItemTimestamp')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItemValuesItemTimestamp.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItemValuesItemTimestamp.value'))
     raw_v = obj['value']
     f_value = dec.expect_epoch_micros(raw_v, 'CtxStepStatementAnsRowsRowsItemValuesItemTimestamp.value')
     return CtxStepStatementAnsRowsRowsItemValuesItemTimestamp(
@@ -4071,7 +4071,7 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItemTimestamp(raw: object, dec: Wi
 def _dec_CtxStepStatementAnsRowsRowsItemValuesItemUuid(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItemValuesItemUuid:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItemValuesItemUuid')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItemValuesItemUuid.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItemValuesItemUuid.value'))
     raw_v = obj['value']
     f_value = dec.expect_uuid(raw_v, 'CtxStepStatementAnsRowsRowsItemValuesItemUuid.value')
     return CtxStepStatementAnsRowsRowsItemValuesItemUuid(
@@ -4100,13 +4100,13 @@ def _dec_CtxStepStatementAnsRowsRowsItemValuesItem(raw: object, dec: WireDecoder
         return _dec_CtxStepStatementAnsRowsRowsItemValuesItemTimestamp(obj, dec)
     elif tag_val == 'uuid':
         return _dec_CtxStepStatementAnsRowsRowsItemValuesItemUuid(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxStepStatementAnsRowsRowsItemValuesItem')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxStepStatementAnsRowsRowsItemValuesItem'))
 
 
 def _dec_CtxStepStatementAnsRowsRowsItem(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRowsRowsItem:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRowsRowsItem')
     if 'values' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRowsRowsItem.values')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRowsRowsItem.values'))
     raw_v = obj['values']
     f_values = tuple(_dec_CtxStepStatementAnsRowsRowsItemValuesItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CtxStepStatementAnsRowsRowsItem.values'))
     return CtxStepStatementAnsRowsRowsItem(
@@ -4117,7 +4117,7 @@ def _dec_CtxStepStatementAnsRowsRowsItem(raw: object, dec: WireDecoder) -> CtxSt
 def _dec_CtxStepStatementAnsRows(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRows:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRows')
     if 'rows' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRows.rows')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRows.rows'))
     raw_v = obj['rows']
     f_rows = tuple(_dec_CtxStepStatementAnsRowsRowsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CtxStepStatementAnsRows.rows'))
     return CtxStepStatementAnsRows(
@@ -4128,11 +4128,11 @@ def _dec_CtxStepStatementAnsRows(raw: object, dec: WireDecoder) -> CtxStepStatem
 def _dec_CtxStepStatementAnsFailedFailureServerRefused(raw: object, dec: WireDecoder) -> CtxStepStatementAnsFailedFailureServerRefused:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsFailedFailureServerRefused')
     if 'sqlstate' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsFailedFailureServerRefused.sqlstate')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsFailedFailureServerRefused.sqlstate'))
     raw_v = obj['sqlstate']
     f_sqlstate = dec.expect_str(raw_v, 'CtxStepStatementAnsFailedFailureServerRefused.sqlstate')
     if 'message' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsFailedFailureServerRefused.message')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsFailedFailureServerRefused.message'))
     raw_v = obj['message']
     f_message = dec.expect_str(raw_v, 'CtxStepStatementAnsFailedFailureServerRefused.message')
     return CtxStepStatementAnsFailedFailureServerRefused(
@@ -4144,7 +4144,7 @@ def _dec_CtxStepStatementAnsFailedFailureServerRefused(raw: object, dec: WireDec
 def _dec_CtxStepStatementAnsFailedFailureNotSent(raw: object, dec: WireDecoder) -> CtxStepStatementAnsFailedFailureNotSent:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsFailedFailureNotSent')
     if 'message' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsFailedFailureNotSent.message')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsFailedFailureNotSent.message'))
     raw_v = obj['message']
     f_message = dec.expect_str(raw_v, 'CtxStepStatementAnsFailedFailureNotSent.message')
     return CtxStepStatementAnsFailedFailureNotSent(
@@ -4155,7 +4155,7 @@ def _dec_CtxStepStatementAnsFailedFailureNotSent(raw: object, dec: WireDecoder) 
 def _dec_CtxStepStatementAnsFailedFailureOutcomeUnknown(raw: object, dec: WireDecoder) -> CtxStepStatementAnsFailedFailureOutcomeUnknown:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsFailedFailureOutcomeUnknown')
     if 'message' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsFailedFailureOutcomeUnknown.message')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsFailedFailureOutcomeUnknown.message'))
     raw_v = obj['message']
     f_message = dec.expect_str(raw_v, 'CtxStepStatementAnsFailedFailureOutcomeUnknown.message')
     return CtxStepStatementAnsFailedFailureOutcomeUnknown(
@@ -4172,13 +4172,13 @@ def _dec_CtxStepStatementAnsFailedFailure(raw: object, dec: WireDecoder) -> CtxS
         return _dec_CtxStepStatementAnsFailedFailureNotSent(obj, dec)
     elif tag_val == 'outcome_unknown':
         return _dec_CtxStepStatementAnsFailedFailureOutcomeUnknown(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxStepStatementAnsFailedFailure')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxStepStatementAnsFailedFailure'))
 
 
 def _dec_CtxStepStatementAnsFailed(raw: object, dec: WireDecoder) -> CtxStepStatementAnsFailed:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsFailed')
     if 'failure' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsFailed.failure')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsFailed.failure'))
     raw_v = obj['failure']
     f_failure = _dec_CtxStepStatementAnsFailedFailure(raw_v, dec)
     return CtxStepStatementAnsFailed(
@@ -4194,7 +4194,7 @@ def _dec_CtxStepStatementAnsRefusedRefusalNoOpenStep(raw: object, dec: WireDecod
 def _dec_CtxStepStatementAnsRefusedRefusalTransactionControl(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalTransactionControl:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalTransactionControl')
     if 'word' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRefusedRefusalTransactionControl.word')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRefusedRefusalTransactionControl.word'))
     raw_v = obj['word']
     f_word = dec.expect_str(raw_v, 'CtxStepStatementAnsRefusedRefusalTransactionControl.word')
     return CtxStepStatementAnsRefusedRefusalTransactionControl(
@@ -4205,7 +4205,7 @@ def _dec_CtxStepStatementAnsRefusedRefusalTransactionControl(raw: object, dec: W
 def _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalAnswerTooLarge:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalAnswerTooLarge')
     if 'rows' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRefusedRefusalAnswerTooLarge.rows')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRefusedRefusalAnswerTooLarge.rows'))
     raw_v = obj['rows']
     f_rows = dec.expect_int(raw_v, 'CtxStepStatementAnsRefusedRefusalAnswerTooLarge.rows')
     return CtxStepStatementAnsRefusedRefusalAnswerTooLarge(
@@ -4216,11 +4216,11 @@ def _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(raw: object, dec: WireD
 def _dec_CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported')
     if 'column' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported.column')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported.column'))
     raw_v = obj['column']
     f_column = dec.expect_int(raw_v, 'CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported.column')
     if 'type_name' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported.type_name')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported.type_name'))
     raw_v = obj['type_name']
     f_type_name = dec.expect_str(raw_v, 'CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported.type_name')
     return CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported(
@@ -4240,13 +4240,13 @@ def _dec_CtxStepStatementAnsRefusedRefusal(raw: object, dec: WireDecoder) -> Ctx
         return _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(obj, dec)
     elif tag_val == 'column_type_not_supported':
         return _dec_CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxStepStatementAnsRefusedRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxStepStatementAnsRefusedRefusal'))
 
 
 def _dec_CtxStepStatementAnsRefused(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefused:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRefused')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxStepStatementAnsRefused.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxStepStatementAnsRefused.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxStepStatementAnsRefusedRefusal(raw_v, dec)
     return CtxStepStatementAnsRefused(
@@ -4263,7 +4263,7 @@ def _dec_CtxStepStatementAns(raw: object, dec: WireDecoder) -> CtxStepStatementA
         return _dec_CtxStepStatementAnsFailed(obj, dec)
     elif tag_val == 'refused':
         return _dec_CtxStepStatementAnsRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxStepStatementAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxStepStatementAns'))
 
 
 def _enc_CtxRunChildReqDeadlineOfVersion(val: CtxRunChildReqDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -4315,7 +4315,7 @@ def _enc_CtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder) -> dict[str, obje
 def _dec_CtxStartChildAnsRefused(raw: object, dec: WireDecoder) -> CtxStartChildAnsRefused:
     obj = dec.expect_dict(raw, 'CtxStartChildAnsRefused')
     if 'error_code' not in obj:
-        raise dec.refused('missing member CtxStartChildAnsRefused.error_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartChildAnsRefused.error_code'))
     raw_v = obj['error_code']
     f_error_code = dec.expect_str(raw_v, 'CtxStartChildAnsRefused.error_code')
     raw_v = obj.get('error_message')
@@ -4332,11 +4332,11 @@ def _dec_CtxStartChildAnsRefused(raw: object, dec: WireDecoder) -> CtxStartChild
 def _dec_CtxStartChildAns(raw: object, dec: WireDecoder) -> CtxStartChildAns:
     obj = dec.expect_dict(raw, 'CtxStartChildAns')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxStartChildAns.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartChildAns.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxStartChildAns.step_seq')
     if 'kind' not in obj:
-        raise dec.refused('missing member CtxStartChildAns.kind')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartChildAns.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'QUEUED_TASK\', \'INLINE_TASK\', \'DATABASE_TASK\', \'CHILD_WORKFLOW\', \'SLEEP\', \'SIGNAL_WAIT\', \'RECORDED_COMMAND\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'SIGNAL_REPLY\', \'RECORDED_READ\', \'SIGNAL_OR_START\', \'WAIT_FIRST\', \'WAIT_ALL\', \'STOP_STEPS\', \'SIGNAL\', \'JOIN_NODE\', \'SEND\', \'START\']', dec.expect_choice(raw_v, ('QUEUED_TASK', 'INLINE_TASK', 'DATABASE_TASK', 'CHILD_WORKFLOW', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'SIGNAL_REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FIRST', 'WAIT_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN_NODE', 'SEND', 'START',), 'CtxStartChildAns.kind'))
     raw_v = obj.get('task_run_id')
@@ -4416,7 +4416,7 @@ def _enc_CtxRecordBeginReq(val: CtxRecordBeginReq, enc: WireEncoder) -> dict[str
 def _dec_CtxRecordBeginAnsRecordedOutcomeSucceeded(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcomeSucceeded:
     obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeSucceeded')
     if 'output' not in obj:
-        raise dec.refused('missing member CtxRecordBeginAnsRecordedOutcomeSucceeded.output')
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeSucceeded.output'))
     raw_v = obj['output']
     f_output = dec.expect_slot(raw_v, 'CtxRecordBeginAnsRecordedOutcomeSucceeded.output')
     return CtxRecordBeginAnsRecordedOutcomeSucceeded(
@@ -4427,7 +4427,7 @@ def _dec_CtxRecordBeginAnsRecordedOutcomeSucceeded(raw: object, dec: WireDecoder
 def _dec_CtxRecordBeginAnsRecordedOutcomeFailed(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcomeFailed:
     obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeFailed')
     if 'error_code' not in obj:
-        raise dec.refused('missing member CtxRecordBeginAnsRecordedOutcomeFailed.error_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeFailed.error_code'))
     raw_v = obj['error_code']
     f_error_code = dec.expect_str(raw_v, 'CtxRecordBeginAnsRecordedOutcomeFailed.error_code')
     raw_v = obj.get('error_message')
@@ -4465,11 +4465,11 @@ def _dec_CtxRecordBeginAnsRecordedOutcomeCancelled(raw: object, dec: WireDecoder
 def _dec_CtxRecordBeginAnsRecordedOutcomeReleased(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcomeReleased:
     obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeReleased')
     if 'child_run' not in obj:
-        raise dec.refused('missing member CtxRecordBeginAnsRecordedOutcomeReleased.child_run')
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeReleased.child_run'))
     raw_v = obj['child_run']
     f_child_run = dec.expect_uuid(raw_v, 'CtxRecordBeginAnsRecordedOutcomeReleased.child_run')
     if 'released_at' not in obj:
-        raise dec.refused('missing member CtxRecordBeginAnsRecordedOutcomeReleased.released_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeReleased.released_at'))
     raw_v = obj['released_at']
     f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRecordBeginAnsRecordedOutcomeReleased.released_at')
     return CtxRecordBeginAnsRecordedOutcomeReleased(
@@ -4489,13 +4489,13 @@ def _dec_CtxRecordBeginAnsRecordedOutcome(raw: object, dec: WireDecoder) -> CtxR
         return _dec_CtxRecordBeginAnsRecordedOutcomeCancelled(obj, dec)
     elif tag_val == 'released':
         return _dec_CtxRecordBeginAnsRecordedOutcomeReleased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxRecordBeginAnsRecordedOutcome')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRecordBeginAnsRecordedOutcome'))
 
 
 def _dec_CtxRecordBeginAnsRecorded(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecorded:
     obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecorded')
     if 'outcome' not in obj:
-        raise dec.refused('missing member CtxRecordBeginAnsRecorded.outcome')
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecorded.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_CtxRecordBeginAnsRecordedOutcome(raw_v, dec)
     return CtxRecordBeginAnsRecorded(
@@ -4506,7 +4506,7 @@ def _dec_CtxRecordBeginAnsRecorded(raw: object, dec: WireDecoder) -> CtxRecordBe
 def _dec_CtxRecordBeginAnsComputeNow(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsComputeNow:
     obj = dec.expect_dict(raw, 'CtxRecordBeginAnsComputeNow')
     if 'slot' not in obj:
-        raise dec.refused('missing member CtxRecordBeginAnsComputeNow.slot')
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsComputeNow.slot'))
     raw_v = obj['slot']
     f_slot = dec.expect_int(raw_v, 'CtxRecordBeginAnsComputeNow.slot')
     return CtxRecordBeginAnsComputeNow(
@@ -4521,7 +4521,7 @@ def _dec_CtxRecordBeginAns(raw: object, dec: WireDecoder) -> CtxRecordBeginAns:
         return _dec_CtxRecordBeginAnsRecorded(obj, dec)
     elif tag_val == 'compute_now':
         return _dec_CtxRecordBeginAnsComputeNow(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxRecordBeginAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRecordBeginAns'))
 
 
 def _enc_CtxRecordFinishReqComputedValue(val: CtxRecordFinishReqComputedValue, enc: WireEncoder) -> dict[str, object]:
@@ -4744,7 +4744,7 @@ def _dec_CtxSendAnsSentLimitUnlimited(raw: object, dec: WireDecoder) -> CtxSendA
 def _dec_CtxSendAnsSentLimitHoldsPlace(raw: object, dec: WireDecoder) -> CtxSendAnsSentLimitHoldsPlace:
     obj = dec.expect_dict(raw, 'CtxSendAnsSentLimitHoldsPlace')
     if 'run_limit_id' not in obj:
-        raise dec.refused('missing member CtxSendAnsSentLimitHoldsPlace.run_limit_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsSentLimitHoldsPlace.run_limit_id'))
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxSendAnsSentLimitHoldsPlace.run_limit_id')
     return CtxSendAnsSentLimitHoldsPlace(
@@ -4755,11 +4755,11 @@ def _dec_CtxSendAnsSentLimitHoldsPlace(raw: object, dec: WireDecoder) -> CtxSend
 def _dec_CtxSendAnsSentLimitWaitingForPlace(raw: object, dec: WireDecoder) -> CtxSendAnsSentLimitWaitingForPlace:
     obj = dec.expect_dict(raw, 'CtxSendAnsSentLimitWaitingForPlace')
     if 'run_limit_id' not in obj:
-        raise dec.refused('missing member CtxSendAnsSentLimitWaitingForPlace.run_limit_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsSentLimitWaitingForPlace.run_limit_id'))
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxSendAnsSentLimitWaitingForPlace.run_limit_id')
     if 'wait_seq' not in obj:
-        raise dec.refused('missing member CtxSendAnsSentLimitWaitingForPlace.wait_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsSentLimitWaitingForPlace.wait_seq'))
     raw_v = obj['wait_seq']
     f_wait_seq = dec.expect_decimal_int(raw_v, 'CtxSendAnsSentLimitWaitingForPlace.wait_seq')
     return CtxSendAnsSentLimitWaitingForPlace(
@@ -4771,11 +4771,11 @@ def _dec_CtxSendAnsSentLimitWaitingForPlace(raw: object, dec: WireDecoder) -> Ct
 def _dec_CtxSendAnsSentLimitArrivesWhenDue(raw: object, dec: WireDecoder) -> CtxSendAnsSentLimitArrivesWhenDue:
     obj = dec.expect_dict(raw, 'CtxSendAnsSentLimitArrivesWhenDue')
     if 'run_limit_id' not in obj:
-        raise dec.refused('missing member CtxSendAnsSentLimitArrivesWhenDue.run_limit_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsSentLimitArrivesWhenDue.run_limit_id'))
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxSendAnsSentLimitArrivesWhenDue.run_limit_id')
     if 'arrives_at_micros' not in obj:
-        raise dec.refused('missing member CtxSendAnsSentLimitArrivesWhenDue.arrives_at_micros')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsSentLimitArrivesWhenDue.arrives_at_micros'))
     raw_v = obj['arrives_at_micros']
     f_arrives_at_micros = dec.expect_epoch_micros(raw_v, 'CtxSendAnsSentLimitArrivesWhenDue.arrives_at_micros')
     return CtxSendAnsSentLimitArrivesWhenDue(
@@ -4795,17 +4795,17 @@ def _dec_CtxSendAnsSentLimit(raw: object, dec: WireDecoder) -> CtxSendAnsSentLim
         return _dec_CtxSendAnsSentLimitWaitingForPlace(obj, dec)
     elif tag_val == 'arrives_when_due':
         return _dec_CtxSendAnsSentLimitArrivesWhenDue(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSendAnsSentLimit')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSendAnsSentLimit'))
 
 
 def _dec_CtxSendAnsSent(raw: object, dec: WireDecoder) -> CtxSendAnsSent:
     obj = dec.expect_dict(raw, 'CtxSendAnsSent')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member CtxSendAnsSent.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsSent.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'CtxSendAnsSent.task_run_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member CtxSendAnsSent.limit')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsSent.limit'))
     raw_v = obj['limit']
     f_limit = _dec_CtxSendAnsSentLimit(raw_v, dec)
     return CtxSendAnsSent(
@@ -4827,7 +4827,7 @@ def _dec_CtxSendAnsKeyReplayedRunEndedKeptForever(raw: object, dec: WireDecoder)
 def _dec_CtxSendAnsKeyReplayedRunEndedKeptUntil(raw: object, dec: WireDecoder) -> CtxSendAnsKeyReplayedRunEndedKeptUntil:
     obj = dec.expect_dict(raw, 'CtxSendAnsKeyReplayedRunEndedKeptUntil')
     if 'at_micros' not in obj:
-        raise dec.refused('missing member CtxSendAnsKeyReplayedRunEndedKeptUntil.at_micros')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsKeyReplayedRunEndedKeptUntil.at_micros'))
     raw_v = obj['at_micros']
     f_at_micros = dec.expect_epoch_micros(raw_v, 'CtxSendAnsKeyReplayedRunEndedKeptUntil.at_micros')
     return CtxSendAnsKeyReplayedRunEndedKeptUntil(
@@ -4842,17 +4842,17 @@ def _dec_CtxSendAnsKeyReplayedRunEndedKept(raw: object, dec: WireDecoder) -> Ctx
         return _dec_CtxSendAnsKeyReplayedRunEndedKeptForever(obj, dec)
     elif tag_val == 'until':
         return _dec_CtxSendAnsKeyReplayedRunEndedKeptUntil(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSendAnsKeyReplayedRunEndedKept')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSendAnsKeyReplayedRunEndedKept'))
 
 
 def _dec_CtxSendAnsKeyReplayedRunEnded(raw: object, dec: WireDecoder) -> CtxSendAnsKeyReplayedRunEnded:
     obj = dec.expect_dict(raw, 'CtxSendAnsKeyReplayedRunEnded')
     if 'end_kind' not in obj:
-        raise dec.refused('missing member CtxSendAnsKeyReplayedRunEnded.end_kind')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsKeyReplayedRunEnded.end_kind'))
     raw_v = obj['end_kind']
     f_end_kind = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxSendAnsKeyReplayedRunEnded.end_kind'))
     if 'kept' not in obj:
-        raise dec.refused('missing member CtxSendAnsKeyReplayedRunEnded.kept')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsKeyReplayedRunEnded.kept'))
     raw_v = obj['kept']
     f_kept = _dec_CtxSendAnsKeyReplayedRunEndedKept(raw_v, dec)
     return CtxSendAnsKeyReplayedRunEnded(
@@ -4868,17 +4868,17 @@ def _dec_CtxSendAnsKeyReplayedRun(raw: object, dec: WireDecoder) -> CtxSendAnsKe
         return _dec_CtxSendAnsKeyReplayedRunOpen(obj, dec)
     elif tag_val == 'ended':
         return _dec_CtxSendAnsKeyReplayedRunEnded(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSendAnsKeyReplayedRun')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSendAnsKeyReplayedRun'))
 
 
 def _dec_CtxSendAnsKeyReplayed(raw: object, dec: WireDecoder) -> CtxSendAnsKeyReplayed:
     obj = dec.expect_dict(raw, 'CtxSendAnsKeyReplayed')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member CtxSendAnsKeyReplayed.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsKeyReplayed.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'CtxSendAnsKeyReplayed.task_run_id')
     if 'run' not in obj:
-        raise dec.refused('missing member CtxSendAnsKeyReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsKeyReplayed.run'))
     raw_v = obj['run']
     f_run = _dec_CtxSendAnsKeyReplayedRun(raw_v, dec)
     return CtxSendAnsKeyReplayed(
@@ -4895,11 +4895,11 @@ def _dec_CtxSendAnsRefusedRefusalKeyConflictExistingOpen(raw: object, dec: WireD
 def _dec_CtxSendAnsRefusedRefusalKeyConflictExistingEnded(raw: object, dec: WireDecoder) -> CtxSendAnsRefusedRefusalKeyConflictExistingEnded:
     obj = dec.expect_dict(raw, 'CtxSendAnsRefusedRefusalKeyConflictExistingEnded')
     if 'end_kind' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalKeyConflictExistingEnded.end_kind')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalKeyConflictExistingEnded.end_kind'))
     raw_v = obj['end_kind']
     f_end_kind = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxSendAnsRefusedRefusalKeyConflictExistingEnded.end_kind'))
     if 'kept' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalKeyConflictExistingEnded.kept')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalKeyConflictExistingEnded.kept'))
     raw_v = obj['kept']
     f_kept = _dec_CtxSendAnsKeyReplayedRunEndedKept(raw_v, dec)
     return CtxSendAnsRefusedRefusalKeyConflictExistingEnded(
@@ -4915,21 +4915,21 @@ def _dec_CtxSendAnsRefusedRefusalKeyConflictExisting(raw: object, dec: WireDecod
         return _dec_CtxSendAnsRefusedRefusalKeyConflictExistingOpen(obj, dec)
     elif tag_val == 'ended':
         return _dec_CtxSendAnsRefusedRefusalKeyConflictExistingEnded(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSendAnsRefusedRefusalKeyConflictExisting')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSendAnsRefusedRefusalKeyConflictExisting'))
 
 
 def _dec_CtxSendAnsRefusedRefusalKeyConflict(raw: object, dec: WireDecoder) -> CtxSendAnsRefusedRefusalKeyConflict:
     obj = dec.expect_dict(raw, 'CtxSendAnsRefusedRefusalKeyConflict')
     if 'key_digest' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalKeyConflict.key_digest')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalKeyConflict.key_digest'))
     raw_v = obj['key_digest']
     f_key_digest = dec.expect_uuid(raw_v, 'CtxSendAnsRefusedRefusalKeyConflict.key_digest')
     if 'existing_run_id' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalKeyConflict.existing_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalKeyConflict.existing_run_id'))
     raw_v = obj['existing_run_id']
     f_existing_run_id = dec.expect_uuid(raw_v, 'CtxSendAnsRefusedRefusalKeyConflict.existing_run_id')
     if 'existing' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalKeyConflict.existing')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalKeyConflict.existing'))
     raw_v = obj['existing']
     f_existing = _dec_CtxSendAnsRefusedRefusalKeyConflictExisting(raw_v, dec)
     return CtxSendAnsRefusedRefusalKeyConflict(
@@ -4942,19 +4942,19 @@ def _dec_CtxSendAnsRefusedRefusalKeyConflict(raw: object, dec: WireDecoder) -> C
 def _dec_CtxSendAnsRefusedRefusalRunLimitFull(raw: object, dec: WireDecoder) -> CtxSendAnsRefusedRefusalRunLimitFull:
     obj = dec.expect_dict(raw, 'CtxSendAnsRefusedRefusalRunLimitFull')
     if 'run_limit_id' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalRunLimitFull.run_limit_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalRunLimitFull.run_limit_id'))
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.run_limit_id')
     if 'limit_name' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalRunLimitFull.limit_name')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalRunLimitFull.limit_name'))
     raw_v = obj['limit_name']
     f_limit_name = dec.expect_str(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.limit_name')
     if 'max_open' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalRunLimitFull.max_open')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalRunLimitFull.max_open'))
     raw_v = obj['max_open']
     f_max_open = dec.expect_int(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.max_open')
     if 'limit_key_digest' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalRunLimitFull.limit_key_digest')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalRunLimitFull.limit_key_digest'))
     raw_v = obj['limit_key_digest']
     f_limit_key_digest = dec.expect_uuid(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.limit_key_digest')
     return CtxSendAnsRefusedRefusalRunLimitFull(
@@ -4968,7 +4968,7 @@ def _dec_CtxSendAnsRefusedRefusalRunLimitFull(raw: object, dec: WireDecoder) -> 
 def _dec_CtxSendAnsRefusedRefusalInputRefused(raw: object, dec: WireDecoder) -> CtxSendAnsRefusedRefusalInputRefused:
     obj = dec.expect_dict(raw, 'CtxSendAnsRefusedRefusalInputRefused')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefusedRefusalInputRefused.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefusedRefusalInputRefused.cause'))
     raw_v = obj['cause']
     f_cause = dec.expect_str(raw_v, 'CtxSendAnsRefusedRefusalInputRefused.cause')
     return CtxSendAnsRefusedRefusalInputRefused(
@@ -4985,13 +4985,13 @@ def _dec_CtxSendAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxSendAnsRe
         return _dec_CtxSendAnsRefusedRefusalRunLimitFull(obj, dec)
     elif tag_val == 'input_refused':
         return _dec_CtxSendAnsRefusedRefusalInputRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSendAnsRefusedRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSendAnsRefusedRefusal'))
 
 
 def _dec_CtxSendAnsRefused(raw: object, dec: WireDecoder) -> CtxSendAnsRefused:
     obj = dec.expect_dict(raw, 'CtxSendAnsRefused')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxSendAnsRefused.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxSendAnsRefused.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxSendAnsRefusedRefusal(raw_v, dec)
     return CtxSendAnsRefused(
@@ -5008,7 +5008,7 @@ def _dec_CtxSendAns(raw: object, dec: WireDecoder) -> CtxSendAns:
         return _dec_CtxSendAnsKeyReplayed(obj, dec)
     elif tag_val == 'refused':
         return _dec_CtxSendAnsRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSendAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSendAns'))
 
 
 def _enc_CtxStartReqDeadlineAt(val: CtxStartReqDeadlineAt, enc: WireEncoder) -> dict[str, object]:
@@ -5067,11 +5067,11 @@ def _enc_CtxStartReq(val: CtxStartReq, enc: WireEncoder) -> dict[str, object]:
 def _dec_CtxStartAnsStarted(raw: object, dec: WireDecoder) -> CtxStartAnsStarted:
     obj = dec.expect_dict(raw, 'CtxStartAnsStarted')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxStartAnsStarted.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartAnsStarted.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxStartAnsStarted.workflow_run_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member CtxStartAnsStarted.limit')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartAnsStarted.limit'))
     raw_v = obj['limit']
     f_limit = _dec_CtxSendAnsSentLimit(raw_v, dec)
     return CtxStartAnsStarted(
@@ -5083,11 +5083,11 @@ def _dec_CtxStartAnsStarted(raw: object, dec: WireDecoder) -> CtxStartAnsStarted
 def _dec_CtxStartAnsKeyReplayed(raw: object, dec: WireDecoder) -> CtxStartAnsKeyReplayed:
     obj = dec.expect_dict(raw, 'CtxStartAnsKeyReplayed')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxStartAnsKeyReplayed.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartAnsKeyReplayed.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxStartAnsKeyReplayed.workflow_run_id')
     if 'run' not in obj:
-        raise dec.refused('missing member CtxStartAnsKeyReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member CtxStartAnsKeyReplayed.run'))
     raw_v = obj['run']
     f_run = _dec_CtxSendAnsKeyReplayedRun(raw_v, dec)
     return CtxStartAnsKeyReplayed(
@@ -5105,7 +5105,7 @@ def _dec_CtxStartAns(raw: object, dec: WireDecoder) -> CtxStartAns:
         return _dec_CtxStartAnsKeyReplayed(obj, dec)
     elif tag_val == 'refused':
         return _dec_CtxSendAnsRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxStartAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxStartAns'))
 
 
 def _enc_CtxSignalReqTargetRetentionNotKnown(val: CtxSignalReqTargetRetentionNotKnown, enc: WireEncoder) -> dict[str, object]:
@@ -5204,15 +5204,15 @@ def _enc_CtxSignalReq(val: CtxSignalReq, enc: WireEncoder) -> dict[str, object]:
 def _dec_CtxSignalAnsAcceptedAnswerAccepted(raw: object, dec: WireDecoder) -> CtxSignalAnsAcceptedAnswerAccepted:
     obj = dec.expect_dict(raw, 'CtxSignalAnsAcceptedAnswerAccepted')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedAnswerAccepted.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedAnswerAccepted.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CtxSignalAnsAcceptedAnswerAccepted.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedAnswerAccepted.delivery')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedAnswerAccepted.delivery'))
     raw_v = obj['delivery']
     f_delivery = cast('Literal[\'DELIVERED\', \'BUFFERED\']', dec.expect_choice(raw_v, ('DELIVERED', 'BUFFERED',), 'CtxSignalAnsAcceptedAnswerAccepted.delivery'))
     if 'buffered' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedAnswerAccepted.buffered')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedAnswerAccepted.buffered'))
     raw_v = obj['buffered']
     f_buffered = dec.expect_int(raw_v, 'CtxSignalAnsAcceptedAnswerAccepted.buffered')
     return CtxSignalAnsAcceptedAnswerAccepted(
@@ -5225,11 +5225,11 @@ def _dec_CtxSignalAnsAcceptedAnswerAccepted(raw: object, dec: WireDecoder) -> Ct
 def _dec_CtxSignalAnsAcceptedAnswerAlreadyApplied(raw: object, dec: WireDecoder) -> CtxSignalAnsAcceptedAnswerAlreadyApplied:
     obj = dec.expect_dict(raw, 'CtxSignalAnsAcceptedAnswerAlreadyApplied')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedAnswerAlreadyApplied.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedAnswerAlreadyApplied.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CtxSignalAnsAcceptedAnswerAlreadyApplied.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedAnswerAlreadyApplied.delivery')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedAnswerAlreadyApplied.delivery'))
     raw_v = obj['delivery']
     f_delivery = cast('Literal[\'DELIVERED\', \'BUFFERED\']', dec.expect_choice(raw_v, ('DELIVERED', 'BUFFERED',), 'CtxSignalAnsAcceptedAnswerAlreadyApplied.delivery'))
     raw_v = obj.get('buffered')
@@ -5244,7 +5244,7 @@ def _dec_CtxSignalAnsAcceptedAnswerAlreadyApplied(raw: object, dec: WireDecoder)
 def _dec_CtxSignalAnsAcceptedAnswerDuplicate(raw: object, dec: WireDecoder) -> CtxSignalAnsAcceptedAnswerDuplicate:
     obj = dec.expect_dict(raw, 'CtxSignalAnsAcceptedAnswerDuplicate')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedAnswerDuplicate.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedAnswerDuplicate.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CtxSignalAnsAcceptedAnswerDuplicate.signal_seq')
     return CtxSignalAnsAcceptedAnswerDuplicate(
@@ -5261,13 +5261,13 @@ def _dec_CtxSignalAnsAcceptedAnswer(raw: object, dec: WireDecoder) -> CtxSignalA
         return _dec_CtxSignalAnsAcceptedAnswerAlreadyApplied(obj, dec)
     elif tag_val == 'duplicate':
         return _dec_CtxSignalAnsAcceptedAnswerDuplicate(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSignalAnsAcceptedAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSignalAnsAcceptedAnswer'))
 
 
 def _dec_CtxSignalAnsAcceptedSentReceiverRetentionDays(raw: object, dec: WireDecoder) -> CtxSignalAnsAcceptedSentReceiverRetentionDays:
     obj = dec.expect_dict(raw, 'CtxSignalAnsAcceptedSentReceiverRetentionDays')
     if 'days' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedSentReceiverRetentionDays.days')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedSentReceiverRetentionDays.days'))
     raw_v = obj['days']
     f_days = dec.expect_int(raw_v, 'CtxSignalAnsAcceptedSentReceiverRetentionDays.days')
     return CtxSignalAnsAcceptedSentReceiverRetentionDays(
@@ -5287,17 +5287,17 @@ def _dec_CtxSignalAnsAcceptedSentReceiverRetention(raw: object, dec: WireDecoder
         return _dec_CtxSignalAnsAcceptedSentReceiverRetentionDays(obj, dec)
     elif tag_val == 'forever':
         return _dec_CtxSignalAnsAcceptedSentReceiverRetentionForever(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSignalAnsAcceptedSentReceiverRetention')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSignalAnsAcceptedSentReceiverRetention'))
 
 
 def _dec_CtxSignalAnsAcceptedSentReceiver(raw: object, dec: WireDecoder) -> CtxSignalAnsAcceptedSentReceiver:
     obj = dec.expect_dict(raw, 'CtxSignalAnsAcceptedSentReceiver')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedSentReceiver.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedSentReceiver.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxSignalAnsAcceptedSentReceiver.workflow_run_id')
     if 'retention' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedSentReceiver.retention')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedSentReceiver.retention'))
     raw_v = obj['retention']
     f_retention = _dec_CtxSignalAnsAcceptedSentReceiverRetention(raw_v, dec)
     return CtxSignalAnsAcceptedSentReceiver(
@@ -5309,11 +5309,11 @@ def _dec_CtxSignalAnsAcceptedSentReceiver(raw: object, dec: WireDecoder) -> CtxS
 def _dec_CtxSignalAnsAcceptedSent(raw: object, dec: WireDecoder) -> CtxSignalAnsAcceptedSent:
     obj = dec.expect_dict(raw, 'CtxSignalAnsAcceptedSent')
     if 'receiver' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedSent.receiver')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedSent.receiver'))
     raw_v = obj['receiver']
     f_receiver = _dec_CtxSignalAnsAcceptedSentReceiver(raw_v, dec)
     if 'dedup_digest' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAcceptedSent.dedup_digest')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedSent.dedup_digest'))
     raw_v = obj['dedup_digest']
     f_dedup_digest = dec.expect_uuid(raw_v, 'CtxSignalAnsAcceptedSent.dedup_digest')
     return CtxSignalAnsAcceptedSent(
@@ -5325,11 +5325,11 @@ def _dec_CtxSignalAnsAcceptedSent(raw: object, dec: WireDecoder) -> CtxSignalAns
 def _dec_CtxSignalAnsAccepted(raw: object, dec: WireDecoder) -> CtxSignalAnsAccepted:
     obj = dec.expect_dict(raw, 'CtxSignalAnsAccepted')
     if 'answer' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAccepted.answer')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAccepted.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CtxSignalAnsAcceptedAnswer(raw_v, dec)
     if 'sent' not in obj:
-        raise dec.refused('missing member CtxSignalAnsAccepted.sent')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAccepted.sent'))
     raw_v = obj['sent']
     f_sent = _dec_CtxSignalAnsAcceptedSent(raw_v, dec)
     return CtxSignalAnsAccepted(
@@ -5346,11 +5346,11 @@ def _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunEnding(raw: object, dec: Wire
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalRunEnded:
     obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalRunEnded')
     if 'end' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalSignalRefusalRunEnded.end')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalSignalRefusalRunEnded.end'))
     raw_v = obj['end']
     f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxSignalAnsRefusedRefusalSignalRefusalRunEnded.end'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalSignalRefusalRunEnded.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalSignalRefusalRunEnded.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxSignalAnsRefusedRefusalSignalRefusalRunEnded.ended_at')
     return CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(
@@ -5362,7 +5362,7 @@ def _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(raw: object, dec: WireD
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
     obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
     if 'found' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found'))
     raw_v = obj['found']
     f_found = dec.expect_str(raw_v, 'CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
     return CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(
@@ -5378,7 +5378,7 @@ def _dec_CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared(raw: object, dec: Wi
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalBufferFull(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalBufferFull:
     obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalBufferFull')
     if 'buffer_limit' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalSignalRefusalBufferFull.buffer_limit')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalSignalRefusalBufferFull.buffer_limit'))
     raw_v = obj['buffer_limit']
     f_buffer_limit = dec.expect_int(raw_v, 'CtxSignalAnsRefusedRefusalSignalRefusalBufferFull.buffer_limit')
     return CtxSignalAnsRefusedRefusalSignalRefusalBufferFull(
@@ -5389,7 +5389,7 @@ def _dec_CtxSignalAnsRefusedRefusalSignalRefusalBufferFull(raw: object, dec: Wir
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict:
     obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict')
     if 'first_sent_at' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict.first_sent_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict.first_sent_at'))
     raw_v = obj['first_sent_at']
     f_first_sent_at = dec.expect_epoch_micros(raw_v, 'CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict.first_sent_at')
     return CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict(
@@ -5400,11 +5400,11 @@ def _dec_CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict(raw: object, de
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit:
     obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit')
     if 'stored_bytes' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit.stored_bytes')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit.stored_bytes'))
     raw_v = obj['stored_bytes']
     f_stored_bytes = dec.expect_int(raw_v, 'CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit.stored_bytes')
     if 'limit_bytes' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit.limit_bytes')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit.limit_bytes'))
     raw_v = obj['limit_bytes']
     f_limit_bytes = dec.expect_int(raw_v, 'CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit.limit_bytes')
     return CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit(
@@ -5430,13 +5430,13 @@ def _dec_CtxSignalAnsRefusedRefusalSignalRefusal(raw: object, dec: WireDecoder) 
         return _dec_CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict(obj, dec)
     elif tag_val == 'payload_over_limit':
         return _dec_CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSignalAnsRefusedRefusalSignalRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSignalAnsRefusedRefusalSignalRefusal'))
 
 
 def _dec_CtxSignalAnsRefusedRefusalSignal(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignal:
     obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignal')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalSignal.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalSignal.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxSignalAnsRefusedRefusalSignalRefusal(raw_v, dec)
     return CtxSignalAnsRefusedRefusalSignal(
@@ -5447,7 +5447,7 @@ def _dec_CtxSignalAnsRefusedRefusalSignal(raw: object, dec: WireDecoder) -> CtxS
 def _dec_CtxSignalAnsRefusedRefusalAbsent(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalAbsent:
     obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalAbsent')
     if 'reason' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefusedRefusalAbsent.reason')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalAbsent.reason'))
     raw_v = obj['reason']
     f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxSignalAnsRefusedRefusalAbsent.reason'))
     return CtxSignalAnsRefusedRefusalAbsent(
@@ -5462,13 +5462,13 @@ def _dec_CtxSignalAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxSignalA
         return _dec_CtxSignalAnsRefusedRefusalSignal(obj, dec)
     elif tag_val == 'absent':
         return _dec_CtxSignalAnsRefusedRefusalAbsent(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSignalAnsRefusedRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSignalAnsRefusedRefusal'))
 
 
 def _dec_CtxSignalAnsRefused(raw: object, dec: WireDecoder) -> CtxSignalAnsRefused:
     obj = dec.expect_dict(raw, 'CtxSignalAnsRefused')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxSignalAnsRefused.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefused.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxSignalAnsRefusedRefusal(raw_v, dec)
     return CtxSignalAnsRefused(
@@ -5483,7 +5483,7 @@ def _dec_CtxSignalAns(raw: object, dec: WireDecoder) -> CtxSignalAns:
         return _dec_CtxSignalAnsAccepted(obj, dec)
     elif tag_val == 'refused':
         return _dec_CtxSignalAnsRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSignalAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSignalAns'))
 
 
 def _enc_CtxSignalOrStartReqStart(val: CtxSignalOrStartReqStart, enc: WireEncoder) -> dict[str, object]:
@@ -5524,27 +5524,27 @@ def _enc_CtxSignalOrStartReq(val: CtxSignalOrStartReq, enc: WireEncoder) -> dict
 def _dec_CtxSignalOrStartAnsStartedWithSignal(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsStartedWithSignal:
     obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsStartedWithSignal')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsStartedWithSignal.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsStartedWithSignal.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxSignalOrStartAnsStartedWithSignal.workflow_run_id')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsStartedWithSignal.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsStartedWithSignal.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CtxSignalOrStartAnsStartedWithSignal.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsStartedWithSignal.delivery')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsStartedWithSignal.delivery'))
     raw_v = obj['delivery']
     f_delivery = cast('Literal[\'DELIVERED\', \'BUFFERED\']', dec.expect_choice(raw_v, ('DELIVERED', 'BUFFERED',), 'CtxSignalOrStartAnsStartedWithSignal.delivery'))
     if 'buffered' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsStartedWithSignal.buffered')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsStartedWithSignal.buffered'))
     raw_v = obj['buffered']
     f_buffered = dec.expect_int(raw_v, 'CtxSignalOrStartAnsStartedWithSignal.buffered')
     if 'limit' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsStartedWithSignal.limit')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsStartedWithSignal.limit'))
     raw_v = obj['limit']
     f_limit = _dec_CtxSendAnsSentLimit(raw_v, dec)
     if 'sent' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsStartedWithSignal.sent')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsStartedWithSignal.sent'))
     raw_v = obj['sent']
     f_sent = _dec_CtxSignalAnsAcceptedSent(raw_v, dec)
     return CtxSignalOrStartAnsStartedWithSignal(
@@ -5560,15 +5560,15 @@ def _dec_CtxSignalOrStartAnsStartedWithSignal(raw: object, dec: WireDecoder) -> 
 def _dec_CtxSignalOrStartAnsSignaledOpenRun(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsSignaledOpenRun:
     obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsSignaledOpenRun')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsSignaledOpenRun.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsSignaledOpenRun.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxSignalOrStartAnsSignaledOpenRun.workflow_run_id')
     if 'answer' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsSignaledOpenRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsSignaledOpenRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CtxSignalAnsAcceptedAnswer(raw_v, dec)
     if 'sent' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsSignaledOpenRun.sent')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsSignaledOpenRun.sent'))
     raw_v = obj['sent']
     f_sent = _dec_CtxSignalAnsAcceptedSent(raw_v, dec)
     return CtxSignalOrStartAnsSignaledOpenRun(
@@ -5581,7 +5581,7 @@ def _dec_CtxSignalOrStartAnsSignaledOpenRun(raw: object, dec: WireDecoder) -> Ct
 def _dec_CtxSignalOrStartAnsRefusedRefusalKeyRunEnding(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalKeyRunEnding:
     obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalKeyRunEnding')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsRefusedRefusalKeyRunEnding.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsRefusedRefusalKeyRunEnding.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxSignalOrStartAnsRefusedRefusalKeyRunEnding.workflow_run_id')
     return CtxSignalOrStartAnsRefusedRefusalKeyRunEnding(
@@ -5592,7 +5592,7 @@ def _dec_CtxSignalOrStartAnsRefusedRefusalKeyRunEnding(raw: object, dec: WireDec
 def _dec_CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow:
     obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow.workflow_run_id')
     raw_v = obj.get('window_ends_at')
@@ -5606,7 +5606,7 @@ def _dec_CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow(raw: object, d
 def _dec_CtxSignalOrStartAnsRefusedRefusalStart(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalStart:
     obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalStart')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsRefusedRefusalStart.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsRefusedRefusalStart.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxSendAnsRefusedRefusal(raw_v, dec)
     return CtxSignalOrStartAnsRefusedRefusalStart(
@@ -5625,13 +5625,13 @@ def _dec_CtxSignalOrStartAnsRefusedRefusal(raw: object, dec: WireDecoder) -> Ctx
         return _dec_CtxSignalAnsRefusedRefusalSignal(obj, dec)
     elif tag_val == 'start':
         return _dec_CtxSignalOrStartAnsRefusedRefusalStart(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSignalOrStartAnsRefusedRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSignalOrStartAnsRefusedRefusal'))
 
 
 def _dec_CtxSignalOrStartAnsRefused(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefused:
     obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefused')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxSignalOrStartAnsRefused.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsRefused.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxSignalOrStartAnsRefusedRefusal(raw_v, dec)
     return CtxSignalOrStartAnsRefused(
@@ -5648,7 +5648,7 @@ def _dec_CtxSignalOrStartAns(raw: object, dec: WireDecoder) -> CtxSignalOrStartA
         return _dec_CtxSignalOrStartAnsSignaledOpenRun(obj, dec)
     elif tag_val == 'refused':
         return _dec_CtxSignalOrStartAnsRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxSignalOrStartAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSignalOrStartAns'))
 
 
 def _enc_CtxReplyReqReceived(val: CtxReplyReqReceived, enc: WireEncoder) -> dict[str, object]:
@@ -5713,7 +5713,7 @@ def _enc_CtxRequestEndReq(val: CtxRequestEndReq, enc: WireEncoder) -> dict[str, 
 def _dec_CtxRequestEndAnsAnsweredAnswerRecorded(raw: object, dec: WireDecoder) -> CtxRequestEndAnsAnsweredAnswerRecorded:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsAnsweredAnswerRecorded')
     if 'window_ends_at' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsAnsweredAnswerRecorded.window_ends_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsAnsweredAnswerRecorded.window_ends_at'))
     raw_v = obj['window_ends_at']
     f_window_ends_at = dec.expect_epoch_micros(raw_v, 'CtxRequestEndAnsAnsweredAnswerRecorded.window_ends_at')
     return CtxRequestEndAnsAnsweredAnswerRecorded(
@@ -5724,7 +5724,7 @@ def _dec_CtxRequestEndAnsAnsweredAnswerRecorded(raw: object, dec: WireDecoder) -
 def _dec_CtxRequestEndAnsAnsweredAnswerAlreadyRequested(raw: object, dec: WireDecoder) -> CtxRequestEndAnsAnsweredAnswerAlreadyRequested:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsAnsweredAnswerAlreadyRequested')
     if 'window_ends_at' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsAnsweredAnswerAlreadyRequested.window_ends_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsAnsweredAnswerAlreadyRequested.window_ends_at'))
     raw_v = obj['window_ends_at']
     f_window_ends_at = dec.expect_epoch_micros(raw_v, 'CtxRequestEndAnsAnsweredAnswerAlreadyRequested.window_ends_at')
     return CtxRequestEndAnsAnsweredAnswerAlreadyRequested(
@@ -5735,7 +5735,7 @@ def _dec_CtxRequestEndAnsAnsweredAnswerAlreadyRequested(raw: object, dec: WireDe
 def _dec_CtxRequestEndAnsAnsweredAnswerAlreadyApplied(raw: object, dec: WireDecoder) -> CtxRequestEndAnsAnsweredAnswerAlreadyApplied:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsAnsweredAnswerAlreadyApplied')
     if 'window_ends_at' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsAnsweredAnswerAlreadyApplied.window_ends_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsAnsweredAnswerAlreadyApplied.window_ends_at'))
     raw_v = obj['window_ends_at']
     f_window_ends_at = dec.expect_epoch_micros(raw_v, 'CtxRequestEndAnsAnsweredAnswerAlreadyApplied.window_ends_at')
     return CtxRequestEndAnsAnsweredAnswerAlreadyApplied(
@@ -5752,13 +5752,13 @@ def _dec_CtxRequestEndAnsAnsweredAnswer(raw: object, dec: WireDecoder) -> CtxReq
         return _dec_CtxRequestEndAnsAnsweredAnswerAlreadyRequested(obj, dec)
     elif tag_val == 'already_applied':
         return _dec_CtxRequestEndAnsAnsweredAnswerAlreadyApplied(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxRequestEndAnsAnsweredAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRequestEndAnsAnsweredAnswer'))
 
 
 def _dec_CtxRequestEndAnsAnswered(raw: object, dec: WireDecoder) -> CtxRequestEndAnsAnswered:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsAnswered')
     if 'answer' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsAnswered.answer')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsAnswered.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CtxRequestEndAnsAnsweredAnswer(raw_v, dec)
     return CtxRequestEndAnsAnswered(
@@ -5769,7 +5769,7 @@ def _dec_CtxRequestEndAnsAnswered(raw: object, dec: WireDecoder) -> CtxRequestEn
 def _dec_CtxRequestEndAnsRefusedRefusalNotAllowedInState(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusalNotAllowedInState:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsRefusedRefusalNotAllowedInState')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsRefusedRefusalNotAllowedInState.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsRefusedRefusalNotAllowedInState.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'QUARANTINED_WHILE_PAUSED\', \'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'CtxRequestEndAnsRefusedRefusalNotAllowedInState.state'))
     return CtxRequestEndAnsRefusedRefusalNotAllowedInState(
@@ -5780,11 +5780,11 @@ def _dec_CtxRequestEndAnsRefusedRefusalNotAllowedInState(raw: object, dec: WireD
 def _dec_CtxRequestEndAnsRefusedRefusalRunAlreadyEnded(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusalRunAlreadyEnded:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsRefusedRefusalRunAlreadyEnded')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsRefusedRefusalRunAlreadyEnded.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsRefusedRefusalRunAlreadyEnded.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'QUARANTINED_WHILE_PAUSED\', \'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'CtxRequestEndAnsRefusedRefusalRunAlreadyEnded.state'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsRefusedRefusalRunAlreadyEnded.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsRefusedRefusalRunAlreadyEnded.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxRequestEndAnsRefusedRefusalRunAlreadyEnded.ended_at')
     return CtxRequestEndAnsRefusedRefusalRunAlreadyEnded(
@@ -5820,13 +5820,13 @@ def _dec_CtxRequestEndAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxReq
         return _dec_CtxRequestEndAnsRefusedRefusalCommandOnOwnRun(obj, dec)
     elif tag_val == 'request_record_lost_to_retention':
         return _dec_CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxRequestEndAnsRefusedRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRequestEndAnsRefusedRefusal'))
 
 
 def _dec_CtxRequestEndAnsRefused(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefused:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsRefused')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsRefused.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsRefused.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxRequestEndAnsRefusedRefusal(raw_v, dec)
     return CtxRequestEndAnsRefused(
@@ -5837,7 +5837,7 @@ def _dec_CtxRequestEndAnsRefused(raw: object, dec: WireDecoder) -> CtxRequestEnd
 def _dec_CtxRequestEndAnsAbsent(raw: object, dec: WireDecoder) -> CtxRequestEndAnsAbsent:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsAbsent')
     if 'reason' not in obj:
-        raise dec.refused('missing member CtxRequestEndAnsAbsent.reason')
+        raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsAbsent.reason'))
     raw_v = obj['reason']
     f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxRequestEndAnsAbsent.reason'))
     return CtxRequestEndAnsAbsent(
@@ -5854,7 +5854,7 @@ def _dec_CtxRequestEndAns(raw: object, dec: WireDecoder) -> CtxRequestEndAns:
         return _dec_CtxRequestEndAnsRefused(obj, dec)
     elif tag_val == 'absent':
         return _dec_CtxRequestEndAnsAbsent(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxRequestEndAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRequestEndAns'))
 
 
 def _enc_CtxCommandWorkflowRunReqActionPause(val: CtxCommandWorkflowRunReqActionPause, enc: WireEncoder) -> dict[str, object]:
@@ -5933,7 +5933,7 @@ def _enc_CtxCommandWorkflowRunReq(val: CtxCommandWorkflowRunReq, enc: WireEncode
 def _dec_CtxCommandWorkflowRunAnsAnsweredAnswerApplied(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsAnsweredAnswerApplied:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsAnsweredAnswerApplied')
     if 'applied_at' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsAnsweredAnswerApplied.applied_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsAnsweredAnswerApplied.applied_at'))
     raw_v = obj['applied_at']
     f_applied_at = dec.expect_epoch_micros(raw_v, 'CtxCommandWorkflowRunAnsAnsweredAnswerApplied.applied_at')
     return CtxCommandWorkflowRunAnsAnsweredAnswerApplied(
@@ -5944,7 +5944,7 @@ def _dec_CtxCommandWorkflowRunAnsAnsweredAnswerApplied(raw: object, dec: WireDec
 def _dec_CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied')
     if 'applied_at' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied.applied_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied.applied_at'))
     raw_v = obj['applied_at']
     f_applied_at = dec.expect_epoch_micros(raw_v, 'CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied.applied_at')
     return CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied(
@@ -5955,7 +5955,7 @@ def _dec_CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied(raw: object, dec: 
 def _dec_CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'QUARANTINED_WHILE_PAUSED\', \'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState.state'))
     return CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState(
@@ -5966,11 +5966,11 @@ def _dec_CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState(raw: object,
 def _dec_CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded')
     if 'version' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded.version')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded.version')
     if 'applied_at' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded.applied_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded.applied_at'))
     raw_v = obj['applied_at']
     f_applied_at = dec.expect_epoch_micros(raw_v, 'CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded.applied_at')
     return CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded(
@@ -5990,13 +5990,13 @@ def _dec_CtxCommandWorkflowRunAnsAnsweredAnswer(raw: object, dec: WireDecoder) -
         return _dec_CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState(obj, dec)
     elif tag_val == 'version_move_recorded':
         return _dec_CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxCommandWorkflowRunAnsAnsweredAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxCommandWorkflowRunAnsAnsweredAnswer'))
 
 
 def _dec_CtxCommandWorkflowRunAnsAnswered(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsAnswered:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsAnswered')
     if 'answer' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsAnswered.answer')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsAnswered.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CtxCommandWorkflowRunAnsAnsweredAnswer(raw_v, dec)
     return CtxCommandWorkflowRunAnsAnswered(
@@ -6007,7 +6007,7 @@ def _dec_CtxCommandWorkflowRunAnsAnswered(raw: object, dec: WireDecoder) -> CtxC
 def _dec_CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'QUARANTINED_WHILE_PAUSED\', \'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined.state'))
     return CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined(
@@ -6018,7 +6018,7 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined(raw: object, dec: 
 def _dec_CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent')
     if 'current' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent.current')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent.current'))
     raw_v = obj['current']
     f_current = dec.expect_decimal_int(raw_v, 'CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent.current')
     return CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent(
@@ -6029,7 +6029,7 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent(raw: object,
 def _dec_CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention')
     if 'deleted_below' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention.deleted_below')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention.deleted_below'))
     raw_v = obj['deleted_below']
     f_deleted_below = dec.expect_epoch_micros(raw_v, 'CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention.deleted_below')
     return CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(
@@ -6040,7 +6040,7 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(raw:
 def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered')
     if 'version' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered.version')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered.version')
     return CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(
@@ -6051,7 +6051,7 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(raw: object,
 def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit')
     if 'version' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit.version')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit.version')
     return CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit(
@@ -6062,11 +6062,11 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit(raw: o
 def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal')
     if 'version' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal.version')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal.version')
     if 'signal' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal.signal')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal.signal'))
     raw_v = obj['signal']
     f_signal = dec.expect_str(raw_v, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal.signal')
     return CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal(
@@ -6098,13 +6098,13 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -
         return _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit(obj, dec)
     elif tag_val == 'version_move_drops_buffered_signal':
         return _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxCommandWorkflowRunAnsRefusedRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxCommandWorkflowRunAnsRefusedRefusal'))
 
 
 def _dec_CtxCommandWorkflowRunAnsRefused(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefused:
     obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefused')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxCommandWorkflowRunAnsRefused.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxCommandWorkflowRunAnsRefused.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxCommandWorkflowRunAnsRefusedRefusal(raw_v, dec)
     return CtxCommandWorkflowRunAnsRefused(
@@ -6121,7 +6121,7 @@ def _dec_CtxCommandWorkflowRunAns(raw: object, dec: WireDecoder) -> CtxCommandWo
         return _dec_CtxCommandWorkflowRunAnsRefused(obj, dec)
     elif tag_val == 'absent':
         return _dec_CtxRequestEndAnsAbsent(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxCommandWorkflowRunAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxCommandWorkflowRunAns'))
 
 
 def _enc_CtxCancelTaskRunReqTarget(val: CtxCancelTaskRunReqTarget, enc: WireEncoder) -> dict[str, object]:
@@ -6168,11 +6168,11 @@ def _enc_CtxCancelTaskRunReq(val: CtxCancelTaskRunReq, enc: WireEncoder) -> dict
 def _dec_CtxCancelTaskRunAnsApplied(raw: object, dec: WireDecoder) -> CtxCancelTaskRunAnsApplied:
     obj = dec.expect_dict(raw, 'CtxCancelTaskRunAnsApplied')
     if 'applied_at' not in obj:
-        raise dec.refused('missing member CtxCancelTaskRunAnsApplied.applied_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxCancelTaskRunAnsApplied.applied_at'))
     raw_v = obj['applied_at']
     f_applied_at = dec.expect_epoch_micros(raw_v, 'CtxCancelTaskRunAnsApplied.applied_at')
     if 'answer' not in obj:
-        raise dec.refused('missing member CtxCancelTaskRunAnsApplied.answer')
+        raise WireDecodeError(dec.in_answer('missing member CtxCancelTaskRunAnsApplied.answer'))
     raw_v = obj['answer']
     f_answer = cast('Literal[\'APPLIED\', \'STOP_REQUESTED\']', dec.expect_choice(raw_v, ('APPLIED', 'STOP_REQUESTED',), 'CtxCancelTaskRunAnsApplied.answer'))
     return CtxCancelTaskRunAnsApplied(
@@ -6184,7 +6184,7 @@ def _dec_CtxCancelTaskRunAnsApplied(raw: object, dec: WireDecoder) -> CtxCancelT
 def _dec_CtxCancelTaskRunAnsAlreadyCancelling(raw: object, dec: WireDecoder) -> CtxCancelTaskRunAnsAlreadyCancelling:
     obj = dec.expect_dict(raw, 'CtxCancelTaskRunAnsAlreadyCancelling')
     if 'stop_requested_at' not in obj:
-        raise dec.refused('missing member CtxCancelTaskRunAnsAlreadyCancelling.stop_requested_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxCancelTaskRunAnsAlreadyCancelling.stop_requested_at'))
     raw_v = obj['stop_requested_at']
     f_stop_requested_at = dec.expect_epoch_micros(raw_v, 'CtxCancelTaskRunAnsAlreadyCancelling.stop_requested_at')
     return CtxCancelTaskRunAnsAlreadyCancelling(
@@ -6195,11 +6195,11 @@ def _dec_CtxCancelTaskRunAnsAlreadyCancelling(raw: object, dec: WireDecoder) -> 
 def _dec_CtxCancelTaskRunAnsAlreadyEnded(raw: object, dec: WireDecoder) -> CtxCancelTaskRunAnsAlreadyEnded:
     obj = dec.expect_dict(raw, 'CtxCancelTaskRunAnsAlreadyEnded')
     if 'outcome' not in obj:
-        raise dec.refused('missing member CtxCancelTaskRunAnsAlreadyEnded.outcome')
+        raise WireDecodeError(dec.in_answer('missing member CtxCancelTaskRunAnsAlreadyEnded.outcome'))
     raw_v = obj['outcome']
     f_outcome = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxCancelTaskRunAnsAlreadyEnded.outcome'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxCancelTaskRunAnsAlreadyEnded.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxCancelTaskRunAnsAlreadyEnded.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxCancelTaskRunAnsAlreadyEnded.ended_at')
     return CtxCancelTaskRunAnsAlreadyEnded(
@@ -6216,7 +6216,7 @@ def _dec_CtxCancelTaskRunAnsRefusedTaskRunning(raw: object, dec: WireDecoder) ->
 def _dec_CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun(raw: object, dec: WireDecoder) -> CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun:
     obj = dec.expect_dict(raw, 'CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun.workflow_run_id')
     return CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun(
@@ -6227,7 +6227,7 @@ def _dec_CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun(raw: object, dec: WireDec
 def _dec_CtxCancelTaskRunAnsRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxCancelTaskRunAnsRunOfAnotherDefinition:
     obj = dec.expect_dict(raw, 'CtxCancelTaskRunAnsRunOfAnotherDefinition')
     if 'found' not in obj:
-        raise dec.refused('missing member CtxCancelTaskRunAnsRunOfAnotherDefinition.found')
+        raise WireDecodeError(dec.in_answer('missing member CtxCancelTaskRunAnsRunOfAnotherDefinition.found'))
     raw_v = obj['found']
     f_found = dec.expect_str(raw_v, 'CtxCancelTaskRunAnsRunOfAnotherDefinition.found')
     return CtxCancelTaskRunAnsRunOfAnotherDefinition(
@@ -6252,7 +6252,7 @@ def _dec_CtxCancelTaskRunAns(raw: object, dec: WireDecoder) -> CtxCancelTaskRunA
         return _dec_CtxCancelTaskRunAnsRunOfAnotherDefinition(obj, dec)
     elif tag_val == 'absent':
         return _dec_CtxRequestEndAnsAbsent(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxCancelTaskRunAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxCancelTaskRunAns'))
 
 
 def _enc_CtxReadOtherRunReqTargetWorkflowRunRun(val: CtxReadOtherRunReqTargetWorkflowRunRun, enc: WireEncoder) -> dict[str, object]:
@@ -6337,11 +6337,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByCaller(raw: object, 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire')
     if 'schedule' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire.schedule')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire.schedule'))
     raw_v = obj['schedule']
     f_schedule = dec.expect_str(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire.schedule')
     if 'fire_time' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire.fire_time')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire.fire_time'))
     raw_v = obj['fire_time']
     f_fire_time = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire.fire_time')
     return CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire(
@@ -6353,11 +6353,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire(raw: object,
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun')
     if 'kind' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun.kind')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun.kind'))
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun.id')
     return CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun(
@@ -6369,7 +6369,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun(raw: object, 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRun:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRun')
     if 'run' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRun.run')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRun.run'))
     raw_v = obj['run']
     f_run = _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRunRun(raw_v, dec)
     raw_v = obj.get('step')
@@ -6383,11 +6383,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByRun(raw: object, dec
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource')
     if 'kind' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource.kind')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource.kind'))
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource.id')
     return CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource(
@@ -6399,7 +6399,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource(raw: object,
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOf(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOf:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOf')
     if 'source' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOf.source')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOf.source'))
     raw_v = obj['source']
     f_source = _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOfSource(raw_v, dec)
     return CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOf(
@@ -6410,7 +6410,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOf(raw: object, dec: 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginEndHookOf(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunOriginEndHookOf:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginEndHookOf')
     if 'run' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginEndHookOf.run')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunOriginEndHookOf.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunOriginEndHookOf.run')
     raw_v = obj.get('step')
@@ -6434,13 +6434,13 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunOrigin(raw: object, dec: WireDec
         return _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginRerunOf(obj, dec)
     elif tag_val == 'end_hook_of':
         return _dec_CtxReadOtherRunAnsWorkflowStateStateRunOriginEndHookOf(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateRunOrigin')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateRunOrigin'))
 
 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded')
     if 'text' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded.text')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded.text'))
     raw_v = obj['text']
     f_text = dec.expect_str(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded.text')
     return CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded(
@@ -6451,7 +6451,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded(raw: objec
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootTaskRun:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootTaskRun')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootTaskRun.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootTaskRun.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootTaskRun.id')
     return CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootTaskRun(
@@ -6462,7 +6462,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootTa
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootWorkflowRun:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootWorkflowRun')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootWorkflowRun.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
     return CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootWorkflowRun(
@@ -6473,7 +6473,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootWo
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSchedule:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSchedule')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSchedule.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSchedule.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSchedule.id')
     return CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSchedule(
@@ -6484,7 +6484,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSc
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootHeldCall:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootHeldCall')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootHeldCall.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootHeldCall.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootHeldCall.id')
     return CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootHeldCall(
@@ -6503,17 +6503,17 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRoot(r
         return _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootSchedule(obj, dec)
     elif tag_val == 'held_call':
         return _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRootHeldCall(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRoot')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRoot'))
 
 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased')
     if 'role' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased.role')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased.role'))
     raw_v = obj['role']
     f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased.role'))
     if 'root' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased.root')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased.root'))
     raw_v = obj['root']
     f_root = _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErasedRoot(raw_v, dec)
     return CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(
@@ -6525,7 +6525,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(raw: 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErased(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErased:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(raw_v, dec)
     return CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErased(
@@ -6540,25 +6540,25 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKey(raw: object, dec:
         return _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKey')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKey'))
 
 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRunQuarantine(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRunQuarantine:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.id'))
     raw_v = obj['id']
     f_id = dec.expect_decimal_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.id')
     if 'reason' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
     raw_v = obj['reason']
     f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.detail')
     if 'since' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.since')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.since'))
     raw_v = obj['since']
     f_since = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.since')
     return CtxReadOtherRunAnsWorkflowStateStateRunQuarantine(
@@ -6572,51 +6572,51 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunQuarantine(raw: object, dec: Wir
 def _dec_CtxReadOtherRunAnsWorkflowStateStateRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateRun:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateRun')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.workflow_run_id')
     if 'root_workflow_run_id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.root_workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.root_workflow_run_id'))
     raw_v = obj['root_workflow_run_id']
     f_root_workflow_run_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.root_workflow_run_id')
     if 'workflow_name' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.workflow_name')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.workflow_name'))
     raw_v = obj['workflow_name']
     f_workflow_name = dec.expect_str(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.workflow_name')
     if 'version' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.version')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.version')
     if 'form' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.form')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.form'))
     raw_v = obj['form']
     f_form = cast('Literal[\'GRAPH\', \'DURABLE_FUNCTION\']', dec.expect_choice(raw_v, ('GRAPH', 'DURABLE_FUNCTION',), 'CtxReadOtherRunAnsWorkflowStateStateRun.form'))
     if 'origin' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.origin')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.origin'))
     raw_v = obj['origin']
     f_origin = _dec_CtxReadOtherRunAnsWorkflowStateStateRunOrigin(raw_v, dec)
     raw_v = obj.get('idempotency_key')
     f_idempotency_key = None if raw_v is None else _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKey(raw_v, dec)
     if 'depth' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.depth')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.depth'))
     raw_v = obj['depth']
     f_depth = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.depth')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'QUARANTINED_WHILE_PAUSED\', \'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'CtxReadOtherRunAnsWorkflowStateStateRun.state'))
     if 'state_code' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.state_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.state_code'))
     raw_v = obj['state_code']
     f_state_code = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'QUARANTINED_WHILE_PAUSED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'ENDED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'QUARANTINED_WHILE_PAUSED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'ENDED',), 'CtxReadOtherRunAnsWorkflowStateStateRun.state_code'))
     if 'allowed_commands' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.allowed_commands')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.allowed_commands'))
     raw_v = obj['allowed_commands']
     f_allowed_commands = cast('tuple[Literal[\'PAUSE\', \'RESUME\', \'UNBLOCK\', \'FAIL\', \'CANCEL\', \'REQUEST_END\', \'MOVE_TO_VERSION\'], ...]', tuple(cast('Literal[\'PAUSE\', \'RESUME\', \'UNBLOCK\', \'FAIL\', \'CANCEL\', \'REQUEST_END\', \'MOVE_TO_VERSION\']', dec.expect_choice(item_0, ('PAUSE', 'RESUME', 'UNBLOCK', 'FAIL', 'CANCEL', 'REQUEST_END', 'MOVE_TO_VERSION',), 'CtxReadOtherRunAnsWorkflowStateStateRun.allowed_commands')) for item_0 in dec.expect_list(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.allowed_commands')))
     raw_v = obj.get('end_kind')
     f_end_kind = None if raw_v is None else cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxReadOtherRunAnsWorkflowStateStateRun.end_kind'))
     if 'limit_place' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.limit_place')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.limit_place'))
     raw_v = obj['limit_place']
     f_limit_place = cast('Literal[\'NO_RUN_LIMIT\', \'HOLDS_PLACE\', \'WAITS_FOR_PLACE\', \'ARRIVES_WHEN_DUE\', \'PLACE_RELEASED\']', dec.expect_choice(raw_v, ('NO_RUN_LIMIT', 'HOLDS_PLACE', 'WAITS_FOR_PLACE', 'ARRIVES_WHEN_DUE', 'PLACE_RELEASED',), 'CtxReadOtherRunAnsWorkflowStateStateRun.limit_place'))
     raw_v = obj.get('build_stage')
@@ -6626,11 +6626,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRun(raw: object, dec: WireDecoder) 
     raw_v = obj.get('segment_first_seq')
     f_segment_first_seq = None if raw_v is None else dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.segment_first_seq')
     if 'open_steps' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.open_steps')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.open_steps'))
     raw_v = obj['open_steps']
     f_open_steps = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.open_steps')
     if 'failed_steps' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.failed_steps')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.failed_steps'))
     raw_v = obj['failed_steps']
     f_failed_steps = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.failed_steps')
     raw_v = obj.get('pause_reason')
@@ -6650,11 +6650,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRun(raw: object, dec: WireDecoder) 
     raw_v = obj.get('trace_id')
     f_trace_id = None if raw_v is None else dec.expect_str(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.trace_id')
     if 'started_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.started_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.started_at'))
     raw_v = obj['started_at']
     f_started_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.started_at')
     if 'due_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.due_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.due_at')
     raw_v = obj.get('ended_at')
@@ -6670,11 +6670,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRun(raw: object, dec: WireDecoder) 
     raw_v = obj.get('wake_up_worker_id')
     f_wake_up_worker_id = None if raw_v is None else dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.wake_up_worker_id')
     if 'wake_up_crash_count' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.wake_up_crash_count')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.wake_up_crash_count'))
     raw_v = obj['wake_up_crash_count']
     f_wake_up_crash_count = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.wake_up_crash_count')
     if 'wake_up_suspect_count' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateRun.wake_up_suspect_count')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRun.wake_up_suspect_count'))
     raw_v = obj['wake_up_suspect_count']
     f_wake_up_suspect_count = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateRun.wake_up_suspect_count')
     return CtxReadOtherRunAnsWorkflowStateStateRun(
@@ -6720,11 +6720,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRun(raw: object, dec: WireDecoder) 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'WAITING\', \'CLAIMED\', \'WAITS_FOR_LIMIT_PLACE\', \'ARRIVES_WHEN_DUE\']', dec.expect_choice(raw_v, ('WAITING', 'CLAIMED', 'WAITS_FOR_LIMIT_PLACE', 'ARRIVES_WHEN_DUE',), 'CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.state'))
     if 'due_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.due_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.due_at')
     raw_v = obj.get('arrives_at')
@@ -6738,7 +6738,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp(raw: object, dec: WireDe
     raw_v = obj.get('worker_id')
     f_worker_id = None if raw_v is None else dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.worker_id')
     if 'priority' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.priority')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.priority'))
     raw_v = obj['priority']
     f_priority = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp.priority')
     return CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp(
@@ -6756,7 +6756,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateLiveWakeUp(raw: object, dec: WireDe
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded.value')
     return CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded(
@@ -6767,7 +6767,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded(raw: objec
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueErased(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueErased:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(raw_v, dec)
     return CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueErased(
@@ -6782,7 +6782,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompletedValue(raw: object, dec:
         return _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompletedValueErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateEndCompletedValue')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateEndCompletedValue'))
 
 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompleted(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndCompleted:
@@ -6790,7 +6790,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompleted(raw: object, dec: Wire
     raw_v = obj.get('value')
     f_value = None if raw_v is None else _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompletedValue(raw_v, dec)
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndCompleted.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndCompleted.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndCompleted.ended_at')
     return CtxReadOtherRunAnsWorkflowStateStateEndCompleted(
@@ -6802,7 +6802,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCompleted(raw: object, dec: Wire
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded.value')
     return CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded(
@@ -6813,7 +6813,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded(raw: object, d
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailedDataErased(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndFailedDataErased:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndFailedDataErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndFailedDataErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndFailedDataErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(raw_v, dec)
     return CtxReadOtherRunAnsWorkflowStateStateEndFailedDataErased(
@@ -6828,13 +6828,13 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailedData(raw: object, dec: Wir
         return _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailedDataDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailedDataErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateEndFailedData')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateEndFailedData'))
 
 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailed(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndFailed:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndFailed')
     if 'code' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndFailed.code')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndFailed.code'))
     raw_v = obj['code']
     f_code = dec.expect_str(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndFailed.code')
     raw_v = obj.get('message')
@@ -6842,7 +6842,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailed(raw: object, dec: WireDec
     raw_v = obj.get('data')
     f_data = None if raw_v is None else _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailedData(raw_v, dec)
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndFailed.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndFailed.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndFailed.ended_at')
     return CtxReadOtherRunAnsWorkflowStateStateEndFailed(
@@ -6856,7 +6856,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndFailed(raw: object, dec: WireDec
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn')
     if 'code' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     raw_v = obj['code']
     f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     return CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(
@@ -6867,7 +6867,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(raw: ob
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'FAILED_BY_OPERATOR\', \'FAILED_BY_RUN\', \'END_JOIN_NOT_MET\']', dec.expect_choice(raw_v, ('FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET',), 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause.cause'))
     return CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause(
@@ -6882,19 +6882,19 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCode(raw: object, d
         return _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(obj, dec)
     elif tag_val == 'workflow_failure_cause':
         return _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCode')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCode'))
 
 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure')
     if 'code' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure.code')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure.code'))
     raw_v = obj['code']
     f_code = _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCode(raw_v, dec)
     raw_v = obj.get('message')
     f_message = None if raw_v is None else dec.expect_str(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure.message')
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure.ended_at')
     return CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure(
@@ -6907,11 +6907,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailure(raw: object, dec: 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCancelled(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndCancelled:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndCancelled')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndCancelled.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndCancelled.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'CtxReadOtherRunAnsWorkflowStateStateEndCancelled.cause'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndCancelled.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndCancelled.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndCancelled.ended_at')
     return CtxReadOtherRunAnsWorkflowStateStateEndCancelled(
@@ -6923,11 +6923,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndCancelled(raw: object, dec: Wire
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed.cause'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed.ended_at')
     return CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed(
@@ -6939,15 +6939,15 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndDeadlinePassed(raw: object, dec:
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet')
     if 'not_completed' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.not_completed')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.not_completed'))
     raw_v = obj['not_completed']
     f_not_completed = tuple(dec.expect_str(item_0, 'CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.not_completed'))
     if 'total' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.total')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.total'))
     raw_v = obj['total']
     f_total = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.total')
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet.ended_at')
     return CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet(
@@ -6960,11 +6960,11 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet(raw: object, dec: 
 def _dec_CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(raw_v, dec)
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased.ended_at')
     return CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased(
@@ -6990,13 +6990,13 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEnd(raw: object, dec: WireDecoder) 
         return _dec_CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMet(obj, dec)
     elif tag_val == 'end_join_not_met_erased':
         return _dec_CtxReadOtherRunAnsWorkflowStateStateEndEndJoinNotMetErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateEnd')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsWorkflowStateStateEnd'))
 
 
 def _dec_CtxReadOtherRunAnsWorkflowStateState(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowStateState:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowStateState')
     if 'run' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowStateState.run')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateState.run'))
     raw_v = obj['run']
     f_run = _dec_CtxReadOtherRunAnsWorkflowStateStateRun(raw_v, dec)
     raw_v = obj.get('live_wake_up')
@@ -7013,7 +7013,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateState(raw: object, dec: WireDecoder) -> 
 def _dec_CtxReadOtherRunAnsWorkflowState(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowState:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowState')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowState.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowState.state'))
     raw_v = obj['state']
     f_state = _dec_CtxReadOtherRunAnsWorkflowStateState(raw_v, dec)
     return CtxReadOtherRunAnsWorkflowState(
@@ -7024,7 +7024,7 @@ def _dec_CtxReadOtherRunAnsWorkflowState(raw: object, dec: WireDecoder) -> CtxRe
 def _dec_CtxReadOtherRunAnsTaskStateStateRunQueueNamed(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateRunQueueNamed:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateRunQueueNamed')
     if 'name' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRunQueueNamed.name')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRunQueueNamed.name'))
     raw_v = obj['name']
     f_name = dec.expect_str(raw_v, 'CtxReadOtherRunAnsTaskStateStateRunQueueNamed.name')
     return CtxReadOtherRunAnsTaskStateStateRunQueueNamed(
@@ -7051,53 +7051,53 @@ def _dec_CtxReadOtherRunAnsTaskStateStateRunQueue(raw: object, dec: WireDecoder)
         return _dec_CtxReadOtherRunAnsTaskStateStateRunQueueInlineStep(obj, dec)
     elif tag_val == 'database_step':
         return _dec_CtxReadOtherRunAnsTaskStateStateRunQueueDatabaseStep(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateRunQueue')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateRunQueue'))
 
 
 def _dec_CtxReadOtherRunAnsTaskStateStateRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateRun:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateRun')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskStateStateRun.task_run_id')
     if 'task_name' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.task_name')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.task_name'))
     raw_v = obj['task_name']
     f_task_name = dec.expect_str(raw_v, 'CtxReadOtherRunAnsTaskStateStateRun.task_name')
     if 'queue' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.queue')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.queue'))
     raw_v = obj['queue']
     f_queue = _dec_CtxReadOtherRunAnsTaskStateStateRunQueue(raw_v, dec)
     if 'operation_key' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.operation_key')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.operation_key'))
     raw_v = obj['operation_key']
     f_operation_key = dec.expect_str(raw_v, 'CtxReadOtherRunAnsTaskStateStateRun.operation_key')
     raw_v = obj.get('idempotency_key')
     f_idempotency_key = None if raw_v is None else _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKey(raw_v, dec)
     if 'priority' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.priority')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.priority'))
     raw_v = obj['priority']
     f_priority = dec.expect_int(raw_v, 'CtxReadOtherRunAnsTaskStateStateRun.priority')
     if 'max_attempts' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.max_attempts')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.max_attempts'))
     raw_v = obj['max_attempts']
     f_max_attempts = dec.expect_int(raw_v, 'CtxReadOtherRunAnsTaskStateStateRun.max_attempts')
     if 'origin' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.origin')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.origin'))
     raw_v = obj['origin']
     f_origin = _dec_CtxReadOtherRunAnsWorkflowStateStateRunOrigin(raw_v, dec)
     if 'invocation' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.invocation')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.invocation'))
     raw_v = obj['invocation']
     f_invocation = cast('Literal[\'QUEUED\', \'INLINE\', \'DATABASE_STEP\']', dec.expect_choice(raw_v, ('QUEUED', 'INLINE', 'DATABASE_STEP',), 'CtxReadOtherRunAnsTaskStateStateRun.invocation'))
     raw_v = obj.get('trace_id')
     f_trace_id = None if raw_v is None else dec.expect_str(raw_v, 'CtxReadOtherRunAnsTaskStateStateRun.trace_id')
     if 'sent_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.sent_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.sent_at'))
     raw_v = obj['sent_at']
     f_sent_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsTaskStateStateRun.sent_at')
     if 'due_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateRun.due_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateRun.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsTaskStateStateRun.due_at')
     raw_v = obj.get('deadline')
@@ -7125,27 +7125,27 @@ def _dec_CtxReadOtherRunAnsTaskStateStateRun(raw: object, dec: WireDecoder) -> C
 def _dec_CtxReadOtherRunAnsTaskStateStateStateLiveFacts(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateLiveFacts:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateLiveFacts')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'WAITING\', \'CLAIMED\', \'BEGUN\', \'PARKED\', \'STOP_REQUESTED\', \'WAITS_FOR_LIMIT_PLACE\', \'ARRIVES_WHEN_DUE\']', dec.expect_choice(raw_v, ('WAITING', 'CLAIMED', 'BEGUN', 'PARKED', 'STOP_REQUESTED', 'WAITS_FOR_LIMIT_PLACE', 'ARRIVES_WHEN_DUE',), 'CtxReadOtherRunAnsTaskStateStateStateLiveFacts.state'))
     if 'state_code' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.state_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.state_code'))
     raw_v = obj['state_code']
     f_state_code = cast('Literal[\'WAITING\', \'WAITS_FOR_WORKFLOW_RUN\', \'CLAIMED\', \'RUNNING\', \'CANCELLING\', \'ENDED\']', dec.expect_choice(raw_v, ('WAITING', 'WAITS_FOR_WORKFLOW_RUN', 'CLAIMED', 'RUNNING', 'CANCELLING', 'ENDED',), 'CtxReadOtherRunAnsTaskStateStateStateLiveFacts.state_code'))
     if 'attempt' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.attempt')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.attempt'))
     raw_v = obj['attempt']
     f_attempt = dec.expect_int(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateLiveFacts.attempt')
     if 'claims' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.claims')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.claims'))
     raw_v = obj['claims']
     f_claims = dec.expect_int(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateLiveFacts.claims')
     if 'suspect_count' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.suspect_count')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.suspect_count'))
     raw_v = obj['suspect_count']
     f_suspect_count = dec.expect_int(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateLiveFacts.suspect_count')
     if 'due_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.due_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateLiveFacts.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateLiveFacts.due_at')
     raw_v = obj.get('arrives_at')
@@ -7188,7 +7188,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateLiveFacts(raw: object, dec: WireDe
 def _dec_CtxReadOtherRunAnsTaskStateStateStateLive(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateLive:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateLive')
     if 'facts' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateLive.facts')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateLive.facts'))
     raw_v = obj['facts']
     f_facts = _dec_CtxReadOtherRunAnsTaskStateStateStateLiveFacts(raw_v, dec)
     return CtxReadOtherRunAnsTaskStateStateStateLive(
@@ -7204,7 +7204,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseNoCause(raw: object, 
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn')
     if 'code' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
     raw_v = obj['code']
     f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(
@@ -7215,7 +7215,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(raw: object, 
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel.cause'))
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel(
@@ -7231,7 +7231,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseStoppedAtStopRequest(
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline.cause'))
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline(
@@ -7242,7 +7242,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline(raw: object,
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError')
     if 'code' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError.code')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError.code'))
     raw_v = obj['code']
     f_code = dec.expect_str(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError.code')
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError(
@@ -7253,7 +7253,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError(ra
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredError(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredError:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredError')
     if 'error' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredError.error')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredError.error'))
     raw_v = obj['error']
     f_error = _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredErrorError(raw_v, dec)
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredError(
@@ -7276,13 +7276,13 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCause(raw: object, dec: Wi
         return _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeadline(obj, dec)
     elif tag_val == 'declared_error':
         return _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseDeclaredError(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateStateEndedEndCause')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateStateEndedEndCause'))
 
 
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded.value')
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded(
@@ -7293,7 +7293,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded(raw: object,
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndResultErased(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndResultErased:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndResultErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndResultErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndResultErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(raw_v, dec)
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndResultErased(
@@ -7308,13 +7308,13 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndResult(raw: object, dec: W
         return _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndResultDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndResultErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateStateEndedEndResult')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateStateEndedEndResult'))
 
 
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded.value')
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded(
@@ -7325,7 +7325,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded(raw: obje
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErased(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErased:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased(raw_v, dec)
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErased(
@@ -7340,29 +7340,29 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorData(raw: object, dec
         return _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorData')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorData'))
 
 
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEndedEnd:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.task_run_id')
     if 'origin' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.origin')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.origin'))
     raw_v = obj['origin']
     f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\', \'SENT_BY_TASK_RUN\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION', 'SENT_BY_TASK_RUN',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.origin'))
     if 'outcome' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.outcome')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.outcome'))
     raw_v = obj['outcome']
     f_outcome = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.outcome'))
     if 'ended_by' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_by')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_by'))
     raw_v = obj['ended_by']
     f_ended_by = cast('Literal[\'WORKER\', \'RECOVERY\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_by'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_at')
     raw_v = obj.get('final_attempt')
@@ -7382,7 +7382,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw: object, dec: WireDec
     raw_v = obj.get('exit_value')
     f_exit_value = None if raw_v is None else dec.expect_int(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.exit_value')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEnd.cause'))
     raw_v = obj['cause']
     f_cause = _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCause(raw_v, dec)
     raw_v = obj.get('error_code')
@@ -7418,7 +7418,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw: object, dec: WireDec
 def _dec_CtxReadOtherRunAnsTaskStateStateStateEnded(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateStateStateEnded:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateStateStateEnded')
     if 'end' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateStateStateEnded.end')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEnded.end'))
     raw_v = obj['end']
     f_end = _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw_v, dec)
     return CtxReadOtherRunAnsTaskStateStateStateEnded(
@@ -7433,21 +7433,21 @@ def _dec_CtxReadOtherRunAnsTaskStateStateState(raw: object, dec: WireDecoder) ->
         return _dec_CtxReadOtherRunAnsTaskStateStateStateLive(obj, dec)
     elif tag_val == 'ended':
         return _dec_CtxReadOtherRunAnsTaskStateStateStateEnded(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateState')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskStateStateState'))
 
 
 def _dec_CtxReadOtherRunAnsTaskStateState(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskStateState:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskStateState')
     if 'run' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateState.run')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateState.run'))
     raw_v = obj['run']
     f_run = _dec_CtxReadOtherRunAnsTaskStateStateRun(raw_v, dec)
     if 'state' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateState.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateState.state'))
     raw_v = obj['state']
     f_state = _dec_CtxReadOtherRunAnsTaskStateStateState(raw_v, dec)
     if 'limit_place' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskStateState.limit_place')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateState.limit_place'))
     raw_v = obj['limit_place']
     f_limit_place = cast('Literal[\'NO_RUN_LIMIT\', \'HOLDS_PLACE\', \'WAITS_FOR_PLACE\', \'ARRIVES_WHEN_DUE\', \'PLACE_RELEASED\']', dec.expect_choice(raw_v, ('NO_RUN_LIMIT', 'HOLDS_PLACE', 'WAITS_FOR_PLACE', 'ARRIVES_WHEN_DUE', 'PLACE_RELEASED',), 'CtxReadOtherRunAnsTaskStateState.limit_place'))
     return CtxReadOtherRunAnsTaskStateState(
@@ -7460,7 +7460,7 @@ def _dec_CtxReadOtherRunAnsTaskStateState(raw: object, dec: WireDecoder) -> CtxR
 def _dec_CtxReadOtherRunAnsTaskState(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskState:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskState')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskState.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskState.state'))
     raw_v = obj['state']
     f_state = _dec_CtxReadOtherRunAnsTaskStateState(raw_v, dec)
     return CtxReadOtherRunAnsTaskState(
@@ -7471,19 +7471,19 @@ def _dec_CtxReadOtherRunAnsTaskState(raw: object, dec: WireDecoder) -> CtxReadOt
 def _dec_CtxReadOtherRunAnsWorkflowPublished(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsWorkflowPublished:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsWorkflowPublished')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowPublished.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowPublished.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxReadOtherRunAnsWorkflowPublished.step_seq')
     if 'stored_value' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowPublished.stored_value')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowPublished.stored_value'))
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxReadOtherRunAnsWorkflowPublished.stored_value')
     if 'codec_role' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowPublished.codec_role')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowPublished.codec_role'))
     raw_v = obj['codec_role']
     f_codec_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'CtxReadOtherRunAnsWorkflowPublished.codec_role'))
     if 'codec_root' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsWorkflowPublished.codec_root')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowPublished.codec_root'))
     raw_v = obj['codec_root']
     f_codec_root = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsWorkflowPublished.codec_root')
     return CtxReadOtherRunAnsWorkflowPublished(
@@ -7497,7 +7497,7 @@ def _dec_CtxReadOtherRunAnsWorkflowPublished(raw: object, dec: WireDecoder) -> C
 def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun.id')
     return CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun(
@@ -7508,7 +7508,7 @@ def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun(raw: object, dec: WireD
 def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun.id')
     return CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun(
@@ -7519,7 +7519,7 @@ def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun(raw: object, dec: W
 def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootSchedule(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRootSchedule:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRootSchedule')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskPublishedCodecRootSchedule.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskPublishedCodecRootSchedule.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskPublishedCodecRootSchedule.id')
     return CtxReadOtherRunAnsTaskPublishedCodecRootSchedule(
@@ -7530,7 +7530,7 @@ def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootSchedule(raw: object, dec: Wire
 def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall')
     if 'id' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall.id')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall.id')
     return CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall(
@@ -7549,21 +7549,21 @@ def _dec_CtxReadOtherRunAnsTaskPublishedCodecRoot(raw: object, dec: WireDecoder)
         return _dec_CtxReadOtherRunAnsTaskPublishedCodecRootSchedule(obj, dec)
     elif tag_val == 'held_call':
         return _dec_CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskPublishedCodecRoot')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskPublishedCodecRoot'))
 
 
 def _dec_CtxReadOtherRunAnsTaskPublished(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublished:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublished')
     if 'publish_count' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskPublished.publish_count')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskPublished.publish_count'))
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxReadOtherRunAnsTaskPublished.publish_count')
     if 'stored_value' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskPublished.stored_value')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskPublished.stored_value'))
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxReadOtherRunAnsTaskPublished.stored_value')
     if 'codec_root' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsTaskPublished.codec_root')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskPublished.codec_root'))
     raw_v = obj['codec_root']
     f_codec_root = _dec_CtxReadOtherRunAnsTaskPublishedCodecRoot(raw_v, dec)
     return CtxReadOtherRunAnsTaskPublished(
@@ -7604,13 +7604,13 @@ def _dec_CtxReadOtherRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxR
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec)
     elif tag_val == 'run_of_another_definition':
         return _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsRefusedRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsRefusedRefusal'))
 
 
 def _dec_CtxReadOtherRunAnsRefused(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefused:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefused')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxReadOtherRunAnsRefused.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsRefused.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxReadOtherRunAnsRefusedRefusal(raw_v, dec)
     return CtxReadOtherRunAnsRefused(
@@ -7633,7 +7633,7 @@ def _dec_CtxReadOtherRunAns(raw: object, dec: WireDecoder) -> CtxReadOtherRunAns
         return _dec_CtxReadOtherRunAnsNotPublished(obj, dec)
     elif tag_val == 'refused':
         return _dec_CtxReadOtherRunAnsRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxReadOtherRunAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAns'))
 
 
 def _enc_CtxWaitFirstReqMembersItemStep(val: CtxWaitFirstReqMembersItemStep, enc: WireEncoder) -> dict[str, object]:
@@ -7886,11 +7886,11 @@ def _enc_CtxWaitFirstReq(val: CtxWaitFirstReq, enc: WireEncoder) -> dict[str, ob
 def _dec_CtxWaitFirstAnsStepEnded(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsStepEnded:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsStepEnded')
     if 'member' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsStepEnded.member')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsStepEnded.member'))
     raw_v = obj['member']
     f_member = dec.expect_int(raw_v, 'CtxWaitFirstAnsStepEnded.member')
     if 'outcome' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsStepEnded.outcome')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsStepEnded.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_CtxRecordBeginAnsRecordedOutcome(raw_v, dec)
     return CtxWaitFirstAnsStepEnded(
@@ -7902,21 +7902,21 @@ def _dec_CtxWaitFirstAnsStepEnded(raw: object, dec: WireDecoder) -> CtxWaitFirst
 def _dec_CtxWaitFirstAnsSignalReceivedSignal(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsSignalReceivedSignal:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsSignalReceivedSignal')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsSignalReceivedSignal.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsSignalReceivedSignal.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CtxWaitFirstAnsSignalReceivedSignal.signal_seq')
     if 'payload' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsSignalReceivedSignal.payload')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsSignalReceivedSignal.payload'))
     raw_v = obj['payload']
     f_payload = dec.expect_slot(raw_v, 'CtxWaitFirstAnsSignalReceivedSignal.payload')
     raw_v = obj.get('match_key')
     f_match_key = None if raw_v is None else dec.expect_str(raw_v, 'CtxWaitFirstAnsSignalReceivedSignal.match_key')
     if 'sent_at' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsSignalReceivedSignal.sent_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsSignalReceivedSignal.sent_at'))
     raw_v = obj['sent_at']
     f_sent_at = dec.expect_epoch_micros(raw_v, 'CtxWaitFirstAnsSignalReceivedSignal.sent_at')
     if 'dedup_digest' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsSignalReceivedSignal.dedup_digest')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsSignalReceivedSignal.dedup_digest'))
     raw_v = obj['dedup_digest']
     f_dedup_digest = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsSignalReceivedSignal.dedup_digest')
     return CtxWaitFirstAnsSignalReceivedSignal(
@@ -7931,11 +7931,11 @@ def _dec_CtxWaitFirstAnsSignalReceivedSignal(raw: object, dec: WireDecoder) -> C
 def _dec_CtxWaitFirstAnsSignalReceived(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsSignalReceived:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsSignalReceived')
     if 'member' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsSignalReceived.member')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsSignalReceived.member'))
     raw_v = obj['member']
     f_member = dec.expect_int(raw_v, 'CtxWaitFirstAnsSignalReceived.member')
     if 'signal' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsSignalReceived.signal')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsSignalReceived.signal'))
     raw_v = obj['signal']
     f_signal = _dec_CtxWaitFirstAnsSignalReceivedSignal(raw_v, dec)
     return CtxWaitFirstAnsSignalReceived(
@@ -7947,19 +7947,19 @@ def _dec_CtxWaitFirstAnsSignalReceived(raw: object, dec: WireDecoder) -> CtxWait
 def _dec_CtxWaitFirstAnsEndRequestedRequested(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsEndRequestedRequested:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsEndRequestedRequested')
     if 'requested_at' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsEndRequestedRequested.requested_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsEndRequestedRequested.requested_at'))
     raw_v = obj['requested_at']
     f_requested_at = dec.expect_epoch_micros(raw_v, 'CtxWaitFirstAnsEndRequestedRequested.requested_at')
     if 'window_ends_at' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsEndRequestedRequested.window_ends_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsEndRequestedRequested.window_ends_at'))
     raw_v = obj['window_ends_at']
     f_window_ends_at = dec.expect_epoch_micros(raw_v, 'CtxWaitFirstAnsEndRequestedRequested.window_ends_at')
     if 'command_id' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsEndRequestedRequested.command_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsEndRequestedRequested.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsEndRequestedRequested.command_id')
     if 'reason' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsEndRequestedRequested.reason')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsEndRequestedRequested.reason'))
     raw_v = obj['reason']
     f_reason = dec.expect_str(raw_v, 'CtxWaitFirstAnsEndRequestedRequested.reason')
     return CtxWaitFirstAnsEndRequestedRequested(
@@ -7973,11 +7973,11 @@ def _dec_CtxWaitFirstAnsEndRequestedRequested(raw: object, dec: WireDecoder) -> 
 def _dec_CtxWaitFirstAnsEndRequested(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsEndRequested:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsEndRequested')
     if 'member' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsEndRequested.member')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsEndRequested.member'))
     raw_v = obj['member']
     f_member = dec.expect_int(raw_v, 'CtxWaitFirstAnsEndRequested.member')
     if 'requested' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsEndRequested.requested')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsEndRequested.requested'))
     raw_v = obj['requested']
     f_requested = _dec_CtxWaitFirstAnsEndRequestedRequested(raw_v, dec)
     return CtxWaitFirstAnsEndRequested(
@@ -7989,7 +7989,7 @@ def _dec_CtxWaitFirstAnsEndRequested(raw: object, dec: WireDecoder) -> CtxWaitFi
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven')
     if 'text' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven.text')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven.text'))
     raw_v = obj['text']
     f_text = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven.text')
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(
@@ -8009,17 +8009,17 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage(raw
         return _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(obj, dec)
     elif tag_val == 'not_given':
         return _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage'))
 
 
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure')
     if 'error_code' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.error_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.error_code'))
     raw_v = obj['error_code']
     f_error_code = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.error_code')
     if 'message' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.message')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.message'))
     raw_v = obj['message']
     f_message = _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage(raw_v, dec)
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(
@@ -8031,11 +8031,11 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(raw: objec
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'QUARANTINED_WHILE_PAUSED\', \'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.state'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.ended_at')
     raw_v = obj.get('cancel_cause')
@@ -8047,7 +8047,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: object, dec:
     raw_v = obj.get('stored_result')
     f_stored_result = None if raw_v is None else dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.stored_result')
     if 'codec_root' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.codec_root')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.codec_root'))
     raw_v = obj['codec_root']
     f_codec_root = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.codec_root')
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(
@@ -8064,11 +8064,11 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: object, dec:
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState.state'))
     raw_v = obj['state']
     f_state = _dec_CtxReadOtherRunAnsWorkflowStateState(raw_v, dec)
     if 'state_change_seq' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState.state_change_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState.state_change_seq'))
     raw_v = obj['state_change_seq']
     f_state_change_seq = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState.state_change_seq')
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState(
@@ -8080,27 +8080,27 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState(raw: object, dec:
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.step_seq')
     if 'publish_count' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.publish_count')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.publish_count'))
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.publish_count')
     if 'value_name_id' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id'))
     raw_v = obj['value_name_id']
     f_value_name_id = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id')
     if 'stored_value' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.stored_value')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.stored_value'))
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.stored_value')
     if 'codec_role' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_role')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_role'))
     raw_v = obj['codec_role']
     f_codec_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_role'))
     if 'codec_root' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_root')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_root'))
     raw_v = obj['codec_root']
     f_codec_root = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_root')
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(
@@ -8116,11 +8116,11 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, 
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure')
     if 'error_code' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.error_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.error_code'))
     raw_v = obj['error_code']
     f_error_code = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.error_code')
     if 'message' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.message')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.message'))
     raw_v = obj['message']
     f_message = _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage(raw_v, dec)
     raw_v = obj.get('stored_error_data')
@@ -8135,11 +8135,11 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(raw: object, d
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded')
     if 'outcome' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.outcome')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.outcome'))
     raw_v = obj['outcome']
     f_outcome = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.outcome'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.ended_at')
     raw_v = obj.get('cancel_cause')
@@ -8151,7 +8151,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: Wir
     raw_v = obj.get('stored_result')
     f_stored_result = None if raw_v is None else dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.stored_result')
     if 'codec_root' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.codec_root')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.codec_root'))
     raw_v = obj['codec_root']
     f_codec_root = _dec_CtxReadOtherRunAnsTaskPublishedCodecRoot(raw_v, dec)
     return CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(
@@ -8168,19 +8168,19 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: Wir
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished')
     if 'publish_count' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.publish_count')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.publish_count'))
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.publish_count')
     if 'value_name_id' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id'))
     raw_v = obj['value_name_id']
     f_value_name_id = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id')
     if 'stored_value' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value'))
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value')
     if 'codec_root' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.codec_root')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.codec_root'))
     raw_v = obj['codec_root']
     f_codec_root = _dec_CtxReadOtherRunAnsTaskPublishedCodecRoot(raw_v, dec)
     return CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(
@@ -8204,13 +8204,13 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFact(raw: object, dec: WireDecoder)
         return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(obj, dec)
     elif tag_val == 'task_published':
         return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerObservedFact')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerObservedFact'))
 
 
 def _dec_CtxWaitFirstAnsChangedAnswerObserved(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObserved:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObserved')
     if 'fact' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerObserved.fact')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerObserved.fact'))
     raw_v = obj['fact']
     f_fact = _dec_CtxWaitFirstAnsChangedAnswerObservedFact(raw_v, dec)
     return CtxWaitFirstAnsChangedAnswerObserved(
@@ -8226,11 +8226,11 @@ def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(ra
 def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared')
     if 'value_name' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.value_name')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.value_name'))
     raw_v = obj['value_name']
     f_value_name = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.value_name')
     if 'definition' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.definition')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.definition'))
     raw_v = obj['definition']
     f_definition = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.definition')
     return CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(
@@ -8242,7 +8242,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(raw
 def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'ANOTHER_RUN\', \'OF_PUBLISHED_VALUE\', \'OF_STATE\', \'ANOTHER_VALUE\', \'NOT_READABLE\']', dec.expect_choice(raw_v, ('ANOTHER_RUN', 'OF_PUBLISHED_VALUE', 'OF_STATE', 'ANOTHER_VALUE', 'NOT_READABLE',), 'CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun.cause'))
     return CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(
@@ -8267,13 +8267,13 @@ def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusal(raw: object, dec: WireDecode
         return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(obj, dec)
     elif tag_val == 'token_of_another_run':
         return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerRefusedRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerRefusedRefusal'))
 
 
 def _dec_CtxWaitFirstAnsChangedAnswerRefused(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerRefused:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerRefused')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerRefused.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerRefused.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusal(raw_v, dec)
     return CtxWaitFirstAnsChangedAnswerRefused(
@@ -8284,11 +8284,11 @@ def _dec_CtxWaitFirstAnsChangedAnswerRefused(raw: object, dec: WireDecoder) -> C
 def _dec_CtxWaitFirstAnsChangedAnswerReplied(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerReplied:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerReplied')
     if 'stored_value' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerReplied.stored_value')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerReplied.stored_value'))
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerReplied.stored_value')
     if 'codec_root' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerReplied.codec_root')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerReplied.codec_root'))
     raw_v = obj['codec_root']
     f_codec_root = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerReplied.codec_root')
     return CtxWaitFirstAnsChangedAnswerReplied(
@@ -8300,11 +8300,11 @@ def _dec_CtxWaitFirstAnsChangedAnswerReplied(raw: object, dec: WireDecoder) -> C
 def _dec_CtxWaitFirstAnsChangedAnswerReplyNotComing(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerReplyNotComing:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerReplyNotComing')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerReplyNotComing.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerReplyNotComing.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'SIGNAL_NOT_CONSUMED\', \'CONSUMED_WITH_NO_REPLY\']', dec.expect_choice(raw_v, ('SIGNAL_NOT_CONSUMED', 'CONSUMED_WITH_NO_REPLY',), 'CtxWaitFirstAnsChangedAnswerReplyNotComing.cause'))
     if 'receiver_end' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerReplyNotComing.receiver_end')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerReplyNotComing.receiver_end'))
     raw_v = obj['receiver_end']
     f_receiver_end = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'QUARANTINED_WHILE_PAUSED\', \'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'CtxWaitFirstAnsChangedAnswerReplyNotComing.receiver_end'))
     return CtxWaitFirstAnsChangedAnswerReplyNotComing(
@@ -8321,7 +8321,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerReplySignalNotFound(raw: object, dec: WireD
 def _dec_CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerEndedValueTooLarge:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge')
     if 'end' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end'))
     raw_v = obj['end']
     f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end'))
     return CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(
@@ -8344,17 +8344,17 @@ def _dec_CtxWaitFirstAnsChangedAnswer(raw: object, dec: WireDecoder) -> CtxWaitF
         return _dec_CtxWaitFirstAnsChangedAnswerReplySignalNotFound(obj, dec)
     elif tag_val == 'ended_value_too_large':
         return _dec_CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswer'))
 
 
 def _dec_CtxWaitFirstAnsChanged(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChanged:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChanged')
     if 'member' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChanged.member')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChanged.member'))
     raw_v = obj['member']
     f_member = dec.expect_int(raw_v, 'CtxWaitFirstAnsChanged.member')
     if 'answer' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsChanged.answer')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsChanged.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CtxWaitFirstAnsChangedAnswer(raw_v, dec)
     return CtxWaitFirstAnsChanged(
@@ -8366,7 +8366,7 @@ def _dec_CtxWaitFirstAnsChanged(raw: object, dec: WireDecoder) -> CtxWaitFirstAn
 def _dec_CtxWaitFirstAnsTimeReached(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsTimeReached:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsTimeReached')
     if 'reached_at' not in obj:
-        raise dec.refused('missing member CtxWaitFirstAnsTimeReached.reached_at')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitFirstAnsTimeReached.reached_at'))
     raw_v = obj['reached_at']
     f_reached_at = dec.expect_epoch_micros(raw_v, 'CtxWaitFirstAnsTimeReached.reached_at')
     return CtxWaitFirstAnsTimeReached(
@@ -8387,7 +8387,7 @@ def _dec_CtxWaitFirstAns(raw: object, dec: WireDecoder) -> CtxWaitFirstAns:
         return _dec_CtxWaitFirstAnsChanged(obj, dec)
     elif tag_val == 'time_reached':
         return _dec_CtxWaitFirstAnsTimeReached(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxWaitFirstAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxWaitFirstAns'))
 
 
 def _enc_CtxWaitAllReqEarlyItemDeclared(val: CtxWaitAllReqEarlyItemDeclared, enc: WireEncoder) -> dict[str, object]:
@@ -8427,7 +8427,7 @@ def _enc_CtxWaitAllReq(val: CtxWaitAllReq, enc: WireEncoder) -> dict[str, object
 def _dec_CtxWaitAllAnsAllEndedMembersItemStep(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemStep:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemStep')
     if 'outcome' not in obj:
-        raise dec.refused('missing member CtxWaitAllAnsAllEndedMembersItemStep.outcome')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitAllAnsAllEndedMembersItemStep.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_CtxRecordBeginAnsRecordedOutcome(raw_v, dec)
     return CtxWaitAllAnsAllEndedMembersItemStep(
@@ -8438,7 +8438,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemStep(raw: object, dec: WireDecoder) -> 
 def _dec_CtxWaitAllAnsAllEndedMembersItemChange(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChange:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChange')
     if 'answer' not in obj:
-        raise dec.refused('missing member CtxWaitAllAnsAllEndedMembersItemChange.answer')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitAllAnsAllEndedMembersItemChange.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CtxWaitFirstAnsChangedAnswer(raw_v, dec)
     return CtxWaitAllAnsAllEndedMembersItemChange(
@@ -8453,13 +8453,13 @@ def _dec_CtxWaitAllAnsAllEndedMembersItem(raw: object, dec: WireDecoder) -> CtxW
         return _dec_CtxWaitAllAnsAllEndedMembersItemStep(obj, dec)
     elif tag_val == 'change':
         return _dec_CtxWaitAllAnsAllEndedMembersItemChange(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItem')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItem'))
 
 
 def _dec_CtxWaitAllAnsAllEnded(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEnded:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEnded')
     if 'members' not in obj:
-        raise dec.refused('missing member CtxWaitAllAnsAllEnded.members')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitAllAnsAllEnded.members'))
     raw_v = obj['members']
     f_members = tuple(_dec_CtxWaitAllAnsAllEndedMembersItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CtxWaitAllAnsAllEnded.members'))
     return CtxWaitAllAnsAllEnded(
@@ -8470,11 +8470,11 @@ def _dec_CtxWaitAllAnsAllEnded(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAl
 def _dec_CtxWaitAllAnsEarlySignal(raw: object, dec: WireDecoder) -> CtxWaitAllAnsEarlySignal:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsEarlySignal')
     if 'member' not in obj:
-        raise dec.refused('missing member CtxWaitAllAnsEarlySignal.member')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitAllAnsEarlySignal.member'))
     raw_v = obj['member']
     f_member = dec.expect_int(raw_v, 'CtxWaitAllAnsEarlySignal.member')
     if 'signal' not in obj:
-        raise dec.refused('missing member CtxWaitAllAnsEarlySignal.signal')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitAllAnsEarlySignal.signal'))
     raw_v = obj['signal']
     f_signal = _dec_CtxWaitFirstAnsSignalReceivedSignal(raw_v, dec)
     return CtxWaitAllAnsEarlySignal(
@@ -8486,11 +8486,11 @@ def _dec_CtxWaitAllAnsEarlySignal(raw: object, dec: WireDecoder) -> CtxWaitAllAn
 def _dec_CtxWaitAllAnsEarlyEndRequest(raw: object, dec: WireDecoder) -> CtxWaitAllAnsEarlyEndRequest:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsEarlyEndRequest')
     if 'member' not in obj:
-        raise dec.refused('missing member CtxWaitAllAnsEarlyEndRequest.member')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitAllAnsEarlyEndRequest.member'))
     raw_v = obj['member']
     f_member = dec.expect_int(raw_v, 'CtxWaitAllAnsEarlyEndRequest.member')
     if 'requested' not in obj:
-        raise dec.refused('missing member CtxWaitAllAnsEarlyEndRequest.requested')
+        raise WireDecodeError(dec.in_answer('missing member CtxWaitAllAnsEarlyEndRequest.requested'))
     raw_v = obj['requested']
     f_requested = _dec_CtxWaitFirstAnsEndRequestedRequested(raw_v, dec)
     return CtxWaitAllAnsEarlyEndRequest(
@@ -8510,7 +8510,7 @@ def _dec_CtxWaitAllAns(raw: object, dec: WireDecoder) -> CtxWaitAllAns:
         return _dec_CtxWaitAllAnsEarlyEndRequest(obj, dec)
     elif tag_val == 'time_reached':
         return _dec_CtxWaitFirstAnsTimeReached(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxWaitAllAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxWaitAllAns'))
 
 
 def _enc_CtxNewSegmentReq(val: CtxNewSegmentReq, enc: WireEncoder) -> dict[str, object]:
@@ -8525,7 +8525,7 @@ def _enc_CtxNewSegmentReq(val: CtxNewSegmentReq, enc: WireEncoder) -> dict[str, 
 def _dec_CtxNewSegmentAnsCompleted(raw: object, dec: WireDecoder) -> CtxNewSegmentAnsCompleted:
     obj = dec.expect_dict(raw, 'CtxNewSegmentAnsCompleted')
     if 'output' not in obj:
-        raise dec.refused('missing member CtxNewSegmentAnsCompleted.output')
+        raise WireDecodeError(dec.in_answer('missing member CtxNewSegmentAnsCompleted.output'))
     raw_v = obj['output']
     f_output = dec.expect_slot(raw_v, 'CtxNewSegmentAnsCompleted.output')
     return CtxNewSegmentAnsCompleted(
@@ -8536,7 +8536,7 @@ def _dec_CtxNewSegmentAnsCompleted(raw: object, dec: WireDecoder) -> CtxNewSegme
 def _dec_CtxNewSegmentAnsFailed(raw: object, dec: WireDecoder) -> CtxNewSegmentAnsFailed:
     obj = dec.expect_dict(raw, 'CtxNewSegmentAnsFailed')
     if 'error_code' not in obj:
-        raise dec.refused('missing member CtxNewSegmentAnsFailed.error_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxNewSegmentAnsFailed.error_code'))
     raw_v = obj['error_code']
     f_error_code = dec.expect_str(raw_v, 'CtxNewSegmentAnsFailed.error_code')
     raw_v = obj.get('error_message')
@@ -8553,7 +8553,7 @@ def _dec_CtxNewSegmentAnsFailed(raw: object, dec: WireDecoder) -> CtxNewSegmentA
 def _dec_CtxNewSegmentAnsNewSegment(raw: object, dec: WireDecoder) -> CtxNewSegmentAnsNewSegment:
     obj = dec.expect_dict(raw, 'CtxNewSegmentAnsNewSegment')
     if 'carry' not in obj:
-        raise dec.refused('missing member CtxNewSegmentAnsNewSegment.carry')
+        raise WireDecodeError(dec.in_answer('missing member CtxNewSegmentAnsNewSegment.carry'))
     raw_v = obj['carry']
     f_carry = dec.expect_slot(raw_v, 'CtxNewSegmentAnsNewSegment.carry')
     raw_v = obj.get('target_version')
@@ -8572,7 +8572,7 @@ def _dec_CtxNewSegmentAnsYield(raw: object, dec: WireDecoder) -> CtxNewSegmentAn
 def _dec_CtxNewSegmentAnsCancelledByEndRequest(raw: object, dec: WireDecoder) -> CtxNewSegmentAnsCancelledByEndRequest:
     obj = dec.expect_dict(raw, 'CtxNewSegmentAnsCancelledByEndRequest')
     if 'command_id' not in obj:
-        raise dec.refused('missing member CtxNewSegmentAnsCancelledByEndRequest.command_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxNewSegmentAnsCancelledByEndRequest.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'CtxNewSegmentAnsCancelledByEndRequest.command_id')
     return CtxNewSegmentAnsCancelledByEndRequest(
@@ -8593,7 +8593,7 @@ def _dec_CtxNewSegmentAns(raw: object, dec: WireDecoder) -> CtxNewSegmentAns:
         return _dec_CtxNewSegmentAnsYield(obj, dec)
     elif tag_val == 'cancelled_by_end_request':
         return _dec_CtxNewSegmentAnsCancelledByEndRequest(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxNewSegmentAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxNewSegmentAns'))
 
 
 def _dec_CtxUnansweredReplySuspended(raw: object, dec: WireDecoder) -> CtxUnansweredReplySuspended:
@@ -8609,19 +8609,19 @@ def _dec_CtxUnansweredReplyStopped(raw: object, dec: WireDecoder) -> CtxUnanswer
 def _dec_CtxUnansweredReplyFailedErrorSuspend(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorSuspend:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorSuspend')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorSuspend.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorSuspend.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorSuspend.detail')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorSuspend.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorSuspend.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorSuspend.step_seq')
     if 'wake_up_generation' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorSuspend.wake_up_generation')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorSuspend.wake_up_generation'))
     raw_v = obj['wake_up_generation']
     f_wake_up_generation = dec.expect_decimal_int(raw_v, 'CtxUnansweredReplyFailedErrorSuspend.wake_up_generation')
     if 'reason' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorSuspend.reason')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorSuspend.reason'))
     raw_v = obj['reason']
     f_reason = cast('Literal[\'WAITING_ON_STEP\', \'WAITING_ON_CHILD\', \'WAITING_ON_SLEEP\', \'WAITING_ON_STOP_STEPS\', \'WAITING_ON_INLINE_RETRY\', \'WAITING_ON_DATABASE_STEP_RETRY\', \'WAITING_ON_OPEN_WAIT\', \'STOP_PENDING\']', dec.expect_choice(raw_v, ('WAITING_ON_STEP', 'WAITING_ON_CHILD', 'WAITING_ON_SLEEP', 'WAITING_ON_STOP_STEPS', 'WAITING_ON_INLINE_RETRY', 'WAITING_ON_DATABASE_STEP_RETRY', 'WAITING_ON_OPEN_WAIT', 'STOP_PENDING',), 'CtxUnansweredReplyFailedErrorSuspend.reason'))
     raw_v = obj.get('next_due_at')
@@ -8638,11 +8638,11 @@ def _dec_CtxUnansweredReplyFailedErrorSuspend(raw: object, dec: WireDecoder) -> 
 def _dec_CtxUnansweredReplyFailedErrorQuarantine(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorQuarantine:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorQuarantine')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorQuarantine.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorQuarantine.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorQuarantine.detail')
     if 'reason' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorQuarantine.reason')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorQuarantine.reason'))
     raw_v = obj['reason']
     f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\', \'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL\', \'NEW_SEGMENT_CHANGES_RUN_LIMIT\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT',), 'CtxUnansweredReplyFailedErrorQuarantine.reason'))
     return CtxUnansweredReplyFailedErrorQuarantine(
@@ -8654,7 +8654,7 @@ def _dec_CtxUnansweredReplyFailedErrorQuarantine(raw: object, dec: WireDecoder) 
 def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps')
     if 'open_steps' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps.open_steps')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps.open_steps'))
     raw_v = obj['open_steps']
     f_open_steps = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps.open_steps')
     return CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(
@@ -8665,11 +8665,11 @@ def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(r
 def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge')
     if 'stored_bytes' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge.stored_bytes')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge.stored_bytes'))
     raw_v = obj['stored_bytes']
     f_stored_bytes = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge.stored_bytes')
     if 'limit_bytes' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge.limit_bytes')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge.limit_bytes'))
     raw_v = obj['limit_bytes']
     f_limit_bytes = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge.limit_bytes')
     return CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge(
@@ -8681,7 +8681,7 @@ def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge(raw: o
 def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec.detail')
     return CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(
@@ -8692,7 +8692,7 @@ def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(raw: object, dec: W
 def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker.detail')
     return CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker(
@@ -8711,17 +8711,17 @@ def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusal(raw: object, dec: WireDe
         return _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(obj, dec)
     elif tag_val == 'broker':
         return _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorNewSegmentRefusal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorNewSegmentRefusal'))
 
 
 def _dec_CtxUnansweredReplyFailedErrorNewSegment(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorNewSegment:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorNewSegment')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorNewSegment.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorNewSegment.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorNewSegment.detail')
     if 'refusal' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorNewSegment.refusal')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorNewSegment.refusal'))
     raw_v = obj['refusal']
     f_refusal = _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusal(raw_v, dec)
     return CtxUnansweredReplyFailedErrorNewSegment(
@@ -8733,11 +8733,11 @@ def _dec_CtxUnansweredReplyFailedErrorNewSegment(raw: object, dec: WireDecoder) 
 def _dec_CtxUnansweredReplyFailedErrorWorkflowFailed(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorWorkflowFailed:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorWorkflowFailed')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorWorkflowFailed.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorWorkflowFailed.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorWorkflowFailed.detail')
     if 'error_code' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorWorkflowFailed.error_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorWorkflowFailed.error_code'))
     raw_v = obj['error_code']
     f_error_code = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorWorkflowFailed.error_code')
     raw_v = obj.get('error_message')
@@ -8752,15 +8752,15 @@ def _dec_CtxUnansweredReplyFailedErrorWorkflowFailed(raw: object, dec: WireDecod
 def _dec_CtxUnansweredReplyFailedErrorInvalidCall(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorInvalidCall:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorInvalidCall')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorInvalidCall.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorInvalidCall.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorInvalidCall.detail')
     if 'code' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorInvalidCall.code')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorInvalidCall.code'))
     raw_v = obj['code']
     f_code = cast('Literal[\'INPUT_REFUSED\', \'PAYLOAD_REFUSED\', \'VALUE_TOO_LARGE\', \'DEADLINE_NOT_AFTER_DUE_TIME\', \'DUE_TIME_OVER_MAXIMUM\', \'COUNT_OUT_OF_RANGE\', \'TEXT_SIZE_OUT_OF_RANGE\', \'DURATION_OUT_OF_RANGE\', \'BYTE_SIZE_OUT_OF_RANGE\', \'TIME_ZONE_MISSING\', \'NAME_INVALID\', \'TEXT_FORM_MALFORMED\', \'TEXT_OF_ANOTHER_KIND\', \'TEXT_FROM_NEWER_FORMAT\', \'TEXT_OF_ANOTHER_DEFINITION\', \'SIGNAL_NOT_DECLARED\', \'PUBLISHED_VALUE_NOT_DECLARED\', \'NOT_A_FIRE_TIME_OF_PATTERN\', \'WORKER_CONFIG_MISSING\', \'TEST_DATABASE_IS_PRODUCTION\', \'TEST_DATABASE_IN_USE\', \'DURATION_OVER_MAXIMUM\', \'STEP_OF_ANOTHER_DEFINITION\', \'NODE_ID_ON_DURABLE_FUNCTION_RUN\', \'APP_DATABASE_NOT_IN_CONFIG\', \'CURSOR_OF_ANOTHER_LIST\', \'KEY_REPEATED_IN_BATCH\', \'BATCH_ITEM_OF_ANOTHER_DEFINITION\', \'CALL_OF_ANOTHER_DATABASE\', \'FEED_START_POSITION_OUT_OF_RANGE\', \'RUN_LIMIT_HAS_NO_KEY_FIELD\', \'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN\', \'STEP_NOT_IN_SEGMENT\', \'RUN_LIMIT_KEY_MISSING\', \'ERROR_CODE_TEXT_INVALID\', \'END_HOOK_TARGET_NOT_QUEUED_TASK\', \'RUN_LIMIT_KEY_ON_END_HOOK_TARGET\', \'WAIT_NEEDS_UNTIL\', \'WAIT_ALL_SIGNAL_NOT_EARLY\', \'TIME_BEFORE_MINIMUM\', \'TIME_NOT_WHOLE_MICROSECONDS\', \'DURATION_NOT_WHOLE_MICROSECONDS\', \'SIGNAL_NAME_RESERVED\', \'WINDOW_ENDS_BEFORE_START\', \'BATCH_EMPTY\', \'QUEUE_NAME_INVALID\', \'CALL_STORAGE_MISMATCH\', \'INPUT_NOT_JSON\', \'ID_GENERATION_FAILED\', \'TEXT_HAS_NUL\']', dec.expect_choice(raw_v, ('INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED', 'TEXT_HAS_NUL',), 'CtxUnansweredReplyFailedErrorInvalidCall.code'))
     if 'field' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorInvalidCall.field')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorInvalidCall.field'))
     raw_v = obj['field']
     f_field = cast('Literal[\'key\', \'key.keep\', \'task\', \'queue\', \'workflow\', \'input\', \'delay\', \'deadline\', \'priority\', \'retention\', \'payload\', \'match_key\', \'dedup_key\', \'run\', \'source\', \'reason\', \'items\', \'name\', \'target\', \'pattern\', \'timezone\', \'catch_up\', \'deadline_after\', \'fire_time\', \'page_size\', \'after\', \'from_at\', \'to_at\', \'max_open\', \'role\', \'start\', \'max_lag\', \'max_wait\', \'filter\', \'worker\', \'version\', \'max_runs\', \'handler\', \'allow_commands\', \'definitions\', \'database\', \'connection\', \'lost\', \'call\', \'published\', \'sent\', \'step\', \'scope\', \'running_steps\', \'quarantine\', \'window\', \'chunk\', \'value\', \'until\', \'end_hooks\', \'when_parent_ends\', \'received\', \'pending\', \'on_signal\', \'patch\', \'compute\', \'members\', \'state\', \'before\', \'end\', \'reasons\', \'id\', \'text\', \'url\', \'point\', \'by\', \'stand_in\', \'max_steps\', \'wake_up_crash_limit\', \'error_code\']', dec.expect_choice(raw_v, ('key', 'key.keep', 'task', 'queue', 'workflow', 'input', 'delay', 'deadline', 'priority', 'retention', 'payload', 'match_key', 'dedup_key', 'run', 'source', 'reason', 'items', 'name', 'target', 'pattern', 'timezone', 'catch_up', 'deadline_after', 'fire_time', 'page_size', 'after', 'from_at', 'to_at', 'max_open', 'role', 'start', 'max_lag', 'max_wait', 'filter', 'worker', 'version', 'max_runs', 'handler', 'allow_commands', 'definitions', 'database', 'connection', 'lost', 'call', 'published', 'sent', 'step', 'scope', 'running_steps', 'quarantine', 'window', 'chunk', 'value', 'until', 'end_hooks', 'when_parent_ends', 'received', 'pending', 'on_signal', 'patch', 'compute', 'members', 'state', 'before', 'end', 'reasons', 'id', 'text', 'url', 'point', 'by', 'stand_in', 'max_steps', 'wake_up_crash_limit', 'error_code',), 'CtxUnansweredReplyFailedErrorInvalidCall.field'))
     return CtxUnansweredReplyFailedErrorInvalidCall(
@@ -8773,11 +8773,11 @@ def _dec_CtxUnansweredReplyFailedErrorInvalidCall(raw: object, dec: WireDecoder)
 def _dec_CtxUnansweredReplyFailedErrorWakeUpTimeLimit(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorWakeUpTimeLimit:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorWakeUpTimeLimit')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorWakeUpTimeLimit.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorWakeUpTimeLimit.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorWakeUpTimeLimit.detail')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorWakeUpTimeLimit.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorWakeUpTimeLimit.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorWakeUpTimeLimit.step_seq')
     return CtxUnansweredReplyFailedErrorWakeUpTimeLimit(
@@ -8789,7 +8789,7 @@ def _dec_CtxUnansweredReplyFailedErrorWakeUpTimeLimit(raw: object, dec: WireDeco
 def _dec_CtxUnansweredReplyFailedErrorLostClaim(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorLostClaim:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorLostClaim')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorLostClaim.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorLostClaim.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorLostClaim.detail')
     return CtxUnansweredReplyFailedErrorLostClaim(
@@ -8800,11 +8800,11 @@ def _dec_CtxUnansweredReplyFailedErrorLostClaim(raw: object, dec: WireDecoder) -
 def _dec_CtxUnansweredReplyFailedErrorRunNotActive(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorRunNotActive:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorRunNotActive')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorRunNotActive.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorRunNotActive.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorRunNotActive.detail')
     if 'state' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorRunNotActive.state')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorRunNotActive.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'PAUSED\', \'ENDING\']', dec.expect_choice(raw_v, ('PAUSED', 'ENDING',), 'CtxUnansweredReplyFailedErrorRunNotActive.state'))
     return CtxUnansweredReplyFailedErrorRunNotActive(
@@ -8816,7 +8816,7 @@ def _dec_CtxUnansweredReplyFailedErrorRunNotActive(raw: object, dec: WireDecoder
 def _dec_CtxUnansweredReplyFailedErrorRunAbsent(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorRunAbsent:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorRunAbsent')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorRunAbsent.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorRunAbsent.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorRunAbsent.detail')
     return CtxUnansweredReplyFailedErrorRunAbsent(
@@ -8827,7 +8827,7 @@ def _dec_CtxUnansweredReplyFailedErrorRunAbsent(raw: object, dec: WireDecoder) -
 def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall')
     if 'tries' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall.tries')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall.tries'))
     raw_v = obj['tries']
     f_tries = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall.tries')
     return CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall(
@@ -8838,7 +8838,7 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall(raw: o
 def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen.retention_class_id')
     raw_v = obj.get('range_id')
@@ -8852,7 +8852,7 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen(raw: objec
 def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing.task_run_id')
     return CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(
@@ -8876,21 +8876,21 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCause(raw: object, dec: WireDe
         return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(obj, dec)
     elif tag_val == 'value_codec_refused':
         return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorCallDeferredCause')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorCallDeferredCause'))
 
 
 def _dec_CtxUnansweredReplyFailedErrorCallDeferred(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferred:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferred')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorCallDeferred.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorCallDeferred.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorCallDeferred.detail')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorCallDeferred.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorCallDeferred.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorCallDeferred.step_seq')
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorCallDeferred.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorCallDeferred.cause'))
     raw_v = obj['cause']
     f_cause = _dec_CtxUnansweredReplyFailedErrorCallDeferredCause(raw_v, dec)
     return CtxUnansweredReplyFailedErrorCallDeferred(
@@ -8903,7 +8903,7 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferred(raw: object, dec: WireDecoder
 def _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch.step_seq')
     return CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch(
@@ -8914,7 +8914,7 @@ def _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatc
 def _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceStepInputChanged(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceStepInputChanged:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceStepInputChanged')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceStepInputChanged.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceStepInputChanged.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceStepInputChanged.step_seq')
     return CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceStepInputChanged(
@@ -8930,7 +8930,7 @@ def _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceEnteredEnding(
 def _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceBufferedSignalNotAccepted(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceBufferedSignalNotAccepted:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceBufferedSignalNotAccepted')
     if 'signal_name_id' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceBufferedSignalNotAccepted.signal_name_id')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceBufferedSignalNotAccepted.signal_name_id'))
     raw_v = obj['signal_name_id']
     f_signal_name_id = dec.expect_int(raw_v, 'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceBufferedSignalNotAccepted.signal_name_id')
     return CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceBufferedSignalNotAccepted(
@@ -8949,17 +8949,17 @@ def _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifference(raw: object, 
         return _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceEnteredEnding(obj, dec)
     elif tag_val == 'buffered_signal_not_accepted':
         return _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceBufferedSignalNotAccepted(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorVersionMoveRefusedDifference')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorVersionMoveRefusedDifference'))
 
 
 def _dec_CtxUnansweredReplyFailedErrorVersionMoveRefused(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorVersionMoveRefused:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorVersionMoveRefused')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorVersionMoveRefused.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorVersionMoveRefused.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorVersionMoveRefused.detail')
     if 'difference' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorVersionMoveRefused.difference')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorVersionMoveRefused.difference'))
     raw_v = obj['difference']
     f_difference = _dec_CtxUnansweredReplyFailedErrorVersionMoveRefusedDifference(raw_v, dec)
     return CtxUnansweredReplyFailedErrorVersionMoveRefused(
@@ -8971,7 +8971,7 @@ def _dec_CtxUnansweredReplyFailedErrorVersionMoveRefused(raw: object, dec: WireD
 def _dec_CtxUnansweredReplyFailedErrorVersionMoveSuperseded(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorVersionMoveSuperseded:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorVersionMoveSuperseded')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorVersionMoveSuperseded.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorVersionMoveSuperseded.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorVersionMoveSuperseded.detail')
     return CtxUnansweredReplyFailedErrorVersionMoveSuperseded(
@@ -8982,7 +8982,7 @@ def _dec_CtxUnansweredReplyFailedErrorVersionMoveSuperseded(raw: object, dec: Wi
 def _dec_CtxUnansweredReplyFailedErrorBroker(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorBroker:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorBroker')
     if 'detail' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailedErrorBroker.detail')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorBroker.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CtxUnansweredReplyFailedErrorBroker.detail')
     return CtxUnansweredReplyFailedErrorBroker(
@@ -9019,13 +9019,13 @@ def _dec_CtxUnansweredReplyFailedError(raw: object, dec: WireDecoder) -> CtxUnan
         return _dec_CtxUnansweredReplyFailedErrorVersionMoveSuperseded(obj, dec)
     elif tag_val == 'broker':
         return _dec_CtxUnansweredReplyFailedErrorBroker(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedError')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedError'))
 
 
 def _dec_CtxUnansweredReplyFailed(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailed:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailed')
     if 'error' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyFailed.error')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailed.error'))
     raw_v = obj['error']
     f_error = _dec_CtxUnansweredReplyFailedError(raw_v, dec)
     return CtxUnansweredReplyFailed(
@@ -9036,15 +9036,15 @@ def _dec_CtxUnansweredReplyFailed(raw: object, dec: WireDecoder) -> CtxUnanswere
 def _dec_CtxUnansweredReplyDefect(raw: object, dec: WireDecoder) -> CtxUnansweredReplyDefect:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyDefect')
     if 'subject' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyDefect.subject')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyDefect.subject'))
     raw_v = obj['subject']
     f_subject = dec.expect_str(raw_v, 'CtxUnansweredReplyDefect.subject')
     if 'cause_code' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyDefect.cause_code')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyDefect.cause_code'))
     raw_v = obj['cause_code']
     f_cause_code = cast('Literal[\'APP_CALL_INSIDE_WORKER_CHILD_PROCESS\', \'BLOCKING_CLIENT_ON_EVENT_LOOP\', \'CLIENT_CALL_INSIDE_HOST_CALLBACK\', \'CLIENT_USED_AFTER_CLOSE\', \'CLIENT_CLOSED_DURING_CALL\', \'UNRECOGNIZED_SQL_STATE\', \'STORED_VALUE_CORRUPT\', \'CONTRACT_BROKEN\', \'REFUSAL_OUTSIDE_CALL_CONTRACT\', \'CALL_SHAPE_REFUSED\', \'PROCESS_FORKED_AFTER_RUNTIME_START\', \'PROCESS_RUNTIME_START_REFUSED\', \'LOST_REPLY_NOT_ARMABLE\', \'NOTICE_HANDLER_WITHOUT_WORKER\', \'NOTICE_HANDLER_AFTER_SERVE_STARTED\', \'NOTICE_HANDLER_LIMIT_REACHED\', \'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS\', \'SUSPEND_TOKEN_WITHOUT_SUSPEND\', \'ATTEMPT_PUBLISH_IN_INLINE_STEP\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'DECLARED_ERROR_NOT_IN_UNION\', \'HOST_CALLBACK_TIMED_OUT\', \'TEST_RUNTIME_RECOVERY_FAILED\', \'CORE_PANICKED\', \'CALLER_TRANSACTION_NOT_ABORTED\', \'WORKER_START_REFUSED\', \'CALLER_DRIVER_FAILED\', \'TEST_RUNTIME_STEP_FAILED\']', dec.expect_choice(raw_v, ('APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED', 'WORKER_START_REFUSED', 'CALLER_DRIVER_FAILED', 'TEST_RUNTIME_STEP_FAILED',), 'CtxUnansweredReplyDefect.cause_code'))
     if 'cause' not in obj:
-        raise dec.refused('missing member CtxUnansweredReplyDefect.cause')
+        raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyDefect.cause'))
     raw_v = obj['cause']
     f_cause = dec.expect_str(raw_v, 'CtxUnansweredReplyDefect.cause')
     return CtxUnansweredReplyDefect(
@@ -9065,7 +9065,7 @@ def _dec_CtxUnansweredReply(raw: object, dec: WireDecoder) -> CtxUnansweredReply
         return _dec_CtxUnansweredReplyFailed(obj, dec)
     elif tag_val == 'defect':
         return _dec_CtxUnansweredReplyDefect(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CtxUnansweredReply')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxUnansweredReply'))
 
 
 def encode_ctx_run_step(request: CtxRunStepReq) -> tuple[bytes, bytes]:

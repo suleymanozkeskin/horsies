@@ -89,6 +89,7 @@ fn render_imports() -> String {
     text.push_str(
         "from horsies._catalog.wire_common import (\n\
          \x20   OperationMeta,\n\
+         \x20   WireDecodeError,\n\
          \x20   WireDecoder,\n\
          \x20   WireEncodeError,\n\
          \x20   WireEncoder,\n\

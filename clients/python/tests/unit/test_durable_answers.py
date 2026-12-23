@@ -232,6 +232,7 @@ def test_a_step_that_runs_inside_the_wake_up_names_the_stored_value_limit_that_t
         root_origin=by_caller,
         input_bytes=json.dumps(how).encode(),
         dispatch_wire_async=no_core,
+        is_replay_test=False,
     )
     end = asyncio.run(durable[0]['body'](context))
     assert end['error_type'] == 'ConnectionError', end

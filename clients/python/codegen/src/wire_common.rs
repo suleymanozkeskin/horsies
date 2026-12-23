@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import FrozenInstanceError, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Final, Literal, Never, cast, dataclass_transform
 
@@ -79,7 +79,7 @@ class WireRecordType(type):
 
     def __new__(cls, name: str, bases: tuple[type, ...], namespace: dict[str, object]) -> WireRecordType:
         # SAFETY: the compiler writes the annotations of a class body as a dict with the names of the members.
-        members = tuple(cast('dict[str, object]', namespace.pop('__annotations__', {})))
+        members = tuple(cast('dict[str, object]', namespace.get('__annotations__', {})))
         defaults = {member: namespace.pop(member) for member in members if member in namespace}
         record = super().__new__(cls, name, bases, {**namespace, '__slots__': members})
         record.member_defaults = defaults
@@ -103,10 +103,10 @@ class WireRecord(metaclass=WireRecordType):
                 _set_member(self, name, _default_of(self, name))
 
     def __setattr__(self, name: str, value: object) -> Never:
-        raise FrozenInstanceError(f'cannot assign to field {name!r}')
+        raise HorsiesDefect(type(self).__qualname__, f'a wire record is frozen, and its member {name!r} was written')
 
     def __delattr__(self, name: str) -> Never:
-        raise FrozenInstanceError(f'cannot delete field {name!r}')
+        raise HorsiesDefect(type(self).__qualname__, f'a wire record is frozen, and its member {name!r} was deleted')
 
     def __eq__(self, other: object) -> bool:
         if type(self) is not type(other):
@@ -139,10 +139,10 @@ def _values_of(record: object) -> tuple[object, ...]:
 
 
 def _default_of(record: WireRecord, name: str) -> object:
-    """Raises `TypeError` for a member with no default, as the constructor of a dataclass does."""
+    """A record that is made without a member that has no default is a defect of the client."""
     defaults = type(record).member_defaults
     if name not in defaults:
-        raise TypeError(f'{type(record).__qualname__} is made without its member {name!r}')
+        raise HorsiesDefect(type(record).__qualname__, f'the record is made without its member {name!r}')
     return defaults[name]
 
 
@@ -186,29 +186,29 @@ class WireDecoder:
         self._values = values
         self._answer_of = answer_of
 
-    def refused(self, cause: str) -> WireDecodeError:
-        """The defect `cause` of this answer. Answers with an equal shape share its decoder, whose texts name the first of
-        them, so the defect names the answer that was read."""
-        return WireDecodeError(cause if self._answer_of is None else f'{self._answer_of}: {cause}')
+    def in_answer(self, cause: str) -> str:
+        """`cause` with the name of the answer that is read. Answers with an equal shape share its decoder, whose texts name
+        the first of them."""
+        return cause if self._answer_of is None else f'{self._answer_of}: {cause}'
 
     def expect_dict(self, raw: object, path: str) -> dict[str, object]:
         if not isinstance(raw, dict):
-            raise self.refused(f'{path}: expected object, got {type(raw).__name__}')
+            raise WireDecodeError(self.in_answer(f'{path}: expected object, got {type(raw).__name__}'))
         return cast('dict[str, object]', raw)
 
     def expect_list(self, raw: object, path: str) -> list[object]:
         if not isinstance(raw, list):
-            raise self.refused(f'{path}: expected list, got {type(raw).__name__}')
+            raise WireDecodeError(self.in_answer(f'{path}: expected list, got {type(raw).__name__}'))
         return cast('list[object]', raw)
 
     def expect_bool(self, raw: object, path: str) -> bool:
         if not isinstance(raw, bool):
-            raise self.refused(f'{path}: expected bool, got {type(raw).__name__}')
+            raise WireDecodeError(self.in_answer(f'{path}: expected bool, got {type(raw).__name__}'))
         return raw
 
     def expect_int(self, raw: object, path: str) -> int:
         if isinstance(raw, bool) or not isinstance(raw, int):
-            raise self.refused(f'{path}: expected int, got {type(raw).__name__}')
+            raise WireDecodeError(self.in_answer(f'{path}: expected int, got {type(raw).__name__}'))
         return raw
 
     def expect_decimal_int(self, raw: object, path: str) -> int:
@@ -216,17 +216,17 @@ class WireDecoder:
         try:
             return int(text)
         except ValueError as err:
-            raise self.refused(f'{path}: invalid decimal integer {text!r}') from err
+            raise WireDecodeError(self.in_answer(f'{path}: invalid decimal integer {text!r}')) from err
 
     def expect_str(self, raw: object, path: str) -> str:
         if not isinstance(raw, str):
-            raise self.refused(f'{path}: expected str, got {type(raw).__name__}')
+            raise WireDecodeError(self.in_answer(f'{path}: expected str, got {type(raw).__name__}'))
         return raw
 
     def expect_choice(self, raw: object, allowed: tuple[str, ...], path: str) -> str:
         text = self.expect_str(raw, path)
         if text not in allowed:
-            raise self.refused(f'{path}: unexpected choice {text!r}')
+            raise WireDecodeError(self.in_answer(f'{path}: unexpected choice {text!r}'))
         return text
 
     def expect_uuid(self, raw: object, path: str) -> uuid.UUID:
@@ -234,7 +234,7 @@ class WireDecoder:
         try:
             return uuid.UUID(text)
         except ValueError as err:
-            raise self.refused(f'{path}: invalid UUID {text!r}') from err
+            raise WireDecodeError(self.in_answer(f'{path}: invalid UUID {text!r}')) from err
 
     def expect_epoch_micros(self, raw: object, path: str) -> datetime:
         micros = self.expect_int(raw, path)
@@ -250,9 +250,7 @@ class WireDecoder:
         length = self.expect_int(obj.get('length'), f'{path}.length')
         end = offset + length
         if offset < 0 or length < 0 or end > len(self._values):
-            raise self.refused(
-                f'{path}: slot [{offset}..{end}] outside value buffer of {len(self._values)} bytes'
-            )
+            raise WireDecodeError(self.in_answer(f'{path}: slot [{offset}..{end}] outside value buffer of {len(self._values)} bytes'))
         return self._values[offset:end]
 
 

@@ -299,7 +299,7 @@ impl ShapeEmitter {
                     let dec_call =
                         self.decode_expr("raw_v", &child_prefix, &field.ty, &path_lit, 0);
                     out.push_str(&format!(
-                        "    if {wire_key} not in obj:\n        raise dec.refused('missing member {OWN_NAME}.{}')\n",
+                        "    if {wire_key} not in obj:\n        raise WireDecodeError(dec.in_answer('missing member {OWN_NAME}.{}'))\n",
                         field.name
                     ));
                     out.push_str(&format!("    raw_v = obj[{wire_key}]\n"));
@@ -466,7 +466,7 @@ fn tagged_decoder(tag: &str, classes: &[(&str, String)]) -> String {
         ));
     }
     out.push_str(&format!(
-        "    raise dec.refused(f'unknown tag {{tag_val!r}} for {OWN_NAME}')\n"
+        "    raise WireDecodeError(dec.in_answer(f'unknown tag {{tag_val!r}} for {OWN_NAME}'))\n"
     ));
     out
 }

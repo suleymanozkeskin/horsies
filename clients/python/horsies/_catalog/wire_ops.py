@@ -10,6 +10,7 @@ from typing import Final, Literal, cast
 
 from horsies._catalog.wire_common import (
     OperationMeta,
+    WireDecodeError,
     WireDecoder,
     WireEncodeError,
     WireEncoder,
@@ -7939,11 +7940,11 @@ def _dec_SendTaskAnsItemSentLimitUnlimited(raw: object, dec: WireDecoder) -> Sen
 def _dec_SendTaskAnsItemSentLimitHoldsPlace(raw: object, dec: WireDecoder) -> SendTaskAnsItemSentLimitHoldsPlace:
     obj = dec.expect_dict(raw, 'SendTaskAnsItemSentLimitHoldsPlace')
     if 'run_limit_id' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSentLimitHoldsPlace.run_limit_id')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSentLimitHoldsPlace.run_limit_id'))
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'SendTaskAnsItemSentLimitHoldsPlace.run_limit_id')
     if 'may_run_from' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSentLimitHoldsPlace.may_run_from')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSentLimitHoldsPlace.may_run_from'))
     raw_v = obj['may_run_from']
     f_may_run_from = dec.expect_epoch_micros(raw_v, 'SendTaskAnsItemSentLimitHoldsPlace.may_run_from')
     return SendTaskAnsItemSentLimitHoldsPlace(
@@ -7955,11 +7956,11 @@ def _dec_SendTaskAnsItemSentLimitHoldsPlace(raw: object, dec: WireDecoder) -> Se
 def _dec_SendTaskAnsItemSentLimitWaitingForPlace(raw: object, dec: WireDecoder) -> SendTaskAnsItemSentLimitWaitingForPlace:
     obj = dec.expect_dict(raw, 'SendTaskAnsItemSentLimitWaitingForPlace')
     if 'run_limit_id' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSentLimitWaitingForPlace.run_limit_id')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSentLimitWaitingForPlace.run_limit_id'))
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'SendTaskAnsItemSentLimitWaitingForPlace.run_limit_id')
     if 'wait_seq' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSentLimitWaitingForPlace.wait_seq')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSentLimitWaitingForPlace.wait_seq'))
     raw_v = obj['wait_seq']
     f_wait_seq = dec.expect_decimal_int(raw_v, 'SendTaskAnsItemSentLimitWaitingForPlace.wait_seq')
     return SendTaskAnsItemSentLimitWaitingForPlace(
@@ -7971,11 +7972,11 @@ def _dec_SendTaskAnsItemSentLimitWaitingForPlace(raw: object, dec: WireDecoder) 
 def _dec_SendTaskAnsItemSentLimitArrivesWhenDue(raw: object, dec: WireDecoder) -> SendTaskAnsItemSentLimitArrivesWhenDue:
     obj = dec.expect_dict(raw, 'SendTaskAnsItemSentLimitArrivesWhenDue')
     if 'run_limit_id' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSentLimitArrivesWhenDue.run_limit_id')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSentLimitArrivesWhenDue.run_limit_id'))
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'SendTaskAnsItemSentLimitArrivesWhenDue.run_limit_id')
     if 'arrives_at' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSentLimitArrivesWhenDue.arrives_at')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSentLimitArrivesWhenDue.arrives_at'))
     raw_v = obj['arrives_at']
     f_arrives_at = dec.expect_epoch_micros(raw_v, 'SendTaskAnsItemSentLimitArrivesWhenDue.arrives_at')
     return SendTaskAnsItemSentLimitArrivesWhenDue(
@@ -7995,27 +7996,27 @@ def _dec_SendTaskAnsItemSentLimit(raw: object, dec: WireDecoder) -> SendTaskAnsI
         return _dec_SendTaskAnsItemSentLimitWaitingForPlace(obj, dec)
     elif tag_val == 'arrives_when_due':
         return _dec_SendTaskAnsItemSentLimitArrivesWhenDue(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskAnsItemSentLimit')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskAnsItemSentLimit'))
 
 
 def _dec_SendTaskAnsItemSent(raw: object, dec: WireDecoder) -> SendTaskAnsItemSent:
     obj = dec.expect_dict(raw, 'SendTaskAnsItemSent')
     if 'run' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSent.run')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSent.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SendTaskAnsItemSent.run')
     if 'due_at' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSent.due_at')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSent.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'SendTaskAnsItemSent.due_at')
     raw_v = obj.get('deadline')
     f_deadline = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'SendTaskAnsItemSent.deadline')
     if 'route_id' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSent.route_id')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSent.route_id'))
     raw_v = obj['route_id']
     f_route_id = dec.expect_int(raw_v, 'SendTaskAnsItemSent.route_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemSent.limit')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemSent.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     return SendTaskAnsItemSent(
@@ -8030,7 +8031,7 @@ def _dec_SendTaskAnsItemSent(raw: object, dec: WireDecoder) -> SendTaskAnsItemSe
 def _dec_SendTaskAnsItemReplayed(raw: object, dec: WireDecoder) -> SendTaskAnsItemReplayed:
     obj = dec.expect_dict(raw, 'SendTaskAnsItemReplayed')
     if 'run' not in obj:
-        raise dec.refused('missing member SendTaskAnsItemReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItemReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SendTaskAnsItemReplayed.run')
     raw_v = obj.get('end')
@@ -8051,13 +8052,13 @@ def _dec_SendTaskAnsItem(raw: object, dec: WireDecoder) -> SendTaskAnsItem:
         return _dec_SendTaskAnsItemSent(obj, dec)
     elif tag_val == 'replayed':
         return _dec_SendTaskAnsItemReplayed(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskAnsItem')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskAnsItem'))
 
 
 def _dec_SendTaskAns(raw: object, dec: WireDecoder) -> SendTaskAns:
     obj = dec.expect_dict(raw, 'SendTaskAns')
     if 'item' not in obj:
-        raise dec.refused('missing member SendTaskAns.item')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAns.item'))
     raw_v = obj['item']
     f_item = _dec_SendTaskAnsItem(raw_v, dec)
     return SendTaskAns(
@@ -8100,21 +8101,21 @@ def _enc_SendTaskBatchReq(val: SendTaskBatchReq, enc: WireEncoder) -> dict[str, 
 def _dec_SendTaskBatchAnsItemsItemSent(raw: object, dec: WireDecoder) -> SendTaskBatchAnsItemsItemSent:
     obj = dec.expect_dict(raw, 'SendTaskBatchAnsItemsItemSent')
     if 'run' not in obj:
-        raise dec.refused('missing member SendTaskBatchAnsItemsItemSent.run')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchAnsItemsItemSent.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SendTaskBatchAnsItemsItemSent.run')
     if 'due_at' not in obj:
-        raise dec.refused('missing member SendTaskBatchAnsItemsItemSent.due_at')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchAnsItemsItemSent.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'SendTaskBatchAnsItemsItemSent.due_at')
     raw_v = obj.get('deadline')
     f_deadline = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'SendTaskBatchAnsItemsItemSent.deadline')
     if 'route_id' not in obj:
-        raise dec.refused('missing member SendTaskBatchAnsItemsItemSent.route_id')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchAnsItemsItemSent.route_id'))
     raw_v = obj['route_id']
     f_route_id = dec.expect_int(raw_v, 'SendTaskBatchAnsItemsItemSent.route_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member SendTaskBatchAnsItemsItemSent.limit')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchAnsItemsItemSent.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     return SendTaskBatchAnsItemsItemSent(
@@ -8129,7 +8130,7 @@ def _dec_SendTaskBatchAnsItemsItemSent(raw: object, dec: WireDecoder) -> SendTas
 def _dec_SendTaskBatchAnsItemsItemReplayed(raw: object, dec: WireDecoder) -> SendTaskBatchAnsItemsItemReplayed:
     obj = dec.expect_dict(raw, 'SendTaskBatchAnsItemsItemReplayed')
     if 'run' not in obj:
-        raise dec.refused('missing member SendTaskBatchAnsItemsItemReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchAnsItemsItemReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SendTaskBatchAnsItemsItemReplayed.run')
     raw_v = obj.get('end')
@@ -8150,13 +8151,13 @@ def _dec_SendTaskBatchAnsItemsItem(raw: object, dec: WireDecoder) -> SendTaskBat
         return _dec_SendTaskBatchAnsItemsItemSent(obj, dec)
     elif tag_val == 'replayed':
         return _dec_SendTaskBatchAnsItemsItemReplayed(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskBatchAnsItemsItem')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskBatchAnsItemsItem'))
 
 
 def _dec_SendTaskBatchAns(raw: object, dec: WireDecoder) -> SendTaskBatchAns:
     obj = dec.expect_dict(raw, 'SendTaskBatchAns')
     if 'items' not in obj:
-        raise dec.refused('missing member SendTaskBatchAns.items')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchAns.items'))
     raw_v = obj['items']
     f_items = tuple(_dec_SendTaskBatchAnsItemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'SendTaskBatchAns.items'))
     return SendTaskBatchAns(
@@ -8182,33 +8183,33 @@ def _enc_RerunTaskRunReq(val: RerunTaskRunReq, enc: WireEncoder) -> dict[str, ob
 def _dec_RerunTaskRunAnsEnqueued(raw: object, dec: WireDecoder) -> RerunTaskRunAnsEnqueued:
     obj = dec.expect_dict(raw, 'RerunTaskRunAnsEnqueued')
     if 'command_id' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsEnqueued.command_id')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsEnqueued.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'RerunTaskRunAnsEnqueued.command_id')
     if 'run' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsEnqueued.run')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsEnqueued.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RerunTaskRunAnsEnqueued.run')
     if 'source' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsEnqueued.source')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsEnqueued.source'))
     raw_v = obj['source']
     f_source = dec.expect_uuid(raw_v, 'RerunTaskRunAnsEnqueued.source')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsEnqueued.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsEnqueued.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RerunTaskRunAnsEnqueued.rerun_root')
     if 'due_at' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsEnqueued.due_at')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsEnqueued.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'RerunTaskRunAnsEnqueued.due_at')
     raw_v = obj.get('deadline')
     f_deadline = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'RerunTaskRunAnsEnqueued.deadline')
     if 'route_id' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsEnqueued.route_id')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsEnqueued.route_id'))
     raw_v = obj['route_id']
     f_route_id = dec.expect_int(raw_v, 'RerunTaskRunAnsEnqueued.route_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsEnqueued.limit')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsEnqueued.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     return RerunTaskRunAnsEnqueued(
@@ -8226,19 +8227,19 @@ def _dec_RerunTaskRunAnsEnqueued(raw: object, dec: WireDecoder) -> RerunTaskRunA
 def _dec_RerunTaskRunAnsKeyReplayed(raw: object, dec: WireDecoder) -> RerunTaskRunAnsKeyReplayed:
     obj = dec.expect_dict(raw, 'RerunTaskRunAnsKeyReplayed')
     if 'command_id' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsKeyReplayed.command_id')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsKeyReplayed.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'RerunTaskRunAnsKeyReplayed.command_id')
     if 'run' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsKeyReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsKeyReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RerunTaskRunAnsKeyReplayed.run')
     if 'source' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsKeyReplayed.source')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsKeyReplayed.source'))
     raw_v = obj['source']
     f_source = dec.expect_uuid(raw_v, 'RerunTaskRunAnsKeyReplayed.source')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsKeyReplayed.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsKeyReplayed.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RerunTaskRunAnsKeyReplayed.rerun_root')
     raw_v = obj.get('end')
@@ -8258,23 +8259,23 @@ def _dec_RerunTaskRunAnsKeyReplayed(raw: object, dec: WireDecoder) -> RerunTaskR
 def _dec_RerunTaskRunAnsAlreadyApplied(raw: object, dec: WireDecoder) -> RerunTaskRunAnsAlreadyApplied:
     obj = dec.expect_dict(raw, 'RerunTaskRunAnsAlreadyApplied')
     if 'command_id' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsAlreadyApplied.command_id')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsAlreadyApplied.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'RerunTaskRunAnsAlreadyApplied.command_id')
     if 'run' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsAlreadyApplied.run')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsAlreadyApplied.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RerunTaskRunAnsAlreadyApplied.run')
     if 'source' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsAlreadyApplied.source')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsAlreadyApplied.source'))
     raw_v = obj['source']
     f_source = dec.expect_uuid(raw_v, 'RerunTaskRunAnsAlreadyApplied.source')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsAlreadyApplied.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsAlreadyApplied.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RerunTaskRunAnsAlreadyApplied.rerun_root')
     if 'replayed' not in obj:
-        raise dec.refused('missing member RerunTaskRunAnsAlreadyApplied.replayed')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunAnsAlreadyApplied.replayed'))
     raw_v = obj['replayed']
     f_replayed = dec.expect_bool(raw_v, 'RerunTaskRunAnsAlreadyApplied.replayed')
     return RerunTaskRunAnsAlreadyApplied(
@@ -8295,7 +8296,7 @@ def _dec_RerunTaskRunAns(raw: object, dec: WireDecoder) -> RerunTaskRunAns:
         return _dec_RerunTaskRunAnsKeyReplayed(obj, dec)
     elif tag_val == 'already_applied':
         return _dec_RerunTaskRunAnsAlreadyApplied(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RerunTaskRunAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RerunTaskRunAns'))
 
 
 def _enc_StartWorkflowReqWorkflowFormGraph(val: StartWorkflowReqWorkflowFormGraph, enc: WireEncoder) -> dict[str, object]:
@@ -8420,39 +8421,39 @@ def _dec_StartWorkflowAnsAnswerItemStartedForm(raw: object, dec: WireDecoder) ->
         return _dec_StartWorkflowAnsAnswerItemStartedFormGraph(obj, dec)
     elif tag_val == 'durable_function':
         return _dec_StartWorkflowAnsAnswerItemStartedFormDurableFunction(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for StartWorkflowAnsAnswerItemStartedForm')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for StartWorkflowAnsAnswerItemStartedForm'))
 
 
 def _dec_StartWorkflowAnsAnswerItemStarted(raw: object, dec: WireDecoder) -> StartWorkflowAnsAnswerItemStarted:
     obj = dec.expect_dict(raw, 'StartWorkflowAnsAnswerItemStarted')
     if 'run' not in obj:
-        raise dec.refused('missing member StartWorkflowAnsAnswerItemStarted.run')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswerItemStarted.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'StartWorkflowAnsAnswerItemStarted.run')
     if 'workflow_version_id' not in obj:
-        raise dec.refused('missing member StartWorkflowAnsAnswerItemStarted.workflow_version_id')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswerItemStarted.workflow_version_id'))
     raw_v = obj['workflow_version_id']
     f_workflow_version_id = dec.expect_int(raw_v, 'StartWorkflowAnsAnswerItemStarted.workflow_version_id')
     if 'version' not in obj:
-        raise dec.refused('missing member StartWorkflowAnsAnswerItemStarted.version')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswerItemStarted.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'StartWorkflowAnsAnswerItemStarted.version')
     if 'form' not in obj:
-        raise dec.refused('missing member StartWorkflowAnsAnswerItemStarted.form')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswerItemStarted.form'))
     raw_v = obj['form']
     f_form = _dec_StartWorkflowAnsAnswerItemStartedForm(raw_v, dec)
     if 'due_at' not in obj:
-        raise dec.refused('missing member StartWorkflowAnsAnswerItemStarted.due_at')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswerItemStarted.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'StartWorkflowAnsAnswerItemStarted.due_at')
     raw_v = obj.get('deadline')
     f_deadline = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'StartWorkflowAnsAnswerItemStarted.deadline')
     if 'route_id' not in obj:
-        raise dec.refused('missing member StartWorkflowAnsAnswerItemStarted.route_id')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswerItemStarted.route_id'))
     raw_v = obj['route_id']
     f_route_id = dec.expect_int(raw_v, 'StartWorkflowAnsAnswerItemStarted.route_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member StartWorkflowAnsAnswerItemStarted.limit')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswerItemStarted.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     return StartWorkflowAnsAnswerItemStarted(
@@ -8474,13 +8475,13 @@ def _dec_StartWorkflowAnsAnswerItem(raw: object, dec: WireDecoder) -> StartWorkf
         return _dec_StartWorkflowAnsAnswerItemStarted(obj, dec)
     elif tag_val == 'replayed':
         return _dec_SendTaskAnsItemReplayed(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for StartWorkflowAnsAnswerItem')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for StartWorkflowAnsAnswerItem'))
 
 
 def _dec_StartWorkflowAnsAnswer(raw: object, dec: WireDecoder) -> StartWorkflowAnsAnswer:
     obj = dec.expect_dict(raw, 'StartWorkflowAnsAnswer')
     if 'item' not in obj:
-        raise dec.refused('missing member StartWorkflowAnsAnswer.item')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswer.item'))
     raw_v = obj['item']
     f_item = _dec_StartWorkflowAnsAnswerItem(raw_v, dec)
     return StartWorkflowAnsAnswer(
@@ -8512,17 +8513,17 @@ def _dec_StartWorkflowAnsCopy(raw: object, dec: WireDecoder) -> StartWorkflowAns
         return _dec_StartWorkflowAnsCopyFirstCallHadCommitted(obj, dec)
     elif tag_val == 'repeat_committed_it':
         return _dec_StartWorkflowAnsCopyRepeatCommittedIt(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for StartWorkflowAnsCopy')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for StartWorkflowAnsCopy'))
 
 
 def _dec_StartWorkflowAns(raw: object, dec: WireDecoder) -> StartWorkflowAns:
     obj = dec.expect_dict(raw, 'StartWorkflowAns')
     if 'answer' not in obj:
-        raise dec.refused('missing member StartWorkflowAns.answer')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAns.answer'))
     raw_v = obj['answer']
     f_answer = _dec_StartWorkflowAnsAnswer(raw_v, dec)
     if 'copy' not in obj:
-        raise dec.refused('missing member StartWorkflowAns.copy')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAns.copy'))
     raw_v = obj['copy']
     f_copy = _dec_StartWorkflowAnsCopy(raw_v, dec)
     return StartWorkflowAns(
@@ -8563,33 +8564,33 @@ def _enc_StartWorkflowBatchReq(val: StartWorkflowBatchReq, enc: WireEncoder) -> 
 def _dec_StartWorkflowBatchAnsAnswerItemsItemStarted(raw: object, dec: WireDecoder) -> StartWorkflowBatchAnsAnswerItemsItemStarted:
     obj = dec.expect_dict(raw, 'StartWorkflowBatchAnsAnswerItemsItemStarted')
     if 'run' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.run')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'StartWorkflowBatchAnsAnswerItemsItemStarted.run')
     if 'workflow_version_id' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.workflow_version_id')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.workflow_version_id'))
     raw_v = obj['workflow_version_id']
     f_workflow_version_id = dec.expect_int(raw_v, 'StartWorkflowBatchAnsAnswerItemsItemStarted.workflow_version_id')
     if 'version' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.version')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'StartWorkflowBatchAnsAnswerItemsItemStarted.version')
     if 'form' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.form')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.form'))
     raw_v = obj['form']
     f_form = _dec_StartWorkflowAnsAnswerItemStartedForm(raw_v, dec)
     if 'due_at' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.due_at')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'StartWorkflowBatchAnsAnswerItemsItemStarted.due_at')
     raw_v = obj.get('deadline')
     f_deadline = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'StartWorkflowBatchAnsAnswerItemsItemStarted.deadline')
     if 'route_id' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.route_id')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.route_id'))
     raw_v = obj['route_id']
     f_route_id = dec.expect_int(raw_v, 'StartWorkflowBatchAnsAnswerItemsItemStarted.route_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.limit')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswerItemsItemStarted.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     return StartWorkflowBatchAnsAnswerItemsItemStarted(
@@ -8611,13 +8612,13 @@ def _dec_StartWorkflowBatchAnsAnswerItemsItem(raw: object, dec: WireDecoder) -> 
         return _dec_StartWorkflowBatchAnsAnswerItemsItemStarted(obj, dec)
     elif tag_val == 'replayed':
         return _dec_SendTaskBatchAnsItemsItemReplayed(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for StartWorkflowBatchAnsAnswerItemsItem')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for StartWorkflowBatchAnsAnswerItemsItem'))
 
 
 def _dec_StartWorkflowBatchAnsAnswer(raw: object, dec: WireDecoder) -> StartWorkflowBatchAnsAnswer:
     obj = dec.expect_dict(raw, 'StartWorkflowBatchAnsAnswer')
     if 'items' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAnsAnswer.items')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswer.items'))
     raw_v = obj['items']
     f_items = tuple(_dec_StartWorkflowBatchAnsAnswerItemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'StartWorkflowBatchAnsAnswer.items'))
     return StartWorkflowBatchAnsAnswer(
@@ -8628,11 +8629,11 @@ def _dec_StartWorkflowBatchAnsAnswer(raw: object, dec: WireDecoder) -> StartWork
 def _dec_StartWorkflowBatchAns(raw: object, dec: WireDecoder) -> StartWorkflowBatchAns:
     obj = dec.expect_dict(raw, 'StartWorkflowBatchAns')
     if 'answer' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAns.answer')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAns.answer'))
     raw_v = obj['answer']
     f_answer = _dec_StartWorkflowBatchAnsAnswer(raw_v, dec)
     if 'copy' not in obj:
-        raise dec.refused('missing member StartWorkflowBatchAns.copy')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAns.copy'))
     raw_v = obj['copy']
     f_copy = _dec_StartWorkflowAnsCopy(raw_v, dec)
     return StartWorkflowBatchAns(
@@ -8661,19 +8662,19 @@ def _enc_RerunWorkflowRunReq(val: RerunWorkflowRunReq, enc: WireEncoder) -> dict
 def _dec_RerunWorkflowRunAnsAnswerStarted(raw: object, dec: WireDecoder) -> RerunWorkflowRunAnsAnswerStarted:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunAnsAnswerStarted')
     if 'run' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAnsAnswerStarted.run')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAnsAnswerStarted.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RerunWorkflowRunAnsAnswerStarted.run')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAnsAnswerStarted.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAnsAnswerStarted.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RerunWorkflowRunAnsAnswerStarted.rerun_root')
     if 'due_at' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAnsAnswerStarted.due_at')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAnsAnswerStarted.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'RerunWorkflowRunAnsAnswerStarted.due_at')
     if 'limit' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAnsAnswerStarted.limit')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAnsAnswerStarted.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     return RerunWorkflowRunAnsAnswerStarted(
@@ -8687,7 +8688,7 @@ def _dec_RerunWorkflowRunAnsAnswerStarted(raw: object, dec: WireDecoder) -> Reru
 def _dec_RerunWorkflowRunAnsAnswerKeyReplayed(raw: object, dec: WireDecoder) -> RerunWorkflowRunAnsAnswerKeyReplayed:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunAnsAnswerKeyReplayed')
     if 'run' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAnsAnswerKeyReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAnsAnswerKeyReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RerunWorkflowRunAnsAnswerKeyReplayed.run')
     raw_v = obj.get('end')
@@ -8704,11 +8705,11 @@ def _dec_RerunWorkflowRunAnsAnswerKeyReplayed(raw: object, dec: WireDecoder) -> 
 def _dec_RerunWorkflowRunAnsAnswerAlreadyApplied(raw: object, dec: WireDecoder) -> RerunWorkflowRunAnsAnswerAlreadyApplied:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunAnsAnswerAlreadyApplied')
     if 'run' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAnsAnswerAlreadyApplied.run')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAnsAnswerAlreadyApplied.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RerunWorkflowRunAnsAnswerAlreadyApplied.run')
     if 'replayed' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAnsAnswerAlreadyApplied.replayed')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAnsAnswerAlreadyApplied.replayed'))
     raw_v = obj['replayed']
     f_replayed = dec.expect_bool(raw_v, 'RerunWorkflowRunAnsAnswerAlreadyApplied.replayed')
     return RerunWorkflowRunAnsAnswerAlreadyApplied(
@@ -8726,17 +8727,17 @@ def _dec_RerunWorkflowRunAnsAnswer(raw: object, dec: WireDecoder) -> RerunWorkfl
         return _dec_RerunWorkflowRunAnsAnswerKeyReplayed(obj, dec)
     elif tag_val == 'already_applied':
         return _dec_RerunWorkflowRunAnsAnswerAlreadyApplied(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RerunWorkflowRunAnsAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RerunWorkflowRunAnsAnswer'))
 
 
 def _dec_RerunWorkflowRunAns(raw: object, dec: WireDecoder) -> RerunWorkflowRunAns:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunAns')
     if 'answer' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAns.answer')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAns.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RerunWorkflowRunAnsAnswer(raw_v, dec)
     if 'copy' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunAns.copy')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunAns.copy'))
     raw_v = obj['copy']
     f_copy = _dec_StartWorkflowAnsCopy(raw_v, dec)
     return RerunWorkflowRunAns(
@@ -8784,17 +8785,17 @@ def _dec_SignalWorkflowAnsAcceptedDelivery(raw: object, dec: WireDecoder) -> Sig
         return _dec_SignalWorkflowAnsAcceptedDeliveryDelivered(obj, dec)
     elif tag_val == 'buffered':
         return _dec_SignalWorkflowAnsAcceptedDeliveryBuffered(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SignalWorkflowAnsAcceptedDelivery')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SignalWorkflowAnsAcceptedDelivery'))
 
 
 def _dec_SignalWorkflowAnsAcceptedSentReceiver(raw: object, dec: WireDecoder) -> SignalWorkflowAnsAcceptedSentReceiver:
     obj = dec.expect_dict(raw, 'SignalWorkflowAnsAcceptedSentReceiver')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAcceptedSentReceiver.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAcceptedSentReceiver.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'SignalWorkflowAnsAcceptedSentReceiver.workflow_run_id')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAcceptedSentReceiver.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAcceptedSentReceiver.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'SignalWorkflowAnsAcceptedSentReceiver.retention_class_id')
     return SignalWorkflowAnsAcceptedSentReceiver(
@@ -8806,11 +8807,11 @@ def _dec_SignalWorkflowAnsAcceptedSentReceiver(raw: object, dec: WireDecoder) ->
 def _dec_SignalWorkflowAnsAcceptedSent(raw: object, dec: WireDecoder) -> SignalWorkflowAnsAcceptedSent:
     obj = dec.expect_dict(raw, 'SignalWorkflowAnsAcceptedSent')
     if 'receiver' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAcceptedSent.receiver')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAcceptedSent.receiver'))
     raw_v = obj['receiver']
     f_receiver = _dec_SignalWorkflowAnsAcceptedSentReceiver(raw_v, dec)
     if 'dedup_digest' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAcceptedSent.dedup_digest')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAcceptedSent.dedup_digest'))
     raw_v = obj['dedup_digest']
     f_dedup_digest = dec.expect_uuid(raw_v, 'SignalWorkflowAnsAcceptedSent.dedup_digest')
     return SignalWorkflowAnsAcceptedSent(
@@ -8822,19 +8823,19 @@ def _dec_SignalWorkflowAnsAcceptedSent(raw: object, dec: WireDecoder) -> SignalW
 def _dec_SignalWorkflowAnsAccepted(raw: object, dec: WireDecoder) -> SignalWorkflowAnsAccepted:
     obj = dec.expect_dict(raw, 'SignalWorkflowAnsAccepted')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAccepted.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAccepted.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'SignalWorkflowAnsAccepted.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAccepted.delivery')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAccepted.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     if 'buffered' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAccepted.buffered')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAccepted.buffered'))
     raw_v = obj['buffered']
     f_buffered = dec.expect_int(raw_v, 'SignalWorkflowAnsAccepted.buffered')
     if 'sent' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAccepted.sent')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAccepted.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return SignalWorkflowAnsAccepted(
@@ -8848,17 +8849,17 @@ def _dec_SignalWorkflowAnsAccepted(raw: object, dec: WireDecoder) -> SignalWorkf
 def _dec_SignalWorkflowAnsAlreadyApplied(raw: object, dec: WireDecoder) -> SignalWorkflowAnsAlreadyApplied:
     obj = dec.expect_dict(raw, 'SignalWorkflowAnsAlreadyApplied')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAlreadyApplied.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAlreadyApplied.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'SignalWorkflowAnsAlreadyApplied.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAlreadyApplied.delivery')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAlreadyApplied.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     raw_v = obj.get('buffered')
     f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'SignalWorkflowAnsAlreadyApplied.buffered')
     if 'sent' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsAlreadyApplied.sent')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsAlreadyApplied.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return SignalWorkflowAnsAlreadyApplied(
@@ -8872,11 +8873,11 @@ def _dec_SignalWorkflowAnsAlreadyApplied(raw: object, dec: WireDecoder) -> Signa
 def _dec_SignalWorkflowAnsDuplicate(raw: object, dec: WireDecoder) -> SignalWorkflowAnsDuplicate:
     obj = dec.expect_dict(raw, 'SignalWorkflowAnsDuplicate')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsDuplicate.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsDuplicate.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'SignalWorkflowAnsDuplicate.signal_seq')
     if 'sent' not in obj:
-        raise dec.refused('missing member SignalWorkflowAnsDuplicate.sent')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowAnsDuplicate.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return SignalWorkflowAnsDuplicate(
@@ -8894,7 +8895,7 @@ def _dec_SignalWorkflowAns(raw: object, dec: WireDecoder) -> SignalWorkflowAns:
         return _dec_SignalWorkflowAnsAlreadyApplied(obj, dec)
     elif tag_val == 'duplicate':
         return _dec_SignalWorkflowAnsDuplicate(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SignalWorkflowAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SignalWorkflowAns'))
 
 
 def _enc_SignalOrStartWorkflowReq(val: SignalOrStartWorkflowReq, enc: WireEncoder) -> dict[str, object]:
@@ -8910,27 +8911,27 @@ def _enc_SignalOrStartWorkflowReq(val: SignalOrStartWorkflowReq, enc: WireEncode
 def _dec_SignalOrStartWorkflowAnsStartedWithSignal(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowAnsStartedWithSignal:
     obj = dec.expect_dict(raw, 'SignalOrStartWorkflowAnsStartedWithSignal')
     if 'run' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsStartedWithSignal.run')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedWithSignal.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SignalOrStartWorkflowAnsStartedWithSignal.run')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsStartedWithSignal.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedWithSignal.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'SignalOrStartWorkflowAnsStartedWithSignal.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsStartedWithSignal.delivery')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedWithSignal.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     if 'buffered' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsStartedWithSignal.buffered')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedWithSignal.buffered'))
     raw_v = obj['buffered']
     f_buffered = dec.expect_int(raw_v, 'SignalOrStartWorkflowAnsStartedWithSignal.buffered')
     if 'limit' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsStartedWithSignal.limit')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedWithSignal.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     if 'sent' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsStartedWithSignal.sent')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedWithSignal.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return SignalOrStartWorkflowAnsStartedWithSignal(
@@ -8946,19 +8947,19 @@ def _dec_SignalOrStartWorkflowAnsStartedWithSignal(raw: object, dec: WireDecoder
 def _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted:
     obj = dec.expect_dict(raw, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.delivery')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     if 'buffered' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.buffered')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.buffered'))
     raw_v = obj['buffered']
     f_buffered = dec.expect_int(raw_v, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.buffered')
     if 'sent' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.sent')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted(
@@ -8972,17 +8973,17 @@ def _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalAccepted(raw: object, dec:
 def _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied:
     obj = dec.expect_dict(raw, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.delivery')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     raw_v = obj.get('buffered')
     f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.buffered')
     if 'sent' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.sent')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied(
@@ -8996,11 +8997,11 @@ def _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied(raw: object
 def _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate:
     obj = dec.expect_dict(raw, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate.signal_seq')
     if 'sent' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate.sent')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate(
@@ -9018,21 +9019,21 @@ def _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignal(raw: object, dec: WireDec
         return _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied(obj, dec)
     elif tag_val == 'duplicate':
         return _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalDuplicate(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SignalOrStartWorkflowAnsSignaledOpenRunSignal')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SignalOrStartWorkflowAnsSignaledOpenRunSignal'))
 
 
 def _dec_SignalOrStartWorkflowAnsSignaledOpenRun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowAnsSignaledOpenRun:
     obj = dec.expect_dict(raw, 'SignalOrStartWorkflowAnsSignaledOpenRun')
     if 'run' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRun.run')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRun.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SignalOrStartWorkflowAnsSignaledOpenRun.run')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRun.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRun.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'SignalOrStartWorkflowAnsSignaledOpenRun.retention_class_id')
     if 'signal' not in obj:
-        raise dec.refused('missing member SignalOrStartWorkflowAnsSignaledOpenRun.signal')
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsSignaledOpenRun.signal'))
     raw_v = obj['signal']
     f_signal = _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignal(raw_v, dec)
     return SignalOrStartWorkflowAnsSignaledOpenRun(
@@ -9049,7 +9050,7 @@ def _dec_SignalOrStartWorkflowAns(raw: object, dec: WireDecoder) -> SignalOrStar
         return _dec_SignalOrStartWorkflowAnsStartedWithSignal(obj, dec)
     elif tag_val == 'signaled_open_run':
         return _dec_SignalOrStartWorkflowAnsSignaledOpenRun(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SignalOrStartWorkflowAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SignalOrStartWorkflowAns'))
 
 
 def _enc_TaskRunForKeyReq(val: TaskRunForKeyReq, enc: WireEncoder) -> dict[str, object]:
@@ -9062,7 +9063,7 @@ def _enc_TaskRunForKeyReq(val: TaskRunForKeyReq, enc: WireEncoder) -> dict[str, 
 def _dec_TaskRunForKeyAnsFound(raw: object, dec: WireDecoder) -> TaskRunForKeyAnsFound:
     obj = dec.expect_dict(raw, 'TaskRunForKeyAnsFound')
     if 'run' not in obj:
-        raise dec.refused('missing member TaskRunForKeyAnsFound.run')
+        raise WireDecodeError(dec.in_answer('missing member TaskRunForKeyAnsFound.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'TaskRunForKeyAnsFound.run')
     raw_v = obj.get('end')
@@ -9088,7 +9089,7 @@ def _dec_TaskRunForKeyAns(raw: object, dec: WireDecoder) -> TaskRunForKeyAns:
         return _dec_TaskRunForKeyAnsFound(obj, dec)
     elif tag_val == 'no_key_row':
         return _dec_TaskRunForKeyAnsNoKeyRow(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for TaskRunForKeyAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for TaskRunForKeyAns'))
 
 
 def _enc_WorkflowRunForKeyReq(val: WorkflowRunForKeyReq, enc: WireEncoder) -> dict[str, object]:
@@ -9101,7 +9102,7 @@ def _enc_WorkflowRunForKeyReq(val: WorkflowRunForKeyReq, enc: WireEncoder) -> di
 def _dec_WorkflowRunForKeyAnsFound(raw: object, dec: WireDecoder) -> WorkflowRunForKeyAnsFound:
     obj = dec.expect_dict(raw, 'WorkflowRunForKeyAnsFound')
     if 'run' not in obj:
-        raise dec.refused('missing member WorkflowRunForKeyAnsFound.run')
+        raise WireDecodeError(dec.in_answer('missing member WorkflowRunForKeyAnsFound.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'WorkflowRunForKeyAnsFound.run')
     raw_v = obj.get('version')
@@ -9111,7 +9112,7 @@ def _dec_WorkflowRunForKeyAnsFound(raw: object, dec: WireDecoder) -> WorkflowRun
     raw_v = obj.get('kept_until')
     f_kept_until = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'WorkflowRunForKeyAnsFound.kept_until')
     if 'is_forever' not in obj:
-        raise dec.refused('missing member WorkflowRunForKeyAnsFound.is_forever')
+        raise WireDecodeError(dec.in_answer('missing member WorkflowRunForKeyAnsFound.is_forever'))
     raw_v = obj['is_forever']
     f_is_forever = dec.expect_bool(raw_v, 'WorkflowRunForKeyAnsFound.is_forever')
     return WorkflowRunForKeyAnsFound(
@@ -9130,7 +9131,7 @@ def _dec_WorkflowRunForKeyAns(raw: object, dec: WireDecoder) -> WorkflowRunForKe
         return _dec_WorkflowRunForKeyAnsFound(obj, dec)
     elif tag_val == 'no_key_row':
         return _dec_TaskRunForKeyAnsNoKeyRow(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WorkflowRunForKeyAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WorkflowRunForKeyAns'))
 
 
 def _enc_CallAnswerReq(val: CallAnswerReq, enc: WireEncoder) -> dict[str, object]:
@@ -9142,7 +9143,7 @@ def _enc_CallAnswerReq(val: CallAnswerReq, enc: WireEncoder) -> dict[str, object
 def _dec_CallAnswerAnsAppliedOutcomeTaskSent(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeTaskSent:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeTaskSent')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskSent.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskSent.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeTaskSent.run')
     return CallAnswerAnsAppliedOutcomeTaskSent(
@@ -9153,15 +9154,15 @@ def _dec_CallAnswerAnsAppliedOutcomeTaskSent(raw: object, dec: WireDecoder) -> C
 def _dec_CallAnswerAnsAppliedOutcomeTaskRerunApplied(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeTaskRerunApplied:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeTaskRerunApplied')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskRerunApplied.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskRerunApplied.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeTaskRerunApplied.run')
     if 'source' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskRerunApplied.source')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskRerunApplied.source'))
     raw_v = obj['source']
     f_source = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeTaskRerunApplied.source')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskRerunApplied.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskRerunApplied.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeTaskRerunApplied.rerun_root')
     return CallAnswerAnsAppliedOutcomeTaskRerunApplied(
@@ -9174,7 +9175,7 @@ def _dec_CallAnswerAnsAppliedOutcomeTaskRerunApplied(raw: object, dec: WireDecod
 def _dec_CallAnswerAnsAppliedOutcomeTaskKeyReplayed(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeTaskKeyReplayed:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeTaskKeyReplayed')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskKeyReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskKeyReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeTaskKeyReplayed.run')
     raw_v = obj.get('end')
@@ -9191,11 +9192,11 @@ def _dec_CallAnswerAnsAppliedOutcomeTaskKeyReplayed(raw: object, dec: WireDecode
 def _dec_CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem.run')
     if 'replayed' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem.replayed')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem.replayed'))
     raw_v = obj['replayed']
     f_replayed = dec.expect_bool(raw_v, 'CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem.replayed')
     return CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem(
@@ -9207,19 +9208,19 @@ def _dec_CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem(raw: object, dec: 
 def _dec_CallAnswerAnsAppliedOutcomeTaskBatchApplied(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeTaskBatchApplied:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeTaskBatchApplied')
     if 'item_count' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskBatchApplied.item_count')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskBatchApplied.item_count'))
     raw_v = obj['item_count']
     f_item_count = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeTaskBatchApplied.item_count')
     if 'sent_count' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskBatchApplied.sent_count')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskBatchApplied.sent_count'))
     raw_v = obj['sent_count']
     f_sent_count = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeTaskBatchApplied.sent_count')
     if 'replayed_count' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskBatchApplied.replayed_count')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskBatchApplied.replayed_count'))
     raw_v = obj['replayed_count']
     f_replayed_count = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeTaskBatchApplied.replayed_count')
     if 'items' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeTaskBatchApplied.items')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeTaskBatchApplied.items'))
     raw_v = obj['items']
     f_items = tuple(_dec_CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CallAnswerAnsAppliedOutcomeTaskBatchApplied.items'))
     return CallAnswerAnsAppliedOutcomeTaskBatchApplied(
@@ -9233,7 +9234,7 @@ def _dec_CallAnswerAnsAppliedOutcomeTaskBatchApplied(raw: object, dec: WireDecod
 def _dec_CallAnswerAnsAppliedOutcomeWorkflowStarted(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowStarted:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowStarted')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowStarted.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowStarted.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowStarted.run')
     return CallAnswerAnsAppliedOutcomeWorkflowStarted(
@@ -9244,7 +9245,7 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowStarted(raw: object, dec: WireDecode
 def _dec_CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed.run')
     raw_v = obj.get('end')
@@ -9261,19 +9262,19 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(raw: object, dec: WireDe
 def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunApplied:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.run')
     if 'source' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.source')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.source'))
     raw_v = obj['source']
     f_source = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.source')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.rerun_root')
     if 'form' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.form')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunApplied.form'))
     raw_v = obj['form']
     f_form = _dec_StartWorkflowAnsAnswerItemStartedForm(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(
@@ -9287,7 +9288,7 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(raw: object, dec: WireD
 def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.run')
     raw_v = obj.get('end')
@@ -9295,7 +9296,7 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(raw: object, dec: W
     raw_v = obj.get('kept_until')
     f_kept_until = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.kept_until')
     if 'form' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.form')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed.form'))
     raw_v = obj['form']
     f_form = _dec_StartWorkflowAnsAnswerItemStartedForm(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(
@@ -9309,19 +9310,19 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(raw: object, dec: W
 def _dec_CallAnswerAnsAppliedOutcomeWorkflowBatchApplied(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeWorkflowBatchApplied:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeWorkflowBatchApplied')
     if 'item_count' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.item_count')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.item_count'))
     raw_v = obj['item_count']
     f_item_count = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.item_count')
     if 'started_count' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.started_count')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.started_count'))
     raw_v = obj['started_count']
     f_started_count = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.started_count')
     if 'replayed_count' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.replayed_count')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.replayed_count'))
     raw_v = obj['replayed_count']
     f_replayed_count = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.replayed_count')
     if 'items' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.items')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.items'))
     raw_v = obj['items']
     f_items = tuple(_dec_CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CallAnswerAnsAppliedOutcomeWorkflowBatchApplied.items'))
     return CallAnswerAnsAppliedOutcomeWorkflowBatchApplied(
@@ -9335,11 +9336,11 @@ def _dec_CallAnswerAnsAppliedOutcomeWorkflowBatchApplied(raw: object, dec: WireD
 def _dec_CallAnswerAnsAppliedOutcomeSignalSentReceiver(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeSignalSentReceiver:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeSignalSentReceiver')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentReceiver.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentReceiver.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeSignalSentReceiver.run')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentReceiver.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentReceiver.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeSignalSentReceiver.retention_class_id')
     return CallAnswerAnsAppliedOutcomeSignalSentReceiver(
@@ -9351,19 +9352,19 @@ def _dec_CallAnswerAnsAppliedOutcomeSignalSentReceiver(raw: object, dec: WireDec
 def _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.delivery')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     if 'buffered' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.buffered')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.buffered'))
     raw_v = obj['buffered']
     f_buffered = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.buffered')
     if 'sent' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.sent')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted(
@@ -9377,17 +9378,17 @@ def _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerAccepted(raw: object, dec: W
 def _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.delivery')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     raw_v = obj.get('buffered')
     f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.buffered')
     if 'sent' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.sent')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied(
@@ -9401,11 +9402,11 @@ def _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied(raw: object, 
 def _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate.signal_seq')
     if 'sent' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate.sent')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate(
@@ -9423,17 +9424,17 @@ def _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswer(raw: object, dec: WireDecod
         return _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied(obj, dec)
     elif tag_val == 'duplicate':
         return _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerDuplicate(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CallAnswerAnsAppliedOutcomeSignalSentAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CallAnswerAnsAppliedOutcomeSignalSentAnswer'))
 
 
 def _dec_CallAnswerAnsAppliedOutcomeSignalSent(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeSignalSent:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeSignalSent')
     if 'receiver' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSent.receiver')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSent.receiver'))
     raw_v = obj['receiver']
     f_receiver = _dec_CallAnswerAnsAppliedOutcomeSignalSentReceiver(raw_v, dec)
     if 'answer' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignalSent.answer')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignalSent.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswer(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeSignalSent(
@@ -9445,11 +9446,11 @@ def _dec_CallAnswerAnsAppliedOutcomeSignalSent(raw: object, dec: WireDecoder) ->
 def _dec_CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun.run')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun.retention_class_id')
     return CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun(
@@ -9461,23 +9462,23 @@ def _dec_CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun(raw: object, dec: Wi
 def _dec_CallAnswerAnsAppliedOutcomeRunStartedWithSignal(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeRunStartedWithSignal:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeRunStartedWithSignal')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.run'))
     raw_v = obj['run']
     f_run = _dec_CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun(raw_v, dec)
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'CallAnswerAnsAppliedOutcomeRunStartedWithSignal.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.delivery')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     if 'buffered' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.buffered')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.buffered'))
     raw_v = obj['buffered']
     f_buffered = dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeRunStartedWithSignal.buffered')
     if 'sent' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.sent')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeRunStartedWithSignal.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeRunStartedWithSignal(
@@ -9492,11 +9493,11 @@ def _dec_CallAnswerAnsAppliedOutcomeRunStartedWithSignal(raw: object, dec: WireD
 def _dec_CallAnswerAnsAppliedOutcomeSignaledOpenRun(raw: object, dec: WireDecoder) -> CallAnswerAnsAppliedOutcomeSignaledOpenRun:
     obj = dec.expect_dict(raw, 'CallAnswerAnsAppliedOutcomeSignaledOpenRun')
     if 'run' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignaledOpenRun.run')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignaledOpenRun.run'))
     raw_v = obj['run']
     f_run = _dec_CallAnswerAnsAppliedOutcomeRunStartedWithSignalRun(raw_v, dec)
     if 'answer' not in obj:
-        raise dec.refused('missing member CallAnswerAnsAppliedOutcomeSignaledOpenRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsAppliedOutcomeSignaledOpenRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswer(raw_v, dec)
     return CallAnswerAnsAppliedOutcomeSignaledOpenRun(
@@ -9532,13 +9533,13 @@ def _dec_CallAnswerAnsAppliedOutcome(raw: object, dec: WireDecoder) -> CallAnswe
         return _dec_CallAnswerAnsAppliedOutcomeRunStartedWithSignal(obj, dec)
     elif tag_val == 'signaled_open_run':
         return _dec_CallAnswerAnsAppliedOutcomeSignaledOpenRun(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CallAnswerAnsAppliedOutcome')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CallAnswerAnsAppliedOutcome'))
 
 
 def _dec_CallAnswerAnsApplied(raw: object, dec: WireDecoder) -> CallAnswerAnsApplied:
     obj = dec.expect_dict(raw, 'CallAnswerAnsApplied')
     if 'outcome' not in obj:
-        raise dec.refused('missing member CallAnswerAnsApplied.outcome')
+        raise WireDecodeError(dec.in_answer('missing member CallAnswerAnsApplied.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_CallAnswerAnsAppliedOutcome(raw_v, dec)
     return CallAnswerAnsApplied(
@@ -9572,7 +9573,7 @@ def _dec_CallAnswerAns(raw: object, dec: WireDecoder) -> CallAnswerAns:
         return _dec_CallAnswerAnsNotCommittedYet(obj, dec)
     elif tag_val == 'not_committed':
         return _dec_CallAnswerAnsNotCommitted(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CallAnswerAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CallAnswerAns'))
 
 
 def _enc_SendTaskInCallerReqDatabaseHorsies(val: SendTaskInCallerReqDatabaseHorsies, enc: WireEncoder) -> dict[str, object]:
@@ -9619,21 +9620,21 @@ def _enc_SendTaskInCallerReq(val: SendTaskInCallerReq, enc: WireEncoder) -> dict
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent')
     if 'run' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.run')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.run')
     if 'due_at' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.due_at')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.due_at')
     raw_v = obj.get('deadline')
     f_deadline = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.deadline')
     if 'route_id' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.route_id')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.route_id'))
     raw_v = obj['route_id']
     f_route_id = dec.expect_int(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.route_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.limit')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     return SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent(
@@ -9648,7 +9649,7 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent(raw: object, dec: W
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed')
     if 'run' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed.run')
     raw_v = obj.get('end')
@@ -9669,7 +9670,7 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenOutcome(raw: object, dec: WireD
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent(obj, dec)
     elif tag_val == 'replayed':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenOutcome')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenOutcome'))
 
 
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseInline(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseInline:
@@ -9696,7 +9697,7 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage(raw: object, dec: W
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseHeld(obj, dec)
     elif tag_val == 'separate_app_outbox':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorageSeparateAppOutbox(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage'))
 
 
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend:
@@ -9800,17 +9801,17 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb(raw: object, dec: Wire
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(obj, dec)
     elif tag_val == 'signal_or_start':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb'))
 
 
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass')
     if 'run' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass.run')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass.run')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass.retention_class_id')
     return SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass(
@@ -9822,7 +9823,7 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass(raw: object
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound')
     if 'call' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound.call')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound.call'))
     raw_v = obj['call']
     f_call = dec.expect_uuid(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound.call')
     return SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound(
@@ -9837,13 +9838,13 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItem(raw: object, dec: 
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass(obj, dec)
     elif tag_val == 'not_yet_found':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItem')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItem'))
 
 
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask')
     if 'task_name' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask.task_name')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask.task_name'))
     raw_v = obj['task_name']
     f_task_name = dec.expect_str(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask.task_name')
     return SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask(
@@ -9854,15 +9855,15 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTask(raw: object,
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow')
     if 'workflow_name' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow.workflow_name')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow.workflow_name'))
     raw_v = obj['workflow_name']
     f_workflow_name = dec.expect_str(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow.workflow_name')
     if 'version' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow.version')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow.version')
     if 'form' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow.form')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow.form'))
     raw_v = obj['form']
     f_form = _dec_StartWorkflowAnsAnswerItemStartedForm(raw_v, dec)
     return SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflow(
@@ -9885,7 +9886,7 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(raw: obj
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById')
     if 'form' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById.form')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById.form'))
     raw_v = obj['form']
     f_form = _dec_StartWorkflowAnsAnswerItemStartedForm(raw_v, dec)
     return SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(
@@ -9906,37 +9907,37 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw: object, dec
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionTaskById(obj, dec)
     elif tag_val == 'workflow_by_id':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinitionWorkflowById(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition'))
 
 
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCall:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCall')
     if 'text' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.text')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.text'))
     raw_v = obj['text']
     f_text = dec.expect_str(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCall.text')
     if 'app_database' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.app_database')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.app_database'))
     raw_v = obj['app_database']
     f_app_database = dec.expect_str(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCall.app_database')
     if 'storage' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.storage')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.storage'))
     raw_v = obj['storage']
     f_storage = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage(raw_v, dec)
     if 'verb' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.verb')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.verb'))
     raw_v = obj['verb']
     f_verb = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb(raw_v, dec)
     if 'command_id' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.command_id')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCall.command_id')
     if 'runs' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.runs')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.runs'))
     raw_v = obj['runs']
     f_runs = tuple(_dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCall.runs'))
     if 'definition' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.definition')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.definition'))
     raw_v = obj['definition']
     f_definition = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallDefinition(raw_v, dec)
     return SendTaskInCallerAnsHorsiesOutcomeWrittenCall(
@@ -9953,15 +9954,15 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw: object, dec: WireDeco
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWritten(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWritten:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWritten')
     if 'outcome' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWritten.outcome')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWritten.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenOutcome(raw_v, dec)
     if 'call' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWritten.call')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWritten.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'notice_routes' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeWritten.notice_routes')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeWritten.notice_routes'))
     raw_v = obj['notice_routes']
     f_notice_routes = tuple(dec.expect_int(item_0, 'SendTaskInCallerAnsHorsiesOutcomeWritten.notice_routes') for item_0 in dec.expect_list(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeWritten.notice_routes'))
     return SendTaskInCallerAnsHorsiesOutcomeWritten(
@@ -9974,15 +9975,15 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWritten(raw: object, dec: WireDecoder)
 def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferred(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferred:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferred')
     if 'call' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.call')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'runs' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.runs')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'SendTaskInCallerAnsHorsiesOutcomeDeferred.runs') for item_0 in dec.expect_list(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeDeferred.runs'))
     if 'caller_transaction_xid' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid'))
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
     return SendTaskInCallerAnsHorsiesOutcomeDeferred(
@@ -9999,13 +10000,13 @@ def _dec_SendTaskInCallerAnsHorsiesOutcome(raw: object, dec: WireDecoder) -> Sen
         return _dec_SendTaskInCallerAnsHorsiesOutcomeWritten(obj, dec)
     elif tag_val == 'deferred':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferred(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcome')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcome'))
 
 
 def _dec_SendTaskInCallerAnsHorsies(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsies:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsies')
     if 'outcome' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsHorsies.outcome')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsHorsies.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_SendTaskInCallerAnsHorsiesOutcome(raw_v, dec)
     return SendTaskInCallerAnsHorsies(
@@ -10016,11 +10017,11 @@ def _dec_SendTaskInCallerAnsHorsies(raw: object, dec: WireDecoder) -> SendTaskIn
 def _dec_SendTaskInCallerAnsQueued(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueued:
     obj = dec.expect_dict(raw, 'SendTaskInCallerAnsQueued')
     if 'call' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsQueued.call')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsQueued.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'runs' not in obj:
-        raise dec.refused('missing member SendTaskInCallerAnsQueued.runs')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskInCallerAnsQueued.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'SendTaskInCallerAnsQueued.runs') for item_0 in dec.expect_list(raw_v, 'SendTaskInCallerAnsQueued.runs'))
     return SendTaskInCallerAnsQueued(
@@ -10036,7 +10037,7 @@ def _dec_SendTaskInCallerAns(raw: object, dec: WireDecoder) -> SendTaskInCallerA
         return _dec_SendTaskInCallerAnsHorsies(obj, dec)
     elif tag_val == 'queued':
         return _dec_SendTaskInCallerAnsQueued(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskInCallerAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskInCallerAns'))
 
 
 def _enc_SendTaskBatchInCallerReqCall(val: SendTaskBatchInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
@@ -10058,7 +10059,7 @@ def _enc_SendTaskBatchInCallerReq(val: SendTaskBatchInCallerReq, enc: WireEncode
 def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer:
     obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer')
     if 'items' not in obj:
-        raise dec.refused('missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer.items')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer.items'))
     raw_v = obj['items']
     f_items = tuple(_dec_SendTaskBatchAnsItemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer.items'))
     return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer(
@@ -10069,15 +10070,15 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer(raw: object, dec: W
 def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWritten(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWritten:
     obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWritten')
     if 'answer' not in obj:
-        raise dec.refused('missing member SendTaskBatchInCallerAnsHorsiesOutcomeWritten.answer')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchInCallerAnsHorsiesOutcomeWritten.answer'))
     raw_v = obj['answer']
     f_answer = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer(raw_v, dec)
     if 'call' not in obj:
-        raise dec.refused('missing member SendTaskBatchInCallerAnsHorsiesOutcomeWritten.call')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchInCallerAnsHorsiesOutcomeWritten.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'notice_routes' not in obj:
-        raise dec.refused('missing member SendTaskBatchInCallerAnsHorsiesOutcomeWritten.notice_routes')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchInCallerAnsHorsiesOutcomeWritten.notice_routes'))
     raw_v = obj['notice_routes']
     f_notice_routes = tuple(dec.expect_int(item_0, 'SendTaskBatchInCallerAnsHorsiesOutcomeWritten.notice_routes') for item_0 in dec.expect_list(raw_v, 'SendTaskBatchInCallerAnsHorsiesOutcomeWritten.notice_routes'))
     return SendTaskBatchInCallerAnsHorsiesOutcomeWritten(
@@ -10094,13 +10095,13 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcome(raw: object, dec: WireDecoder) -
         return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWritten(obj, dec)
     elif tag_val == 'deferred':
         return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferred(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcome')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcome'))
 
 
 def _dec_SendTaskBatchInCallerAnsHorsies(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsies:
     obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsies')
     if 'outcome' not in obj:
-        raise dec.refused('missing member SendTaskBatchInCallerAnsHorsies.outcome')
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchInCallerAnsHorsies.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_SendTaskBatchInCallerAnsHorsiesOutcome(raw_v, dec)
     return SendTaskBatchInCallerAnsHorsies(
@@ -10115,7 +10116,7 @@ def _dec_SendTaskBatchInCallerAns(raw: object, dec: WireDecoder) -> SendTaskBatc
         return _dec_SendTaskBatchInCallerAnsHorsies(obj, dec)
     elif tag_val == 'queued':
         return _dec_SendTaskInCallerAnsQueued(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAns'))
 
 
 def _enc_RerunTaskRunInCallerReqCall(val: RerunTaskRunInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
@@ -10143,11 +10144,11 @@ def _enc_RerunTaskRunInCallerReq(val: RerunTaskRunInCallerReq, enc: WireEncoder)
 def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage:
     obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage')
     if 'rerun_of' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage.rerun_of')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage.rerun_of'))
     raw_v = obj['rerun_of']
     f_rerun_of = dec.expect_uuid(raw_v, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage.rerun_of')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage.rerun_root')
     return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage(
@@ -10159,19 +10160,19 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage(raw: object, dec: W
 def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWritten(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWritten:
     obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWritten')
     if 'outcome' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWritten.outcome')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWritten.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenOutcome(raw_v, dec)
     if 'lineage' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWritten.lineage')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWritten.lineage'))
     raw_v = obj['lineage']
     f_lineage = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage(raw_v, dec)
     if 'call' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWritten.call')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWritten.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'notice_routes' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWritten.notice_routes')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeWritten.notice_routes'))
     raw_v = obj['notice_routes']
     f_notice_routes = tuple(dec.expect_int(item_0, 'RerunTaskRunInCallerAnsHorsiesOutcomeWritten.notice_routes') for item_0 in dec.expect_list(raw_v, 'RerunTaskRunInCallerAnsHorsiesOutcomeWritten.notice_routes'))
     return RerunTaskRunInCallerAnsHorsiesOutcomeWritten(
@@ -10185,19 +10186,19 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWritten(raw: object, dec: WireDeco
 def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferred(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferred:
     obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferred')
     if 'lineage' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.lineage')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.lineage'))
     raw_v = obj['lineage']
     f_lineage = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage(raw_v, dec)
     if 'call' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.call')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'runs' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs') for item_0 in dec.expect_list(raw_v, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs'))
     if 'caller_transaction_xid' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid'))
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
     return RerunTaskRunInCallerAnsHorsiesOutcomeDeferred(
@@ -10215,13 +10216,13 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcome(raw: object, dec: WireDecoder) ->
         return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWritten(obj, dec)
     elif tag_val == 'deferred':
         return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferred(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcome')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcome'))
 
 
 def _dec_RerunTaskRunInCallerAnsHorsies(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsies:
     obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsies')
     if 'outcome' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsHorsies.outcome')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsHorsies.outcome'))
     raw_v = obj['outcome']
     f_outcome = _dec_RerunTaskRunInCallerAnsHorsiesOutcome(raw_v, dec)
     return RerunTaskRunInCallerAnsHorsies(
@@ -10232,15 +10233,15 @@ def _dec_RerunTaskRunInCallerAnsHorsies(raw: object, dec: WireDecoder) -> RerunT
 def _dec_RerunTaskRunInCallerAnsQueued(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueued:
     obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueued')
     if 'lineage' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsQueued.lineage')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsQueued.lineage'))
     raw_v = obj['lineage']
     f_lineage = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenLineage(raw_v, dec)
     if 'call' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsQueued.call')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsQueued.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'runs' not in obj:
-        raise dec.refused('missing member RerunTaskRunInCallerAnsQueued.runs')
+        raise WireDecodeError(dec.in_answer('missing member RerunTaskRunInCallerAnsQueued.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'RerunTaskRunInCallerAnsQueued.runs') for item_0 in dec.expect_list(raw_v, 'RerunTaskRunInCallerAnsQueued.runs'))
     return RerunTaskRunInCallerAnsQueued(
@@ -10257,7 +10258,7 @@ def _dec_RerunTaskRunInCallerAns(raw: object, dec: WireDecoder) -> RerunTaskRunI
         return _dec_RerunTaskRunInCallerAnsHorsies(obj, dec)
     elif tag_val == 'queued':
         return _dec_RerunTaskRunInCallerAnsQueued(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAns'))
 
 
 def _enc_StartWorkflowInCallerReqCall(val: StartWorkflowInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
@@ -10279,15 +10280,15 @@ def _enc_StartWorkflowInCallerReq(val: StartWorkflowInCallerReq, enc: WireEncode
 def _dec_StartWorkflowInCallerAnsSameDatabase(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabase:
     obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabase')
     if 'call' not in obj:
-        raise dec.refused('missing member StartWorkflowInCallerAnsSameDatabase.call')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowInCallerAnsSameDatabase.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'runs' not in obj:
-        raise dec.refused('missing member StartWorkflowInCallerAnsSameDatabase.runs')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowInCallerAnsSameDatabase.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'StartWorkflowInCallerAnsSameDatabase.runs') for item_0 in dec.expect_list(raw_v, 'StartWorkflowInCallerAnsSameDatabase.runs'))
     if 'caller_transaction_xid' not in obj:
-        raise dec.refused('missing member StartWorkflowInCallerAnsSameDatabase.caller_transaction_xid')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowInCallerAnsSameDatabase.caller_transaction_xid'))
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'StartWorkflowInCallerAnsSameDatabase.caller_transaction_xid')
     return StartWorkflowInCallerAnsSameDatabase(
@@ -10300,11 +10301,11 @@ def _dec_StartWorkflowInCallerAnsSameDatabase(raw: object, dec: WireDecoder) -> 
 def _dec_StartWorkflowInCallerAnsAppOutbox(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutbox:
     obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutbox')
     if 'call' not in obj:
-        raise dec.refused('missing member StartWorkflowInCallerAnsAppOutbox.call')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowInCallerAnsAppOutbox.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'runs' not in obj:
-        raise dec.refused('missing member StartWorkflowInCallerAnsAppOutbox.runs')
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowInCallerAnsAppOutbox.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'StartWorkflowInCallerAnsAppOutbox.runs') for item_0 in dec.expect_list(raw_v, 'StartWorkflowInCallerAnsAppOutbox.runs'))
     return StartWorkflowInCallerAnsAppOutbox(
@@ -10320,7 +10321,7 @@ def _dec_StartWorkflowInCallerAns(raw: object, dec: WireDecoder) -> StartWorkflo
         return _dec_StartWorkflowInCallerAnsSameDatabase(obj, dec)
     elif tag_val == 'app_outbox':
         return _dec_StartWorkflowInCallerAnsAppOutbox(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for StartWorkflowInCallerAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for StartWorkflowInCallerAns'))
 
 
 def _enc_StartWorkflowBatchInCallerReqCall(val: StartWorkflowBatchInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
@@ -10366,27 +10367,27 @@ def _enc_RerunWorkflowRunInCallerReq(val: RerunWorkflowRunInCallerReq, enc: Wire
 def _dec_RerunWorkflowRunInCallerAnsWritten(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWritten:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWritten')
     if 'run' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsWritten.run')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsWritten.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RerunWorkflowRunInCallerAnsWritten.run')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsWritten.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsWritten.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RerunWorkflowRunInCallerAnsWritten.rerun_root')
     if 'due_at' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsWritten.due_at')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsWritten.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'RerunWorkflowRunInCallerAnsWritten.due_at')
     if 'limit' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsWritten.limit')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsWritten.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     if 'call' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsWritten.call')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsWritten.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'notice_routes' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsWritten.notice_routes')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsWritten.notice_routes'))
     raw_v = obj['notice_routes']
     f_notice_routes = tuple(dec.expect_int(item_0, 'RerunWorkflowRunInCallerAnsWritten.notice_routes') for item_0 in dec.expect_list(raw_v, 'RerunWorkflowRunInCallerAnsWritten.notice_routes'))
     return RerunWorkflowRunInCallerAnsWritten(
@@ -10402,15 +10403,15 @@ def _dec_RerunWorkflowRunInCallerAnsWritten(raw: object, dec: WireDecoder) -> Re
 def _dec_RerunWorkflowRunInCallerAnsHeld(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeld:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeld')
     if 'call' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsHeld.call')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsHeld.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'runs' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsHeld.runs')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsHeld.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'RerunWorkflowRunInCallerAnsHeld.runs') for item_0 in dec.expect_list(raw_v, 'RerunWorkflowRunInCallerAnsHeld.runs'))
     if 'caller_transaction_xid' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsHeld.caller_transaction_xid')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsHeld.caller_transaction_xid'))
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'RerunWorkflowRunInCallerAnsHeld.caller_transaction_xid')
     return RerunWorkflowRunInCallerAnsHeld(
@@ -10423,11 +10424,11 @@ def _dec_RerunWorkflowRunInCallerAnsHeld(raw: object, dec: WireDecoder) -> Rerun
 def _dec_RerunWorkflowRunInCallerAnsDeferred(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferred:
     obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferred')
     if 'call' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsDeferred.call')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsDeferred.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'runs' not in obj:
-        raise dec.refused('missing member RerunWorkflowRunInCallerAnsDeferred.runs')
+        raise WireDecodeError(dec.in_answer('missing member RerunWorkflowRunInCallerAnsDeferred.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'RerunWorkflowRunInCallerAnsDeferred.runs') for item_0 in dec.expect_list(raw_v, 'RerunWorkflowRunInCallerAnsDeferred.runs'))
     return RerunWorkflowRunInCallerAnsDeferred(
@@ -10445,7 +10446,7 @@ def _dec_RerunWorkflowRunInCallerAns(raw: object, dec: WireDecoder) -> RerunWork
         return _dec_RerunWorkflowRunInCallerAnsHeld(obj, dec)
     elif tag_val == 'deferred':
         return _dec_RerunWorkflowRunInCallerAnsDeferred(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAns'))
 
 
 def _enc_SignalWorkflowInCallerReqCall(val: SignalWorkflowInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
@@ -10469,11 +10470,11 @@ def _enc_SignalWorkflowInCallerReq(val: SignalWorkflowInCallerReq, enc: WireEnco
 def _dec_SignalWorkflowInCallerAnsHeld(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeld:
     obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeld')
     if 'call' not in obj:
-        raise dec.refused('missing member SignalWorkflowInCallerAnsHeld.call')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowInCallerAnsHeld.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     if 'caller_transaction_xid' not in obj:
-        raise dec.refused('missing member SignalWorkflowInCallerAnsHeld.caller_transaction_xid')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowInCallerAnsHeld.caller_transaction_xid'))
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'SignalWorkflowInCallerAnsHeld.caller_transaction_xid')
     return SignalWorkflowInCallerAnsHeld(
@@ -10485,7 +10486,7 @@ def _dec_SignalWorkflowInCallerAnsHeld(raw: object, dec: WireDecoder) -> SignalW
 def _dec_SignalWorkflowInCallerAnsOutboxed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxed:
     obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxed')
     if 'call' not in obj:
-        raise dec.refused('missing member SignalWorkflowInCallerAnsOutboxed.call')
+        raise WireDecodeError(dec.in_answer('missing member SignalWorkflowInCallerAnsOutboxed.call'))
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw_v, dec)
     return SignalWorkflowInCallerAnsOutboxed(
@@ -10500,7 +10501,7 @@ def _dec_SignalWorkflowInCallerAns(raw: object, dec: WireDecoder) -> SignalWorkf
         return _dec_SignalWorkflowInCallerAnsHeld(obj, dec)
     elif tag_val == 'outboxed':
         return _dec_SignalWorkflowInCallerAnsOutboxed(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAns'))
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCall(val: SignalOrStartWorkflowInCallerReqCall, enc: WireEncoder) -> dict[str, object]:
@@ -10531,7 +10532,7 @@ def _enc_ReadTaskStateReq(val: ReadTaskStateReq, enc: WireEncoder) -> dict[str, 
 def _dec_ReadTaskStateAnsRunQueueNamed(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunQueueNamed:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunQueueNamed')
     if 'name' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunQueueNamed.name')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunQueueNamed.name'))
     raw_v = obj['name']
     f_name = dec.expect_str(raw_v, 'ReadTaskStateAnsRunQueueNamed.name')
     return ReadTaskStateAnsRunQueueNamed(
@@ -10558,13 +10559,13 @@ def _dec_ReadTaskStateAnsRunQueue(raw: object, dec: WireDecoder) -> ReadTaskStat
         return _dec_ReadTaskStateAnsRunQueueInlineStep(obj, dec)
     elif tag_val == 'database_step':
         return _dec_ReadTaskStateAnsRunQueueDatabaseStep(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunQueue')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunQueue'))
 
 
 def _dec_ReadTaskStateAnsRunIdempotencyKeyDecoded(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyDecoded:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyDecoded')
     if 'text' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunIdempotencyKeyDecoded.text')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunIdempotencyKeyDecoded.text'))
     raw_v = obj['text']
     f_text = dec.expect_str(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyDecoded.text')
     return ReadTaskStateAnsRunIdempotencyKeyDecoded(
@@ -10575,7 +10576,7 @@ def _dec_ReadTaskStateAnsRunIdempotencyKeyDecoded(raw: object, dec: WireDecoder)
 def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun')
     if 'id' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun.id')
     return ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(
@@ -10586,7 +10587,7 @@ def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(raw: object, d
 def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun')
     if 'id' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
     return ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(
@@ -10597,7 +10598,7 @@ def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(raw: objec
 def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule')
     if 'id' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule.id')
     return ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule(
@@ -10608,7 +10609,7 @@ def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule(raw: object, 
 def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall')
     if 'id' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall.id')
     return ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(
@@ -10627,17 +10628,17 @@ def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot(raw: object, dec: Wir
         return _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule(obj, dec)
     elif tag_val == 'held_call':
         return _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot'))
 
 
 def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErased:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErased')
     if 'role' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErased.role')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErased.role'))
     raw_v = obj['role']
     f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'ReadTaskStateAnsRunIdempotencyKeyErasedErased.role'))
     if 'root' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErased.root')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunIdempotencyKeyErasedErased.root'))
     raw_v = obj['root']
     f_root = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot(raw_v, dec)
     return ReadTaskStateAnsRunIdempotencyKeyErasedErased(
@@ -10649,7 +10650,7 @@ def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw: object, dec: WireDec
 def _dec_ReadTaskStateAnsRunIdempotencyKeyErased(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErased:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunIdempotencyKeyErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunIdempotencyKeyErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw_v, dec)
     return ReadTaskStateAnsRunIdempotencyKeyErased(
@@ -10664,7 +10665,7 @@ def _dec_ReadTaskStateAnsRunIdempotencyKey(raw: object, dec: WireDecoder) -> Rea
         return _dec_ReadTaskStateAnsRunIdempotencyKeyDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_ReadTaskStateAnsRunIdempotencyKeyErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunIdempotencyKey')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunIdempotencyKey'))
 
 
 def _dec_ReadTaskStateAnsRunOriginSentByCaller(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginSentByCaller:
@@ -10675,11 +10676,11 @@ def _dec_ReadTaskStateAnsRunOriginSentByCaller(raw: object, dec: WireDecoder) ->
 def _dec_ReadTaskStateAnsRunOriginScheduledFire(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginScheduledFire:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginScheduledFire')
     if 'schedule' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginScheduledFire.schedule')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginScheduledFire.schedule'))
     raw_v = obj['schedule']
     f_schedule = dec.expect_str(raw_v, 'ReadTaskStateAnsRunOriginScheduledFire.schedule')
     if 'fire_time' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginScheduledFire.fire_time')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginScheduledFire.fire_time'))
     raw_v = obj['fire_time']
     f_fire_time = dec.expect_epoch_micros(raw_v, 'ReadTaskStateAnsRunOriginScheduledFire.fire_time')
     return ReadTaskStateAnsRunOriginScheduledFire(
@@ -10691,11 +10692,11 @@ def _dec_ReadTaskStateAnsRunOriginScheduledFire(raw: object, dec: WireDecoder) -
 def _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginSentByRunRun:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginSentByRunRun')
     if 'kind' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginSentByRunRun.kind')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginSentByRunRun.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'ReadTaskStateAnsRunOriginSentByRunRun.kind'))
     if 'id' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginSentByRunRun.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginSentByRunRun.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunOriginSentByRunRun.id')
     return ReadTaskStateAnsRunOriginSentByRunRun(
@@ -10707,7 +10708,7 @@ def _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw: object, dec: WireDecoder) ->
 def _dec_ReadTaskStateAnsRunOriginSentByRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginSentByRun:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginSentByRun')
     if 'run' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginSentByRun.run')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginSentByRun.run'))
     raw_v = obj['run']
     f_run = _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw_v, dec)
     raw_v = obj.get('step')
@@ -10721,11 +10722,11 @@ def _dec_ReadTaskStateAnsRunOriginSentByRun(raw: object, dec: WireDecoder) -> Re
 def _dec_ReadTaskStateAnsRunOriginRerunOfSource(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginRerunOfSource:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginRerunOfSource')
     if 'kind' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginRerunOfSource.kind')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginRerunOfSource.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'ReadTaskStateAnsRunOriginRerunOfSource.kind'))
     if 'id' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginRerunOfSource.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginRerunOfSource.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunOriginRerunOfSource.id')
     return ReadTaskStateAnsRunOriginRerunOfSource(
@@ -10737,7 +10738,7 @@ def _dec_ReadTaskStateAnsRunOriginRerunOfSource(raw: object, dec: WireDecoder) -
 def _dec_ReadTaskStateAnsRunOriginRerunOf(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginRerunOf:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginRerunOf')
     if 'source' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginRerunOf.source')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginRerunOf.source'))
     raw_v = obj['source']
     f_source = _dec_ReadTaskStateAnsRunOriginRerunOfSource(raw_v, dec)
     return ReadTaskStateAnsRunOriginRerunOf(
@@ -10748,7 +10749,7 @@ def _dec_ReadTaskStateAnsRunOriginRerunOf(raw: object, dec: WireDecoder) -> Read
 def _dec_ReadTaskStateAnsRunOriginEndHookOf(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginEndHookOf:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginEndHookOf')
     if 'run' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRunOriginEndHookOf.run')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRunOriginEndHookOf.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunOriginEndHookOf.run')
     raw_v = obj.get('step')
@@ -10772,53 +10773,53 @@ def _dec_ReadTaskStateAnsRunOrigin(raw: object, dec: WireDecoder) -> ReadTaskSta
         return _dec_ReadTaskStateAnsRunOriginRerunOf(obj, dec)
     elif tag_val == 'end_hook_of':
         return _dec_ReadTaskStateAnsRunOriginEndHookOf(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunOrigin')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunOrigin'))
 
 
 def _dec_ReadTaskStateAnsRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRun:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRun')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRun.task_run_id')
     if 'task_name' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.task_name')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.task_name'))
     raw_v = obj['task_name']
     f_task_name = dec.expect_str(raw_v, 'ReadTaskStateAnsRun.task_name')
     if 'queue' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.queue')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.queue'))
     raw_v = obj['queue']
     f_queue = _dec_ReadTaskStateAnsRunQueue(raw_v, dec)
     if 'operation_key' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.operation_key')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.operation_key'))
     raw_v = obj['operation_key']
     f_operation_key = dec.expect_str(raw_v, 'ReadTaskStateAnsRun.operation_key')
     raw_v = obj.get('idempotency_key')
     f_idempotency_key = None if raw_v is None else _dec_ReadTaskStateAnsRunIdempotencyKey(raw_v, dec)
     if 'priority' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.priority')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.priority'))
     raw_v = obj['priority']
     f_priority = dec.expect_int(raw_v, 'ReadTaskStateAnsRun.priority')
     if 'max_attempts' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.max_attempts')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.max_attempts'))
     raw_v = obj['max_attempts']
     f_max_attempts = dec.expect_int(raw_v, 'ReadTaskStateAnsRun.max_attempts')
     if 'origin' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.origin')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.origin'))
     raw_v = obj['origin']
     f_origin = _dec_ReadTaskStateAnsRunOrigin(raw_v, dec)
     if 'invocation' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.invocation')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.invocation'))
     raw_v = obj['invocation']
     f_invocation = cast('Literal[\'QUEUED\', \'INLINE\', \'DATABASE_STEP\']', dec.expect_choice(raw_v, ('QUEUED', 'INLINE', 'DATABASE_STEP',), 'ReadTaskStateAnsRun.invocation'))
     raw_v = obj.get('trace_id')
     f_trace_id = None if raw_v is None else dec.expect_str(raw_v, 'ReadTaskStateAnsRun.trace_id')
     if 'sent_at' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.sent_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.sent_at'))
     raw_v = obj['sent_at']
     f_sent_at = dec.expect_epoch_micros(raw_v, 'ReadTaskStateAnsRun.sent_at')
     if 'due_at' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsRun.due_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsRun.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'ReadTaskStateAnsRun.due_at')
     raw_v = obj.get('deadline')
@@ -10846,27 +10847,27 @@ def _dec_ReadTaskStateAnsRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsR
 def _dec_ReadTaskStateAnsStateLiveFacts(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateLiveFacts:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateLiveFacts')
     if 'state' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateLiveFacts.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateLiveFacts.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'WAITING\', \'CLAIMED\', \'BEGUN\', \'PARKED\', \'STOP_REQUESTED\', \'WAITS_FOR_LIMIT_PLACE\', \'ARRIVES_WHEN_DUE\']', dec.expect_choice(raw_v, ('WAITING', 'CLAIMED', 'BEGUN', 'PARKED', 'STOP_REQUESTED', 'WAITS_FOR_LIMIT_PLACE', 'ARRIVES_WHEN_DUE',), 'ReadTaskStateAnsStateLiveFacts.state'))
     if 'state_code' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateLiveFacts.state_code')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateLiveFacts.state_code'))
     raw_v = obj['state_code']
     f_state_code = cast('Literal[\'WAITING\', \'WAITS_FOR_WORKFLOW_RUN\', \'CLAIMED\', \'RUNNING\', \'CANCELLING\', \'ENDED\']', dec.expect_choice(raw_v, ('WAITING', 'WAITS_FOR_WORKFLOW_RUN', 'CLAIMED', 'RUNNING', 'CANCELLING', 'ENDED',), 'ReadTaskStateAnsStateLiveFacts.state_code'))
     if 'attempt' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateLiveFacts.attempt')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateLiveFacts.attempt'))
     raw_v = obj['attempt']
     f_attempt = dec.expect_int(raw_v, 'ReadTaskStateAnsStateLiveFacts.attempt')
     if 'claims' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateLiveFacts.claims')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateLiveFacts.claims'))
     raw_v = obj['claims']
     f_claims = dec.expect_int(raw_v, 'ReadTaskStateAnsStateLiveFacts.claims')
     if 'suspect_count' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateLiveFacts.suspect_count')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateLiveFacts.suspect_count'))
     raw_v = obj['suspect_count']
     f_suspect_count = dec.expect_int(raw_v, 'ReadTaskStateAnsStateLiveFacts.suspect_count')
     if 'due_at' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateLiveFacts.due_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateLiveFacts.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'ReadTaskStateAnsStateLiveFacts.due_at')
     raw_v = obj.get('arrives_at')
@@ -10909,7 +10910,7 @@ def _dec_ReadTaskStateAnsStateLiveFacts(raw: object, dec: WireDecoder) -> ReadTa
 def _dec_ReadTaskStateAnsStateLive(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateLive:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateLive')
     if 'facts' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateLive.facts')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateLive.facts'))
     raw_v = obj['facts']
     f_facts = _dec_ReadTaskStateAnsStateLiveFacts(raw_v, dec)
     return ReadTaskStateAnsStateLive(
@@ -10925,7 +10926,7 @@ def _dec_ReadTaskStateAnsStateEndedEndCauseNoCause(raw: object, dec: WireDecoder
 def _dec_ReadTaskStateAnsStateEndedEndCauseBuiltIn(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndCauseBuiltIn:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndCauseBuiltIn')
     if 'code' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndCauseBuiltIn.code')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndCauseBuiltIn.code'))
     raw_v = obj['code']
     f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'ReadTaskStateAnsStateEndedEndCauseBuiltIn.code'))
     return ReadTaskStateAnsStateEndedEndCauseBuiltIn(
@@ -10936,7 +10937,7 @@ def _dec_ReadTaskStateAnsStateEndedEndCauseBuiltIn(raw: object, dec: WireDecoder
 def _dec_ReadTaskStateAnsStateEndedEndCauseCancel(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndCauseCancel:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndCauseCancel')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndCauseCancel.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndCauseCancel.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'ReadTaskStateAnsStateEndedEndCauseCancel.cause'))
     return ReadTaskStateAnsStateEndedEndCauseCancel(
@@ -10952,7 +10953,7 @@ def _dec_ReadTaskStateAnsStateEndedEndCauseStoppedAtStopRequest(raw: object, dec
 def _dec_ReadTaskStateAnsStateEndedEndCauseDeadline(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndCauseDeadline:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndCauseDeadline')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndCauseDeadline.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndCauseDeadline.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'ReadTaskStateAnsStateEndedEndCauseDeadline.cause'))
     return ReadTaskStateAnsStateEndedEndCauseDeadline(
@@ -10963,7 +10964,7 @@ def _dec_ReadTaskStateAnsStateEndedEndCauseDeadline(raw: object, dec: WireDecode
 def _dec_ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError')
     if 'code' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError.code')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError.code'))
     raw_v = obj['code']
     f_code = dec.expect_str(raw_v, 'ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError.code')
     return ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError(
@@ -10974,7 +10975,7 @@ def _dec_ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError(raw: object, dec: 
 def _dec_ReadTaskStateAnsStateEndedEndCauseDeclaredError(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndCauseDeclaredError:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndCauseDeclaredError')
     if 'error' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndCauseDeclaredError.error')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndCauseDeclaredError.error'))
     raw_v = obj['error']
     f_error = _dec_ReadTaskStateAnsStateEndedEndCauseDeclaredErrorError(raw_v, dec)
     return ReadTaskStateAnsStateEndedEndCauseDeclaredError(
@@ -10997,13 +10998,13 @@ def _dec_ReadTaskStateAnsStateEndedEndCause(raw: object, dec: WireDecoder) -> Re
         return _dec_ReadTaskStateAnsStateEndedEndCauseDeadline(obj, dec)
     elif tag_val == 'declared_error':
         return _dec_ReadTaskStateAnsStateEndedEndCauseDeclaredError(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskStateAnsStateEndedEndCause')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskStateAnsStateEndedEndCause'))
 
 
 def _dec_ReadTaskStateAnsStateEndedEndResultDecoded(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndResultDecoded:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndResultDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndResultDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndResultDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'ReadTaskStateAnsStateEndedEndResultDecoded.value')
     return ReadTaskStateAnsStateEndedEndResultDecoded(
@@ -11014,7 +11015,7 @@ def _dec_ReadTaskStateAnsStateEndedEndResultDecoded(raw: object, dec: WireDecode
 def _dec_ReadTaskStateAnsStateEndedEndResultErased(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndResultErased:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndResultErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndResultErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndResultErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw_v, dec)
     return ReadTaskStateAnsStateEndedEndResultErased(
@@ -11029,13 +11030,13 @@ def _dec_ReadTaskStateAnsStateEndedEndResult(raw: object, dec: WireDecoder) -> R
         return _dec_ReadTaskStateAnsStateEndedEndResultDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_ReadTaskStateAnsStateEndedEndResultErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskStateAnsStateEndedEndResult')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskStateAnsStateEndedEndResult'))
 
 
 def _dec_ReadTaskStateAnsStateEndedEndErrorDataDecoded(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndErrorDataDecoded:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndErrorDataDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndErrorDataDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndErrorDataDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'ReadTaskStateAnsStateEndedEndErrorDataDecoded.value')
     return ReadTaskStateAnsStateEndedEndErrorDataDecoded(
@@ -11046,7 +11047,7 @@ def _dec_ReadTaskStateAnsStateEndedEndErrorDataDecoded(raw: object, dec: WireDec
 def _dec_ReadTaskStateAnsStateEndedEndErrorDataErased(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndErrorDataErased:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndErrorDataErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEndErrorDataErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEndErrorDataErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw_v, dec)
     return ReadTaskStateAnsStateEndedEndErrorDataErased(
@@ -11061,29 +11062,29 @@ def _dec_ReadTaskStateAnsStateEndedEndErrorData(raw: object, dec: WireDecoder) -
         return _dec_ReadTaskStateAnsStateEndedEndErrorDataDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_ReadTaskStateAnsStateEndedEndErrorDataErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskStateAnsStateEndedEndErrorData')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskStateAnsStateEndedEndErrorData'))
 
 
 def _dec_ReadTaskStateAnsStateEndedEnd(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEnd:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEnd')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEnd.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEnd.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEnd.task_run_id')
     if 'origin' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEnd.origin')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEnd.origin'))
     raw_v = obj['origin']
     f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\', \'SENT_BY_TASK_RUN\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION', 'SENT_BY_TASK_RUN',), 'ReadTaskStateAnsStateEndedEnd.origin'))
     if 'outcome' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEnd.outcome')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEnd.outcome'))
     raw_v = obj['outcome']
     f_outcome = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'ReadTaskStateAnsStateEndedEnd.outcome'))
     if 'ended_by' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEnd.ended_by')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEnd.ended_by'))
     raw_v = obj['ended_by']
     f_ended_by = cast('Literal[\'WORKER\', \'RECOVERY\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY',), 'ReadTaskStateAnsStateEndedEnd.ended_by'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEnd.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEnd.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadTaskStateAnsStateEndedEnd.ended_at')
     raw_v = obj.get('final_attempt')
@@ -11103,7 +11104,7 @@ def _dec_ReadTaskStateAnsStateEndedEnd(raw: object, dec: WireDecoder) -> ReadTas
     raw_v = obj.get('exit_value')
     f_exit_value = None if raw_v is None else dec.expect_int(raw_v, 'ReadTaskStateAnsStateEndedEnd.exit_value')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEndedEnd.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEndedEnd.cause'))
     raw_v = obj['cause']
     f_cause = _dec_ReadTaskStateAnsStateEndedEndCause(raw_v, dec)
     raw_v = obj.get('error_code')
@@ -11139,7 +11140,7 @@ def _dec_ReadTaskStateAnsStateEndedEnd(raw: object, dec: WireDecoder) -> ReadTas
 def _dec_ReadTaskStateAnsStateEnded(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEnded:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEnded')
     if 'end' not in obj:
-        raise dec.refused('missing member ReadTaskStateAnsStateEnded.end')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAnsStateEnded.end'))
     raw_v = obj['end']
     f_end = _dec_ReadTaskStateAnsStateEndedEnd(raw_v, dec)
     return ReadTaskStateAnsStateEnded(
@@ -11154,21 +11155,21 @@ def _dec_ReadTaskStateAnsState(raw: object, dec: WireDecoder) -> ReadTaskStateAn
         return _dec_ReadTaskStateAnsStateLive(obj, dec)
     elif tag_val == 'ended':
         return _dec_ReadTaskStateAnsStateEnded(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskStateAnsState')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskStateAnsState'))
 
 
 def _dec_ReadTaskStateAns(raw: object, dec: WireDecoder) -> ReadTaskStateAns:
     obj = dec.expect_dict(raw, 'ReadTaskStateAns')
     if 'run' not in obj:
-        raise dec.refused('missing member ReadTaskStateAns.run')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAns.run'))
     raw_v = obj['run']
     f_run = _dec_ReadTaskStateAnsRun(raw_v, dec)
     if 'state' not in obj:
-        raise dec.refused('missing member ReadTaskStateAns.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAns.state'))
     raw_v = obj['state']
     f_state = _dec_ReadTaskStateAnsState(raw_v, dec)
     if 'limit_place' not in obj:
-        raise dec.refused('missing member ReadTaskStateAns.limit_place')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskStateAns.limit_place'))
     raw_v = obj['limit_place']
     f_limit_place = cast('Literal[\'NO_RUN_LIMIT\', \'HOLDS_PLACE\', \'WAITS_FOR_PLACE\', \'ARRIVES_WHEN_DUE\', \'PLACE_RELEASED\']', dec.expect_choice(raw_v, ('NO_RUN_LIMIT', 'HOLDS_PLACE', 'WAITS_FOR_PLACE', 'ARRIVES_WHEN_DUE', 'PLACE_RELEASED',), 'ReadTaskStateAns.limit_place'))
     return ReadTaskStateAns(
@@ -11190,19 +11191,19 @@ def _enc_ReadWorkflowStateReq(val: ReadWorkflowStateReq, enc: WireEncoder) -> di
 def _dec_ReadWorkflowStateAnsRunQuarantine(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunQuarantine:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunQuarantine')
     if 'id' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRunQuarantine.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRunQuarantine.id'))
     raw_v = obj['id']
     f_id = dec.expect_decimal_int(raw_v, 'ReadWorkflowStateAnsRunQuarantine.id')
     if 'reason' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRunQuarantine.reason')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRunQuarantine.reason'))
     raw_v = obj['reason']
     f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'ReadWorkflowStateAnsRunQuarantine.reason'))
     if 'detail' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRunQuarantine.detail')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRunQuarantine.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'ReadWorkflowStateAnsRunQuarantine.detail')
     if 'since' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRunQuarantine.since')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRunQuarantine.since'))
     raw_v = obj['since']
     f_since = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsRunQuarantine.since')
     return ReadWorkflowStateAnsRunQuarantine(
@@ -11216,51 +11217,51 @@ def _dec_ReadWorkflowStateAnsRunQuarantine(raw: object, dec: WireDecoder) -> Rea
 def _dec_ReadWorkflowStateAnsRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRun:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRun')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRun.workflow_run_id')
     if 'root_workflow_run_id' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.root_workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.root_workflow_run_id'))
     raw_v = obj['root_workflow_run_id']
     f_root_workflow_run_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRun.root_workflow_run_id')
     if 'workflow_name' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.workflow_name')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.workflow_name'))
     raw_v = obj['workflow_name']
     f_workflow_name = dec.expect_str(raw_v, 'ReadWorkflowStateAnsRun.workflow_name')
     if 'version' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.version')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.version')
     if 'form' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.form')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.form'))
     raw_v = obj['form']
     f_form = cast('Literal[\'GRAPH\', \'DURABLE_FUNCTION\']', dec.expect_choice(raw_v, ('GRAPH', 'DURABLE_FUNCTION',), 'ReadWorkflowStateAnsRun.form'))
     if 'origin' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.origin')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.origin'))
     raw_v = obj['origin']
     f_origin = _dec_ReadTaskStateAnsRunOrigin(raw_v, dec)
     raw_v = obj.get('idempotency_key')
     f_idempotency_key = None if raw_v is None else _dec_ReadTaskStateAnsRunIdempotencyKey(raw_v, dec)
     if 'depth' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.depth')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.depth'))
     raw_v = obj['depth']
     f_depth = dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.depth')
     if 'state' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'QUARANTINED_WHILE_PAUSED\', \'COMPLETED\', \'FAILED\', \'CANCELLED\', \'EXPIRED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED',), 'ReadWorkflowStateAnsRun.state'))
     if 'state_code' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.state_code')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.state_code'))
     raw_v = obj['state_code']
     f_state_code = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'QUARANTINED_WHILE_PAUSED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'ENDED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'QUARANTINED_WHILE_PAUSED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'ENDED',), 'ReadWorkflowStateAnsRun.state_code'))
     if 'allowed_commands' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.allowed_commands')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.allowed_commands'))
     raw_v = obj['allowed_commands']
     f_allowed_commands = cast('tuple[Literal[\'PAUSE\', \'RESUME\', \'UNBLOCK\', \'FAIL\', \'CANCEL\', \'REQUEST_END\', \'MOVE_TO_VERSION\'], ...]', tuple(cast('Literal[\'PAUSE\', \'RESUME\', \'UNBLOCK\', \'FAIL\', \'CANCEL\', \'REQUEST_END\', \'MOVE_TO_VERSION\']', dec.expect_choice(item_0, ('PAUSE', 'RESUME', 'UNBLOCK', 'FAIL', 'CANCEL', 'REQUEST_END', 'MOVE_TO_VERSION',), 'ReadWorkflowStateAnsRun.allowed_commands')) for item_0 in dec.expect_list(raw_v, 'ReadWorkflowStateAnsRun.allowed_commands')))
     raw_v = obj.get('end_kind')
     f_end_kind = None if raw_v is None else cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'ReadWorkflowStateAnsRun.end_kind'))
     if 'limit_place' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.limit_place')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.limit_place'))
     raw_v = obj['limit_place']
     f_limit_place = cast('Literal[\'NO_RUN_LIMIT\', \'HOLDS_PLACE\', \'WAITS_FOR_PLACE\', \'ARRIVES_WHEN_DUE\', \'PLACE_RELEASED\']', dec.expect_choice(raw_v, ('NO_RUN_LIMIT', 'HOLDS_PLACE', 'WAITS_FOR_PLACE', 'ARRIVES_WHEN_DUE', 'PLACE_RELEASED',), 'ReadWorkflowStateAnsRun.limit_place'))
     raw_v = obj.get('build_stage')
@@ -11270,11 +11271,11 @@ def _dec_ReadWorkflowStateAnsRun(raw: object, dec: WireDecoder) -> ReadWorkflowS
     raw_v = obj.get('segment_first_seq')
     f_segment_first_seq = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.segment_first_seq')
     if 'open_steps' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.open_steps')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.open_steps'))
     raw_v = obj['open_steps']
     f_open_steps = dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.open_steps')
     if 'failed_steps' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.failed_steps')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.failed_steps'))
     raw_v = obj['failed_steps']
     f_failed_steps = dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.failed_steps')
     raw_v = obj.get('pause_reason')
@@ -11294,11 +11295,11 @@ def _dec_ReadWorkflowStateAnsRun(raw: object, dec: WireDecoder) -> ReadWorkflowS
     raw_v = obj.get('trace_id')
     f_trace_id = None if raw_v is None else dec.expect_str(raw_v, 'ReadWorkflowStateAnsRun.trace_id')
     if 'started_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.started_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.started_at'))
     raw_v = obj['started_at']
     f_started_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsRun.started_at')
     if 'due_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.due_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsRun.due_at')
     raw_v = obj.get('ended_at')
@@ -11314,11 +11315,11 @@ def _dec_ReadWorkflowStateAnsRun(raw: object, dec: WireDecoder) -> ReadWorkflowS
     raw_v = obj.get('wake_up_worker_id')
     f_wake_up_worker_id = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.wake_up_worker_id')
     if 'wake_up_crash_count' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.wake_up_crash_count')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.wake_up_crash_count'))
     raw_v = obj['wake_up_crash_count']
     f_wake_up_crash_count = dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.wake_up_crash_count')
     if 'wake_up_suspect_count' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsRun.wake_up_suspect_count')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsRun.wake_up_suspect_count'))
     raw_v = obj['wake_up_suspect_count']
     f_wake_up_suspect_count = dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.wake_up_suspect_count')
     return ReadWorkflowStateAnsRun(
@@ -11364,11 +11365,11 @@ def _dec_ReadWorkflowStateAnsRun(raw: object, dec: WireDecoder) -> ReadWorkflowS
 def _dec_ReadWorkflowStateAnsLiveWakeUp(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsLiveWakeUp:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsLiveWakeUp')
     if 'state' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsLiveWakeUp.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsLiveWakeUp.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'WAITING\', \'CLAIMED\', \'WAITS_FOR_LIMIT_PLACE\', \'ARRIVES_WHEN_DUE\']', dec.expect_choice(raw_v, ('WAITING', 'CLAIMED', 'WAITS_FOR_LIMIT_PLACE', 'ARRIVES_WHEN_DUE',), 'ReadWorkflowStateAnsLiveWakeUp.state'))
     if 'due_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsLiveWakeUp.due_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsLiveWakeUp.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsLiveWakeUp.due_at')
     raw_v = obj.get('arrives_at')
@@ -11382,7 +11383,7 @@ def _dec_ReadWorkflowStateAnsLiveWakeUp(raw: object, dec: WireDecoder) -> ReadWo
     raw_v = obj.get('worker_id')
     f_worker_id = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsLiveWakeUp.worker_id')
     if 'priority' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsLiveWakeUp.priority')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsLiveWakeUp.priority'))
     raw_v = obj['priority']
     f_priority = dec.expect_int(raw_v, 'ReadWorkflowStateAnsLiveWakeUp.priority')
     return ReadWorkflowStateAnsLiveWakeUp(
@@ -11400,7 +11401,7 @@ def _dec_ReadWorkflowStateAnsLiveWakeUp(raw: object, dec: WireDecoder) -> ReadWo
 def _dec_ReadWorkflowStateAnsEndCompletedValueDecoded(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueDecoded:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndCompletedValueDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndCompletedValueDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'ReadWorkflowStateAnsEndCompletedValueDecoded.value')
     return ReadWorkflowStateAnsEndCompletedValueDecoded(
@@ -11411,7 +11412,7 @@ def _dec_ReadWorkflowStateAnsEndCompletedValueDecoded(raw: object, dec: WireDeco
 def _dec_ReadWorkflowStateAnsEndCompletedValueErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueErased:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndCompletedValueErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndCompletedValueErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw_v, dec)
     return ReadWorkflowStateAnsEndCompletedValueErased(
@@ -11426,7 +11427,7 @@ def _dec_ReadWorkflowStateAnsEndCompletedValue(raw: object, dec: WireDecoder) ->
         return _dec_ReadWorkflowStateAnsEndCompletedValueDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_ReadWorkflowStateAnsEndCompletedValueErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndCompletedValue')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndCompletedValue'))
 
 
 def _dec_ReadWorkflowStateAnsEndCompleted(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompleted:
@@ -11434,7 +11435,7 @@ def _dec_ReadWorkflowStateAnsEndCompleted(raw: object, dec: WireDecoder) -> Read
     raw_v = obj.get('value')
     f_value = None if raw_v is None else _dec_ReadWorkflowStateAnsEndCompletedValue(raw_v, dec)
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndCompleted.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndCompleted.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndCompleted.ended_at')
     return ReadWorkflowStateAnsEndCompleted(
@@ -11446,7 +11447,7 @@ def _dec_ReadWorkflowStateAnsEndCompleted(raw: object, dec: WireDecoder) -> Read
 def _dec_ReadWorkflowStateAnsEndFailedDataDecoded(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataDecoded:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndFailedDataDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndFailedDataDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'ReadWorkflowStateAnsEndFailedDataDecoded.value')
     return ReadWorkflowStateAnsEndFailedDataDecoded(
@@ -11457,7 +11458,7 @@ def _dec_ReadWorkflowStateAnsEndFailedDataDecoded(raw: object, dec: WireDecoder)
 def _dec_ReadWorkflowStateAnsEndFailedDataErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataErased:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndFailedDataErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndFailedDataErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw_v, dec)
     return ReadWorkflowStateAnsEndFailedDataErased(
@@ -11472,13 +11473,13 @@ def _dec_ReadWorkflowStateAnsEndFailedData(raw: object, dec: WireDecoder) -> Rea
         return _dec_ReadWorkflowStateAnsEndFailedDataDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_ReadWorkflowStateAnsEndFailedDataErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndFailedData')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndFailedData'))
 
 
 def _dec_ReadWorkflowStateAnsEndFailed(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailed:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailed')
     if 'code' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndFailed.code')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndFailed.code'))
     raw_v = obj['code']
     f_code = dec.expect_str(raw_v, 'ReadWorkflowStateAnsEndFailed.code')
     raw_v = obj.get('message')
@@ -11486,7 +11487,7 @@ def _dec_ReadWorkflowStateAnsEndFailed(raw: object, dec: WireDecoder) -> ReadWor
     raw_v = obj.get('data')
     f_data = None if raw_v is None else _dec_ReadWorkflowStateAnsEndFailedData(raw_v, dec)
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndFailed.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndFailed.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndFailed.ended_at')
     return ReadWorkflowStateAnsEndFailed(
@@ -11500,7 +11501,7 @@ def _dec_ReadWorkflowStateAnsEndFailed(raw: object, dec: WireDecoder) -> ReadWor
 def _dec_ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn')
     if 'code' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn.code')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn.code'))
     raw_v = obj['code']
     f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn.code'))
     return ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn(
@@ -11511,7 +11512,7 @@ def _dec_ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn(raw: object, dec: WireD
 def _dec_ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'FAILED_BY_OPERATOR\', \'FAILED_BY_RUN\', \'END_JOIN_NOT_MET\']', dec.expect_choice(raw_v, ('FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET',), 'ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause.cause'))
     return ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause(
@@ -11526,19 +11527,19 @@ def _dec_ReadWorkflowStateAnsEndSystemFailureCode(raw: object, dec: WireDecoder)
         return _dec_ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn(obj, dec)
     elif tag_val == 'workflow_failure_cause':
         return _dec_ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndSystemFailureCode')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndSystemFailureCode'))
 
 
 def _dec_ReadWorkflowStateAnsEndSystemFailure(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndSystemFailure:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndSystemFailure')
     if 'code' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndSystemFailure.code')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndSystemFailure.code'))
     raw_v = obj['code']
     f_code = _dec_ReadWorkflowStateAnsEndSystemFailureCode(raw_v, dec)
     raw_v = obj.get('message')
     f_message = None if raw_v is None else dec.expect_str(raw_v, 'ReadWorkflowStateAnsEndSystemFailure.message')
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndSystemFailure.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndSystemFailure.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndSystemFailure.ended_at')
     return ReadWorkflowStateAnsEndSystemFailure(
@@ -11551,11 +11552,11 @@ def _dec_ReadWorkflowStateAnsEndSystemFailure(raw: object, dec: WireDecoder) -> 
 def _dec_ReadWorkflowStateAnsEndCancelled(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCancelled:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCancelled')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndCancelled.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndCancelled.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'ReadWorkflowStateAnsEndCancelled.cause'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndCancelled.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndCancelled.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndCancelled.ended_at')
     return ReadWorkflowStateAnsEndCancelled(
@@ -11567,11 +11568,11 @@ def _dec_ReadWorkflowStateAnsEndCancelled(raw: object, dec: WireDecoder) -> Read
 def _dec_ReadWorkflowStateAnsEndDeadlinePassed(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndDeadlinePassed:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndDeadlinePassed')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndDeadlinePassed.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndDeadlinePassed.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'ReadWorkflowStateAnsEndDeadlinePassed.cause'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndDeadlinePassed.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndDeadlinePassed.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndDeadlinePassed.ended_at')
     return ReadWorkflowStateAnsEndDeadlinePassed(
@@ -11583,15 +11584,15 @@ def _dec_ReadWorkflowStateAnsEndDeadlinePassed(raw: object, dec: WireDecoder) ->
 def _dec_ReadWorkflowStateAnsEndEndJoinNotMet(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMet:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMet')
     if 'not_completed' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndEndJoinNotMet.not_completed')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndEndJoinNotMet.not_completed'))
     raw_v = obj['not_completed']
     f_not_completed = tuple(dec.expect_str(item_0, 'ReadWorkflowStateAnsEndEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMet.not_completed'))
     if 'total' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndEndJoinNotMet.total')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndEndJoinNotMet.total'))
     raw_v = obj['total']
     f_total = dec.expect_int(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMet.total')
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndEndJoinNotMet.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndEndJoinNotMet.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMet.ended_at')
     return ReadWorkflowStateAnsEndEndJoinNotMet(
@@ -11604,11 +11605,11 @@ def _dec_ReadWorkflowStateAnsEndEndJoinNotMet(raw: object, dec: WireDecoder) -> 
 def _dec_ReadWorkflowStateAnsEndEndJoinNotMetErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMetErased:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMetErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndEndJoinNotMetErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndEndJoinNotMetErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw_v, dec)
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAnsEndEndJoinNotMetErased.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAnsEndEndJoinNotMetErased.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMetErased.ended_at')
     return ReadWorkflowStateAnsEndEndJoinNotMetErased(
@@ -11634,13 +11635,13 @@ def _dec_ReadWorkflowStateAnsEnd(raw: object, dec: WireDecoder) -> ReadWorkflowS
         return _dec_ReadWorkflowStateAnsEndEndJoinNotMet(obj, dec)
     elif tag_val == 'end_join_not_met_erased':
         return _dec_ReadWorkflowStateAnsEndEndJoinNotMetErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEnd')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEnd'))
 
 
 def _dec_ReadWorkflowStateAns(raw: object, dec: WireDecoder) -> ReadWorkflowStateAns:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAns')
     if 'run' not in obj:
-        raise dec.refused('missing member ReadWorkflowStateAns.run')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowStateAns.run'))
     raw_v = obj['run']
     f_run = _dec_ReadWorkflowStateAnsRun(raw_v, dec)
     raw_v = obj.get('live_wake_up')
@@ -11663,15 +11664,15 @@ def _enc_ReadWorkflowDefinitionReq(val: ReadWorkflowDefinitionReq, enc: WireEnco
 def _dec_ReadWorkflowDefinitionAns(raw: object, dec: WireDecoder) -> ReadWorkflowDefinitionAns:
     obj = dec.expect_dict(raw, 'ReadWorkflowDefinitionAns')
     if 'workflow_name' not in obj:
-        raise dec.refused('missing member ReadWorkflowDefinitionAns.workflow_name')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowDefinitionAns.workflow_name'))
     raw_v = obj['workflow_name']
     f_workflow_name = dec.expect_str(raw_v, 'ReadWorkflowDefinitionAns.workflow_name')
     if 'version' not in obj:
-        raise dec.refused('missing member ReadWorkflowDefinitionAns.version')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowDefinitionAns.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'ReadWorkflowDefinitionAns.version')
     if 'form' not in obj:
-        raise dec.refused('missing member ReadWorkflowDefinitionAns.form')
+        raise WireDecodeError(dec.in_answer('missing member ReadWorkflowDefinitionAns.form'))
     raw_v = obj['form']
     f_form = cast('Literal[\'GRAPH\', \'DURABLE_FUNCTION\']', dec.expect_choice(raw_v, ('GRAPH', 'DURABLE_FUNCTION',), 'ReadWorkflowDefinitionAns.form'))
     return ReadWorkflowDefinitionAns(
@@ -11693,11 +11694,11 @@ def _enc_ReadTaskPublishedReq(val: ReadTaskPublishedReq, enc: WireEncoder) -> di
 def _dec_ReadTaskPublishedAnsPublished(raw: object, dec: WireDecoder) -> ReadTaskPublishedAnsPublished:
     obj = dec.expect_dict(raw, 'ReadTaskPublishedAnsPublished')
     if 'value' not in obj:
-        raise dec.refused('missing member ReadTaskPublishedAnsPublished.value')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskPublishedAnsPublished.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'ReadTaskPublishedAnsPublished.value')
     if 'publish_count' not in obj:
-        raise dec.refused('missing member ReadTaskPublishedAnsPublished.publish_count')
+        raise WireDecodeError(dec.in_answer('missing member ReadTaskPublishedAnsPublished.publish_count'))
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'ReadTaskPublishedAnsPublished.publish_count')
     return ReadTaskPublishedAnsPublished(
@@ -11718,7 +11719,7 @@ def _dec_ReadTaskPublishedAns(raw: object, dec: WireDecoder) -> ReadTaskPublishe
         return _dec_ReadTaskPublishedAnsPublished(obj, dec)
     elif tag_val == 'not_published_yet':
         return _dec_ReadTaskPublishedAnsNotPublishedYet(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadTaskPublishedAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadTaskPublishedAns'))
 
 
 def _enc_ReadWorkflowPublishedReq(val: ReadWorkflowPublishedReq, enc: WireEncoder) -> dict[str, object]:
@@ -11734,7 +11735,7 @@ def _enc_ReadWorkflowPublishedReq(val: ReadWorkflowPublishedReq, enc: WireEncode
 def _dec_ReadAttemptsAnsAttemptsItemStatusLive(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemStatusLive:
     obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemStatusLive')
     if 'state' not in obj:
-        raise dec.refused('missing member ReadAttemptsAnsAttemptsItemStatusLive.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadAttemptsAnsAttemptsItemStatusLive.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'WAITING\', \'CLAIMED\', \'BEGUN\', \'PARKED\', \'STOP_REQUESTED\', \'WAITS_FOR_LIMIT_PLACE\', \'ARRIVES_WHEN_DUE\']', dec.expect_choice(raw_v, ('WAITING', 'CLAIMED', 'BEGUN', 'PARKED', 'STOP_REQUESTED', 'WAITS_FOR_LIMIT_PLACE', 'ARRIVES_WHEN_DUE',), 'ReadAttemptsAnsAttemptsItemStatusLive.state'))
     return ReadAttemptsAnsAttemptsItemStatusLive(
@@ -11755,7 +11756,7 @@ def _dec_ReadAttemptsAnsAttemptsItemStatusSuperseded(raw: object, dec: WireDecod
 def _dec_ReadAttemptsAnsAttemptsItemStatusFinal(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemStatusFinal:
     obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemStatusFinal')
     if 'end' not in obj:
-        raise dec.refused('missing member ReadAttemptsAnsAttemptsItemStatusFinal.end')
+        raise WireDecodeError(dec.in_answer('missing member ReadAttemptsAnsAttemptsItemStatusFinal.end'))
     raw_v = obj['end']
     f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'ReadAttemptsAnsAttemptsItemStatusFinal.end'))
     return ReadAttemptsAnsAttemptsItemStatusFinal(
@@ -11774,21 +11775,21 @@ def _dec_ReadAttemptsAnsAttemptsItemStatus(raw: object, dec: WireDecoder) -> Rea
         return _dec_ReadAttemptsAnsAttemptsItemStatusSuperseded(obj, dec)
     elif tag_val == 'final':
         return _dec_ReadAttemptsAnsAttemptsItemStatusFinal(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadAttemptsAnsAttemptsItemStatus')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadAttemptsAnsAttemptsItemStatus'))
 
 
 def _dec_ReadAttemptsAnsAttemptsItem(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItem:
     obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItem')
     if 'attempt' not in obj:
-        raise dec.refused('missing member ReadAttemptsAnsAttemptsItem.attempt')
+        raise WireDecodeError(dec.in_answer('missing member ReadAttemptsAnsAttemptsItem.attempt'))
     raw_v = obj['attempt']
     f_attempt = dec.expect_int(raw_v, 'ReadAttemptsAnsAttemptsItem.attempt')
     if 'status' not in obj:
-        raise dec.refused('missing member ReadAttemptsAnsAttemptsItem.status')
+        raise WireDecodeError(dec.in_answer('missing member ReadAttemptsAnsAttemptsItem.status'))
     raw_v = obj['status']
     f_status = _dec_ReadAttemptsAnsAttemptsItemStatus(raw_v, dec)
     if 'claims' not in obj:
-        raise dec.refused('missing member ReadAttemptsAnsAttemptsItem.claims')
+        raise WireDecodeError(dec.in_answer('missing member ReadAttemptsAnsAttemptsItem.claims'))
     raw_v = obj['claims']
     f_claims = dec.expect_int(raw_v, 'ReadAttemptsAnsAttemptsItem.claims')
     raw_v = obj.get('worker_id')
@@ -11810,7 +11811,7 @@ def _dec_ReadAttemptsAnsAttemptsItem(raw: object, dec: WireDecoder) -> ReadAttem
     raw_v = obj.get('exit_value')
     f_exit_value = None if raw_v is None else dec.expect_int(raw_v, 'ReadAttemptsAnsAttemptsItem.exit_value')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadAttemptsAnsAttemptsItem.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadAttemptsAnsAttemptsItem.cause'))
     raw_v = obj['cause']
     f_cause = _dec_ReadTaskStateAnsStateEndedEndCause(raw_v, dec)
     raw_v = obj.get('error_code')
@@ -11842,11 +11843,11 @@ def _dec_ReadAttemptsAnsAttemptsItem(raw: object, dec: WireDecoder) -> ReadAttem
 def _dec_ReadAttemptsAns(raw: object, dec: WireDecoder) -> ReadAttemptsAns:
     obj = dec.expect_dict(raw, 'ReadAttemptsAns')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member ReadAttemptsAns.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ReadAttemptsAns.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'ReadAttemptsAns.task_run_id')
     if 'attempts' not in obj:
-        raise dec.refused('missing member ReadAttemptsAns.attempts')
+        raise WireDecodeError(dec.in_answer('missing member ReadAttemptsAns.attempts'))
     raw_v = obj['attempts']
     f_attempts = tuple(_dec_ReadAttemptsAnsAttemptsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadAttemptsAns.attempts'))
     return ReadAttemptsAns(
@@ -11876,7 +11877,7 @@ def _enc_ReadStepsReq(val: ReadStepsReq, enc: WireEncoder) -> dict[str, object]:
 def _dec_ReadStepsAnsItemsItemOutcomeSucceeded(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSucceeded:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSucceeded')
     if 'value' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeSucceeded.value')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeSucceeded.value'))
     raw_v = obj['value']
     f_value = _dec_ReadWorkflowStateAnsEndCompletedValue(raw_v, dec)
     return ReadStepsAnsItemsItemOutcomeSucceeded(
@@ -11887,7 +11888,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeSucceeded(raw: object, dec: WireDecoder) ->
 def _dec_ReadStepsAnsItemsItemOutcomeFailed(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeFailed:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeFailed')
     if 'code' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeFailed.code')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeFailed.code'))
     raw_v = obj['code']
     f_code = dec.expect_str(raw_v, 'ReadStepsAnsItemsItemOutcomeFailed.code')
     raw_v = obj.get('message')
@@ -11904,7 +11905,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeFailed(raw: object, dec: WireDecoder) -> Re
 def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded')
     if 'value' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded.value')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded.value')
     return ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded(
@@ -11915,7 +11916,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded(raw: object, d
 def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErased:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw_v, dec)
     return ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErased(
@@ -11930,13 +11931,13 @@ def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayload(raw: object, dec: Wir
         return _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded(obj, dec)
     elif tag_val == 'erased':
         return _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcomeSignalConsumedPayload')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcomeSignalConsumedPayload'))
 
 
 def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumed(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumed:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumed')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeSignalConsumed.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeSignalConsumed.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'ReadStepsAnsItemsItemOutcomeSignalConsumed.signal_seq')
     raw_v = obj.get('payload')
@@ -11950,7 +11951,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumed(raw: object, dec: WireDecode
 def _dec_ReadStepsAnsItemsItemOutcomeSystemFailure(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSystemFailure:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSystemFailure')
     if 'code' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeSystemFailure.code')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeSystemFailure.code'))
     raw_v = obj['code']
     f_code = _dec_ReadWorkflowStateAnsEndSystemFailureCode(raw_v, dec)
     raw_v = obj.get('message')
@@ -11964,7 +11965,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeSystemFailure(raw: object, dec: WireDecoder
 def _dec_ReadStepsAnsItemsItemOutcomeCancelled(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeCancelled:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeCancelled')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeCancelled.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeCancelled.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'ReadStepsAnsItemsItemOutcomeCancelled.cause'))
     return ReadStepsAnsItemsItemOutcomeCancelled(
@@ -11975,7 +11976,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeCancelled(raw: object, dec: WireDecoder) ->
 def _dec_ReadStepsAnsItemsItemOutcomeDeadlinePassed(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeDeadlinePassed:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeDeadlinePassed')
     if 'cause' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeDeadlinePassed.cause')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeDeadlinePassed.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'ReadStepsAnsItemsItemOutcomeDeadlinePassed.cause'))
     return ReadStepsAnsItemsItemOutcomeDeadlinePassed(
@@ -11986,11 +11987,11 @@ def _dec_ReadStepsAnsItemsItemOutcomeDeadlinePassed(raw: object, dec: WireDecode
 def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMet(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMet:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMet')
     if 'not_completed' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMet.not_completed')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMet.not_completed'))
     raw_v = obj['not_completed']
     f_not_completed = tuple(dec.expect_str(item_0, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMet.not_completed'))
     if 'total' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMet.total')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMet.total'))
     raw_v = obj['total']
     f_total = dec.expect_int(raw_v, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMet.total')
     return ReadStepsAnsItemsItemOutcomeEndJoinNotMet(
@@ -12002,7 +12003,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMet(raw: object, dec: WireDecoder
 def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased')
     if 'erased' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased.erased')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased.erased'))
     raw_v = obj['erased']
     f_erased = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw_v, dec)
     return ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(
@@ -12013,7 +12014,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(raw: object, dec: WireD
 def _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeNodeSkipped:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeNodeSkipped')
     if 'node' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeNodeSkipped.node')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeNodeSkipped.node'))
     raw_v = obj['node']
     f_node = dec.expect_str(raw_v, 'ReadStepsAnsItemsItemOutcomeNodeSkipped.node')
     return ReadStepsAnsItemsItemOutcomeNodeSkipped(
@@ -12024,11 +12025,11 @@ def _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(raw: object, dec: WireDecoder) 
 def _dec_ReadStepsAnsItemsItemOutcomeChildStepReleased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeChildStepReleased:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeChildStepReleased')
     if 'child' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.child')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.child'))
     raw_v = obj['child']
     f_child = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepReleased.child')
     if 'released_at' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at'))
     raw_v = obj['released_at']
     f_released_at = dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at')
     return ReadStepsAnsItemsItemOutcomeChildStepReleased(
@@ -12060,27 +12061,27 @@ def _dec_ReadStepsAnsItemsItemOutcome(raw: object, dec: WireDecoder) -> ReadStep
         return _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(obj, dec)
     elif tag_val == 'child_step_released':
         return _dec_ReadStepsAnsItemsItemOutcomeChildStepReleased(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcome')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcome'))
 
 
 def _dec_ReadStepsAnsItemsItem(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItem:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItem')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItem.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItem.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItem.workflow_run_id')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItem.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItem.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'ReadStepsAnsItemsItem.step_seq')
     raw_v = obj.get('node_id')
     f_node_id = None if raw_v is None else dec.expect_str(raw_v, 'ReadStepsAnsItemsItem.node_id')
     if 'kind' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItem.kind')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItem.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'TASK\', \'INLINE_TASK\', \'DATABASE_STEP\', \'CHILD\', \'SLEEP\', \'SIGNAL_WAIT\', \'RECORDED_COMMAND\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'REPLY\', \'RECORDED_READ\', \'SIGNAL_OR_START\', \'WAIT_FOR_FIRST\', \'WAIT_FOR_ALL\', \'STOP_STEPS\', \'SIGNAL\', \'JOIN\', \'SEND\', \'START\']', dec.expect_choice(raw_v, ('TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FOR_FIRST', 'WAIT_FOR_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN', 'SEND', 'START',), 'ReadStepsAnsItemsItem.kind'))
     if 'state' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItem.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItem.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'RELEASED\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED',), 'ReadStepsAnsItemsItem.state'))
     raw_v = obj.get('task_run_id')
@@ -12096,7 +12097,7 @@ def _dec_ReadStepsAnsItemsItem(raw: object, dec: WireDecoder) -> ReadStepsAnsIte
     raw_v = obj.get('ended_at')
     f_ended_at = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItem.ended_at')
     if 'recorded_at' not in obj:
-        raise dec.refused('missing member ReadStepsAnsItemsItem.recorded_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItem.recorded_at'))
     raw_v = obj['recorded_at']
     f_recorded_at = dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItem.recorded_at')
     raw_v = obj.get('end')
@@ -12136,7 +12137,7 @@ def _dec_ReadStepsAnsItemsItem(raw: object, dec: WireDecoder) -> ReadStepsAnsIte
 def _dec_ReadStepsAns(raw: object, dec: WireDecoder) -> ReadStepsAns:
     obj = dec.expect_dict(raw, 'ReadStepsAns')
     if 'items' not in obj:
-        raise dec.refused('missing member ReadStepsAns.items')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAns.items'))
     raw_v = obj['items']
     f_items = tuple(_dec_ReadStepsAnsItemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadStepsAns.items'))
     raw_v = obj.get('next')
@@ -12194,21 +12195,21 @@ def _enc_ReadStepReq(val: ReadStepReq, enc: WireEncoder) -> dict[str, object]:
 def _dec_ReadStepAns(raw: object, dec: WireDecoder) -> ReadStepAns:
     obj = dec.expect_dict(raw, 'ReadStepAns')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member ReadStepAns.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepAns.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'ReadStepAns.workflow_run_id')
     if 'step_seq' not in obj:
-        raise dec.refused('missing member ReadStepAns.step_seq')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepAns.step_seq'))
     raw_v = obj['step_seq']
     f_step_seq = dec.expect_int(raw_v, 'ReadStepAns.step_seq')
     raw_v = obj.get('node_id')
     f_node_id = None if raw_v is None else dec.expect_str(raw_v, 'ReadStepAns.node_id')
     if 'kind' not in obj:
-        raise dec.refused('missing member ReadStepAns.kind')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepAns.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'TASK\', \'INLINE_TASK\', \'DATABASE_STEP\', \'CHILD\', \'SLEEP\', \'SIGNAL_WAIT\', \'RECORDED_COMMAND\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'REPLY\', \'RECORDED_READ\', \'SIGNAL_OR_START\', \'WAIT_FOR_FIRST\', \'WAIT_FOR_ALL\', \'STOP_STEPS\', \'SIGNAL\', \'JOIN\', \'SEND\', \'START\']', dec.expect_choice(raw_v, ('TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FOR_FIRST', 'WAIT_FOR_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN', 'SEND', 'START',), 'ReadStepAns.kind'))
     if 'state' not in obj:
-        raise dec.refused('missing member ReadStepAns.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepAns.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'RELEASED\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED',), 'ReadStepAns.state'))
     raw_v = obj.get('task_run_id')
@@ -12224,7 +12225,7 @@ def _dec_ReadStepAns(raw: object, dec: WireDecoder) -> ReadStepAns:
     raw_v = obj.get('ended_at')
     f_ended_at = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'ReadStepAns.ended_at')
     if 'recorded_at' not in obj:
-        raise dec.refused('missing member ReadStepAns.recorded_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadStepAns.recorded_at'))
     raw_v = obj['recorded_at']
     f_recorded_at = dec.expect_epoch_micros(raw_v, 'ReadStepAns.recorded_at')
     raw_v = obj.get('end')
@@ -12264,11 +12265,11 @@ def _dec_ReadStepAns(raw: object, dec: WireDecoder) -> ReadStepAns:
 def _dec_ReadRunEndHooksAnsStartedRunsItem(raw: object, dec: WireDecoder) -> ReadRunEndHooksAnsStartedRunsItem:
     obj = dec.expect_dict(raw, 'ReadRunEndHooksAnsStartedRunsItem')
     if 'kind' not in obj:
-        raise dec.refused('missing member ReadRunEndHooksAnsStartedRunsItem.kind')
+        raise WireDecodeError(dec.in_answer('missing member ReadRunEndHooksAnsStartedRunsItem.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'ReadRunEndHooksAnsStartedRunsItem.kind'))
     if 'id' not in obj:
-        raise dec.refused('missing member ReadRunEndHooksAnsStartedRunsItem.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadRunEndHooksAnsStartedRunsItem.id'))
     raw_v = obj['id']
     f_id = dec.expect_uuid(raw_v, 'ReadRunEndHooksAnsStartedRunsItem.id')
     return ReadRunEndHooksAnsStartedRunsItem(
@@ -12280,7 +12281,7 @@ def _dec_ReadRunEndHooksAnsStartedRunsItem(raw: object, dec: WireDecoder) -> Rea
 def _dec_ReadRunEndHooksAnsStarted(raw: object, dec: WireDecoder) -> ReadRunEndHooksAnsStarted:
     obj = dec.expect_dict(raw, 'ReadRunEndHooksAnsStarted')
     if 'runs' not in obj:
-        raise dec.refused('missing member ReadRunEndHooksAnsStarted.runs')
+        raise WireDecodeError(dec.in_answer('missing member ReadRunEndHooksAnsStarted.runs'))
     raw_v = obj['runs']
     f_runs = tuple(_dec_ReadRunEndHooksAnsStartedRunsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadRunEndHooksAnsStarted.runs'))
     return ReadRunEndHooksAnsStarted(
@@ -12300,7 +12301,7 @@ def _dec_ReadRunEndHooksAns(raw: object, dec: WireDecoder) -> ReadRunEndHooksAns
         return _dec_ReadRunEndHooksAnsStarted(obj, dec)
     elif tag_val == 'subject_not_ended':
         return _dec_ReadRunEndHooksAnsSubjectNotEnded(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadRunEndHooksAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadRunEndHooksAns'))
 
 
 def _enc_ReadStepEndHooksReq(val: ReadStepEndHooksReq, enc: WireEncoder) -> dict[str, object]:
@@ -12316,11 +12317,11 @@ def _enc_ReadStepEndHooksReq(val: ReadStepEndHooksReq, enc: WireEncoder) -> dict
 def _dec_ReadHistoryAnsItemsItem(raw: object, dec: WireDecoder) -> ReadHistoryAnsItemsItem:
     obj = dec.expect_dict(raw, 'ReadHistoryAnsItemsItem')
     if 'at' not in obj:
-        raise dec.refused('missing member ReadHistoryAnsItemsItem.at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHistoryAnsItemsItem.at'))
     raw_v = obj['at']
     f_at = dec.expect_epoch_micros(raw_v, 'ReadHistoryAnsItemsItem.at')
     if 'notice' not in obj:
-        raise dec.refused('missing member ReadHistoryAnsItemsItem.notice')
+        raise WireDecodeError(dec.in_answer('missing member ReadHistoryAnsItemsItem.notice'))
     raw_v = obj['notice']
     f_notice = raw_v
     return ReadHistoryAnsItemsItem(
@@ -12332,7 +12333,7 @@ def _dec_ReadHistoryAnsItemsItem(raw: object, dec: WireDecoder) -> ReadHistoryAn
 def _dec_ReadHistoryAns(raw: object, dec: WireDecoder) -> ReadHistoryAns:
     obj = dec.expect_dict(raw, 'ReadHistoryAns')
     if 'items' not in obj:
-        raise dec.refused('missing member ReadHistoryAns.items')
+        raise WireDecodeError(dec.in_answer('missing member ReadHistoryAns.items'))
     raw_v = obj['items']
     f_items = tuple(_dec_ReadHistoryAnsItemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadHistoryAns.items'))
     raw_v = obj.get('next')
@@ -12355,7 +12356,7 @@ def _enc_WaitTaskRunReq(val: WaitTaskRunReq, enc: WireEncoder) -> dict[str, obje
 def _dec_WaitTaskRunAnsEnded(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEnded:
     obj = dec.expect_dict(raw, 'WaitTaskRunAnsEnded')
     if 'end' not in obj:
-        raise dec.refused('missing member WaitTaskRunAnsEnded.end')
+        raise WireDecodeError(dec.in_answer('missing member WaitTaskRunAnsEnded.end'))
     raw_v = obj['end']
     f_end = _dec_ReadTaskStateAnsStateEndedEnd(raw_v, dec)
     return WaitTaskRunAnsEnded(
@@ -12366,7 +12367,7 @@ def _dec_WaitTaskRunAnsEnded(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEnd
 def _dec_WaitTaskRunAnsTimedOut(raw: object, dec: WireDecoder) -> WaitTaskRunAnsTimedOut:
     obj = dec.expect_dict(raw, 'WaitTaskRunAnsTimedOut')
     if 'last_state' not in obj:
-        raise dec.refused('missing member WaitTaskRunAnsTimedOut.last_state')
+        raise WireDecodeError(dec.in_answer('missing member WaitTaskRunAnsTimedOut.last_state'))
     raw_v = obj['last_state']
     f_last_state = cast('Literal[\'WAITING\', \'WAITS_FOR_WORKFLOW_RUN\', \'CLAIMED\', \'RUNNING\', \'CANCELLING\', \'ENDED\']', dec.expect_choice(raw_v, ('WAITING', 'WAITS_FOR_WORKFLOW_RUN', 'CLAIMED', 'RUNNING', 'CANCELLING', 'ENDED',), 'WaitTaskRunAnsTimedOut.last_state'))
     return WaitTaskRunAnsTimedOut(
@@ -12381,7 +12382,7 @@ def _dec_WaitTaskRunAns(raw: object, dec: WireDecoder) -> WaitTaskRunAns:
         return _dec_WaitTaskRunAnsEnded(obj, dec)
     elif tag_val == 'timed_out':
         return _dec_WaitTaskRunAnsTimedOut(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WaitTaskRunAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WaitTaskRunAns'))
 
 
 def _enc_WaitWorkflowRunReq(val: WaitWorkflowRunReq, enc: WireEncoder) -> dict[str, object]:
@@ -12397,7 +12398,7 @@ def _enc_WaitWorkflowRunReq(val: WaitWorkflowRunReq, enc: WireEncoder) -> dict[s
 def _dec_WaitWorkflowRunAnsEndedDetail(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetail:
     obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetail')
     if 'run' not in obj:
-        raise dec.refused('missing member WaitWorkflowRunAnsEndedDetail.run')
+        raise WireDecodeError(dec.in_answer('missing member WaitWorkflowRunAnsEndedDetail.run'))
     raw_v = obj['run']
     f_run = _dec_ReadWorkflowStateAnsRun(raw_v, dec)
     raw_v = obj.get('live_wake_up')
@@ -12414,7 +12415,7 @@ def _dec_WaitWorkflowRunAnsEndedDetail(raw: object, dec: WireDecoder) -> WaitWor
 def _dec_WaitWorkflowRunAnsEnded(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEnded:
     obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEnded')
     if 'detail' not in obj:
-        raise dec.refused('missing member WaitWorkflowRunAnsEnded.detail')
+        raise WireDecodeError(dec.in_answer('missing member WaitWorkflowRunAnsEnded.detail'))
     raw_v = obj['detail']
     f_detail = _dec_WaitWorkflowRunAnsEndedDetail(raw_v, dec)
     return WaitWorkflowRunAnsEnded(
@@ -12425,7 +12426,7 @@ def _dec_WaitWorkflowRunAnsEnded(raw: object, dec: WireDecoder) -> WaitWorkflowR
 def _dec_WaitWorkflowRunAnsTimedOut(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsTimedOut:
     obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsTimedOut')
     if 'state' not in obj:
-        raise dec.refused('missing member WaitWorkflowRunAnsTimedOut.state')
+        raise WireDecodeError(dec.in_answer('missing member WaitWorkflowRunAnsTimedOut.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'QUARANTINED_WHILE_PAUSED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'ENDED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'QUARANTINED_WHILE_PAUSED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'ENDED',), 'WaitWorkflowRunAnsTimedOut.state'))
     return WaitWorkflowRunAnsTimedOut(
@@ -12440,13 +12441,13 @@ def _dec_WaitWorkflowRunAns(raw: object, dec: WireDecoder) -> WaitWorkflowRunAns
         return _dec_WaitWorkflowRunAnsEnded(obj, dec)
     elif tag_val == 'timed_out':
         return _dec_WaitWorkflowRunAnsTimedOut(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WaitWorkflowRunAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WaitWorkflowRunAns'))
 
 
 def _dec_WaitChangeAnsChangedValue(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValue:
     obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValue')
     if 'run' not in obj:
-        raise dec.refused('missing member WaitChangeAnsChangedValue.run')
+        raise WireDecodeError(dec.in_answer('missing member WaitChangeAnsChangedValue.run'))
     raw_v = obj['run']
     f_run = _dec_ReadWorkflowStateAnsRun(raw_v, dec)
     raw_v = obj.get('live_wake_up')
@@ -12463,15 +12464,15 @@ def _dec_WaitChangeAnsChangedValue(raw: object, dec: WireDecoder) -> WaitChangeA
 def _dec_WaitChangeAnsChanged(raw: object, dec: WireDecoder) -> WaitChangeAnsChanged:
     obj = dec.expect_dict(raw, 'WaitChangeAnsChanged')
     if 'value' not in obj:
-        raise dec.refused('missing member WaitChangeAnsChanged.value')
+        raise WireDecodeError(dec.in_answer('missing member WaitChangeAnsChanged.value'))
     raw_v = obj['value']
     f_value = _dec_WaitChangeAnsChangedValue(raw_v, dec)
     if 'token' not in obj:
-        raise dec.refused('missing member WaitChangeAnsChanged.token')
+        raise WireDecodeError(dec.in_answer('missing member WaitChangeAnsChanged.token'))
     raw_v = obj['token']
     f_token = dec.expect_str(raw_v, 'WaitChangeAnsChanged.token')
     if 'skipped' not in obj:
-        raise dec.refused('missing member WaitChangeAnsChanged.skipped')
+        raise WireDecodeError(dec.in_answer('missing member WaitChangeAnsChanged.skipped'))
     raw_v = obj['skipped']
     f_skipped = dec.expect_int(raw_v, 'WaitChangeAnsChanged.skipped')
     return WaitChangeAnsChanged(
@@ -12488,7 +12489,7 @@ def _dec_WaitChangeAns(raw: object, dec: WireDecoder) -> WaitChangeAns:
         return _dec_WaitChangeAnsChanged(obj, dec)
     elif tag_val == 'timed_out':
         return _dec_WaitWorkflowRunAnsTimedOut(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WaitChangeAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WaitChangeAns'))
 
 
 def _enc_WaitChangeAfterReq(val: WaitChangeAfterReq, enc: WireEncoder) -> dict[str, object]:
@@ -12515,15 +12516,15 @@ def _enc_WaitTaskPublishedReq(val: WaitTaskPublishedReq, enc: WireEncoder) -> di
 def _dec_WaitTaskPublishedAnsPublished(raw: object, dec: WireDecoder) -> WaitTaskPublishedAnsPublished:
     obj = dec.expect_dict(raw, 'WaitTaskPublishedAnsPublished')
     if 'value' not in obj:
-        raise dec.refused('missing member WaitTaskPublishedAnsPublished.value')
+        raise WireDecodeError(dec.in_answer('missing member WaitTaskPublishedAnsPublished.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'WaitTaskPublishedAnsPublished.value')
     if 'token' not in obj:
-        raise dec.refused('missing member WaitTaskPublishedAnsPublished.token')
+        raise WireDecodeError(dec.in_answer('missing member WaitTaskPublishedAnsPublished.token'))
     raw_v = obj['token']
     f_token = dec.expect_str(raw_v, 'WaitTaskPublishedAnsPublished.token')
     if 'skipped' not in obj:
-        raise dec.refused('missing member WaitTaskPublishedAnsPublished.skipped')
+        raise WireDecodeError(dec.in_answer('missing member WaitTaskPublishedAnsPublished.skipped'))
     raw_v = obj['skipped']
     f_skipped = dec.expect_int(raw_v, 'WaitTaskPublishedAnsPublished.skipped')
     return WaitTaskPublishedAnsPublished(
@@ -12540,7 +12541,7 @@ def _dec_WaitTaskPublishedAns(raw: object, dec: WireDecoder) -> WaitTaskPublishe
         return _dec_WaitTaskPublishedAnsPublished(obj, dec)
     elif tag_val == 'timed_out':
         return _dec_WaitTaskRunAnsTimedOut(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WaitTaskPublishedAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WaitTaskPublishedAns'))
 
 
 def _enc_WaitTaskPublishedAfterReq(val: WaitTaskPublishedAfterReq, enc: WireEncoder) -> dict[str, object]:
@@ -12572,7 +12573,7 @@ def _dec_WaitWorkflowPublishedAns(raw: object, dec: WireDecoder) -> WaitWorkflow
         return _dec_WaitTaskPublishedAnsPublished(obj, dec)
     elif tag_val == 'timed_out':
         return _dec_WaitWorkflowRunAnsTimedOut(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WaitWorkflowPublishedAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WaitWorkflowPublishedAns'))
 
 
 def _enc_WaitWorkflowPublishedAfterReq(val: WaitWorkflowPublishedAfterReq, enc: WireEncoder) -> dict[str, object]:
@@ -12611,7 +12612,7 @@ def _enc_WaitReplyReq(val: WaitReplyReq, enc: WireEncoder) -> dict[str, object]:
 def _dec_WaitReplyAnsReplied(raw: object, dec: WireDecoder) -> WaitReplyAnsReplied:
     obj = dec.expect_dict(raw, 'WaitReplyAnsReplied')
     if 'value' not in obj:
-        raise dec.refused('missing member WaitReplyAnsReplied.value')
+        raise WireDecodeError(dec.in_answer('missing member WaitReplyAnsReplied.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'WaitReplyAnsReplied.value')
     return WaitReplyAnsReplied(
@@ -12622,11 +12623,11 @@ def _dec_WaitReplyAnsReplied(raw: object, dec: WireDecoder) -> WaitReplyAnsRepli
 def _dec_WaitReplyAnsNotComing(raw: object, dec: WireDecoder) -> WaitReplyAnsNotComing:
     obj = dec.expect_dict(raw, 'WaitReplyAnsNotComing')
     if 'cause' not in obj:
-        raise dec.refused('missing member WaitReplyAnsNotComing.cause')
+        raise WireDecodeError(dec.in_answer('missing member WaitReplyAnsNotComing.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'SIGNAL_NOT_CONSUMED\', \'CONSUMED_WITH_NO_REPLY\']', dec.expect_choice(raw_v, ('SIGNAL_NOT_CONSUMED', 'CONSUMED_WITH_NO_REPLY',), 'WaitReplyAnsNotComing.cause'))
     if 'receiver_end' not in obj:
-        raise dec.refused('missing member WaitReplyAnsNotComing.receiver_end')
+        raise WireDecodeError(dec.in_answer('missing member WaitReplyAnsNotComing.receiver_end'))
     raw_v = obj['receiver_end']
     f_receiver_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'WaitReplyAnsNotComing.receiver_end'))
     return WaitReplyAnsNotComing(
@@ -12638,7 +12639,7 @@ def _dec_WaitReplyAnsNotComing(raw: object, dec: WireDecoder) -> WaitReplyAnsNot
 def _dec_WaitReplyAnsTimedOut(raw: object, dec: WireDecoder) -> WaitReplyAnsTimedOut:
     obj = dec.expect_dict(raw, 'WaitReplyAnsTimedOut')
     if 'receiver_state' not in obj:
-        raise dec.refused('missing member WaitReplyAnsTimedOut.receiver_state')
+        raise WireDecodeError(dec.in_answer('missing member WaitReplyAnsTimedOut.receiver_state'))
     raw_v = obj['receiver_state']
     f_receiver_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'QUARANTINED_WHILE_PAUSED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'ENDED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'QUARANTINED_WHILE_PAUSED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'ENDED',), 'WaitReplyAnsTimedOut.receiver_state'))
     return WaitReplyAnsTimedOut(
@@ -12655,7 +12656,7 @@ def _dec_WaitReplyAns(raw: object, dec: WireDecoder) -> WaitReplyAns:
         return _dec_WaitReplyAnsNotComing(obj, dec)
     elif tag_val == 'timed_out':
         return _dec_WaitReplyAnsTimedOut(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WaitReplyAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WaitReplyAns'))
 
 
 def _enc_WaitOutputReqAfter(val: WaitOutputReqAfter, enc: WireEncoder) -> dict[str, object]:
@@ -12679,7 +12680,7 @@ def _enc_WaitOutputReq(val: WaitOutputReq, enc: WireEncoder) -> dict[str, object
 def _dec_WaitOutputAnsChunksChunksItemDataDecoded(raw: object, dec: WireDecoder) -> WaitOutputAnsChunksChunksItemDataDecoded:
     obj = dec.expect_dict(raw, 'WaitOutputAnsChunksChunksItemDataDecoded')
     if 'bytes' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunksChunksItemDataDecoded.bytes')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunksChunksItemDataDecoded.bytes'))
     raw_v = obj['bytes']
     f_bytes = dec.expect_slot(raw_v, 'WaitOutputAnsChunksChunksItemDataDecoded.bytes')
     return WaitOutputAnsChunksChunksItemDataDecoded(
@@ -12701,29 +12702,29 @@ def _dec_WaitOutputAnsChunksChunksItemData(raw: object, dec: WireDecoder) -> Wai
         return _dec_ReadWorkflowStateAnsEndFailedDataErased(obj, dec)
     elif tag_val == 'end_marker':
         return _dec_WaitOutputAnsChunksChunksItemDataEndMarker(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WaitOutputAnsChunksChunksItemData')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WaitOutputAnsChunksChunksItemData'))
 
 
 def _dec_WaitOutputAnsChunksChunksItem(raw: object, dec: WireDecoder) -> WaitOutputAnsChunksChunksItem:
     obj = dec.expect_dict(raw, 'WaitOutputAnsChunksChunksItem')
     if 'seq' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunksChunksItem.seq')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunksChunksItem.seq'))
     raw_v = obj['seq']
     f_seq = dec.expect_int(raw_v, 'WaitOutputAnsChunksChunksItem.seq')
     if 'written_at' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunksChunksItem.written_at')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunksChunksItem.written_at'))
     raw_v = obj['written_at']
     f_written_at = dec.expect_epoch_micros(raw_v, 'WaitOutputAnsChunksChunksItem.written_at')
     if 'bytes_through' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunksChunksItem.bytes_through')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunksChunksItem.bytes_through'))
     raw_v = obj['bytes_through']
     f_bytes_through = dec.expect_decimal_int(raw_v, 'WaitOutputAnsChunksChunksItem.bytes_through')
     if 'kind' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunksChunksItem.kind')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunksChunksItem.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'CHUNK\', \'END_MARKER\']', dec.expect_choice(raw_v, ('CHUNK', 'END_MARKER',), 'WaitOutputAnsChunksChunksItem.kind'))
     if 'data' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunksChunksItem.data')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunksChunksItem.data'))
     raw_v = obj['data']
     f_data = _dec_WaitOutputAnsChunksChunksItemData(raw_v, dec)
     return WaitOutputAnsChunksChunksItem(
@@ -12738,21 +12739,21 @@ def _dec_WaitOutputAnsChunksChunksItem(raw: object, dec: WireDecoder) -> WaitOut
 def _dec_WaitOutputAnsChunks(raw: object, dec: WireDecoder) -> WaitOutputAnsChunks:
     obj = dec.expect_dict(raw, 'WaitOutputAnsChunks')
     if 'attempt' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunks.attempt')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunks.attempt'))
     raw_v = obj['attempt']
     f_attempt = dec.expect_int(raw_v, 'WaitOutputAnsChunks.attempt')
     if 'chunks' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunks.chunks')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunks.chunks'))
     raw_v = obj['chunks']
     f_chunks = tuple(_dec_WaitOutputAnsChunksChunksItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'WaitOutputAnsChunks.chunks'))
     raw_v = obj.get('end_marker')
     f_end_marker = None if raw_v is None else dec.expect_int(raw_v, 'WaitOutputAnsChunks.end_marker')
     if 'has_more' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunks.has_more')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunks.has_more'))
     raw_v = obj['has_more']
     f_has_more = dec.expect_bool(raw_v, 'WaitOutputAnsChunks.has_more')
     if 'attempt_ended' not in obj:
-        raise dec.refused('missing member WaitOutputAnsChunks.attempt_ended')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunks.attempt_ended'))
     raw_v = obj['attempt_ended']
     f_attempt_ended = dec.expect_bool(raw_v, 'WaitOutputAnsChunks.attempt_ended')
     return WaitOutputAnsChunks(
@@ -12767,7 +12768,7 @@ def _dec_WaitOutputAnsChunks(raw: object, dec: WireDecoder) -> WaitOutputAnsChun
 def _dec_WaitOutputAnsDone(raw: object, dec: WireDecoder) -> WaitOutputAnsDone:
     obj = dec.expect_dict(raw, 'WaitOutputAnsDone')
     if 'end' not in obj:
-        raise dec.refused('missing member WaitOutputAnsDone.end')
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsDone.end'))
     raw_v = obj['end']
     f_end = _dec_ReadTaskStateAnsStateEndedEnd(raw_v, dec)
     return WaitOutputAnsDone(
@@ -12784,7 +12785,7 @@ def _dec_WaitOutputAns(raw: object, dec: WireDecoder) -> WaitOutputAns:
         return _dec_WaitOutputAnsDone(obj, dec)
     elif tag_val == 'timed_out':
         return _dec_WaitTaskRunAnsTimedOut(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for WaitOutputAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for WaitOutputAns'))
 
 
 def _enc_CancelTaskRunReq(val: CancelTaskRunReq, enc: WireEncoder) -> dict[str, object]:
@@ -12800,11 +12801,11 @@ def _enc_CancelTaskRunReq(val: CancelTaskRunReq, enc: WireEncoder) -> dict[str, 
 def _dec_CancelTaskRunAnsApplied(raw: object, dec: WireDecoder) -> CancelTaskRunAnsApplied:
     obj = dec.expect_dict(raw, 'CancelTaskRunAnsApplied')
     if 'applied_at' not in obj:
-        raise dec.refused('missing member CancelTaskRunAnsApplied.applied_at')
+        raise WireDecodeError(dec.in_answer('missing member CancelTaskRunAnsApplied.applied_at'))
     raw_v = obj['applied_at']
     f_applied_at = dec.expect_epoch_micros(raw_v, 'CancelTaskRunAnsApplied.applied_at')
     if 'effect' not in obj:
-        raise dec.refused('missing member CancelTaskRunAnsApplied.effect')
+        raise WireDecodeError(dec.in_answer('missing member CancelTaskRunAnsApplied.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED',), 'CancelTaskRunAnsApplied.effect'))
     return CancelTaskRunAnsApplied(
@@ -12825,7 +12826,7 @@ def _dec_CancelTaskRunAns(raw: object, dec: WireDecoder) -> CancelTaskRunAns:
         return _dec_CancelTaskRunAnsApplied(obj, dec)
     elif tag_val == 'already_in_target_state':
         return _dec_CancelTaskRunAnsAlreadyInTargetState(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CancelTaskRunAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CancelTaskRunAns'))
 
 
 def _enc_CancelWorkflowRunReq(val: CancelWorkflowRunReq, enc: WireEncoder) -> dict[str, object]:
@@ -12874,15 +12875,15 @@ def _enc_RequestWorkflowEndReq(val: RequestWorkflowEndReq, enc: WireEncoder) -> 
 def _dec_RequestWorkflowEndAns(raw: object, dec: WireDecoder) -> RequestWorkflowEndAns:
     obj = dec.expect_dict(raw, 'RequestWorkflowEndAns')
     if 'window_ends_at' not in obj:
-        raise dec.refused('missing member RequestWorkflowEndAns.window_ends_at')
+        raise WireDecodeError(dec.in_answer('missing member RequestWorkflowEndAns.window_ends_at'))
     raw_v = obj['window_ends_at']
     f_window_ends_at = dec.expect_epoch_micros(raw_v, 'RequestWorkflowEndAns.window_ends_at')
     if 'earlier_request_kept' not in obj:
-        raise dec.refused('missing member RequestWorkflowEndAns.earlier_request_kept')
+        raise WireDecodeError(dec.in_answer('missing member RequestWorkflowEndAns.earlier_request_kept'))
     raw_v = obj['earlier_request_kept']
     f_earlier_request_kept = dec.expect_bool(raw_v, 'RequestWorkflowEndAns.earlier_request_kept')
     if 'effect' not in obj:
-        raise dec.refused('missing member RequestWorkflowEndAns.effect')
+        raise WireDecodeError(dec.in_answer('missing member RequestWorkflowEndAns.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'RequestWorkflowEndAns.effect'))
     return RequestWorkflowEndAns(
@@ -12906,11 +12907,11 @@ def _enc_MoveWorkflowToVersionReq(val: MoveWorkflowToVersionReq, enc: WireEncode
 def _dec_MoveWorkflowToVersionAns(raw: object, dec: WireDecoder) -> MoveWorkflowToVersionAns:
     obj = dec.expect_dict(raw, 'MoveWorkflowToVersionAns')
     if 'version' not in obj:
-        raise dec.refused('missing member MoveWorkflowToVersionAns.version')
+        raise WireDecodeError(dec.in_answer('missing member MoveWorkflowToVersionAns.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'MoveWorkflowToVersionAns.version')
     if 'effect' not in obj:
-        raise dec.refused('missing member MoveWorkflowToVersionAns.effect')
+        raise WireDecodeError(dec.in_answer('missing member MoveWorkflowToVersionAns.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'MoveWorkflowToVersionAns.effect'))
     return MoveWorkflowToVersionAns(
@@ -12987,11 +12988,11 @@ def _enc_CreateScheduleReq(val: CreateScheduleReq, enc: WireEncoder) -> dict[str
 def _dec_CreateScheduleAns(raw: object, dec: WireDecoder) -> CreateScheduleAns:
     obj = dec.expect_dict(raw, 'CreateScheduleAns')
     if 'first_fire_at' not in obj:
-        raise dec.refused('missing member CreateScheduleAns.first_fire_at')
+        raise WireDecodeError(dec.in_answer('missing member CreateScheduleAns.first_fire_at'))
     raw_v = obj['first_fire_at']
     f_first_fire_at = dec.expect_epoch_micros(raw_v, 'CreateScheduleAns.first_fire_at')
     if 'effect' not in obj:
-        raise dec.refused('missing member CreateScheduleAns.effect')
+        raise WireDecodeError(dec.in_answer('missing member CreateScheduleAns.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'CreateScheduleAns.effect'))
     return CreateScheduleAns(
@@ -13018,7 +13019,7 @@ def _enc_FireScheduleReq(val: FireScheduleReq, enc: WireEncoder) -> dict[str, ob
 def _dec_FireScheduleAnsTargetTask(raw: object, dec: WireDecoder) -> FireScheduleAnsTargetTask:
     obj = dec.expect_dict(raw, 'FireScheduleAnsTargetTask')
     if 'name' not in obj:
-        raise dec.refused('missing member FireScheduleAnsTargetTask.name')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAnsTargetTask.name'))
     raw_v = obj['name']
     f_name = dec.expect_str(raw_v, 'FireScheduleAnsTargetTask.name')
     return FireScheduleAnsTargetTask(
@@ -13029,11 +13030,11 @@ def _dec_FireScheduleAnsTargetTask(raw: object, dec: WireDecoder) -> FireSchedul
 def _dec_FireScheduleAnsTargetDurableFunction(raw: object, dec: WireDecoder) -> FireScheduleAnsTargetDurableFunction:
     obj = dec.expect_dict(raw, 'FireScheduleAnsTargetDurableFunction')
     if 'name' not in obj:
-        raise dec.refused('missing member FireScheduleAnsTargetDurableFunction.name')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAnsTargetDurableFunction.name'))
     raw_v = obj['name']
     f_name = dec.expect_str(raw_v, 'FireScheduleAnsTargetDurableFunction.name')
     if 'version' not in obj:
-        raise dec.refused('missing member FireScheduleAnsTargetDurableFunction.version')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAnsTargetDurableFunction.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'FireScheduleAnsTargetDurableFunction.version')
     return FireScheduleAnsTargetDurableFunction(
@@ -13045,11 +13046,11 @@ def _dec_FireScheduleAnsTargetDurableFunction(raw: object, dec: WireDecoder) -> 
 def _dec_FireScheduleAnsTargetGraph(raw: object, dec: WireDecoder) -> FireScheduleAnsTargetGraph:
     obj = dec.expect_dict(raw, 'FireScheduleAnsTargetGraph')
     if 'name' not in obj:
-        raise dec.refused('missing member FireScheduleAnsTargetGraph.name')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAnsTargetGraph.name'))
     raw_v = obj['name']
     f_name = dec.expect_str(raw_v, 'FireScheduleAnsTargetGraph.name')
     if 'version' not in obj:
-        raise dec.refused('missing member FireScheduleAnsTargetGraph.version')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAnsTargetGraph.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'FireScheduleAnsTargetGraph.version')
     return FireScheduleAnsTargetGraph(
@@ -13067,33 +13068,33 @@ def _dec_FireScheduleAnsTarget(raw: object, dec: WireDecoder) -> FireScheduleAns
         return _dec_FireScheduleAnsTargetDurableFunction(obj, dec)
     elif tag_val == 'graph':
         return _dec_FireScheduleAnsTargetGraph(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for FireScheduleAnsTarget')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for FireScheduleAnsTarget'))
 
 
 def _dec_FireScheduleAns(raw: object, dec: WireDecoder) -> FireScheduleAns:
     obj = dec.expect_dict(raw, 'FireScheduleAns')
     if 'fire_time' not in obj:
-        raise dec.refused('missing member FireScheduleAns.fire_time')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAns.fire_time'))
     raw_v = obj['fire_time']
     f_fire_time = dec.expect_epoch_micros(raw_v, 'FireScheduleAns.fire_time')
     if 'run' not in obj:
-        raise dec.refused('missing member FireScheduleAns.run')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAns.run'))
     raw_v = obj['run']
     f_run = _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw_v, dec)
     if 'target' not in obj:
-        raise dec.refused('missing member FireScheduleAns.target')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAns.target'))
     raw_v = obj['target']
     f_target = _dec_FireScheduleAnsTarget(raw_v, dec)
     if 'skipped_before' not in obj:
-        raise dec.refused('missing member FireScheduleAns.skipped_before')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAns.skipped_before'))
     raw_v = obj['skipped_before']
     f_skipped_before = dec.expect_int(raw_v, 'FireScheduleAns.skipped_before')
     if 'already_fired' not in obj:
-        raise dec.refused('missing member FireScheduleAns.already_fired')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAns.already_fired'))
     raw_v = obj['already_fired']
     f_already_fired = dec.expect_bool(raw_v, 'FireScheduleAns.already_fired')
     if 'effect' not in obj:
-        raise dec.refused('missing member FireScheduleAns.effect')
+        raise WireDecodeError(dec.in_answer('missing member FireScheduleAns.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'FireScheduleAns.effect'))
     return FireScheduleAns(
@@ -13115,15 +13116,15 @@ def _enc_ReadScheduleStateReq(val: ReadScheduleStateReq, enc: WireEncoder) -> di
 def _dec_ReadScheduleStateAns(raw: object, dec: WireDecoder) -> ReadScheduleStateAns:
     obj = dec.expect_dict(raw, 'ReadScheduleStateAns')
     if 'state' not in obj:
-        raise dec.refused('missing member ReadScheduleStateAns.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadScheduleStateAns.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'FIRING\', \'PAUSED\']', dec.expect_choice(raw_v, ('FIRING', 'PAUSED',), 'ReadScheduleStateAns.state'))
     if 'owner' not in obj:
-        raise dec.refused('missing member ReadScheduleStateAns.owner')
+        raise WireDecodeError(dec.in_answer('missing member ReadScheduleStateAns.owner'))
     raw_v = obj['owner']
     f_owner = cast('Literal[\'CODE\', \'DATA\']', dec.expect_choice(raw_v, ('CODE', 'DATA',), 'ReadScheduleStateAns.owner'))
     if 'target' not in obj:
-        raise dec.refused('missing member ReadScheduleStateAns.target')
+        raise WireDecodeError(dec.in_answer('missing member ReadScheduleStateAns.target'))
     raw_v = obj['target']
     f_target = dec.expect_str(raw_v, 'ReadScheduleStateAns.target')
     raw_v = obj.get('next_fire_at')
@@ -13157,7 +13158,7 @@ def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByScheduler(raw: ob
 def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByCommand(raw: object, dec: WireDecoder) -> ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByCommand:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByCommand')
     if 'command_id' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByCommand.command_id')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByCommand.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByCommand.command_id')
     return ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByCommand(
@@ -13172,13 +13173,13 @@ def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredBy(raw: object, dec
         return _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByScheduler(obj, dec)
     elif tag_val == 'command':
         return _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByCommand(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredBy')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredBy'))
 
 
 def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen(raw: object, dec: WireDecoder) -> ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen')
     if 'state_code' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen.state_code')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen.state_code'))
     raw_v = obj['state_code']
     f_state_code = cast('Literal[\'WAITING\', \'WAITS_FOR_WORKFLOW_RUN\', \'CLAIMED\', \'RUNNING\', \'CANCELLING\', \'ENDED\']', dec.expect_choice(raw_v, ('WAITING', 'WAITS_FOR_WORKFLOW_RUN', 'CLAIMED', 'RUNNING', 'CANCELLING', 'ENDED',), 'ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen.state_code'))
     return ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen(
@@ -13189,11 +13190,11 @@ def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen(raw: object, d
 def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded(raw: object, dec: WireDecoder) -> ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded')
     if 'end_kind' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded.end_kind')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded.end_kind'))
     raw_v = obj['end_kind']
     f_end_kind = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded.end_kind'))
     if 'ended_at' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded.ended_at')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded.ended_at'))
     raw_v = obj['ended_at']
     f_ended_at = dec.expect_epoch_micros(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded.ended_at')
     return ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded(
@@ -13209,41 +13210,41 @@ def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunState(raw: object, dec: 
         return _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen(obj, dec)
     elif tag_val == 'ended':
         return _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ListScheduleFiresAnsEntriesItemKindFiredTaskRunState')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ListScheduleFiresAnsEntriesItemKindFiredTaskRunState'))
 
 
 def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRun(raw: object, dec: WireDecoder) -> ListScheduleFiresAnsEntriesItemKindFiredTaskRun:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRun')
     if 'task_run_id' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_run_id'))
     raw_v = obj['task_run_id']
     f_task_run_id = dec.expect_uuid(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_run_id')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRun.retention_class_id')
     if 'task_name_id' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_name_id')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_name_id'))
     raw_v = obj['task_name_id']
     f_task_name_id = dec.expect_int(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_name_id')
     if 'task_name' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_name')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_name'))
     raw_v = obj['task_name']
     f_task_name = dec.expect_str(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRun.task_name')
     if 'fired_by' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.fired_by')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.fired_by'))
     raw_v = obj['fired_by']
     f_fired_by = _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredBy(raw_v, dec)
     if 'skipped_before' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.skipped_before')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.skipped_before'))
     raw_v = obj['skipped_before']
     f_skipped_before = dec.expect_int(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRun.skipped_before')
     if 'sent_at' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.sent_at')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.sent_at'))
     raw_v = obj['sent_at']
     f_sent_at = dec.expect_epoch_micros(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredTaskRun.sent_at')
     if 'state' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.state')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredTaskRun.state'))
     raw_v = obj['state']
     f_state = _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunState(raw_v, dec)
     return ListScheduleFiresAnsEntriesItemKindFiredTaskRun(
@@ -13261,7 +13262,7 @@ def _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRun(raw: object, dec: WireD
 def _dec_ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen(raw: object, dec: WireDecoder) -> ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen')
     if 'state_code' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen.state_code')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen.state_code'))
     raw_v = obj['state_code']
     f_state_code = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'QUARANTINED_WHILE_PAUSED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'ENDED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'QUARANTINED_WHILE_PAUSED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'ENDED',), 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen.state_code'))
     return ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen(
@@ -13276,45 +13277,45 @@ def _dec_ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunState(raw: object, d
         return _dec_ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen(obj, dec)
     elif tag_val == 'ended':
         return _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunState')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunState'))
 
 
 def _dec_ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun(raw: object, dec: WireDecoder) -> ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun')
     if 'workflow_run_id' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_run_id')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_run_id'))
     raw_v = obj['workflow_run_id']
     f_workflow_run_id = dec.expect_uuid(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_run_id')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.retention_class_id')
     if 'workflow_version_id' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_version_id')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_version_id'))
     raw_v = obj['workflow_version_id']
     f_workflow_version_id = dec.expect_int(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_version_id')
     if 'workflow_name' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_name')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_name'))
     raw_v = obj['workflow_name']
     f_workflow_name = dec.expect_str(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.workflow_name')
     if 'version' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.version')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.version')
     if 'fired_by' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.fired_by')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.fired_by'))
     raw_v = obj['fired_by']
     f_fired_by = _dec_ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredBy(raw_v, dec)
     if 'skipped_before' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.skipped_before')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.skipped_before'))
     raw_v = obj['skipped_before']
     f_skipped_before = dec.expect_int(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.skipped_before')
     if 'started_at' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.started_at')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.started_at'))
     raw_v = obj['started_at']
     f_started_at = dec.expect_epoch_micros(raw_v, 'ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.started_at')
     if 'state' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.state')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun.state'))
     raw_v = obj['state']
     f_state = _dec_ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunState(raw_v, dec)
     return ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun(
@@ -13333,15 +13334,15 @@ def _dec_ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun(raw: object, dec: W
 def _dec_ListScheduleFiresAnsEntriesItemKindRefused(raw: object, dec: WireDecoder) -> ListScheduleFiresAnsEntriesItemKindRefused:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAnsEntriesItemKindRefused')
     if 'cause' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindRefused.cause')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindRefused.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'ID_RANGE_CLOSED\', \'RUN_LIMIT_FULL\', \'QUEUE_NOT_SERVED_FOR_TASK_MODE\', \'VALUE_OVER_REGISTERED_LIMIT\', \'FIRE_TIME_TAKEN_BY_ANOTHER_RUN\', \'LIMIT_KEY_INVALID\', \'STORED_INPUT_UNREADABLE\', \'TARGET_IS_NOT_A_QUEUED_TASK\']', dec.expect_choice(raw_v, ('ID_RANGE_CLOSED', 'RUN_LIMIT_FULL', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'VALUE_OVER_REGISTERED_LIMIT', 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN', 'LIMIT_KEY_INVALID', 'STORED_INPUT_UNREADABLE', 'TARGET_IS_NOT_A_QUEUED_TASK',), 'ListScheduleFiresAnsEntriesItemKindRefused.cause'))
     if 'refused_at' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindRefused.refused_at')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindRefused.refused_at'))
     raw_v = obj['refused_at']
     f_refused_at = dec.expect_epoch_micros(raw_v, 'ListScheduleFiresAnsEntriesItemKindRefused.refused_at')
     if 'skipped_before' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItemKindRefused.skipped_before')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItemKindRefused.skipped_before'))
     raw_v = obj['skipped_before']
     f_skipped_before = dec.expect_int(raw_v, 'ListScheduleFiresAnsEntriesItemKindRefused.skipped_before')
     return ListScheduleFiresAnsEntriesItemKindRefused(
@@ -13360,17 +13361,17 @@ def _dec_ListScheduleFiresAnsEntriesItemKind(raw: object, dec: WireDecoder) -> L
         return _dec_ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun(obj, dec)
     elif tag_val == 'refused':
         return _dec_ListScheduleFiresAnsEntriesItemKindRefused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ListScheduleFiresAnsEntriesItemKind')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ListScheduleFiresAnsEntriesItemKind'))
 
 
 def _dec_ListScheduleFiresAnsEntriesItem(raw: object, dec: WireDecoder) -> ListScheduleFiresAnsEntriesItem:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAnsEntriesItem')
     if 'fire_time' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItem.fire_time')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItem.fire_time'))
     raw_v = obj['fire_time']
     f_fire_time = dec.expect_epoch_micros(raw_v, 'ListScheduleFiresAnsEntriesItem.fire_time')
     if 'kind' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAnsEntriesItem.kind')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAnsEntriesItem.kind'))
     raw_v = obj['kind']
     f_kind = _dec_ListScheduleFiresAnsEntriesItemKind(raw_v, dec)
     return ListScheduleFiresAnsEntriesItem(
@@ -13382,17 +13383,17 @@ def _dec_ListScheduleFiresAnsEntriesItem(raw: object, dec: WireDecoder) -> ListS
 def _dec_ListScheduleFiresAns(raw: object, dec: WireDecoder) -> ListScheduleFiresAns:
     obj = dec.expect_dict(raw, 'ListScheduleFiresAns')
     if 'schedule_name_id' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAns.schedule_name_id')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAns.schedule_name_id'))
     raw_v = obj['schedule_name_id']
     f_schedule_name_id = dec.expect_int(raw_v, 'ListScheduleFiresAns.schedule_name_id')
     if 'entries' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAns.entries')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAns.entries'))
     raw_v = obj['entries']
     f_entries = tuple(_dec_ListScheduleFiresAnsEntriesItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ListScheduleFiresAns.entries'))
     raw_v = obj.get('next_cursor')
     f_next_cursor = None if raw_v is None else dec.expect_str(raw_v, 'ListScheduleFiresAns.next_cursor')
     if 'has_more' not in obj:
-        raise dec.refused('missing member ListScheduleFiresAns.has_more')
+        raise WireDecodeError(dec.in_answer('missing member ListScheduleFiresAns.has_more'))
     raw_v = obj['has_more']
     f_has_more = dec.expect_bool(raw_v, 'ListScheduleFiresAns.has_more')
     return ListScheduleFiresAns(
@@ -13411,7 +13412,7 @@ def _dec_ReadQueueStateAnsStateClaiming(raw: object, dec: WireDecoder) -> ReadQu
 def _dec_ReadQueueStateAnsStatePaused(raw: object, dec: WireDecoder) -> ReadQueueStateAnsStatePaused:
     obj = dec.expect_dict(raw, 'ReadQueueStateAnsStatePaused')
     if 'paused_at' not in obj:
-        raise dec.refused('missing member ReadQueueStateAnsStatePaused.paused_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadQueueStateAnsStatePaused.paused_at'))
     raw_v = obj['paused_at']
     f_paused_at = dec.expect_epoch_micros(raw_v, 'ReadQueueStateAnsStatePaused.paused_at')
     return ReadQueueStateAnsStatePaused(
@@ -13426,21 +13427,21 @@ def _dec_ReadQueueStateAnsState(raw: object, dec: WireDecoder) -> ReadQueueState
         return _dec_ReadQueueStateAnsStateClaiming(obj, dec)
     elif tag_val == 'PAUSED':
         return _dec_ReadQueueStateAnsStatePaused(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadQueueStateAnsState')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadQueueStateAnsState'))
 
 
 def _dec_ReadQueueStateAns(raw: object, dec: WireDecoder) -> ReadQueueStateAns:
     obj = dec.expect_dict(raw, 'ReadQueueStateAns')
     if 'state' not in obj:
-        raise dec.refused('missing member ReadQueueStateAns.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadQueueStateAns.state'))
     raw_v = obj['state']
     f_state = _dec_ReadQueueStateAnsState(raw_v, dec)
     if 'waiting' not in obj:
-        raise dec.refused('missing member ReadQueueStateAns.waiting')
+        raise WireDecodeError(dec.in_answer('missing member ReadQueueStateAns.waiting'))
     raw_v = obj['waiting']
     f_waiting = dec.expect_decimal_int(raw_v, 'ReadQueueStateAns.waiting')
     if 'claimed' not in obj:
-        raise dec.refused('missing member ReadQueueStateAns.claimed')
+        raise WireDecodeError(dec.in_answer('missing member ReadQueueStateAns.claimed'))
     raw_v = obj['claimed']
     f_claimed = dec.expect_decimal_int(raw_v, 'ReadQueueStateAns.claimed')
     return ReadQueueStateAns(
@@ -13461,15 +13462,15 @@ def _enc_SetMaxOpenReq(val: SetMaxOpenReq, enc: WireEncoder) -> dict[str, object
 def _dec_SetMaxOpenAns(raw: object, dec: WireDecoder) -> SetMaxOpenAns:
     obj = dec.expect_dict(raw, 'SetMaxOpenAns')
     if 'max_open' not in obj:
-        raise dec.refused('missing member SetMaxOpenAns.max_open')
+        raise WireDecodeError(dec.in_answer('missing member SetMaxOpenAns.max_open'))
     raw_v = obj['max_open']
     f_max_open = dec.expect_int(raw_v, 'SetMaxOpenAns.max_open')
     if 'holders_above' not in obj:
-        raise dec.refused('missing member SetMaxOpenAns.holders_above')
+        raise WireDecodeError(dec.in_answer('missing member SetMaxOpenAns.holders_above'))
     raw_v = obj['holders_above']
     f_holders_above = dec.expect_decimal_int(raw_v, 'SetMaxOpenAns.holders_above')
     if 'effect' not in obj:
-        raise dec.refused('missing member SetMaxOpenAns.effect')
+        raise WireDecodeError(dec.in_answer('missing member SetMaxOpenAns.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'SetMaxOpenAns.effect'))
     return SetMaxOpenAns(
@@ -13482,15 +13483,15 @@ def _dec_SetMaxOpenAns(raw: object, dec: WireDecoder) -> SetMaxOpenAns:
 def _dec_ReadLimitStateAns(raw: object, dec: WireDecoder) -> ReadLimitStateAns:
     obj = dec.expect_dict(raw, 'ReadLimitStateAns')
     if 'max_open' not in obj:
-        raise dec.refused('missing member ReadLimitStateAns.max_open')
+        raise WireDecodeError(dec.in_answer('missing member ReadLimitStateAns.max_open'))
     raw_v = obj['max_open']
     f_max_open = dec.expect_int(raw_v, 'ReadLimitStateAns.max_open')
     if 'initial_max_open' not in obj:
-        raise dec.refused('missing member ReadLimitStateAns.initial_max_open')
+        raise WireDecodeError(dec.in_answer('missing member ReadLimitStateAns.initial_max_open'))
     raw_v = obj['initial_max_open']
     f_initial_max_open = dec.expect_int(raw_v, 'ReadLimitStateAns.initial_max_open')
     if 'when_full' not in obj:
-        raise dec.refused('missing member ReadLimitStateAns.when_full')
+        raise WireDecodeError(dec.in_answer('missing member ReadLimitStateAns.when_full'))
     raw_v = obj['when_full']
     f_when_full = cast('Literal[\'WAIT\', \'REFUSE\']', dec.expect_choice(raw_v, ('WAIT', 'REFUSE',), 'ReadLimitStateAns.when_full'))
     return ReadLimitStateAns(
@@ -13566,7 +13567,7 @@ def _enc_ListLimitRunsReq(val: ListLimitRunsReq, enc: WireEncoder) -> dict[str, 
 def _dec_ListLimitRunsAnsRunsItemSummaryStateTask(raw: object, dec: WireDecoder) -> ListLimitRunsAnsRunsItemSummaryStateTask:
     obj = dec.expect_dict(raw, 'ListLimitRunsAnsRunsItemSummaryStateTask')
     if 'state' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemSummaryStateTask.state')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemSummaryStateTask.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'WAITING\', \'WAITS_FOR_WORKFLOW_RUN\', \'CLAIMED\', \'RUNNING\', \'CANCELLING\', \'ENDED\']', dec.expect_choice(raw_v, ('WAITING', 'WAITS_FOR_WORKFLOW_RUN', 'CLAIMED', 'RUNNING', 'CANCELLING', 'ENDED',), 'ListLimitRunsAnsRunsItemSummaryStateTask.state'))
     return ListLimitRunsAnsRunsItemSummaryStateTask(
@@ -13577,7 +13578,7 @@ def _dec_ListLimitRunsAnsRunsItemSummaryStateTask(raw: object, dec: WireDecoder)
 def _dec_ListLimitRunsAnsRunsItemSummaryStateWorkflow(raw: object, dec: WireDecoder) -> ListLimitRunsAnsRunsItemSummaryStateWorkflow:
     obj = dec.expect_dict(raw, 'ListLimitRunsAnsRunsItemSummaryStateWorkflow')
     if 'state' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemSummaryStateWorkflow.state')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemSummaryStateWorkflow.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'ACTIVE\', \'PAUSED\', \'QUARANTINED\', \'QUARANTINED_WHILE_PAUSED\', \'ENDING\', \'QUARANTINED_WHILE_ENDING\', \'ENDED\']', dec.expect_choice(raw_v, ('ACTIVE', 'PAUSED', 'QUARANTINED', 'QUARANTINED_WHILE_PAUSED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'ENDED',), 'ListLimitRunsAnsRunsItemSummaryStateWorkflow.state'))
     return ListLimitRunsAnsRunsItemSummaryStateWorkflow(
@@ -13592,37 +13593,37 @@ def _dec_ListLimitRunsAnsRunsItemSummaryState(raw: object, dec: WireDecoder) -> 
         return _dec_ListLimitRunsAnsRunsItemSummaryStateTask(obj, dec)
     elif tag_val == 'workflow':
         return _dec_ListLimitRunsAnsRunsItemSummaryStateWorkflow(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ListLimitRunsAnsRunsItemSummaryState')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ListLimitRunsAnsRunsItemSummaryState'))
 
 
 def _dec_ListLimitRunsAnsRunsItemSummary(raw: object, dec: WireDecoder) -> ListLimitRunsAnsRunsItemSummary:
     obj = dec.expect_dict(raw, 'ListLimitRunsAnsRunsItemSummary')
     if 'run' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemSummary.run')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemSummary.run'))
     raw_v = obj['run']
     f_run = _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw_v, dec)
     if 'form' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemSummary.form')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemSummary.form'))
     raw_v = obj['form']
     f_form = cast('Literal[\'TASK\', \'DURABLE_FUNCTION\', \'GRAPH\']', dec.expect_choice(raw_v, ('TASK', 'DURABLE_FUNCTION', 'GRAPH',), 'ListLimitRunsAnsRunsItemSummary.form'))
     raw_v = obj.get('pause_reason')
     f_pause_reason = None if raw_v is None else cast('Literal[\'OPERATOR\', \'RUN\', \'PARENT\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN', 'PARENT',), 'ListLimitRunsAnsRunsItemSummary.pause_reason'))
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemSummary.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemSummary.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'ListLimitRunsAnsRunsItemSummary.retention_class_id')
     if 'name' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemSummary.name')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemSummary.name'))
     raw_v = obj['name']
     f_name = dec.expect_str(raw_v, 'ListLimitRunsAnsRunsItemSummary.name')
     raw_v = obj.get('workflow_version')
     f_workflow_version = None if raw_v is None else dec.expect_int(raw_v, 'ListLimitRunsAnsRunsItemSummary.workflow_version')
     if 'state' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemSummary.state')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemSummary.state'))
     raw_v = obj['state']
     f_state = _dec_ListLimitRunsAnsRunsItemSummaryState(raw_v, dec)
     if 'sent_at' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemSummary.sent_at')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemSummary.sent_at'))
     raw_v = obj['sent_at']
     f_sent_at = dec.expect_epoch_micros(raw_v, 'ListLimitRunsAnsRunsItemSummary.sent_at')
     raw_v = obj.get('end')
@@ -13646,7 +13647,7 @@ def _dec_ListLimitRunsAnsRunsItemSummary(raw: object, dec: WireDecoder) -> ListL
 def _dec_ListLimitRunsAnsRunsItemStandingHoldsPlace(raw: object, dec: WireDecoder) -> ListLimitRunsAnsRunsItemStandingHoldsPlace:
     obj = dec.expect_dict(raw, 'ListLimitRunsAnsRunsItemStandingHoldsPlace')
     if 'place' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemStandingHoldsPlace.place')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemStandingHoldsPlace.place'))
     raw_v = obj['place']
     f_place = dec.expect_decimal_int(raw_v, 'ListLimitRunsAnsRunsItemStandingHoldsPlace.place')
     return ListLimitRunsAnsRunsItemStandingHoldsPlace(
@@ -13657,7 +13658,7 @@ def _dec_ListLimitRunsAnsRunsItemStandingHoldsPlace(raw: object, dec: WireDecode
 def _dec_ListLimitRunsAnsRunsItemStandingWaitsForPlace(raw: object, dec: WireDecoder) -> ListLimitRunsAnsRunsItemStandingWaitsForPlace:
     obj = dec.expect_dict(raw, 'ListLimitRunsAnsRunsItemStandingWaitsForPlace')
     if 'arrival_seq' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItemStandingWaitsForPlace.arrival_seq')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItemStandingWaitsForPlace.arrival_seq'))
     raw_v = obj['arrival_seq']
     f_arrival_seq = dec.expect_decimal_int(raw_v, 'ListLimitRunsAnsRunsItemStandingWaitsForPlace.arrival_seq')
     return ListLimitRunsAnsRunsItemStandingWaitsForPlace(
@@ -13672,21 +13673,21 @@ def _dec_ListLimitRunsAnsRunsItemStanding(raw: object, dec: WireDecoder) -> List
         return _dec_ListLimitRunsAnsRunsItemStandingHoldsPlace(obj, dec)
     elif tag_val == 'waits_for_place':
         return _dec_ListLimitRunsAnsRunsItemStandingWaitsForPlace(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ListLimitRunsAnsRunsItemStanding')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ListLimitRunsAnsRunsItemStanding'))
 
 
 def _dec_ListLimitRunsAnsRunsItem(raw: object, dec: WireDecoder) -> ListLimitRunsAnsRunsItem:
     obj = dec.expect_dict(raw, 'ListLimitRunsAnsRunsItem')
     if 'summary' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItem.summary')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItem.summary'))
     raw_v = obj['summary']
     f_summary = _dec_ListLimitRunsAnsRunsItemSummary(raw_v, dec)
     if 'key_digest' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItem.key_digest')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItem.key_digest'))
     raw_v = obj['key_digest']
     f_key_digest = dec.expect_uuid(raw_v, 'ListLimitRunsAnsRunsItem.key_digest')
     if 'standing' not in obj:
-        raise dec.refused('missing member ListLimitRunsAnsRunsItem.standing')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAnsRunsItem.standing'))
     raw_v = obj['standing']
     f_standing = _dec_ListLimitRunsAnsRunsItemStanding(raw_v, dec)
     return ListLimitRunsAnsRunsItem(
@@ -13699,13 +13700,13 @@ def _dec_ListLimitRunsAnsRunsItem(raw: object, dec: WireDecoder) -> ListLimitRun
 def _dec_ListLimitRunsAns(raw: object, dec: WireDecoder) -> ListLimitRunsAns:
     obj = dec.expect_dict(raw, 'ListLimitRunsAns')
     if 'runs' not in obj:
-        raise dec.refused('missing member ListLimitRunsAns.runs')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAns.runs'))
     raw_v = obj['runs']
     f_runs = tuple(_dec_ListLimitRunsAnsRunsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ListLimitRunsAns.runs'))
     raw_v = obj.get('next')
     f_next = None if raw_v is None else dec.expect_str(raw_v, 'ListLimitRunsAns.next')
     if 'position' not in obj:
-        raise dec.refused('missing member ListLimitRunsAns.position')
+        raise WireDecodeError(dec.in_answer('missing member ListLimitRunsAns.position'))
     raw_v = obj['position']
     f_position = dec.expect_str(raw_v, 'ListLimitRunsAns.position')
     return ListLimitRunsAns(
@@ -13760,11 +13761,11 @@ def _enc_RegisterFeedReaderReq(val: RegisterFeedReaderReq, enc: WireEncoder) -> 
 def _dec_RegisterFeedReaderAns(raw: object, dec: WireDecoder) -> RegisterFeedReaderAns:
     obj = dec.expect_dict(raw, 'RegisterFeedReaderAns')
     if 'position' not in obj:
-        raise dec.refused('missing member RegisterFeedReaderAns.position')
+        raise WireDecodeError(dec.in_answer('missing member RegisterFeedReaderAns.position'))
     raw_v = obj['position']
     f_position = dec.expect_str(raw_v, 'RegisterFeedReaderAns.position')
     if 'already_registered' not in obj:
-        raise dec.refused('missing member RegisterFeedReaderAns.already_registered')
+        raise WireDecodeError(dec.in_answer('missing member RegisterFeedReaderAns.already_registered'))
     raw_v = obj['already_registered']
     f_already_registered = dec.expect_bool(raw_v, 'RegisterFeedReaderAns.already_registered')
     return RegisterFeedReaderAns(
@@ -13776,7 +13777,7 @@ def _dec_RegisterFeedReaderAns(raw: object, dec: WireDecoder) -> RegisterFeedRea
 def _dec_UnregisterFeedReaderAns(raw: object, dec: WireDecoder) -> UnregisterFeedReaderAns:
     obj = dec.expect_dict(raw, 'UnregisterFeedReaderAns')
     if 'already_absent' not in obj:
-        raise dec.refused('missing member UnregisterFeedReaderAns.already_absent')
+        raise WireDecodeError(dec.in_answer('missing member UnregisterFeedReaderAns.already_absent'))
     raw_v = obj['already_absent']
     f_already_absent = dec.expect_bool(raw_v, 'UnregisterFeedReaderAns.already_absent')
     return UnregisterFeedReaderAns(
@@ -13795,15 +13796,15 @@ def _enc_ReadFeedReq(val: ReadFeedReq, enc: WireEncoder) -> dict[str, object]:
 def _dec_ReadFeedAnsWindowEventsItem(raw: object, dec: WireDecoder) -> ReadFeedAnsWindowEventsItem:
     obj = dec.expect_dict(raw, 'ReadFeedAnsWindowEventsItem')
     if 'position' not in obj:
-        raise dec.refused('missing member ReadFeedAnsWindowEventsItem.position')
+        raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindowEventsItem.position'))
     raw_v = obj['position']
     f_position = dec.expect_str(raw_v, 'ReadFeedAnsWindowEventsItem.position')
     if 'at' not in obj:
-        raise dec.refused('missing member ReadFeedAnsWindowEventsItem.at')
+        raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindowEventsItem.at'))
     raw_v = obj['at']
     f_at = dec.expect_epoch_micros(raw_v, 'ReadFeedAnsWindowEventsItem.at')
     if 'notice' not in obj:
-        raise dec.refused('missing member ReadFeedAnsWindowEventsItem.notice')
+        raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindowEventsItem.notice'))
     raw_v = obj['notice']
     f_notice = raw_v
     return ReadFeedAnsWindowEventsItem(
@@ -13816,11 +13817,11 @@ def _dec_ReadFeedAnsWindowEventsItem(raw: object, dec: WireDecoder) -> ReadFeedA
 def _dec_ReadFeedAnsWindow(raw: object, dec: WireDecoder) -> ReadFeedAnsWindow:
     obj = dec.expect_dict(raw, 'ReadFeedAnsWindow')
     if 'events' not in obj:
-        raise dec.refused('missing member ReadFeedAnsWindow.events')
+        raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindow.events'))
     raw_v = obj['events']
     f_events = tuple(_dec_ReadFeedAnsWindowEventsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadFeedAnsWindow.events'))
     if 'last_position' not in obj:
-        raise dec.refused('missing member ReadFeedAnsWindow.last_position')
+        raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindow.last_position'))
     raw_v = obj['last_position']
     f_last_position = dec.expect_str(raw_v, 'ReadFeedAnsWindow.last_position')
     return ReadFeedAnsWindow(
@@ -13832,7 +13833,7 @@ def _dec_ReadFeedAnsWindow(raw: object, dec: WireDecoder) -> ReadFeedAnsWindow:
 def _dec_ReadFeedAnsEmpty(raw: object, dec: WireDecoder) -> ReadFeedAnsEmpty:
     obj = dec.expect_dict(raw, 'ReadFeedAnsEmpty')
     if 'position' not in obj:
-        raise dec.refused('missing member ReadFeedAnsEmpty.position')
+        raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsEmpty.position'))
     raw_v = obj['position']
     f_position = dec.expect_str(raw_v, 'ReadFeedAnsEmpty.position')
     return ReadFeedAnsEmpty(
@@ -13847,7 +13848,7 @@ def _dec_ReadFeedAns(raw: object, dec: WireDecoder) -> ReadFeedAns:
         return _dec_ReadFeedAnsWindow(obj, dec)
     elif tag_val == 'empty':
         return _dec_ReadFeedAnsEmpty(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadFeedAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadFeedAns'))
 
 
 def _enc_ReadFeedPositionReq(val: ReadFeedPositionReq, enc: WireEncoder) -> dict[str, object]:
@@ -14107,31 +14108,31 @@ def _enc_ListRunsReq(val: ListRunsReq, enc: WireEncoder) -> dict[str, object]:
 def _dec_ListRunsAnsItemsItem(raw: object, dec: WireDecoder) -> ListRunsAnsItemsItem:
     obj = dec.expect_dict(raw, 'ListRunsAnsItemsItem')
     if 'run' not in obj:
-        raise dec.refused('missing member ListRunsAnsItemsItem.run')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAnsItemsItem.run'))
     raw_v = obj['run']
     f_run = _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw_v, dec)
     if 'form' not in obj:
-        raise dec.refused('missing member ListRunsAnsItemsItem.form')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAnsItemsItem.form'))
     raw_v = obj['form']
     f_form = cast('Literal[\'TASK\', \'DURABLE_FUNCTION\', \'GRAPH\']', dec.expect_choice(raw_v, ('TASK', 'DURABLE_FUNCTION', 'GRAPH',), 'ListRunsAnsItemsItem.form'))
     raw_v = obj.get('pause_reason')
     f_pause_reason = None if raw_v is None else cast('Literal[\'OPERATOR\', \'RUN\', \'PARENT\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN', 'PARENT',), 'ListRunsAnsItemsItem.pause_reason'))
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member ListRunsAnsItemsItem.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAnsItemsItem.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'ListRunsAnsItemsItem.retention_class_id')
     if 'name' not in obj:
-        raise dec.refused('missing member ListRunsAnsItemsItem.name')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAnsItemsItem.name'))
     raw_v = obj['name']
     f_name = dec.expect_str(raw_v, 'ListRunsAnsItemsItem.name')
     raw_v = obj.get('workflow_version')
     f_workflow_version = None if raw_v is None else dec.expect_int(raw_v, 'ListRunsAnsItemsItem.workflow_version')
     if 'state' not in obj:
-        raise dec.refused('missing member ListRunsAnsItemsItem.state')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAnsItemsItem.state'))
     raw_v = obj['state']
     f_state = _dec_ListLimitRunsAnsRunsItemSummaryState(raw_v, dec)
     if 'sent_at' not in obj:
-        raise dec.refused('missing member ListRunsAnsItemsItem.sent_at')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAnsItemsItem.sent_at'))
     raw_v = obj['sent_at']
     f_sent_at = dec.expect_epoch_micros(raw_v, 'ListRunsAnsItemsItem.sent_at')
     raw_v = obj.get('end')
@@ -14155,17 +14156,17 @@ def _dec_ListRunsAnsItemsItem(raw: object, dec: WireDecoder) -> ListRunsAnsItems
 def _dec_ListRunsAns(raw: object, dec: WireDecoder) -> ListRunsAns:
     obj = dec.expect_dict(raw, 'ListRunsAns')
     if 'items' not in obj:
-        raise dec.refused('missing member ListRunsAns.items')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAns.items'))
     raw_v = obj['items']
     f_items = tuple(_dec_ListRunsAnsItemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ListRunsAns.items'))
     raw_v = obj.get('next_page')
     f_next_page = None if raw_v is None else dec.expect_str(raw_v, 'ListRunsAns.next_page')
     if 'position' not in obj:
-        raise dec.refused('missing member ListRunsAns.position')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAns.position'))
     raw_v = obj['position']
     f_position = dec.expect_str(raw_v, 'ListRunsAns.position')
     if 'scan' not in obj:
-        raise dec.refused('missing member ListRunsAns.scan')
+        raise WireDecodeError(dec.in_answer('missing member ListRunsAns.scan'))
     raw_v = obj['scan']
     f_scan = cast('Literal[\'COMPLETE\', \'SCAN_LIMIT_REACHED\']', dec.expect_choice(raw_v, ('COMPLETE', 'SCAN_LIMIT_REACHED',), 'ListRunsAns.scan'))
     return ListRunsAns(
@@ -14184,7 +14185,7 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive(raw: object, dec
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested')
     if 'requested_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested.requested_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested.requested_at'))
     raw_v = obj['requested_at']
     f_requested_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested.requested_at')
     return ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested(
@@ -14195,7 +14196,7 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested(raw: o
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped')
     if 'stopped_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped.stopped_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped.stopped_at'))
     raw_v = obj['stopped_at']
     f_stopped_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped.stopped_at')
     return ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(
@@ -14206,7 +14207,7 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(raw: object, 
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead')
     if 'dead_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead.dead_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead.dead_at'))
     raw_v = obj['dead_at']
     f_dead_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead.dead_at')
     return ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead(
@@ -14225,25 +14226,25 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerState(raw: object, dec: Wi
         return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(obj, dec)
     elif tag_val == 'declared_dead':
         return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItemReportedWorkerState')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItemReportedWorkerState'))
 
 
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats')
     if 'isolated' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.isolated')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.isolated'))
     raw_v = obj['isolated']
     f_isolated = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.isolated')
     if 'shared_async' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.shared_async')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.shared_async'))
     raw_v = obj['shared_async']
     f_shared_async = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.shared_async')
     if 'shared_thread' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.shared_thread')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.shared_thread'))
     raw_v = obj['shared_thread']
     f_shared_thread = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.shared_thread')
     if 'down' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.down')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.down'))
     raw_v = obj['down']
     f_down = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats.down')
     return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats(
@@ -14262,11 +14263,11 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning')
     if 'started_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.started_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.started_at'))
     raw_v = obj['started_at']
     f_started_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.started_at')
     if 'deadline' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.deadline')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.deadline'))
     raw_v = obj['deadline']
     f_deadline = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning.deadline')
     return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(
@@ -14282,33 +14283,33 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem
         return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainNoDrainClock(obj, dec)
     elif tag_val == 'running':
         return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain'))
 
 
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem')
     if 'pid' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.pid')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.pid'))
     raw_v = obj['pid']
     f_pid = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.pid')
     if 'mode' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.mode')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.mode'))
     raw_v = obj['mode']
     f_mode = cast('Literal[\'ISOLATED\', \'SHARED_ASYNC\', \'SHARED_THREAD\']', dec.expect_choice(raw_v, ('ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD',), 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.mode'))
     if 'state' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.state'))
     raw_v = obj['state']
     f_state = cast('Literal[\'SERVING\', \'DRAINING\', \'KILLED_EXIT_NOT_SEEN\', \'CLOSING\']', dec.expect_choice(raw_v, ('SERVING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN', 'CLOSING',), 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.state'))
     if 'occupants' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.occupants')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.occupants'))
     raw_v = obj['occupants']
     f_occupants = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.occupants')
     if 'stuck_occupants' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.stuck_occupants')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.stuck_occupants'))
     raw_v = obj['stuck_occupants']
     f_stuck_occupants = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.stuck_occupants')
     if 'drain' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.drain')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem.drain'))
     raw_v = obj['drain']
     f_drain = _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain(raw_v, dec)
     return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem(
@@ -14324,15 +14325,15 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot')
     if 'snapshot_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.snapshot_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.snapshot_at'))
     raw_v = obj['snapshot_at']
     f_snapshot_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.snapshot_at')
     if 'hostname' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.hostname')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.hostname'))
     raw_v = obj['hostname']
     f_hostname = dec.expect_str(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.hostname')
     if 'pid' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.pid')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.pid'))
     raw_v = obj['pid']
     f_pid = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.pid')
     raw_v = obj.get('profile')
@@ -14346,51 +14347,51 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: object, dec:
     raw_v = obj.get('children_cpu_millicores')
     f_children_cpu_millicores = None if raw_v is None else dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.children_cpu_millicores')
     if 'attempts_running' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.attempts_running')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.attempts_running'))
     raw_v = obj['attempts_running']
     f_attempts_running = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.attempts_running')
     if 'attempts_claimed' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.attempts_claimed')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.attempts_claimed'))
     raw_v = obj['attempts_claimed']
     f_attempts_claimed = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.attempts_claimed')
     if 'wake_ups_running' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.wake_ups_running')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.wake_ups_running'))
     raw_v = obj['wake_ups_running']
     f_wake_ups_running = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.wake_ups_running')
     if 'seats_busy' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.seats_busy')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.seats_busy'))
     raw_v = obj['seats_busy']
     f_seats_busy = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.seats_busy')
     if 'seats' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.seats')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.seats'))
     raw_v = obj['seats']
     f_seats = _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats(raw_v, dec)
     if 'telemetry' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.telemetry')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.telemetry'))
     raw_v = obj['telemetry']
     f_telemetry = cast('Literal[\'OFF\', \'BINDING\', \'SERVING\', \'DOWN\']', dec.expect_choice(raw_v, ('OFF', 'BINDING', 'SERVING', 'DOWN',), 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.telemetry'))
     if 'handler_child' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.handler_child')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.handler_child'))
     raw_v = obj['handler_child']
     f_handler_child = cast('Literal[\'OFF\', \'STARTING\', \'UP\', \'DOWN\']', dec.expect_choice(raw_v, ('OFF', 'STARTING', 'UP', 'DOWN',), 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.handler_child'))
     if 'queues' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.queues')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.queues'))
     raw_v = obj['queues']
     f_queues = tuple(dec.expect_str(item_0, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.queues') for item_0 in dec.expect_list(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.queues'))
     if 'tasks_without_body' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.tasks_without_body')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.tasks_without_body'))
     raw_v = obj['tasks_without_body']
     f_tasks_without_body = tuple(dec.expect_str(item_0, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.tasks_without_body') for item_0 in dec.expect_list(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.tasks_without_body'))
     if 'tasks_without_body_count' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.tasks_without_body_count')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.tasks_without_body_count'))
     raw_v = obj['tasks_without_body_count']
     f_tasks_without_body_count = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.tasks_without_body_count')
     if 'child_processes' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_processes')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_processes'))
     raw_v = obj['child_processes']
     f_child_processes = tuple(_dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_processes'))
     if 'child_process_count' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_process_count')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_process_count'))
     raw_v = obj['child_process_count']
     f_child_process_count = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_process_count')
     return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(
@@ -14420,23 +14421,23 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: object, dec:
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorker(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorker:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorker')
     if 'id' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.id'))
     raw_v = obj['id']
     f_id = dec.expect_str(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorker.id')
     if 'state' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.state'))
     raw_v = obj['state']
     f_state = _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerState(raw_v, dec)
     if 'started_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.started_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.started_at'))
     raw_v = obj['started_at']
     f_started_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorker.started_at')
     if 'last_beat_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.last_beat_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.last_beat_at'))
     raw_v = obj['last_beat_at']
     f_last_beat_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorker.last_beat_at')
     if 'snapshot' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.snapshot')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorker.snapshot'))
     raw_v = obj['snapshot']
     f_snapshot = _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw_v, dec)
     return ReadHealthAnsWorkersWorkersItemReportedWorker(
@@ -14451,7 +14452,7 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorker(raw: object, dec: WireDec
 def _dec_ReadHealthAnsWorkersWorkersItemReported(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReported:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReported')
     if 'worker' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemReported.worker')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReported.worker'))
     raw_v = obj['worker']
     f_worker = _dec_ReadHealthAnsWorkersWorkersItemReportedWorker(raw_v, dec)
     return ReadHealthAnsWorkersWorkersItemReported(
@@ -14462,19 +14463,19 @@ def _dec_ReadHealthAnsWorkersWorkersItemReported(raw: object, dec: WireDecoder) 
 def _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorker(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemNotYetReportedWorker:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemNotYetReportedWorker')
     if 'id' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.id')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.id'))
     raw_v = obj['id']
     f_id = dec.expect_str(raw_v, 'ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.id')
     if 'state' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.state')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.state'))
     raw_v = obj['state']
     f_state = _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerState(raw_v, dec)
     if 'started_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.started_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.started_at'))
     raw_v = obj['started_at']
     f_started_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.started_at')
     if 'last_beat_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.last_beat_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.last_beat_at'))
     raw_v = obj['last_beat_at']
     f_last_beat_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemNotYetReportedWorker.last_beat_at')
     return ReadHealthAnsWorkersWorkersItemNotYetReportedWorker(
@@ -14488,7 +14489,7 @@ def _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorker(raw: object, dec: W
 def _dec_ReadHealthAnsWorkersWorkersItemNotYetReported(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemNotYetReported:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemNotYetReported')
     if 'worker' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkersWorkersItemNotYetReported.worker')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemNotYetReported.worker'))
     raw_v = obj['worker']
     f_worker = _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorker(raw_v, dec)
     return ReadHealthAnsWorkersWorkersItemNotYetReported(
@@ -14503,13 +14504,13 @@ def _dec_ReadHealthAnsWorkersWorkersItem(raw: object, dec: WireDecoder) -> ReadH
         return _dec_ReadHealthAnsWorkersWorkersItemReported(obj, dec)
     elif tag_val == 'not_yet_reported':
         return _dec_ReadHealthAnsWorkersWorkersItemNotYetReported(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItem')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItem'))
 
 
 def _dec_ReadHealthAnsWorkers(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkers:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkers')
     if 'workers' not in obj:
-        raise dec.refused('missing member ReadHealthAnsWorkers.workers')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkers.workers'))
     raw_v = obj['workers']
     f_workers = tuple(_dec_ReadHealthAnsWorkersWorkersItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadHealthAnsWorkers.workers'))
     return ReadHealthAnsWorkers(
@@ -14520,7 +14521,7 @@ def _dec_ReadHealthAnsWorkers(raw: object, dec: WireDecoder) -> ReadHealthAnsWor
 def _dec_ReadHealthAnsChildExitsItemLatestExit(raw: object, dec: WireDecoder) -> ReadHealthAnsChildExitsItemLatestExit:
     obj = dec.expect_dict(raw, 'ReadHealthAnsChildExitsItemLatestExit')
     if 'kind' not in obj:
-        raise dec.refused('missing member ReadHealthAnsChildExitsItemLatestExit.kind')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChildExitsItemLatestExit.kind'))
     raw_v = obj['kind']
     f_kind = cast('Literal[\'OS_SIGNAL\', \'CORE_STOPPED\', \'EXIT_CODE\', \'PROTOCOL_VIOLATION\', \'NOT_SEEN\']', dec.expect_choice(raw_v, ('OS_SIGNAL', 'CORE_STOPPED', 'EXIT_CODE', 'PROTOCOL_VIOLATION', 'NOT_SEEN',), 'ReadHealthAnsChildExitsItemLatestExit.kind'))
     raw_v = obj.get('value')
@@ -14534,19 +14535,19 @@ def _dec_ReadHealthAnsChildExitsItemLatestExit(raw: object, dec: WireDecoder) ->
 def _dec_ReadHealthAnsChildExitsItem(raw: object, dec: WireDecoder) -> ReadHealthAnsChildExitsItem:
     obj = dec.expect_dict(raw, 'ReadHealthAnsChildExitsItem')
     if 'worker' not in obj:
-        raise dec.refused('missing member ReadHealthAnsChildExitsItem.worker')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChildExitsItem.worker'))
     raw_v = obj['worker']
     f_worker = dec.expect_str(raw_v, 'ReadHealthAnsChildExitsItem.worker')
     if 'latest_exit' not in obj:
-        raise dec.refused('missing member ReadHealthAnsChildExitsItem.latest_exit')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChildExitsItem.latest_exit'))
     raw_v = obj['latest_exit']
     f_latest_exit = _dec_ReadHealthAnsChildExitsItemLatestExit(raw_v, dec)
     if 'incidents' not in obj:
-        raise dec.refused('missing member ReadHealthAnsChildExitsItem.incidents')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChildExitsItem.incidents'))
     raw_v = obj['incidents']
     f_incidents = dec.expect_decimal_int(raw_v, 'ReadHealthAnsChildExitsItem.incidents')
     if 'latest_at' not in obj:
-        raise dec.refused('missing member ReadHealthAnsChildExitsItem.latest_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChildExitsItem.latest_at'))
     raw_v = obj['latest_at']
     f_latest_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsChildExitsItem.latest_at')
     return ReadHealthAnsChildExitsItem(
@@ -14560,15 +14561,15 @@ def _dec_ReadHealthAnsChildExitsItem(raw: object, dec: WireDecoder) -> ReadHealt
 def _dec_ReadHealthAnsChecksItem(raw: object, dec: WireDecoder) -> ReadHealthAnsChecksItem:
     obj = dec.expect_dict(raw, 'ReadHealthAnsChecksItem')
     if 'name' not in obj:
-        raise dec.refused('missing member ReadHealthAnsChecksItem.name')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChecksItem.name'))
     raw_v = obj['name']
     f_name = cast('Literal[\'SCHEMA\', \'FUTURE_ID_RANGES\', \'FEED_READER_LAG\', \'TASK_BODY_MISSING\', \'FEED_SEQUENCER_LAG\', \'PINNED_RANGES\', \'ENDING_RUNS\', \'UNSERVED_ROUTES\']', dec.expect_choice(raw_v, ('SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS', 'UNSERVED_ROUTES',), 'ReadHealthAnsChecksItem.name'))
     if 'status' not in obj:
-        raise dec.refused('missing member ReadHealthAnsChecksItem.status')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChecksItem.status'))
     raw_v = obj['status']
     f_status = cast('Literal[\'PASSING\', \'FAILING\']', dec.expect_choice(raw_v, ('PASSING', 'FAILING',), 'ReadHealthAnsChecksItem.status'))
     if 'detail' not in obj:
-        raise dec.refused('missing member ReadHealthAnsChecksItem.detail')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChecksItem.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'ReadHealthAnsChecksItem.detail')
     return ReadHealthAnsChecksItem(
@@ -14581,15 +14582,15 @@ def _dec_ReadHealthAnsChecksItem(raw: object, dec: WireDecoder) -> ReadHealthAns
 def _dec_ReadHealthAns(raw: object, dec: WireDecoder) -> ReadHealthAns:
     obj = dec.expect_dict(raw, 'ReadHealthAns')
     if 'workers' not in obj:
-        raise dec.refused('missing member ReadHealthAns.workers')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAns.workers'))
     raw_v = obj['workers']
     f_workers = _dec_ReadHealthAnsWorkers(raw_v, dec)
     if 'child_exits' not in obj:
-        raise dec.refused('missing member ReadHealthAns.child_exits')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAns.child_exits'))
     raw_v = obj['child_exits']
     f_child_exits = tuple(_dec_ReadHealthAnsChildExitsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadHealthAns.child_exits'))
     if 'checks' not in obj:
-        raise dec.refused('missing member ReadHealthAns.checks')
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAns.checks'))
     raw_v = obj['checks']
     f_checks = tuple(_dec_ReadHealthAnsChecksItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadHealthAns.checks'))
     return ReadHealthAns(
@@ -14617,19 +14618,19 @@ def _enc_ReadRegisteredWorkflowReq(val: ReadRegisteredWorkflowReq, enc: WireEnco
 def _dec_ReadRegisteredWorkflowAnsVersionsItem(raw: object, dec: WireDecoder) -> ReadRegisteredWorkflowAnsVersionsItem:
     obj = dec.expect_dict(raw, 'ReadRegisteredWorkflowAnsVersionsItem')
     if 'version' not in obj:
-        raise dec.refused('missing member ReadRegisteredWorkflowAnsVersionsItem.version')
+        raise WireDecodeError(dec.in_answer('missing member ReadRegisteredWorkflowAnsVersionsItem.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'ReadRegisteredWorkflowAnsVersionsItem.version')
     if 'queue' not in obj:
-        raise dec.refused('missing member ReadRegisteredWorkflowAnsVersionsItem.queue')
+        raise WireDecodeError(dec.in_answer('missing member ReadRegisteredWorkflowAnsVersionsItem.queue'))
     raw_v = obj['queue']
     f_queue = dec.expect_str(raw_v, 'ReadRegisteredWorkflowAnsVersionsItem.queue')
     if 'execution' not in obj:
-        raise dec.refused('missing member ReadRegisteredWorkflowAnsVersionsItem.execution')
+        raise WireDecodeError(dec.in_answer('missing member ReadRegisteredWorkflowAnsVersionsItem.execution'))
     raw_v = obj['execution']
     f_execution = cast('Literal[\'ISOLATED\', \'SHARED_ASYNC\', \'SHARED_THREAD\']', dec.expect_choice(raw_v, ('ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD',), 'ReadRegisteredWorkflowAnsVersionsItem.execution'))
     if 'registered_at' not in obj:
-        raise dec.refused('missing member ReadRegisteredWorkflowAnsVersionsItem.registered_at')
+        raise WireDecodeError(dec.in_answer('missing member ReadRegisteredWorkflowAnsVersionsItem.registered_at'))
     raw_v = obj['registered_at']
     f_registered_at = dec.expect_epoch_micros(raw_v, 'ReadRegisteredWorkflowAnsVersionsItem.registered_at')
     return ReadRegisteredWorkflowAnsVersionsItem(
@@ -14643,15 +14644,15 @@ def _dec_ReadRegisteredWorkflowAnsVersionsItem(raw: object, dec: WireDecoder) ->
 def _dec_ReadRegisteredWorkflowAns(raw: object, dec: WireDecoder) -> ReadRegisteredWorkflowAns:
     obj = dec.expect_dict(raw, 'ReadRegisteredWorkflowAns')
     if 'name' not in obj:
-        raise dec.refused('missing member ReadRegisteredWorkflowAns.name')
+        raise WireDecodeError(dec.in_answer('missing member ReadRegisteredWorkflowAns.name'))
     raw_v = obj['name']
     f_name = dec.expect_str(raw_v, 'ReadRegisteredWorkflowAns.name')
     if 'form' not in obj:
-        raise dec.refused('missing member ReadRegisteredWorkflowAns.form')
+        raise WireDecodeError(dec.in_answer('missing member ReadRegisteredWorkflowAns.form'))
     raw_v = obj['form']
     f_form = cast('Literal[\'GRAPH\', \'DURABLE_FUNCTION\']', dec.expect_choice(raw_v, ('GRAPH', 'DURABLE_FUNCTION',), 'ReadRegisteredWorkflowAns.form'))
     if 'versions' not in obj:
-        raise dec.refused('missing member ReadRegisteredWorkflowAns.versions')
+        raise WireDecodeError(dec.in_answer('missing member ReadRegisteredWorkflowAns.versions'))
     raw_v = obj['versions']
     f_versions = tuple(_dec_ReadRegisteredWorkflowAnsVersionsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadRegisteredWorkflowAns.versions'))
     return ReadRegisteredWorkflowAns(
@@ -14670,23 +14671,23 @@ def _enc_ReplayTestReq(val: ReplayTestReq, enc: WireEncoder) -> dict[str, object
 def _dec_ReplayTestAnsGroupsItem(raw: object, dec: WireDecoder) -> ReplayTestAnsGroupsItem:
     obj = dec.expect_dict(raw, 'ReplayTestAnsGroupsItem')
     if 'workflow_name' not in obj:
-        raise dec.refused('missing member ReplayTestAnsGroupsItem.workflow_name')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsGroupsItem.workflow_name'))
     raw_v = obj['workflow_name']
     f_workflow_name = dec.expect_str(raw_v, 'ReplayTestAnsGroupsItem.workflow_name')
     if 'workflow_version' not in obj:
-        raise dec.refused('missing member ReplayTestAnsGroupsItem.workflow_version')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsGroupsItem.workflow_version'))
     raw_v = obj['workflow_version']
     f_workflow_version = dec.expect_int(raw_v, 'ReplayTestAnsGroupsItem.workflow_version')
     if 'first_difference' not in obj:
-        raise dec.refused('missing member ReplayTestAnsGroupsItem.first_difference')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsGroupsItem.first_difference'))
     raw_v = obj['first_difference']
     f_first_difference = dec.expect_str(raw_v, 'ReplayTestAnsGroupsItem.first_difference')
     if 'runs' not in obj:
-        raise dec.refused('missing member ReplayTestAnsGroupsItem.runs')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsGroupsItem.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'ReplayTestAnsGroupsItem.runs') for item_0 in dec.expect_list(raw_v, 'ReplayTestAnsGroupsItem.runs'))
     if 'total' not in obj:
-        raise dec.refused('missing member ReplayTestAnsGroupsItem.total')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsGroupsItem.total'))
     raw_v = obj['total']
     f_total = dec.expect_int(raw_v, 'ReplayTestAnsGroupsItem.total')
     return ReplayTestAnsGroupsItem(
@@ -14706,7 +14707,7 @@ def _dec_ReplayTestAnsCouldNotTestItemStepNoStepReached(raw: object, dec: WireDe
 def _dec_ReplayTestAnsCouldNotTestItemStepStep(raw: object, dec: WireDecoder) -> ReplayTestAnsCouldNotTestItemStepStep:
     obj = dec.expect_dict(raw, 'ReplayTestAnsCouldNotTestItemStepStep')
     if 'number' not in obj:
-        raise dec.refused('missing member ReplayTestAnsCouldNotTestItemStepStep.number')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsCouldNotTestItemStepStep.number'))
     raw_v = obj['number']
     f_number = dec.expect_int(raw_v, 'ReplayTestAnsCouldNotTestItemStepStep.number')
     return ReplayTestAnsCouldNotTestItemStepStep(
@@ -14721,33 +14722,33 @@ def _dec_ReplayTestAnsCouldNotTestItemStep(raw: object, dec: WireDecoder) -> Rep
         return _dec_ReplayTestAnsCouldNotTestItemStepNoStepReached(obj, dec)
     elif tag_val == 'step':
         return _dec_ReplayTestAnsCouldNotTestItemStepStep(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReplayTestAnsCouldNotTestItemStep')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReplayTestAnsCouldNotTestItemStep'))
 
 
 def _dec_ReplayTestAnsCouldNotTestItem(raw: object, dec: WireDecoder) -> ReplayTestAnsCouldNotTestItem:
     obj = dec.expect_dict(raw, 'ReplayTestAnsCouldNotTestItem')
     if 'workflow_name' not in obj:
-        raise dec.refused('missing member ReplayTestAnsCouldNotTestItem.workflow_name')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsCouldNotTestItem.workflow_name'))
     raw_v = obj['workflow_name']
     f_workflow_name = dec.expect_str(raw_v, 'ReplayTestAnsCouldNotTestItem.workflow_name')
     if 'workflow_version' not in obj:
-        raise dec.refused('missing member ReplayTestAnsCouldNotTestItem.workflow_version')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsCouldNotTestItem.workflow_version'))
     raw_v = obj['workflow_version']
     f_workflow_version = dec.expect_int(raw_v, 'ReplayTestAnsCouldNotTestItem.workflow_version')
     if 'step' not in obj:
-        raise dec.refused('missing member ReplayTestAnsCouldNotTestItem.step')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsCouldNotTestItem.step'))
     raw_v = obj['step']
     f_step = _dec_ReplayTestAnsCouldNotTestItemStep(raw_v, dec)
     if 'reason' not in obj:
-        raise dec.refused('missing member ReplayTestAnsCouldNotTestItem.reason')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsCouldNotTestItem.reason'))
     raw_v = obj['reason']
     f_reason = cast('Literal[\'NO_BODY_IN_THIS_BUILD\', \'READ_FAILED\', \'RUN_ENDED_DURING_TEST\', \'BODY_NEW_SEGMENT_REFUSED\', \'BODY_WORKFLOW_FAILED\', \'BODY_CALL_INVALID\', \'BODY_CALL_DEFERRED\', \'RECORD_UNREADABLE\']', dec.expect_choice(raw_v, ('NO_BODY_IN_THIS_BUILD', 'READ_FAILED', 'RUN_ENDED_DURING_TEST', 'BODY_NEW_SEGMENT_REFUSED', 'BODY_WORKFLOW_FAILED', 'BODY_CALL_INVALID', 'BODY_CALL_DEFERRED', 'RECORD_UNREADABLE',), 'ReplayTestAnsCouldNotTestItem.reason'))
     if 'runs' not in obj:
-        raise dec.refused('missing member ReplayTestAnsCouldNotTestItem.runs')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsCouldNotTestItem.runs'))
     raw_v = obj['runs']
     f_runs = tuple(dec.expect_uuid(item_0, 'ReplayTestAnsCouldNotTestItem.runs') for item_0 in dec.expect_list(raw_v, 'ReplayTestAnsCouldNotTestItem.runs'))
     if 'total' not in obj:
-        raise dec.refused('missing member ReplayTestAnsCouldNotTestItem.total')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAnsCouldNotTestItem.total'))
     raw_v = obj['total']
     f_total = dec.expect_int(raw_v, 'ReplayTestAnsCouldNotTestItem.total')
     return ReplayTestAnsCouldNotTestItem(
@@ -14763,19 +14764,19 @@ def _dec_ReplayTestAnsCouldNotTestItem(raw: object, dec: WireDecoder) -> ReplayT
 def _dec_ReplayTestAns(raw: object, dec: WireDecoder) -> ReplayTestAns:
     obj = dec.expect_dict(raw, 'ReplayTestAns')
     if 'tested' not in obj:
-        raise dec.refused('missing member ReplayTestAns.tested')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAns.tested'))
     raw_v = obj['tested']
     f_tested = dec.expect_int(raw_v, 'ReplayTestAns.tested')
     if 'not_tested' not in obj:
-        raise dec.refused('missing member ReplayTestAns.not_tested')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAns.not_tested'))
     raw_v = obj['not_tested']
     f_not_tested = dec.expect_int(raw_v, 'ReplayTestAns.not_tested')
     if 'groups' not in obj:
-        raise dec.refused('missing member ReplayTestAns.groups')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAns.groups'))
     raw_v = obj['groups']
     f_groups = tuple(_dec_ReplayTestAnsGroupsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReplayTestAns.groups'))
     if 'could_not_test' not in obj:
-        raise dec.refused('missing member ReplayTestAns.could_not_test')
+        raise WireDecodeError(dec.in_answer('missing member ReplayTestAns.could_not_test'))
     raw_v = obj['could_not_test']
     f_could_not_test = tuple(_dec_ReplayTestAnsCouldNotTestItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReplayTestAns.could_not_test'))
     return ReplayTestAns(
@@ -14789,19 +14790,19 @@ def _dec_ReplayTestAns(raw: object, dec: WireDecoder) -> ReplayTestAns:
 def _dec_CheckLiveAnsPassedShortSamplesItem(raw: object, dec: WireDecoder) -> CheckLiveAnsPassedShortSamplesItem:
     obj = dec.expect_dict(raw, 'CheckLiveAnsPassedShortSamplesItem')
     if 'values_of' not in obj:
-        raise dec.refused('missing member CheckLiveAnsPassedShortSamplesItem.values_of')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsPassedShortSamplesItem.values_of'))
     raw_v = obj['values_of']
     f_values_of = dec.expect_str(raw_v, 'CheckLiveAnsPassedShortSamplesItem.values_of')
     if 'judged' not in obj:
-        raise dec.refused('missing member CheckLiveAnsPassedShortSamplesItem.judged')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsPassedShortSamplesItem.judged'))
     raw_v = obj['judged']
     f_judged = dec.expect_int(raw_v, 'CheckLiveAnsPassedShortSamplesItem.judged')
     if 'wanted' not in obj:
-        raise dec.refused('missing member CheckLiveAnsPassedShortSamplesItem.wanted')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsPassedShortSamplesItem.wanted'))
     raw_v = obj['wanted']
     f_wanted = dec.expect_int(raw_v, 'CheckLiveAnsPassedShortSamplesItem.wanted')
     if 'rows_read' not in obj:
-        raise dec.refused('missing member CheckLiveAnsPassedShortSamplesItem.rows_read')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsPassedShortSamplesItem.rows_read'))
     raw_v = obj['rows_read']
     f_rows_read = dec.expect_int(raw_v, 'CheckLiveAnsPassedShortSamplesItem.rows_read')
     return CheckLiveAnsPassedShortSamplesItem(
@@ -14815,19 +14816,19 @@ def _dec_CheckLiveAnsPassedShortSamplesItem(raw: object, dec: WireDecoder) -> Ch
 def _dec_CheckLiveAnsPassed(raw: object, dec: WireDecoder) -> CheckLiveAnsPassed:
     obj = dec.expect_dict(raw, 'CheckLiveAnsPassed')
     if 'definitions' not in obj:
-        raise dec.refused('missing member CheckLiveAnsPassed.definitions')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsPassed.definitions'))
     raw_v = obj['definitions']
     f_definitions = dec.expect_int(raw_v, 'CheckLiveAnsPassed.definitions')
     if 'builders_run' not in obj:
-        raise dec.refused('missing member CheckLiveAnsPassed.builders_run')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsPassed.builders_run'))
     raw_v = obj['builders_run']
     f_builders_run = dec.expect_int(raw_v, 'CheckLiveAnsPassed.builders_run')
     if 'installation' not in obj:
-        raise dec.refused('missing member CheckLiveAnsPassed.installation')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsPassed.installation'))
     raw_v = obj['installation']
     f_installation = dec.expect_str(raw_v, 'CheckLiveAnsPassed.installation')
     if 'short_samples' not in obj:
-        raise dec.refused('missing member CheckLiveAnsPassed.short_samples')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsPassed.short_samples'))
     raw_v = obj['short_samples']
     f_short_samples = tuple(_dec_CheckLiveAnsPassedShortSamplesItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CheckLiveAnsPassed.short_samples'))
     return CheckLiveAnsPassed(
@@ -14841,15 +14842,15 @@ def _dec_CheckLiveAnsPassed(raw: object, dec: WireDecoder) -> CheckLiveAnsPassed
 def _dec_CheckLiveAnsProblemsProblemsItemLocationAtSource(raw: object, dec: WireDecoder) -> CheckLiveAnsProblemsProblemsItemLocationAtSource:
     obj = dec.expect_dict(raw, 'CheckLiveAnsProblemsProblemsItemLocationAtSource')
     if 'file' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItemLocationAtSource.file')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItemLocationAtSource.file'))
     raw_v = obj['file']
     f_file = dec.expect_str(raw_v, 'CheckLiveAnsProblemsProblemsItemLocationAtSource.file')
     if 'line' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItemLocationAtSource.line')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItemLocationAtSource.line'))
     raw_v = obj['line']
     f_line = dec.expect_int(raw_v, 'CheckLiveAnsProblemsProblemsItemLocationAtSource.line')
     if 'column' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItemLocationAtSource.column')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItemLocationAtSource.column'))
     raw_v = obj['column']
     f_column = dec.expect_int(raw_v, 'CheckLiveAnsProblemsProblemsItemLocationAtSource.column')
     return CheckLiveAnsProblemsProblemsItemLocationAtSource(
@@ -14862,7 +14863,7 @@ def _dec_CheckLiveAnsProblemsProblemsItemLocationAtSource(raw: object, dec: Wire
 def _dec_CheckLiveAnsProblemsProblemsItemLocationNoSource(raw: object, dec: WireDecoder) -> CheckLiveAnsProblemsProblemsItemLocationNoSource:
     obj = dec.expect_dict(raw, 'CheckLiveAnsProblemsProblemsItemLocationNoSource')
     if 'cause' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItemLocationNoSource.cause')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItemLocationNoSource.cause'))
     raw_v = obj['cause']
     f_cause = cast('Literal[\'SERVER_SETTING\', \'RUNTIME_STATE\', \'REMOVED_FROM_THIS_BUILD\', \'BUILD_SETTING\', \'NOT_CAPTURED\']', dec.expect_choice(raw_v, ('SERVER_SETTING', 'RUNTIME_STATE', 'REMOVED_FROM_THIS_BUILD', 'BUILD_SETTING', 'NOT_CAPTURED',), 'CheckLiveAnsProblemsProblemsItemLocationNoSource.cause'))
     return CheckLiveAnsProblemsProblemsItemLocationNoSource(
@@ -14877,33 +14878,33 @@ def _dec_CheckLiveAnsProblemsProblemsItemLocation(raw: object, dec: WireDecoder)
         return _dec_CheckLiveAnsProblemsProblemsItemLocationAtSource(obj, dec)
     elif tag_val == 'NO_SOURCE':
         return _dec_CheckLiveAnsProblemsProblemsItemLocationNoSource(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CheckLiveAnsProblemsProblemsItemLocation')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CheckLiveAnsProblemsProblemsItemLocation'))
 
 
 def _dec_CheckLiveAnsProblemsProblemsItem(raw: object, dec: WireDecoder) -> CheckLiveAnsProblemsProblemsItem:
     obj = dec.expect_dict(raw, 'CheckLiveAnsProblemsProblemsItem')
     if 'code' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItem.code')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItem.code'))
     raw_v = obj['code']
     f_code = cast('Literal[\'NODE_ID_REPEATED\', \'NODE_ID_INVALID\', \'NODE_INPUT_TYPE_MISMATCH\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'NODE_INPUT_NOT_A_DEPENDENCY\', \'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR\', \'NODE_OF_ANOTHER_BUILDER\', \'QUORUM_ABOVE_DEPENDENCY_COUNT\', \'QUORUM_NOT_ABOVE_ZERO\', \'GRAPH_TOO_MANY_NODES\', \'GRAPH_TOO_LARGE\', \'GRAPH_JOIN_TREE_TOO_DEEP\', \'GRAPH_JOIN_TREE_TOO_LARGE\', \'GRAPH_BUILDER_READS_CLOCK\', \'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT\', \'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE\', \'SINK_NODE_NOT_IN_END_JOIN\', \'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN\', \'RUN_LIMIT_KEY_OF_ANOTHER_INPUT\', \'RUN_LIMIT_WAIT_CYCLE\', \'LIMITED_WORKFLOW_WITHOUT_DEADLINE\', \'SIGNAL_NAME_RESERVED\', \'GRAPH_SIGNAL_WAIT_OF_END_REQUEST\', \'ERROR_CODE_TEXT_INVALID\', \'ERROR_CODE_REPEATED\', \'ERROR_CODE_RESERVED\', \'TYPE_CANNOT_CROSS_WIRE\', \'RETRY_CODE_NOT_DECLARED_BY_TASK\', \'RETRY_CODE_NAMED_TWICE\', \'RETRY_ON_UNHANDLED_MAYBE_OUTCOME\', \'VALUE_OUT_OF_BOUND\', \'DURATION_NOT_WHOLE_MICROSECONDS\', \'NAME_INVALID\', \'DEFINITION_REFERENCED_NOT_LISTED\', \'END_HOOK_TARGET_NOT_QUEUED_TASK\', \'SCHEDULE_TARGET_NOT_QUEUED_TASK\', \'DEFINITION_LIST_ABOVE_MAXIMUM\', \'DATABASE_URL_MALFORMED\', \'POOLER_SESSION_URL_EQUALS_DATABASE_URL\', \'WORKFLOW_POLICY_MISSING\', \'WORKER_HAS_NO_CHILD_PROCESSES\', \'WORKER_SERVES_NO_QUEUE\', \'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT\', \'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL\', \'CLUSTER_CAP_WITH_PREFETCH\', \'TASK_NAME_REPEATED\', \'WORKFLOW_VERSION_LISTED_TWICE\', \'QUEUE_NAME_REPEATED\', \'SIGNAL_NAME_REPEATED\', \'SIGNAL_BUFFER_LIMIT_CONFLICT\', \'PUBLISHED_VALUE_NAME_REPEATED\', \'RUN_LIMIT_NAME_REPEATED\', \'SCHEDULE_NAME_REPEATED\', \'WORKFLOW_NAME_REPEATED\', \'WORKFLOW_FORM_MISMATCH\', \'SCHEDULE_INPUT_DOES_NOT_FIT\', \'DURABLE_BODY_READS_CLOCK\', \'DURABLE_BODY_READS_RANDOMNESS\', \'DURABLE_BODY_CALLS_NETWORK\', \'DURABLE_BODY_CALLS_DATABASE\', \'END_HOOK_INPUT_TYPE_MISMATCH\', \'END_HOOK_COUNT_ABOVE_MAXIMUM\', \'SIGNAL_NOT_DECLARED\', \'PUBLISHED_VALUE_NOT_DECLARED\', \'SLEEP_LONGER_THAN_DEADLINE\', \'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT\', \'NODE_DEFINITION_NOT_IN_DEFINITIONS\', \'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR\', \'CHILD_NESTING_CANNOT_END\', \'RUN_LIMIT_SCOPE_INVALID\', \'RUN_LIMIT_KEY_IS_NODE_REFERENCE\', \'NODE_INPUT_TOO_LARGE\', \'DURATION_NOT_ABOVE_ZERO\', \'EXECUTION_MODE_BODY_KIND_MISMATCH\', \'CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES\', \'RETRY_POLICY_HAS_NO_CODES\', \'DEFINITION_NOT_LISTED\', \'IMPLEMENTATION_NOT_LISTED\', \'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND\', \'PANIC_STRATEGY_IS_ABORT\', \'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_OF_LIMITED_TASK\', \'DURABLE_BODY_READS_ENVIRONMENT\', \'DURABLE_BODY_READS_FILE\', \'DURABLE_BODY_UNORDERED_ITERATION\', \'DURABLE_BODY_CONCURRENCY_PRIMITIVE\', \'BODY_SOURCE_NOT_AVAILABLE\', \'BODY_SCAN_BOUND_REACHED\', \'DURABLE_BODY_SWALLOWS_SUSPEND\', \'STEP_CALL_NOT_IN_DEFINITIONS\', \'INLINE_STEP_ISOLATION_REFUSED\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'END_HOOK_CYCLE\', \'END_HOOK_TARGET_MAXIMUM_REACHED\', \'RUN_LIMIT_KEY_ON_END_HOOK_TARGET\', \'RECORD_FUNCTION_CALLS_HORSIES\', \'RECORD_FUNCTION_DOES_IO\', \'PATCH_NOT_DECLARED\', \'NEW_SEGMENT_OF_ANOTHER_WORKFLOW\', \'INLINE_STEP_TASK_PUBLISHES_VALUE\', \'APP_IMPORT_RAISED\', \'SCHEDULE_INPUT_TOO_LARGE\', \'VERSION_DEFINITION_CONFLICT\', \'WORKFLOW_FORM_CONFLICT\', \'VERSION_WITH_OPEN_RUNS_REMOVED\', \'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT\', \'STORED_OUTCOME_TYPE_CHANGED\', \'AWAITED_SIGNAL_REMOVED\', \'REFERENCED_TASK_REMOVED\', \'BUILDER_WITH_PENDING_CHILD_CHANGED\', \'APP_DATABASE_OUTBOX_MISSING\', \'APP_DATABASE_OUTBOX_SCHEMA_OLD\', \'APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION\', \'CONNECTIONS_ABOVE_SERVER_LIMIT\', \'WORKERS_DISAGREE_ON_TASK_MODE\', \'WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS\', \'WAITING_WORK_ON_UNSERVED_ROUTE\', \'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS\', \'RUN_LIMIT_DEFINITION_CONFLICT\', \'RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL\', \'TASK_RUN_LIMIT_CONFLICT\', \'SCHEDULE_NAME_OWNED_BY_DATA\', \'CHILD_PROCESS_EXIT_NOT_SEEN\', \'SYNCHRONOUS_REPLICATION_OFF\', \'IDLE_TRANSACTION_TIMEOUT_OFF\', \'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES\', \'VALUE_CODEC_CANNOT_DECODE\', \'TASK_RUNS_WITHOUT_LIVE_WORKER\', \'AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND\', \'SCHEDULE_STORED_INPUT_DOES_NOT_FIT\', \'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS\', \'APP_DATABASE_IS_HORSIES_DATABASE\', \'APP_DATABASE_UNREADABLE\', \'SERVER_CONNECTION_LIMIT_UNREADABLE\', \'OUTCOME_DISCARDED_WITHOUT_IGNORE\', \'DECLARED_ERROR_IS_FINAL\', \'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK\', \'WORKER_HAS_NO_SEAT_FOR_TASK_MODE\', \'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS\', \'TIME_ZONE_UNKNOWN\', \'CRON_EXPRESSION_MALFORMED\', \'DURATION_NOT_WHOLE_SECONDS\', \'GRAPH_JOIN_WITHOUT_MEMBERS\', \'GRAPH_JOIN_MEMBER_REPEATED\', \'OUTPUT_NODE_HAS_NO_VALUE\', \'NODE_VALUE_OF_NODE_WITHOUT_VALUE\', \'RETRY_WAIT_COUNT_MISMATCH\', \'DURATION_NOT_WHOLE_DAYS\', \'SCHEDULE_OPTION_NOT_FOR_TARGET\', \'TEXT_NOT_UTF8\', \'APP_DATABASE_NAME_REPEATED\', \'RECORD_UNION_MEMBERS_OVERLAP\', \'UNION_MEMBERS_SHARE_JSON_FORM\', \'SCHEDULE_LIMIT_KEY_INVALID\', \'WAIT_TARGETS_NOT_DECLARED\', \'NAME_TEXT_INVALID\', \'ON_STOP_REQUEST_ON_SHARED_TASK\', \'ERROR_DATA_MEMBER_RESERVED\']', dec.expect_choice(raw_v, ('NODE_ID_REPEATED', 'NODE_ID_INVALID', 'NODE_INPUT_TYPE_MISMATCH', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'NODE_INPUT_NOT_A_DEPENDENCY', 'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR', 'NODE_OF_ANOTHER_BUILDER', 'QUORUM_ABOVE_DEPENDENCY_COUNT', 'QUORUM_NOT_ABOVE_ZERO', 'GRAPH_TOO_MANY_NODES', 'GRAPH_TOO_LARGE', 'GRAPH_JOIN_TREE_TOO_DEEP', 'GRAPH_JOIN_TREE_TOO_LARGE', 'GRAPH_BUILDER_READS_CLOCK', 'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE', 'SINK_NODE_NOT_IN_END_JOIN', 'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN', 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT', 'RUN_LIMIT_WAIT_CYCLE', 'LIMITED_WORKFLOW_WITHOUT_DEADLINE', 'SIGNAL_NAME_RESERVED', 'GRAPH_SIGNAL_WAIT_OF_END_REQUEST', 'ERROR_CODE_TEXT_INVALID', 'ERROR_CODE_REPEATED', 'ERROR_CODE_RESERVED', 'TYPE_CANNOT_CROSS_WIRE', 'RETRY_CODE_NOT_DECLARED_BY_TASK', 'RETRY_CODE_NAMED_TWICE', 'RETRY_ON_UNHANDLED_MAYBE_OUTCOME', 'VALUE_OUT_OF_BOUND', 'DURATION_NOT_WHOLE_MICROSECONDS', 'NAME_INVALID', 'DEFINITION_REFERENCED_NOT_LISTED', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'SCHEDULE_TARGET_NOT_QUEUED_TASK', 'DEFINITION_LIST_ABOVE_MAXIMUM', 'DATABASE_URL_MALFORMED', 'POOLER_SESSION_URL_EQUALS_DATABASE_URL', 'WORKFLOW_POLICY_MISSING', 'WORKER_HAS_NO_CHILD_PROCESSES', 'WORKER_SERVES_NO_QUEUE', 'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT', 'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL', 'CLUSTER_CAP_WITH_PREFETCH', 'TASK_NAME_REPEATED', 'WORKFLOW_VERSION_LISTED_TWICE', 'QUEUE_NAME_REPEATED', 'SIGNAL_NAME_REPEATED', 'SIGNAL_BUFFER_LIMIT_CONFLICT', 'PUBLISHED_VALUE_NAME_REPEATED', 'RUN_LIMIT_NAME_REPEATED', 'SCHEDULE_NAME_REPEATED', 'WORKFLOW_NAME_REPEATED', 'WORKFLOW_FORM_MISMATCH', 'SCHEDULE_INPUT_DOES_NOT_FIT', 'DURABLE_BODY_READS_CLOCK', 'DURABLE_BODY_READS_RANDOMNESS', 'DURABLE_BODY_CALLS_NETWORK', 'DURABLE_BODY_CALLS_DATABASE', 'END_HOOK_INPUT_TYPE_MISMATCH', 'END_HOOK_COUNT_ABOVE_MAXIMUM', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'SLEEP_LONGER_THAN_DEADLINE', 'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT', 'NODE_DEFINITION_NOT_IN_DEFINITIONS', 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR', 'CHILD_NESTING_CANNOT_END', 'RUN_LIMIT_SCOPE_INVALID', 'RUN_LIMIT_KEY_IS_NODE_REFERENCE', 'NODE_INPUT_TOO_LARGE', 'DURATION_NOT_ABOVE_ZERO', 'EXECUTION_MODE_BODY_KIND_MISMATCH', 'CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES', 'RETRY_POLICY_HAS_NO_CODES', 'DEFINITION_NOT_LISTED', 'IMPLEMENTATION_NOT_LISTED', 'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND', 'PANIC_STRATEGY_IS_ABORT', 'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_OF_LIMITED_TASK', 'DURABLE_BODY_READS_ENVIRONMENT', 'DURABLE_BODY_READS_FILE', 'DURABLE_BODY_UNORDERED_ITERATION', 'DURABLE_BODY_CONCURRENCY_PRIMITIVE', 'BODY_SOURCE_NOT_AVAILABLE', 'BODY_SCAN_BOUND_REACHED', 'DURABLE_BODY_SWALLOWS_SUSPEND', 'STEP_CALL_NOT_IN_DEFINITIONS', 'INLINE_STEP_ISOLATION_REFUSED', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'END_HOOK_CYCLE', 'END_HOOK_TARGET_MAXIMUM_REACHED', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'RECORD_FUNCTION_CALLS_HORSIES', 'RECORD_FUNCTION_DOES_IO', 'PATCH_NOT_DECLARED', 'NEW_SEGMENT_OF_ANOTHER_WORKFLOW', 'INLINE_STEP_TASK_PUBLISHES_VALUE', 'APP_IMPORT_RAISED', 'SCHEDULE_INPUT_TOO_LARGE', 'VERSION_DEFINITION_CONFLICT', 'WORKFLOW_FORM_CONFLICT', 'VERSION_WITH_OPEN_RUNS_REMOVED', 'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT', 'STORED_OUTCOME_TYPE_CHANGED', 'AWAITED_SIGNAL_REMOVED', 'REFERENCED_TASK_REMOVED', 'BUILDER_WITH_PENDING_CHILD_CHANGED', 'APP_DATABASE_OUTBOX_MISSING', 'APP_DATABASE_OUTBOX_SCHEMA_OLD', 'APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION', 'CONNECTIONS_ABOVE_SERVER_LIMIT', 'WORKERS_DISAGREE_ON_TASK_MODE', 'WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS', 'WAITING_WORK_ON_UNSERVED_ROUTE', 'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS', 'RUN_LIMIT_DEFINITION_CONFLICT', 'RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL', 'TASK_RUN_LIMIT_CONFLICT', 'SCHEDULE_NAME_OWNED_BY_DATA', 'CHILD_PROCESS_EXIT_NOT_SEEN', 'SYNCHRONOUS_REPLICATION_OFF', 'IDLE_TRANSACTION_TIMEOUT_OFF', 'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES', 'VALUE_CODEC_CANNOT_DECODE', 'TASK_RUNS_WITHOUT_LIVE_WORKER', 'AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND', 'SCHEDULE_STORED_INPUT_DOES_NOT_FIT', 'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS', 'APP_DATABASE_IS_HORSIES_DATABASE', 'APP_DATABASE_UNREADABLE', 'SERVER_CONNECTION_LIMIT_UNREADABLE', 'OUTCOME_DISCARDED_WITHOUT_IGNORE', 'DECLARED_ERROR_IS_FINAL', 'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK', 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE', 'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS', 'TIME_ZONE_UNKNOWN', 'CRON_EXPRESSION_MALFORMED', 'DURATION_NOT_WHOLE_SECONDS', 'GRAPH_JOIN_WITHOUT_MEMBERS', 'GRAPH_JOIN_MEMBER_REPEATED', 'OUTPUT_NODE_HAS_NO_VALUE', 'NODE_VALUE_OF_NODE_WITHOUT_VALUE', 'RETRY_WAIT_COUNT_MISMATCH', 'DURATION_NOT_WHOLE_DAYS', 'SCHEDULE_OPTION_NOT_FOR_TARGET', 'TEXT_NOT_UTF8', 'APP_DATABASE_NAME_REPEATED', 'RECORD_UNION_MEMBERS_OVERLAP', 'UNION_MEMBERS_SHARE_JSON_FORM', 'SCHEDULE_LIMIT_KEY_INVALID', 'WAIT_TARGETS_NOT_DECLARED', 'NAME_TEXT_INVALID', 'ON_STOP_REQUEST_ON_SHARED_TASK', 'ERROR_DATA_MEMBER_RESERVED',), 'CheckLiveAnsProblemsProblemsItem.code'))
     if 'severity' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItem.severity')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItem.severity'))
     raw_v = obj['severity']
     f_severity = cast('Literal[\'PROBLEM\', \'FINDING\']', dec.expect_choice(raw_v, ('PROBLEM', 'FINDING',), 'CheckLiveAnsProblemsProblemsItem.severity'))
     if 'subject' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItem.subject')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItem.subject'))
     raw_v = obj['subject']
     f_subject = dec.expect_str(raw_v, 'CheckLiveAnsProblemsProblemsItem.subject')
     if 'detail' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItem.detail')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItem.detail'))
     raw_v = obj['detail']
     f_detail = dec.expect_str(raw_v, 'CheckLiveAnsProblemsProblemsItem.detail')
     if 'location' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItem.location')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItem.location'))
     raw_v = obj['location']
     f_location = _dec_CheckLiveAnsProblemsProblemsItemLocation(raw_v, dec)
     if 'remedy' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblemsProblemsItem.remedy')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblemsProblemsItem.remedy'))
     raw_v = obj['remedy']
     f_remedy = dec.expect_str(raw_v, 'CheckLiveAnsProblemsProblemsItem.remedy')
     return CheckLiveAnsProblemsProblemsItem(
@@ -14919,15 +14920,15 @@ def _dec_CheckLiveAnsProblemsProblemsItem(raw: object, dec: WireDecoder) -> Chec
 def _dec_CheckLiveAnsProblems(raw: object, dec: WireDecoder) -> CheckLiveAnsProblems:
     obj = dec.expect_dict(raw, 'CheckLiveAnsProblems')
     if 'problems' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblems.problems')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblems.problems'))
     raw_v = obj['problems']
     f_problems = tuple(_dec_CheckLiveAnsProblemsProblemsItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CheckLiveAnsProblems.problems'))
     if 'installation' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblems.installation')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblems.installation'))
     raw_v = obj['installation']
     f_installation = dec.expect_str(raw_v, 'CheckLiveAnsProblems.installation')
     if 'short_samples' not in obj:
-        raise dec.refused('missing member CheckLiveAnsProblems.short_samples')
+        raise WireDecodeError(dec.in_answer('missing member CheckLiveAnsProblems.short_samples'))
     raw_v = obj['short_samples']
     f_short_samples = tuple(_dec_CheckLiveAnsPassedShortSamplesItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CheckLiveAnsProblems.short_samples'))
     return CheckLiveAnsProblems(
@@ -14944,7 +14945,7 @@ def _dec_CheckLiveAns(raw: object, dec: WireDecoder) -> CheckLiveAns:
         return _dec_CheckLiveAnsPassed(obj, dec)
     elif tag_val == 'problems':
         return _dec_CheckLiveAnsProblems(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for CheckLiveAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CheckLiveAns'))
 
 
 def _enc_InstallOutboxReq(val: InstallOutboxReq, enc: WireEncoder) -> dict[str, object]:
@@ -14970,7 +14971,7 @@ def _dec_InstallOutboxAns(raw: object, dec: WireDecoder) -> InstallOutboxAns:
         return _dec_InstallOutboxAnsInstalled(obj, dec)
     elif tag_val == 'already_current':
         return _dec_InstallOutboxAnsAlreadyCurrent(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for InstallOutboxAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for InstallOutboxAns'))
 
 
 def _enc_WriteOutputReqRun(val: WriteOutputReqRun, enc: WireEncoder) -> dict[str, object]:
@@ -15010,7 +15011,7 @@ def _enc_ReadPublishedFromAttemptReq(val: ReadPublishedFromAttemptReq, enc: Wire
 def _dec_ReadPublishedFromAttemptAnsPublished(raw: object, dec: WireDecoder) -> ReadPublishedFromAttemptAnsPublished:
     obj = dec.expect_dict(raw, 'ReadPublishedFromAttemptAnsPublished')
     if 'value' not in obj:
-        raise dec.refused('missing member ReadPublishedFromAttemptAnsPublished.value')
+        raise WireDecodeError(dec.in_answer('missing member ReadPublishedFromAttemptAnsPublished.value'))
     raw_v = obj['value']
     f_value = dec.expect_slot(raw_v, 'ReadPublishedFromAttemptAnsPublished.value')
     return ReadPublishedFromAttemptAnsPublished(
@@ -15025,7 +15026,7 @@ def _dec_ReadPublishedFromAttemptAns(raw: object, dec: WireDecoder) -> ReadPubli
         return _dec_ReadPublishedFromAttemptAnsPublished(obj, dec)
     elif tag_val == 'not_published_yet':
         return _dec_ReadTaskPublishedAnsNotPublishedYet(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for ReadPublishedFromAttemptAns')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadPublishedFromAttemptAns'))
 
 
 def _enc_RepeatReq(val: RepeatReq, enc: WireEncoder) -> dict[str, object]:
@@ -15037,7 +15038,7 @@ def _enc_RepeatReq(val: RepeatReq, enc: WireEncoder) -> dict[str, object]:
 def _dec_RepeatAnsRepairedSendTaskAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSendTaskAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSendTaskAnswer')
     if 'item' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSendTaskAnswer.item')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSendTaskAnswer.item'))
     raw_v = obj['item']
     f_item = _dec_SendTaskAnsItem(raw_v, dec)
     return RepeatAnsRepairedSendTaskAnswer(
@@ -15048,7 +15049,7 @@ def _dec_RepeatAnsRepairedSendTaskAnswer(raw: object, dec: WireDecoder) -> Repea
 def _dec_RepeatAnsRepairedSendTask(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSendTask:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSendTask')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSendTask.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSendTask.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedSendTaskAnswer(raw_v, dec)
     return RepeatAnsRepairedSendTask(
@@ -15059,7 +15060,7 @@ def _dec_RepeatAnsRepairedSendTask(raw: object, dec: WireDecoder) -> RepeatAnsRe
 def _dec_RepeatAnsRepairedSendTaskBatch(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSendTaskBatch:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSendTaskBatch')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSendTaskBatch.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSendTaskBatch.answer'))
     raw_v = obj['answer']
     f_answer = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswer(raw_v, dec)
     return RepeatAnsRepairedSendTaskBatch(
@@ -15070,11 +15071,11 @@ def _dec_RepeatAnsRepairedSendTaskBatch(raw: object, dec: WireDecoder) -> Repeat
 def _dec_RepeatAnsRepairedStartWorkflowAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedStartWorkflowAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedStartWorkflowAnswer')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedStartWorkflowAnswer.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedStartWorkflowAnswer.answer'))
     raw_v = obj['answer']
     f_answer = _dec_StartWorkflowAnsAnswer(raw_v, dec)
     if 'copy' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedStartWorkflowAnswer.copy')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedStartWorkflowAnswer.copy'))
     raw_v = obj['copy']
     f_copy = _dec_StartWorkflowAnsCopy(raw_v, dec)
     return RepeatAnsRepairedStartWorkflowAnswer(
@@ -15086,7 +15087,7 @@ def _dec_RepeatAnsRepairedStartWorkflowAnswer(raw: object, dec: WireDecoder) -> 
 def _dec_RepeatAnsRepairedStartWorkflow(raw: object, dec: WireDecoder) -> RepeatAnsRepairedStartWorkflow:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedStartWorkflow')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedStartWorkflow.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedStartWorkflow.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedStartWorkflowAnswer(raw_v, dec)
     return RepeatAnsRepairedStartWorkflow(
@@ -15097,11 +15098,11 @@ def _dec_RepeatAnsRepairedStartWorkflow(raw: object, dec: WireDecoder) -> Repeat
 def _dec_RepeatAnsRepairedStartWorkflowBatchAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedStartWorkflowBatchAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedStartWorkflowBatchAnswer')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedStartWorkflowBatchAnswer.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedStartWorkflowBatchAnswer.answer'))
     raw_v = obj['answer']
     f_answer = _dec_StartWorkflowBatchAnsAnswer(raw_v, dec)
     if 'copy' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedStartWorkflowBatchAnswer.copy')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedStartWorkflowBatchAnswer.copy'))
     raw_v = obj['copy']
     f_copy = _dec_StartWorkflowAnsCopy(raw_v, dec)
     return RepeatAnsRepairedStartWorkflowBatchAnswer(
@@ -15113,7 +15114,7 @@ def _dec_RepeatAnsRepairedStartWorkflowBatchAnswer(raw: object, dec: WireDecoder
 def _dec_RepeatAnsRepairedStartWorkflowBatch(raw: object, dec: WireDecoder) -> RepeatAnsRepairedStartWorkflowBatch:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedStartWorkflowBatch')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedStartWorkflowBatch.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedStartWorkflowBatch.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedStartWorkflowBatchAnswer(raw_v, dec)
     return RepeatAnsRepairedStartWorkflowBatch(
@@ -15124,7 +15125,7 @@ def _dec_RepeatAnsRepairedStartWorkflowBatch(raw: object, dec: WireDecoder) -> R
 def _dec_RepeatAnsRepairedSignalWorkflow(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSignalWorkflow:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSignalWorkflow')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalWorkflow.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalWorkflow.answer'))
     raw_v = obj['answer']
     f_answer = _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswer(raw_v, dec)
     return RepeatAnsRepairedSignalWorkflow(
@@ -15135,27 +15136,27 @@ def _dec_RepeatAnsRepairedSignalWorkflow(raw: object, dec: WireDecoder) -> Repea
 def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal')
     if 'run' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.run')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.run')
     if 'signal_seq' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.signal_seq')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.signal_seq'))
     raw_v = obj['signal_seq']
     f_signal_seq = dec.expect_decimal_int(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.signal_seq')
     if 'delivery' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.delivery')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.delivery'))
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
     if 'buffered' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.buffered')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.buffered'))
     raw_v = obj['buffered']
     f_buffered = dec.expect_int(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.buffered')
     if 'limit' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.limit')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     if 'sent' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.sent')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal.sent'))
     raw_v = obj['sent']
     f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
     return RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(
@@ -15171,15 +15172,15 @@ def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(raw: obje
 def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun')
     if 'run' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun.run')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun.run')
     if 'retention_class_id' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun.retention_class_id')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun.retention_class_id'))
     raw_v = obj['retention_class_id']
     f_retention_class_id = dec.expect_int(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun.retention_class_id')
     if 'signal' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun.signal')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun.signal'))
     raw_v = obj['signal']
     f_signal = _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignal(raw_v, dec)
     return RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun(
@@ -15196,13 +15197,13 @@ def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswer(raw: object, dec: WireDeco
         return _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(obj, dec)
     elif tag_val == 'signaled_open_run':
         return _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RepeatAnsRepairedSignalOrStartWorkflowAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RepeatAnsRepairedSignalOrStartWorkflowAnswer'))
 
 
 def _dec_RepeatAnsRepairedSignalOrStartWorkflow(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSignalOrStartWorkflow:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSignalOrStartWorkflow')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSignalOrStartWorkflow.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflow.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswer(raw_v, dec)
     return RepeatAnsRepairedSignalOrStartWorkflow(
@@ -15213,33 +15214,33 @@ def _dec_RepeatAnsRepairedSignalOrStartWorkflow(raw: object, dec: WireDecoder) -
 def _dec_RepeatAnsRepairedRerunTaskRunAnswerEnqueued(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRerunTaskRunAnswerEnqueued:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRerunTaskRunAnswerEnqueued')
     if 'command_id' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.command_id')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerEnqueued.command_id')
     if 'run' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.run')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerEnqueued.run')
     if 'source' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.source')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.source'))
     raw_v = obj['source']
     f_source = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerEnqueued.source')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerEnqueued.rerun_root')
     if 'due_at' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.due_at')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.due_at'))
     raw_v = obj['due_at']
     f_due_at = dec.expect_epoch_micros(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerEnqueued.due_at')
     raw_v = obj.get('deadline')
     f_deadline = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerEnqueued.deadline')
     if 'route_id' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.route_id')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.route_id'))
     raw_v = obj['route_id']
     f_route_id = dec.expect_int(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerEnqueued.route_id')
     if 'limit' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.limit')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerEnqueued.limit'))
     raw_v = obj['limit']
     f_limit = _dec_SendTaskAnsItemSentLimit(raw_v, dec)
     return RepeatAnsRepairedRerunTaskRunAnswerEnqueued(
@@ -15257,19 +15258,19 @@ def _dec_RepeatAnsRepairedRerunTaskRunAnswerEnqueued(raw: object, dec: WireDecod
 def _dec_RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed')
     if 'command_id' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.command_id')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.command_id')
     if 'run' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.run')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.run')
     if 'source' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.source')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.source'))
     raw_v = obj['source']
     f_source = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.source')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed.rerun_root')
     raw_v = obj.get('end')
@@ -15289,23 +15290,23 @@ def _dec_RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed(raw: object, dec: WireDe
 def _dec_RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied')
     if 'command_id' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.command_id')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.command_id'))
     raw_v = obj['command_id']
     f_command_id = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.command_id')
     if 'run' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.run')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.run'))
     raw_v = obj['run']
     f_run = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.run')
     if 'source' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.source')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.source'))
     raw_v = obj['source']
     f_source = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.source')
     if 'rerun_root' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.rerun_root')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.rerun_root'))
     raw_v = obj['rerun_root']
     f_rerun_root = dec.expect_uuid(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.rerun_root')
     if 'replayed' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.replayed')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.replayed'))
     raw_v = obj['replayed']
     f_replayed = dec.expect_bool(raw_v, 'RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied.replayed')
     return RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied(
@@ -15326,13 +15327,13 @@ def _dec_RepeatAnsRepairedRerunTaskRunAnswer(raw: object, dec: WireDecoder) -> R
         return _dec_RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed(obj, dec)
     elif tag_val == 'already_applied':
         return _dec_RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RepeatAnsRepairedRerunTaskRunAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RepeatAnsRepairedRerunTaskRunAnswer'))
 
 
 def _dec_RepeatAnsRepairedRerunTaskRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRerunTaskRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRerunTaskRun')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunTaskRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunTaskRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedRerunTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedRerunTaskRun(
@@ -15343,11 +15344,11 @@ def _dec_RepeatAnsRepairedRerunTaskRun(raw: object, dec: WireDecoder) -> RepeatA
 def _dec_RepeatAnsRepairedRerunWorkflowRunAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRerunWorkflowRunAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRerunWorkflowRunAnswer')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunWorkflowRunAnswer.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunWorkflowRunAnswer.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RerunWorkflowRunAnsAnswer(raw_v, dec)
     if 'copy' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunWorkflowRunAnswer.copy')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunWorkflowRunAnswer.copy'))
     raw_v = obj['copy']
     f_copy = _dec_StartWorkflowAnsCopy(raw_v, dec)
     return RepeatAnsRepairedRerunWorkflowRunAnswer(
@@ -15359,7 +15360,7 @@ def _dec_RepeatAnsRepairedRerunWorkflowRunAnswer(raw: object, dec: WireDecoder) 
 def _dec_RepeatAnsRepairedRerunWorkflowRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRerunWorkflowRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRerunWorkflowRun')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRerunWorkflowRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRerunWorkflowRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedRerunWorkflowRunAnswer(raw_v, dec)
     return RepeatAnsRepairedRerunWorkflowRun(
@@ -15370,11 +15371,11 @@ def _dec_RepeatAnsRepairedRerunWorkflowRun(raw: object, dec: WireDecoder) -> Rep
 def _dec_RepeatAnsRepairedCancelTaskRunAnswerApplied(raw: object, dec: WireDecoder) -> RepeatAnsRepairedCancelTaskRunAnswerApplied:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedCancelTaskRunAnswerApplied')
     if 'applied_at' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedCancelTaskRunAnswerApplied.applied_at')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedCancelTaskRunAnswerApplied.applied_at'))
     raw_v = obj['applied_at']
     f_applied_at = dec.expect_epoch_micros(raw_v, 'RepeatAnsRepairedCancelTaskRunAnswerApplied.applied_at')
     if 'effect' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedCancelTaskRunAnswerApplied.effect')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedCancelTaskRunAnswerApplied.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED',), 'RepeatAnsRepairedCancelTaskRunAnswerApplied.effect'))
     return RepeatAnsRepairedCancelTaskRunAnswerApplied(
@@ -15395,13 +15396,13 @@ def _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw: object, dec: WireDecoder) -> 
         return _dec_RepeatAnsRepairedCancelTaskRunAnswerApplied(obj, dec)
     elif tag_val == 'already_in_target_state':
         return _dec_RepeatAnsRepairedCancelTaskRunAnswerAlreadyInTargetState(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RepeatAnsRepairedCancelTaskRunAnswer')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RepeatAnsRepairedCancelTaskRunAnswer'))
 
 
 def _dec_RepeatAnsRepairedCancelTaskRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedCancelTaskRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedCancelTaskRun')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedCancelTaskRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedCancelTaskRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedCancelTaskRun(
@@ -15412,7 +15413,7 @@ def _dec_RepeatAnsRepairedCancelTaskRun(raw: object, dec: WireDecoder) -> Repeat
 def _dec_RepeatAnsRepairedCancelWorkflowRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedCancelWorkflowRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedCancelWorkflowRun')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedCancelWorkflowRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedCancelWorkflowRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedCancelWorkflowRun(
@@ -15423,7 +15424,7 @@ def _dec_RepeatAnsRepairedCancelWorkflowRun(raw: object, dec: WireDecoder) -> Re
 def _dec_RepeatAnsRepairedPauseWorkflowRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedPauseWorkflowRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedPauseWorkflowRun')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedPauseWorkflowRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedPauseWorkflowRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedPauseWorkflowRun(
@@ -15434,7 +15435,7 @@ def _dec_RepeatAnsRepairedPauseWorkflowRun(raw: object, dec: WireDecoder) -> Rep
 def _dec_RepeatAnsRepairedResumeWorkflowRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedResumeWorkflowRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedResumeWorkflowRun')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedResumeWorkflowRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedResumeWorkflowRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedResumeWorkflowRun(
@@ -15445,7 +15446,7 @@ def _dec_RepeatAnsRepairedResumeWorkflowRun(raw: object, dec: WireDecoder) -> Re
 def _dec_RepeatAnsRepairedUnblockWorkflowRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedUnblockWorkflowRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedUnblockWorkflowRun')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedUnblockWorkflowRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedUnblockWorkflowRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedUnblockWorkflowRun(
@@ -15456,7 +15457,7 @@ def _dec_RepeatAnsRepairedUnblockWorkflowRun(raw: object, dec: WireDecoder) -> R
 def _dec_RepeatAnsRepairedFailWorkflowRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedFailWorkflowRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedFailWorkflowRun')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedFailWorkflowRun.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedFailWorkflowRun.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedFailWorkflowRun(
@@ -15467,15 +15468,15 @@ def _dec_RepeatAnsRepairedFailWorkflowRun(raw: object, dec: WireDecoder) -> Repe
 def _dec_RepeatAnsRepairedRequestWorkflowEndAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRequestWorkflowEndAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRequestWorkflowEndAnswer')
     if 'window_ends_at' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRequestWorkflowEndAnswer.window_ends_at')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRequestWorkflowEndAnswer.window_ends_at'))
     raw_v = obj['window_ends_at']
     f_window_ends_at = dec.expect_epoch_micros(raw_v, 'RepeatAnsRepairedRequestWorkflowEndAnswer.window_ends_at')
     if 'earlier_request_kept' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRequestWorkflowEndAnswer.earlier_request_kept')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRequestWorkflowEndAnswer.earlier_request_kept'))
     raw_v = obj['earlier_request_kept']
     f_earlier_request_kept = dec.expect_bool(raw_v, 'RepeatAnsRepairedRequestWorkflowEndAnswer.earlier_request_kept')
     if 'effect' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRequestWorkflowEndAnswer.effect')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRequestWorkflowEndAnswer.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'RepeatAnsRepairedRequestWorkflowEndAnswer.effect'))
     return RepeatAnsRepairedRequestWorkflowEndAnswer(
@@ -15488,7 +15489,7 @@ def _dec_RepeatAnsRepairedRequestWorkflowEndAnswer(raw: object, dec: WireDecoder
 def _dec_RepeatAnsRepairedRequestWorkflowEnd(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRequestWorkflowEnd:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRequestWorkflowEnd')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRequestWorkflowEnd.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRequestWorkflowEnd.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedRequestWorkflowEndAnswer(raw_v, dec)
     return RepeatAnsRepairedRequestWorkflowEnd(
@@ -15499,11 +15500,11 @@ def _dec_RepeatAnsRepairedRequestWorkflowEnd(raw: object, dec: WireDecoder) -> R
 def _dec_RepeatAnsRepairedMoveWorkflowToVersionAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedMoveWorkflowToVersionAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedMoveWorkflowToVersionAnswer')
     if 'version' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedMoveWorkflowToVersionAnswer.version')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedMoveWorkflowToVersionAnswer.version'))
     raw_v = obj['version']
     f_version = dec.expect_int(raw_v, 'RepeatAnsRepairedMoveWorkflowToVersionAnswer.version')
     if 'effect' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedMoveWorkflowToVersionAnswer.effect')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedMoveWorkflowToVersionAnswer.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'RepeatAnsRepairedMoveWorkflowToVersionAnswer.effect'))
     return RepeatAnsRepairedMoveWorkflowToVersionAnswer(
@@ -15515,7 +15516,7 @@ def _dec_RepeatAnsRepairedMoveWorkflowToVersionAnswer(raw: object, dec: WireDeco
 def _dec_RepeatAnsRepairedMoveWorkflowToVersion(raw: object, dec: WireDecoder) -> RepeatAnsRepairedMoveWorkflowToVersion:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedMoveWorkflowToVersion')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedMoveWorkflowToVersion.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedMoveWorkflowToVersion.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedMoveWorkflowToVersionAnswer(raw_v, dec)
     return RepeatAnsRepairedMoveWorkflowToVersion(
@@ -15526,11 +15527,11 @@ def _dec_RepeatAnsRepairedMoveWorkflowToVersion(raw: object, dec: WireDecoder) -
 def _dec_RepeatAnsRepairedCreateScheduleAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedCreateScheduleAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedCreateScheduleAnswer')
     if 'first_fire_at' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedCreateScheduleAnswer.first_fire_at')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedCreateScheduleAnswer.first_fire_at'))
     raw_v = obj['first_fire_at']
     f_first_fire_at = dec.expect_epoch_micros(raw_v, 'RepeatAnsRepairedCreateScheduleAnswer.first_fire_at')
     if 'effect' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedCreateScheduleAnswer.effect')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedCreateScheduleAnswer.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'RepeatAnsRepairedCreateScheduleAnswer.effect'))
     return RepeatAnsRepairedCreateScheduleAnswer(
@@ -15542,7 +15543,7 @@ def _dec_RepeatAnsRepairedCreateScheduleAnswer(raw: object, dec: WireDecoder) ->
 def _dec_RepeatAnsRepairedCreateSchedule(raw: object, dec: WireDecoder) -> RepeatAnsRepairedCreateSchedule:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedCreateSchedule')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedCreateSchedule.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedCreateSchedule.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCreateScheduleAnswer(raw_v, dec)
     return RepeatAnsRepairedCreateSchedule(
@@ -15553,7 +15554,7 @@ def _dec_RepeatAnsRepairedCreateSchedule(raw: object, dec: WireDecoder) -> Repea
 def _dec_RepeatAnsRepairedChangeSchedule(raw: object, dec: WireDecoder) -> RepeatAnsRepairedChangeSchedule:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedChangeSchedule')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedChangeSchedule.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedChangeSchedule.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedChangeSchedule(
@@ -15564,7 +15565,7 @@ def _dec_RepeatAnsRepairedChangeSchedule(raw: object, dec: WireDecoder) -> Repea
 def _dec_RepeatAnsRepairedRemoveSchedule(raw: object, dec: WireDecoder) -> RepeatAnsRepairedRemoveSchedule:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedRemoveSchedule')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedRemoveSchedule.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedRemoveSchedule.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedRemoveSchedule(
@@ -15575,7 +15576,7 @@ def _dec_RepeatAnsRepairedRemoveSchedule(raw: object, dec: WireDecoder) -> Repea
 def _dec_RepeatAnsRepairedPauseSchedule(raw: object, dec: WireDecoder) -> RepeatAnsRepairedPauseSchedule:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedPauseSchedule')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedPauseSchedule.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedPauseSchedule.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedPauseSchedule(
@@ -15586,7 +15587,7 @@ def _dec_RepeatAnsRepairedPauseSchedule(raw: object, dec: WireDecoder) -> Repeat
 def _dec_RepeatAnsRepairedResumeSchedule(raw: object, dec: WireDecoder) -> RepeatAnsRepairedResumeSchedule:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedResumeSchedule')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedResumeSchedule.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedResumeSchedule.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedResumeSchedule(
@@ -15597,27 +15598,27 @@ def _dec_RepeatAnsRepairedResumeSchedule(raw: object, dec: WireDecoder) -> Repea
 def _dec_RepeatAnsRepairedFireScheduleAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedFireScheduleAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedFireScheduleAnswer')
     if 'fire_time' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedFireScheduleAnswer.fire_time')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedFireScheduleAnswer.fire_time'))
     raw_v = obj['fire_time']
     f_fire_time = dec.expect_epoch_micros(raw_v, 'RepeatAnsRepairedFireScheduleAnswer.fire_time')
     if 'run' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedFireScheduleAnswer.run')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedFireScheduleAnswer.run'))
     raw_v = obj['run']
     f_run = _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw_v, dec)
     if 'target' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedFireScheduleAnswer.target')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedFireScheduleAnswer.target'))
     raw_v = obj['target']
     f_target = _dec_FireScheduleAnsTarget(raw_v, dec)
     if 'skipped_before' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedFireScheduleAnswer.skipped_before')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedFireScheduleAnswer.skipped_before'))
     raw_v = obj['skipped_before']
     f_skipped_before = dec.expect_int(raw_v, 'RepeatAnsRepairedFireScheduleAnswer.skipped_before')
     if 'already_fired' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedFireScheduleAnswer.already_fired')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedFireScheduleAnswer.already_fired'))
     raw_v = obj['already_fired']
     f_already_fired = dec.expect_bool(raw_v, 'RepeatAnsRepairedFireScheduleAnswer.already_fired')
     if 'effect' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedFireScheduleAnswer.effect')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedFireScheduleAnswer.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'RepeatAnsRepairedFireScheduleAnswer.effect'))
     return RepeatAnsRepairedFireScheduleAnswer(
@@ -15633,7 +15634,7 @@ def _dec_RepeatAnsRepairedFireScheduleAnswer(raw: object, dec: WireDecoder) -> R
 def _dec_RepeatAnsRepairedFireSchedule(raw: object, dec: WireDecoder) -> RepeatAnsRepairedFireSchedule:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedFireSchedule')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedFireSchedule.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedFireSchedule.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedFireScheduleAnswer(raw_v, dec)
     return RepeatAnsRepairedFireSchedule(
@@ -15644,7 +15645,7 @@ def _dec_RepeatAnsRepairedFireSchedule(raw: object, dec: WireDecoder) -> RepeatA
 def _dec_RepeatAnsRepairedPauseQueue(raw: object, dec: WireDecoder) -> RepeatAnsRepairedPauseQueue:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedPauseQueue')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedPauseQueue.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedPauseQueue.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedPauseQueue(
@@ -15655,7 +15656,7 @@ def _dec_RepeatAnsRepairedPauseQueue(raw: object, dec: WireDecoder) -> RepeatAns
 def _dec_RepeatAnsRepairedResumeQueue(raw: object, dec: WireDecoder) -> RepeatAnsRepairedResumeQueue:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedResumeQueue')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedResumeQueue.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedResumeQueue.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedResumeQueue(
@@ -15666,15 +15667,15 @@ def _dec_RepeatAnsRepairedResumeQueue(raw: object, dec: WireDecoder) -> RepeatAn
 def _dec_RepeatAnsRepairedSetMaxOpenAnswer(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSetMaxOpenAnswer:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSetMaxOpenAnswer')
     if 'max_open' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSetMaxOpenAnswer.max_open')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSetMaxOpenAnswer.max_open'))
     raw_v = obj['max_open']
     f_max_open = dec.expect_int(raw_v, 'RepeatAnsRepairedSetMaxOpenAnswer.max_open')
     if 'holders_above' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSetMaxOpenAnswer.holders_above')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSetMaxOpenAnswer.holders_above'))
     raw_v = obj['holders_above']
     f_holders_above = dec.expect_decimal_int(raw_v, 'RepeatAnsRepairedSetMaxOpenAnswer.holders_above')
     if 'effect' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSetMaxOpenAnswer.effect')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSetMaxOpenAnswer.effect'))
     raw_v = obj['effect']
     f_effect = cast('Literal[\'APPLIED\', \'ALREADY_APPLIED\', \'ALREADY_IN_TARGET_STATE\']', dec.expect_choice(raw_v, ('APPLIED', 'ALREADY_APPLIED', 'ALREADY_IN_TARGET_STATE',), 'RepeatAnsRepairedSetMaxOpenAnswer.effect'))
     return RepeatAnsRepairedSetMaxOpenAnswer(
@@ -15687,7 +15688,7 @@ def _dec_RepeatAnsRepairedSetMaxOpenAnswer(raw: object, dec: WireDecoder) -> Rep
 def _dec_RepeatAnsRepairedSetMaxOpen(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSetMaxOpen:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSetMaxOpen')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedSetMaxOpen.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSetMaxOpen.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedSetMaxOpenAnswer(raw_v, dec)
     return RepeatAnsRepairedSetMaxOpen(
@@ -15698,7 +15699,7 @@ def _dec_RepeatAnsRepairedSetMaxOpen(raw: object, dec: WireDecoder) -> RepeatAns
 def _dec_RepeatAnsRepairedDrainWorker(raw: object, dec: WireDecoder) -> RepeatAnsRepairedDrainWorker:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedDrainWorker')
     if 'answer' not in obj:
-        raise dec.refused('missing member RepeatAnsRepairedDrainWorker.answer')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedDrainWorker.answer'))
     raw_v = obj['answer']
     f_answer = _dec_RepeatAnsRepairedCancelTaskRunAnswer(raw_v, dec)
     return RepeatAnsRepairedDrainWorker(
@@ -15761,17 +15762,17 @@ def _dec_RepeatAnsRepaired(raw: object, dec: WireDecoder) -> RepeatAnsRepaired:
         return _dec_RepeatAnsRepairedSetMaxOpen(obj, dec)
     elif tag_val == 'drain_worker':
         return _dec_RepeatAnsRepairedDrainWorker(obj, dec)
-    raise dec.refused(f'unknown tag {tag_val!r} for RepeatAnsRepaired')
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RepeatAnsRepaired'))
 
 
 def _dec_RepeatAns(raw: object, dec: WireDecoder) -> RepeatAns:
     obj = dec.expect_dict(raw, 'RepeatAns')
     if 'first_call_committed' not in obj:
-        raise dec.refused('missing member RepeatAns.first_call_committed')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAns.first_call_committed'))
     raw_v = obj['first_call_committed']
     f_first_call_committed = dec.expect_bool(raw_v, 'RepeatAns.first_call_committed')
     if 'repaired' not in obj:
-        raise dec.refused('missing member RepeatAns.repaired')
+        raise WireDecodeError(dec.in_answer('missing member RepeatAns.repaired'))
     raw_v = obj['repaired']
     f_repaired = _dec_RepeatAnsRepaired(raw_v, dec)
     return RepeatAns(
