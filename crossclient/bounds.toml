@@ -190,7 +190,7 @@ uses = [
 [[bound]]
 name = "DECLARATION_SEARCH_CHARACTERS"
 value = 1024
-unit = "characters"
+unit = "count"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "How far before the call that makes a definition the check of a TypeScript program looks for the name of its variable. A name that stands further away is `NOT_KNOWN`, and the scan compares the name of the definition, as for a source that it cannot read. The bound keeps the search off the text of a bundle that is one line."
