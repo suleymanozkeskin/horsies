@@ -336,14 +336,7 @@ jobs:
         if: false
         env:
           HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
-        run: |
-          base="$(git merge-base origin/main HEAD)"
-          if checkpoint="$(git describe --tags --match 'durable-execution-checkpoint-*' --abbrev=0 HEAD 2>/dev/null)" \
-            && ! git merge-base --is-ancestor "$checkpoint" origin/main; then
-            base="$checkpoint"
-          fi
-          echo "contract base: $base"
-          group-verify-step.sh contract-check .github/scripts/contract-check.sh "$base"
+        run: group-verify-step.sh contract-check .github/scripts/contract-check.sh
 
       # Deferred to client phase
       - name: Test the contract tool

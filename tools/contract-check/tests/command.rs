@@ -56,17 +56,11 @@ fn run(arguments: &[&str], database_url: Option<&str>) -> Output {
     command.output().expect("run the binary")
 }
 
-fn check_arguments<'a>(snapshot: &'a Path, line: &'a Path, base: &'a Path) -> Vec<&'a str> {
+fn check_arguments(snapshot: &Path) -> Vec<&str> {
     vec![
         "check",
         "--snapshot",
         snapshot.to_str().expect("a UTF-8 path"),
-        "--release-line",
-        line.to_str().expect("a UTF-8 path"),
-        "--base-snapshot",
-        base.to_str().expect("a UTF-8 path"),
-        "--base-release-line",
-        line.to_str().expect("a UTF-8 path"),
     ]
 }
 
@@ -82,52 +76,18 @@ fn assert_fails_with(output: &Output, fragment: &str) {
 #[test]
 fn a_missing_snapshot_file_fails_the_check_by_its_name() {
     let scratch = Scratch::new("missing_snapshot");
-    let line = scratch.file("release_line", "1\n");
-    let base = scratch.file("base.snapshot", SNAPSHOT_TEXT);
     let missing = scratch.missing("contract.snapshot");
-    let arguments = check_arguments(&missing, &line, &base);
+    let arguments = check_arguments(&missing);
     let output = run(&arguments, Some(UNREACHABLE_URL));
     assert_fails_with(&output, "contract.snapshot");
     assert_fails_with(&output, "cannot read");
 }
 
 #[test]
-fn a_missing_release_line_file_fails_the_check() {
-    let scratch = Scratch::new("missing_line");
-    let snapshot = scratch.file("contract.snapshot", SNAPSHOT_TEXT);
-    let base = scratch.file("base.snapshot", SNAPSHOT_TEXT);
-    let missing = scratch.missing("release_line");
-    let arguments = check_arguments(&snapshot, &missing, &base);
-    assert_fails_with(&run(&arguments, Some(UNREACHABLE_URL)), "release_line");
-}
-
-#[test]
-fn a_missing_base_file_fails_the_check() {
-    let scratch = Scratch::new("missing_base");
-    let snapshot = scratch.file("contract.snapshot", SNAPSHOT_TEXT);
-    let line = scratch.file("release_line", "1\n");
-    let missing = scratch.missing("base.snapshot");
-    let arguments = check_arguments(&snapshot, &line, &missing);
-    assert_fails_with(&run(&arguments, Some(UNREACHABLE_URL)), "base.snapshot");
-}
-
-#[test]
-fn a_release_line_that_is_not_an_integer_fails_the_check() {
-    let scratch = Scratch::new("bad_line");
-    let snapshot = scratch.file("contract.snapshot", SNAPSHOT_TEXT);
-    let line = scratch.file("release_line", "one\n");
-    let base = scratch.file("base.snapshot", SNAPSHOT_TEXT);
-    let arguments = check_arguments(&snapshot, &line, &base);
-    assert_fails_with(&run(&arguments, Some(UNREACHABLE_URL)), "not one integer");
-}
-
-#[test]
 fn an_unreachable_database_fails_the_check_with_valid_files() {
     let scratch = Scratch::new("unreachable");
     let snapshot = scratch.file("contract.snapshot", SNAPSHOT_TEXT);
-    let line = scratch.file("release_line", "1\n");
-    let base = scratch.file("base.snapshot", SNAPSHOT_TEXT);
-    let arguments = check_arguments(&snapshot, &line, &base);
+    let arguments = check_arguments(&snapshot);
     assert_fails_with(
         &run(&arguments, Some(UNREACHABLE_URL)),
         "connecting to the database failed",
@@ -138,9 +98,7 @@ fn an_unreachable_database_fails_the_check_with_valid_files() {
 fn an_unset_database_url_fails_the_check() {
     let scratch = Scratch::new("no_url");
     let snapshot = scratch.file("contract.snapshot", SNAPSHOT_TEXT);
-    let line = scratch.file("release_line", "1\n");
-    let base = scratch.file("base.snapshot", SNAPSHOT_TEXT);
-    let arguments = check_arguments(&snapshot, &line, &base);
+    let arguments = check_arguments(&snapshot);
     assert_fails_with(&run(&arguments, None), "HORSIES_CONTRACT_DATABASE_URL");
 }
 
@@ -169,9 +127,10 @@ fn malformed_arguments_fail() {
             vec!["generate", "--output", "a", "--output", "b"],
             "given twice",
         ),
+        (vec!["check"], "--snapshot is required"),
         (
-            vec!["check", "--snapshot", "a", "--release-line", "b"],
-            "give exactly one of",
+            vec!["check", "--snapshot", "a", "--previous-snapshot", "b"],
+            "--previous-snapshot needs --release-version",
         ),
     ] {
         assert_fails_with(&run(&arguments, Some(UNREACHABLE_URL)), fragment);
@@ -179,14 +138,38 @@ fn malformed_arguments_fail() {
 }
 
 #[test]
-fn a_release_version_needs_its_previous_line() {
-    let scratch = Scratch::new("release_arguments");
+fn a_patch_release_needs_the_snapshot_of_the_previous_release() {
+    let scratch = Scratch::new("patch_release");
     let snapshot = scratch.file("contract.snapshot", SNAPSHOT_TEXT);
-    let line = scratch.file("release_line", "1\n");
-    let mut arguments = check_arguments(&snapshot, &line, &line);
+    let missing = scratch.missing("previous.snapshot");
+    let mut arguments = check_arguments(&snapshot);
     arguments.extend(["--release-version", "0.9.1"]);
     assert_fails_with(
         &run(&arguments, Some(UNREACHABLE_URL)),
-        "give exactly one of",
+        "release 0.9.1 is a patch release, so --previous-snapshot is required",
+    );
+    arguments.extend([
+        "--previous-snapshot",
+        missing.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_fails_with(&run(&arguments, Some(UNREACHABLE_URL)), "previous.snapshot");
+}
+
+/// The previous release of a minor release can have a snapshot of an earlier form.
+#[test]
+fn a_minor_release_does_not_read_the_snapshot_of_the_previous_release() {
+    let scratch = Scratch::new("minor_release");
+    let snapshot = scratch.file("contract.snapshot", SNAPSHOT_TEXT);
+    let earlier = scratch.file("previous.snapshot", "migration 1001 EXCLUSIVE\n");
+    let mut arguments = check_arguments(&snapshot);
+    arguments.extend([
+        "--release-version",
+        "0.10.0",
+        "--previous-snapshot",
+        earlier.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_fails_with(
+        &run(&arguments, Some(UNREACHABLE_URL)),
+        "connecting to the database failed",
     );
 }
