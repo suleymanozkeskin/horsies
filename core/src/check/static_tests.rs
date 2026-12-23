@@ -3438,6 +3438,22 @@ fn an_inline_step_timeout_above_its_bound_is_one_value_out_of_bound() {
     assert_eq!(codes_of(fixture), vec![CheckProblemCode::ValueOutOfBound]);
 }
 
+/// A run limit whose reuse delay is `delay_micros`.
+fn run_limit_with_reuse_delay(delay_micros: DeclaredNumber) -> DeclaredRunLimit {
+    DeclaredRunLimit {
+        name: "lim".to_owned(),
+        initial_max_open: 2.into(),
+        place_reuse: Some(DeclaredPlaceReuse {
+            delay_micros,
+            counts_from: PlaceReuseStart::Take,
+        }),
+        when_full: RunLimitWhenFull::Refuse,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+        site: DefinitionSite::NotCaptured,
+    }
+}
+
 /// The declared durations of a run limit, a run deadline, an end hook and a
 /// schedule target reach the check wide: zero or below is
 /// `DURATION_NOT_ABOVE_ZERO`, a fraction of a microsecond is
@@ -3447,18 +3463,7 @@ fn an_inline_step_timeout_above_its_bound_is_one_value_out_of_bound() {
 fn every_declared_deadline_length_is_one_problem_of_its_cause() {
     let edits: [(&str, NumberEdit); 4] = [
         ("place reuse", |d, n| {
-            d.run_limits.push(DeclaredRunLimit {
-                name: "lim".to_owned(),
-                initial_max_open: 2.into(),
-                place_reuse: Some(DeclaredPlaceReuse {
-                    delay_micros: n,
-                    counts_from: PlaceReuseStart::Take,
-                }),
-                when_full: RunLimitWhenFull::Refuse,
-                key_field: None,
-                scope: RunLimitScope::WholeLimit,
-                site: DefinitionSite::NotCaptured,
-            });
+            d.run_limits.push(run_limit_with_reuse_delay(n));
         }),
         ("run deadline", |d, n| {
             d.workflow_versions[0].run_deadline = DeclaredRunDeadline::AfterDueMicros(n);
