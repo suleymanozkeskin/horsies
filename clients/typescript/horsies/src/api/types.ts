@@ -4184,6 +4184,12 @@ export type LostClaimOfRepeat<O> = O extends { readonly kind: "NOT_SENT" }
       ? NotSignaled<AttemptLostClaim>
       : never;
 
+/** The outcomes that `repeat` can give to the caller `Self`. A rerun is no call of `attempt.app`, so its `repeat` refuses
+ * a `MAYBE_RERUN` by type. */
+export type RepeatOutcomeFor<Self extends WriteCaller> = Self extends "NO_WAIT"
+  ? { readonly kind: Exclude<OutcomeKind, "RERUN" | "NOT_RERUN" | "MAYBE_RERUN"> }
+  : unknown;
+
 /** The calls that do not wait for another run, on the app and on `attempt.app`. horsies repeats a lost write and
  * retries a passing fault inside `giveUpAfter`, always with the same run id. */
 export interface WriteCalls<Self extends WriteCaller> {
@@ -4291,7 +4297,7 @@ export interface WriteCalls<Self extends WriteCaller> {
    * call if it committed, else it applies the same request now, with the same run id. A lost write with a key is
    * repaired by the same call again, so the type refuses it here; so is the `MAYBE_…` of a command, a schedule create,
    * a schedule fire and a `signalOrStart` (see each outcome). */
-  repeat<O>(maybe: Repeatable<O>): Promise<O | LostClaimOf<Self, LostClaimOfRepeat<O>>>;
+  repeat<O extends RepeatOutcomeFor<Self>>(maybe: Repeatable<O>): Promise<O | LostClaimOf<Self, LostClaimOfRepeat<O>>>;
 }
 
 /** The calls of a task body that send, start, signal, read once or command. It has no wait: a body must not hold its

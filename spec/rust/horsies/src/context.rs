@@ -15,7 +15,7 @@ use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
     EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
     MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
-    MaybeStarted, NotCompleted, OutcomeKind, PublishedAnswer, Repeatable, ReplyNotComing,
+    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
     SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
     StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
@@ -150,7 +150,7 @@ impl NoWaitApp {
         unimplemented!("API design crate")
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
-    pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::NoWaitOutcome {
+    pub async fn repeat<M: NoWaitRepeatable>(&self, maybe: M) -> M::NoWaitOutcome {
         unimplemented!("API design crate")
     }
     pub async fn cancel<R: RunRef>(

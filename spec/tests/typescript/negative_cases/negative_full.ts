@@ -363,7 +363,6 @@ export async function neg113(app: Horsies): Promise<string> {
     case "RUN_LIMIT_FULL":
     case "SIGNAL_BUFFER_FULL":
     case "SIGNAL_DEDUP_KEY_CONFLICT":
-    case "ATTEMPT_LOST_CLAIM":
     case "INVALID_CALL":
     case "DEPLOY_ERROR":
     case "TRANSIENT_ERROR":
