@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import * as otel from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import { test } from "bun:test";
 import { Client } from "pg";
@@ -1244,7 +1245,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
       mustBe(notTested, "NOT_TESTED");
       mustBe(notTested.reason, "INVALID_CALL");
       assert.equal(notTested.reason.code, "COUNT_OUT_OF_RANGE", JSON.stringify(notTested));
-      assert.equal(notTested.reason.field, "max_runs", JSON.stringify(notTested));
+      assert.equal(notTested.reason.field, "maxRuns", JSON.stringify(notTested));
       assert.equal(notTested.reason.subject.call, "REPLAY_TEST", JSON.stringify(notTested));
 
       // checkLive: a known installation, with problems or none; NOT_CHECKED on an unreachable database.
@@ -1319,6 +1320,8 @@ async function withTracing<T>(
 
   otel.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   otel.trace.setGlobalTracerProvider(provider);
+  // A program with no propagator sends no trace: the carrier that the propagator writes goes with the trace id.
+  otel.propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   const tracer = otel.trace.getTracer("surface-reasons-test");
 
   try {
@@ -1334,6 +1337,7 @@ async function withTracing<T>(
       }
     });
   } finally {
+    otel.propagation.disable();
     otel.trace.disable();
     otel.context.disable();
   }
