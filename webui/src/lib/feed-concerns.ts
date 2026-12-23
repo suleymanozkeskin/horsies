@@ -5,6 +5,7 @@ import type { FeedEvent } from '@/types/api';
 
 /** What a kept answer is about: the first part of its query key. */
 export type QueryTopic =
+  | 'feed-events'
   | 'fleet'
   | 'health'
   | 'limit-runs'
@@ -87,6 +88,8 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
     // One reading for all viewers, which the server keeps for some seconds: each
     // event would read the same answer again.
     case 'fleet':
+    // The stream itself writes the events that it received.
+    case 'feed-events':
     // A name is registered when a worker starts with it, which is no event.
     case 'names':
     case 'meta':

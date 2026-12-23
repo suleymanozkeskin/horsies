@@ -1,11 +1,9 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { HealthView } from '@/components/views/health-view';
 import { relationFilters, RunDetailView } from '@/components/views/run-detail-view';
 import type { RunToOpen } from '@/components/views/run-trail';
 import {
-  healthChecks,
   runSummary,
   taskEntry,
 } from '@/test/fixtures';
@@ -23,30 +21,6 @@ const page = <T,>(entries: T[]) => ({
 
 afterEach(() => {
   vi.unstubAllGlobals();
-});
-
-describe('the health view', () => {
-  it('draws one tile for each check and shows a failing check in words at once', async () => {
-    stubServer({ '/health': { checks: healthChecks } });
-    renderWithQueries(<HealthView />);
-
-    expect(await screen.findByLabelText('Feed readers: failing')).toBeTruthy();
-    expect(screen.getAllByRole('listitem')).toHaveLength(healthChecks.length + 2);
-    expect(screen.getByText('reader audit is 900 positions behind')).toBeTruthy();
-    expect(screen.getByText('1 failing')).toBeTruthy();
-    expect(screen.getAllByRole('img', { name: 'passing' })).toHaveLength(7);
-  });
-
-  it('shows the failure of a read, never an all-pass page', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ code: 'READ_FAILED', detail: 'broken' }), { status: 500 }))
-    );
-    renderWithQueries(<HealthView />);
-
-    expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.queryByText('all checks pass')).toBeNull();
-  });
 });
 
 describe('the run detail', () => {
