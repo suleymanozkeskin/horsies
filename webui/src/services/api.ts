@@ -13,7 +13,9 @@ import type {
   Quarantine,
   RunLimit,
   TaskDetail,
+  NameList,
   RecentTasks,
+  StepTiming,
   TaskEntry,
   WorkerFactsRead,
   WorkerLoad,
@@ -30,6 +32,9 @@ export const listTasks = (params: QueryParams): Promise<Page<TaskEntry>> =>
 export const getRecentTasks = (params: QueryParams): Promise<RecentTasks> =>
   apiGet<RecentTasks>('/tasks/recent-summary', params);
 
+/** The registered names of one kind, for a filter. */
+export const getNames = (kind: 'TASK' | 'WORKFLOW'): Promise<NameList> => apiGet<NameList>('/names', { kind });
+
 export const getTask = (id: string): Promise<TaskDetail> =>
   apiGet<TaskDetail>(`/tasks/${encodeURIComponent(id)}`);
 
@@ -38,6 +43,10 @@ export const listWorkflows = (params: QueryParams): Promise<Page<WorkflowEntry>>
 
 export const getWorkflow = (id: string): Promise<WorkflowDetail> =>
   apiGet<WorkflowDetail>(`/workflows/${encodeURIComponent(id)}`);
+
+/** The times of the attempts of the steps of a workflow run. */
+export const getStepTiming = (id: string): Promise<StepTiming> =>
+  apiGet<StepTiming>(`/workflows/${encodeURIComponent(id)}/timing`);
 
 export const listQuarantines = (params: QueryParams): Promise<Page<Quarantine>> =>
   apiGet<Page<Quarantine>>('/quarantines', params);

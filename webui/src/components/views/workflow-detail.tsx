@@ -14,22 +14,27 @@ import { Drawing, SegmentBar, stepKey, StepStrip, type Segment } from '@/compone
 import { OpenWaits } from '@/components/views/open-waits';
 import { PublishedValues } from '@/components/views/published-values';
 import { RunButton, type RunToOpen } from '@/components/views/run-trail';
-import { errorText, ShortId, shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
+import { RunTimeline } from '@/components/views/run-timeline';
+import { errorText, shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
+import { Segments } from '@/components/views/segments';
 import { Signals } from '@/components/views/signals';
 import { nodeNames, StepTable } from '@/components/views/step-table';
-import { valueText } from '@/components/views/task-detail';
-import { WakeUpTurns } from '@/components/views/wake-up-turns';
+import { Starter, TraceId, valueText } from '@/components/views/task-detail';
+import { isLostTurn, WakeUpTurns } from '@/components/views/wake-up-turns';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
-import { formatRelative, formatTime } from '@/lib/format-duration';
+import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
+import { formatMilliseconds, formatRelative, formatTime } from '@/lib/format-duration';
 import { LIVE_DETAIL_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
+import { drawingNow, segmentSpans, spansMs, turnSpans, type SegmentSpan } from '@/lib/run-timeline';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
-import { commandWorkflow, getWorkflow } from '@/services/api';
+import { commandWorkflow, getStepTiming, getWorkflow } from '@/services/api';
 import type {
   GraphNode,
   SegmentFillWarning,
   Step,
+  WakeUpTurn,
   WorkflowCommand,
   WorkflowDetail,
   WorkflowForm,
@@ -296,12 +301,17 @@ function Facts({ run, onOpen }: { run: WorkflowRun; onOpen: (run: RunToOpen) => 
         </Fact>
       )}
       {run.result !== null && <Fact name="result">{valueText(run.result)}</Fact>}
-      {run.failure !== null && (
-        <Fact name="failure">
-          <span className="font-mono">{run.failure.code}</span>
-          {run.failure.message !== null && `: ${run.failure.message}`}
+      <Fact name="started by">
+        <Starter by={run.started_by} onOpen={onOpen} />
+      </Fact>
+      {run.trace_id !== null && (
+        <Fact name="trace">
+          <TraceId id={run.trace_id} />
         </Fact>
       )}
+      <Fact name="run id">
+        <span className="font-mono text-xs break-all">{run.workflow_run_id}</span>
+      </Fact>
     </dl>
   );
 }
@@ -391,16 +401,110 @@ function StepDrawing({
   );
 }
 
-/** Says which steps the lists hold, for a run whose ended segments have more. */
-function EarlierSegments({ segment }: { segment: number }): ReactNode {
-  const earlier = segment - 1;
-  const left = earlier === 1 ? 'earlier segment' : `${earlier.toLocaleString()} earlier segments`;
+/** How long the run took, or how long it goes on, and how much of that time
+ * its code held a seat. */
+function RunTimes({ run, turns, turnsTruncated, nowMs }: { run: WorkflowRun; turns: WakeUpTurn[]; turnsTruncated: boolean; nowMs: number }): ReactNode {
+  const startMs = instantMs(run.started_at);
+  const endMs = run.ended_at === null ? nowMs : instantMs(run.ended_at);
+  const wholeMs = Math.max(endMs - startMs, 1);
+  const heldMs = spansMs(turnSpans(run, turns, isLostTurn, nowMs));
   return (
-    <p className="text-xs text-muted-foreground">
-      The steps of segment {segment.toLocaleString()}. The steps of the {left} are not shown.
-    </p>
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <span>{run.ended_at === null ? 'so far' : 'duration'}</span>
+      <span className="text-xl font-semibold tracking-tight text-foreground tabular-nums">{formatMilliseconds(wholeMs)}</span>
+      <Hint text={dateLineText(startMs)} className="font-mono">
+        {clockSecondTextFrom(startMs, startMs)} → {run.ended_at === null ? 'now' : clockSecondTextFrom(startMs, endMs)}
+      </Hint>
+      {/* The list holds the newest turns only, so it gives no whole time. */}
+      {run.form === 'DURABLE_FUNCTION' && !turnsTruncated && turns.length > 0 && (
+        <Hint text="The code of the run holds a seat only while a turn runs. While it waits or sleeps, the seat is free for other work." className="ml-auto inline-flex items-center gap-2">
+          seat held
+          <span className="flex h-2 w-40 overflow-hidden rounded-xs bg-surface-muted ring-1 ring-hairline">
+            <span className="block min-w-0.5 bg-foreground" style={{ width: `${(heldMs / wholeMs) * 100}%` }} aria-hidden />
+          </span>
+          <span className="font-mono font-semibold text-foreground tabular-nums">{formatMilliseconds(heldMs)}</span>
+          free
+          <span className="font-mono font-semibold text-foreground tabular-nums">{formatMilliseconds(Math.max(wholeMs - heldMs, 0))}</span>
+        </Hint>
+      )}
+    </div>
   );
 }
+
+/** The timeline with the attempts of the steps, which are a read of their own. */
+function TimelinePart({ detail, nowMs, onOpen }: { detail: WorkflowDetail; nowMs: number; onOpen: (run: RunToOpen) => void }): ReactNode {
+  const runId = detail.run.workflow_run_id;
+  const query = useQuery({
+    queryKey: ['workflow-timing', runId],
+    queryFn: () => getStepTiming(runId),
+    refetchInterval: whileLive(detail.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
+  });
+  if (query.error !== null) {
+    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
+  }
+  return query.data === undefined ? (
+    <p className="text-sm text-muted-foreground">Loading the times…</p>
+  ) : (
+    <RunTimeline detail={detail} timing={query.data} nowMs={drawingNow(nowMs, detail, query.data)} onOpen={onOpen} />
+  );
+}
+
+/** Facts in words under the drawing, folded until the reader opens them. */
+function Fold({ title, children }: { title: string; children: ReactNode }): ReactNode {
+  return (
+    <details className="border-t border-hairline pt-2">
+      <summary className="cursor-pointer text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring">{title}</summary>
+      <div className="pt-3">{children}</div>
+    </details>
+  );
+}
+
+/** The segments of a run that has ended some, and the name of the one whose
+ * steps stand below. */
+function SegmentPart({ run, segments, segment, steps }: { run: WorkflowRun; segments: SegmentSpan[]; segment: number; steps: number }): ReactNode {
+  return (
+    <>
+      {segments.length > 1 && <Segments spans={segments} baseMs={instantMs(run.started_at)} />}
+      <h3 className="text-sm font-semibold">
+        <Hint text="The steps of the current segment. The steps of the earlier segments are not shown.">
+          Segment {segment}{' '}
+          <span className="font-normal text-muted-foreground tabular-nums">
+            {steps} {steps === 1 ? 'step' : 'steps'}
+          </span>
+        </Hint>
+      </h3>
+    </>
+  );
+}
+
+/** What the run is, how it stands and how long it took. */
+function RunHead({ detail, nowMs }: { detail: WorkflowDetail; nowMs: number }): ReactNode {
+  const { run } = detail;
+  return (
+    <>
+      <header className="flex flex-wrap items-center gap-3">
+        <h2 className="font-mono text-xl font-semibold tracking-tight">{run.workflow_name}</h2>
+        <span className="text-sm text-muted-foreground">v{run.version}</span>
+        <StateChip state={run.state} hint="The state of the run." />
+        <span className="ml-auto flex flex-wrap gap-2">
+          <Commands run={run} />
+        </span>
+      </header>
+      <RunTimes run={run} turns={detail.wake_ups} turnsTruncated={detail.wake_ups_truncated} nowMs={nowMs} />
+      {run.failure !== null && (
+        <p className="flex flex-wrap items-baseline gap-x-3 text-sm" aria-label="Failure">
+          <span className="rounded-sm border-l-2 bg-surface-muted px-1.5 py-0.5 font-mono text-xs" style={{ borderColor: 'var(--error)' }}>
+            {run.failure.code}
+          </span>
+          {run.failure.message !== null && <span>{run.failure.message}</span>}
+        </p>
+      )}
+      <CodeLine run={run} />
+    </>
+  );
+}
+
+const LIVE_TICK_MS = 1_000;
 
 export function WorkflowDetailBody({
   detail,
@@ -411,44 +515,48 @@ export function WorkflowDetailBody({
 }): ReactNode {
   const { run, steps, steps_truncated, graph, open_waits, signals, published_values, end_hooks } = detail;
   const ended = run.ended_at !== null;
+  const nowMs = drawingNow(useNow(ended ? undefined : LIVE_TICK_MS), detail, undefined);
+  const segments = segmentSpans(run, detail.wake_ups, nowMs);
+  const hasSteps = steps.length > 0 || steps_truncated;
   return (
-    <section className="content-surface flex flex-col gap-4 rounded-xl p-4" aria-label="Workflow run detail">
-      <header className="flex flex-wrap items-center gap-3">
-        <h2 className="font-mono text-base font-semibold">{run.workflow_name}</h2>
-        <StateChip state={run.state} hint="The state of the run." />
-        <ShortId id={run.workflow_run_id} />
-        <Commands run={run} />
-      </header>
-      <CodeLine run={run} />
+    <section className="flex flex-col gap-4" aria-label="Workflow run detail">
+      <RunHead detail={detail} nowMs={nowMs} />
       {open_waits.length > 0 && <OpenWaits waits={open_waits} names={nodeNames(graph ?? [])} />}
       <Holds run={run} />
       {published_values.length > 0 && <PublishedValues values={published_values} />}
-      <Facts run={run} onOpen={onOpen} />
       {run.segment_fill_warning !== null && <SegmentFill warning={run.segment_fill_warning} />}
-      {(steps.length > 0 || steps_truncated) && (
-        <Part title={graph === null ? 'Steps' : 'Nodes'}>
-          {steps_truncated && run.segment !== null && <EarlierSegments segment={run.segment} />}
-          {steps.length > 0 && (
-            <>
-              <StepDrawing steps={steps} graph={graph} onOpen={onOpen} />
-              <StepTable steps={steps} graph={graph} onOpen={onOpen} />
-            </>
-          )}
-        </Part>
-      )}
-      {signals.length > 0 && (
-        <Part title="Signals">
-          <Signals signals={signals} truncated={detail.signals_truncated} runEnded={ended} />
-        </Part>
+      {run.segment !== null && run.segment > 1 && <SegmentPart run={run} segments={segments} segment={run.segment} steps={steps.length} />}
+      {graph === null ? (
+        <TimelinePart detail={detail} nowMs={nowMs} onOpen={onOpen} />
+      ) : (
+        hasSteps && (
+          <Part title="Nodes">
+            <StepDrawing steps={steps} graph={graph} onOpen={onOpen} />
+            <StepTable steps={steps} graph={graph} onOpen={onOpen} />
+          </Part>
+        )
       )}
       {end_hooks.length > 0 && (
         <Part title="End hooks">
           <EndHooks hooks={end_hooks} onOpen={onOpen} />
         </Part>
       )}
-      <Part title="Turns">
+      <Fold title="Facts">
+        <Facts run={run} onOpen={onOpen} />
+      </Fold>
+      {graph === null && steps.length > 0 && (
+        <Fold title="Steps in words">
+          <StepTable steps={steps} graph={graph} onOpen={onOpen} />
+        </Fold>
+      )}
+      {signals.length > 0 && (
+        <Fold title="Signals">
+          <Signals signals={signals} truncated={detail.signals_truncated} runEnded={ended} />
+        </Fold>
+      )}
+      <Fold title="Turns">
         <WakeUpTurns turns={detail.wake_ups} truncated={detail.wake_ups_truncated} />
-      </Part>
+      </Fold>
     </section>
   );
 }

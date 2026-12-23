@@ -14,13 +14,14 @@ import {
   segmentSegments,
   WorkflowDetailBody,
 } from '@/components/views/workflow-detail';
+import { formatTime } from '@/lib/format-duration';
 import { instantMs } from '@/lib/time-text';
 import { renderWithQueries, stubServer } from '@/test/render';
-import { actingMeta, commandAnswer, failedRun, quarantinedDurableRun, waitingGraphRun } from '@/test/server-views';
+import { actingMeta, commandAnswer, failedRun, quarantinedDurableRun, stepTiming, waitingGraphRun } from '@/test/server-views';
 import type { WakeUp, WorkflowDetail, WorkflowRun } from '@/types/api';
 
 function renderDetail(detail: WorkflowDetail): RunToOpen[] {
-  stubServer({ '/meta': actingMeta });
+  stubServer({ '/meta': actingMeta, '/timing': stepTiming });
   const opened: RunToOpen[] = [];
   renderWithQueries(<WorkflowDetailBody detail={detail} onOpen={run => opened.push(run)} />);
   return opened;
@@ -61,7 +62,7 @@ describe('the key and the deadline of a run', () => {
 
   it('shows the deadline of the run', () => {
     renderDetail(quarantinedDurableRun);
-    expect(factText('deadline')).toBe(new Date(quarantinedDurableRun.run.deadline).toLocaleString());
+    expect(factText('deadline')).toBe(formatTime(quarantinedDurableRun.run.deadline));
   });
 });
 
@@ -131,7 +132,7 @@ describe('the operator actions of a run', () => {
   /** The path and the body of the one command that the page sent. */
   async function send(command: string, detail: WorkflowDetail): Promise<[string, unknown]> {
     const id = detail.run.workflow_run_id;
-    const server = stubServer({ '/meta': actingMeta, [`/commands/${command.toLowerCase()}`]: commandAnswer });
+    const server = stubServer({ '/meta': actingMeta, '/timing': stepTiming, [`/commands/${command.toLowerCase()}`]: commandAnswer });
     renderWithQueries(<WorkflowDetailBody detail={detail} onOpen={() => undefined} />);
     fireEvent.click(await screen.findByRole('button', { name: command }));
     fireEvent.change(screen.getByLabelText(`Reason for ${command}`), { target: { value: 'fixed' } });
@@ -228,24 +229,82 @@ describe('where the code of a run stands', () => {
 });
 
 describe('the steps of a durable function with ended segments', () => {
-  const note = (): string | undefined => screen.queryByText(/^The steps of segment/)?.textContent ?? undefined;
+  const heading = (name: RegExp) => screen.queryByRole('heading', { name });
 
-  it('names the current segment and says that the steps of the earlier ones are not shown', () => {
+  it('names the current segment and counts its steps', () => {
     renderDetail(failedRun);
-    expect(note()).toBe('The steps of segment 3. The steps of the 2 earlier segments are not shown.');
+    expect(heading(/^Segment 3 /)?.textContent).toBe(`Segment 3 ${failedRun.steps.length} ${failedRun.steps.length === 1 ? 'step' : 'steps'}`);
     expect(screen.getByRole('table', { name: 'Open and failed steps, child runs' })).toBeTruthy();
   });
 
-  it('says so too while the current segment has no step yet', () => {
+  it('does so too while the current segment has no step yet', () => {
     renderDetail(withRun({ ...failedRun, steps: [] }, { segment: 2 }));
-    expect(note()).toBe('The steps of segment 2. The steps of the earlier segment are not shown.');
+    expect(heading(/^Segment 2 /)?.textContent).toBe('Segment 2 0 steps');
     expect(screen.queryByRole('table')).toBeNull();
   });
 
-  it('has no such line for a run whose steps are all there', () => {
+  it('draws the segments whose borders are known', () => {
+    const wake_ups = quarantinedDurableRun.wake_ups.slice(0, 1).map(turn => ({ ...turn, ended_how: 'NEW_SEGMENT' as const }));
+    renderDetail(withRun({ ...quarantinedDurableRun, wake_ups }, { segment: 2 }));
+    const items = within(screen.getByRole('list', { name: 'Segments' })).getAllByRole('listitem');
+    expect(items.map(item => item.textContent)).toEqual([expect.stringMatching(/^segment 1: 30\.0s/), expect.stringMatching(/^segment 2: .* so far/)]);
+    expect(items[1]?.getAttribute('aria-current')).toBe('true');
+  });
+
+  it('has no segment for a run whose steps are all there', () => {
     renderDetail(quarantinedDurableRun);
     renderDetail(waitingGraphRun);
-    expect(note()).toBeUndefined();
+    expect(heading(/^Segment/)).toBeNull();
+  });
+});
+
+describe('the timeline of a durable function', () => {
+  it('has a row for the code and for each step, with the attempts and the error', async () => {
+    renderDetail(quarantinedDurableRun);
+    const rows = within(await screen.findByRole('list', { name: 'Timeline' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(6);
+    expect(rows[0]?.textContent).toMatch(/^code4 turns/);
+    expect(rows[1]?.textContent).toContain('· 2 attempts');
+    expect(rows[2]?.textContent).toContain('CLAIM_REJECTED');
+    expect(rows[5]?.textContent).toContain('approval or end request or steps 2, 4');
+  });
+
+  it('puts a signal that no wait took on the row of the code', async () => {
+    renderDetail(quarantinedDurableRun);
+    const [code] = within(await screen.findByRole('list', { name: 'Timeline' })).getAllByRole('listitem');
+    expect(code?.textContent).toMatch(/note, arrived .*: in the buffer/);
+    expect(screen.getByText('signal in the buffer')).toBeTruthy();
+  });
+
+  it('opens the child run of a step', async () => {
+    const opened = renderDetail(quarantinedDurableRun);
+    const timeline = await screen.findByRole('list', { name: 'Timeline' });
+    fireEvent.click(within(timeline).getByRole('link', { name: 'ship_order' }));
+    expect(opened.map(run => run.runId)).toEqual([quarantinedDurableRun.steps[3]?.child_workflow_run_id]);
+  });
+
+  it('says how long the code held a seat', () => {
+    renderDetail(quarantinedDurableRun);
+    expect(screen.getByText(/^seat held/).textContent).toMatch(/^seat held4\.88sfree/);
+  });
+
+  it('gives no seat time while older turns are left out', () => {
+    renderDetail(failedRun);
+    expect(screen.queryByText(/^seat held/)).toBeNull();
+  });
+
+  it('shows the error of a read that failed', async () => {
+    stubServer({ '/meta': actingMeta });
+    renderWithQueries(<WorkflowDetailBody detail={quarantinedDurableRun} onOpen={() => undefined} />);
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('list', { name: 'Timeline' })).toBeNull();
+  });
+});
+
+describe('the failure of a run', () => {
+  it('stands at the top with its code', () => {
+    renderDetail(failedRun);
+    expect(screen.getByLabelText('Failure').textContent).toContain(failedRun.run.failure.code);
   });
 });
 
@@ -280,7 +339,6 @@ describe('the nodes and the steps of a run', () => {
     const rows = within(table).getAllByRole('row').slice(1);
     expect(rows.map(row => row.firstElementChild?.textContent)).toEqual(['2', '4', '5']);
     expect(rows[0]?.textContent).toContain('CLAIM_REJECTED');
-    expect(screen.getByRole('list', { name: '5 steps' })).toBeTruthy();
   });
 
   it('says when a step wakes or gives up, and nothing for a step with no time', () => {
