@@ -149,6 +149,59 @@ async fn a_claim_under_permits_says_that_more_can_be_due_as_long_as_it_claims() 
     );
 }
 
+/// A queue whose permits are all taken is left out of the claim. When the other queues
+/// hold nothing due, the claim must not say that nothing is due: a due entry can wait
+/// for a permit. The later due time of the other queues stays known.
+#[tokio::test]
+async fn a_claim_that_leaves_out_a_queue_without_a_permit_says_so() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let mut routes = Vec::new();
+    for (queue, queue_priority) in [("capped", 30), ("default", 50)] {
+        let queue_id = fx.ids.queues[queue];
+        routes.push(ClaimRouteInput {
+            route_id: route_id_for(&client, queue_id, 1).await,
+            queue_id,
+            queue_priority,
+            execution_mode: ExecutionMode::Isolated,
+        });
+    }
+    let claim = || {
+        let request = ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: routes.clone(),
+            limit: ClaimLimit::from_constant(16),
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
+        };
+        let core = &fx.core;
+        async move {
+            let outcome = claim_attempts(core, StatementLog::Off, &request)
+                .await
+                .expect("the claim");
+            (outcome.claimed.len(), outcome.left)
+        }
+    };
+    // The cap of the queue is 4: the fifth attempt waits for a permit.
+    for _ in 0..5 {
+        let _sent = send_plain(&fx, "capped_task", b"{}").await;
+    }
+    assert_eq!(claim().await, (4, LeftInRoutes::MoreCanBeDue));
+    assert_eq!(
+        claim().await,
+        (0, LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits))
+    );
+
+    send_due_after(&fx.core, fx.period_14d_class, "plain_task", SOONER).await;
+    let (claimed, left) = claim().await;
+    let LeftInRoutes::QueueWithoutPermit(next_due @ NextDue::At(_)) = left else {
+        panic!("the later due time of the other queue, not {left:?}");
+    };
+    assert_eq!(claimed, 0);
+    assert_next_due(LeftInRoutes::NoneDue(next_due), SOONER);
+}
+
 #[tokio::test]
 async fn a_claim_of_wake_ups_answers_the_first_later_due_time_of_its_routes() {
     let cfg = HarnessConfig::default().with_workflow(durable_spec("dur.sleeps"));

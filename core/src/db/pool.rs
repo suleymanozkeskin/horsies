@@ -154,9 +154,6 @@ pub(crate) use server_planner_settings;
 ///   the next `ANALYZE` of the table. Without this setting, such a plan can be a
 ///   whole-table read that goes on after the table has grown. A table without a
 ///   useful index is still read whole, so such a table must stay small.
-///   One known statement does not keep the rule, with or without the setting: the
-///   fleet read of the claimed and parked attempts, 3.6 ms at 100,000 waiting
-///   attempts.
 ///   Measured: one claim over 40 routes, plan made on a queue of one row, then
 ///   20,000 due attempts and no `ANALYZE`, PostgreSQL 18.7, median of 9 claims:
 ///   107 to 111 ms without the setting, 1.1 to 1.3 ms with it. After an `ANALYZE`:

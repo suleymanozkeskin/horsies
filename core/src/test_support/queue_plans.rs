@@ -1,13 +1,13 @@
-//! The plan of a statement on a wake-up queue with many waiting entries, under the
-//! session settings of the core.
+//! The plan of a statement on a queue with many waiting entries, under the session
+//! settings of the core.
 
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use crate::db::KEPT_SESSION_SETUP_SQL;
 
-/// The waiting wake-ups of [`fill_wake_up_queue`]: many pages of the table, and a
-/// fill time far below one second.
-const WAITING_WAKE_UPS: i32 = 5_000;
+/// The waiting entries of a filled queue: many pages of the table, and a fill time far
+/// below one second.
+const WAITING_ENTRIES: i32 = 5_000;
 
 /// Fills the wake-up queue with due waiting entries on ten routes, the first of
 /// them on a paused queue, and reads the statistics of the tables. The rows name
@@ -27,7 +27,7 @@ pub(crate) async fn fill_wake_up_queue(client: &Client) {
              INSERT INTO horsies.horsies_wake_up_queue \
                  (workflow_run_id, due_at, route_id, priority, state, retention_class_id) \
              SELECT gen_random_uuid(), now() - interval '1 minute', 9001 + g % 10, 50, 1, 1 \
-             FROM generate_series(1, {WAITING_WAKE_UPS}) g; \
+             FROM generate_series(1, {WAITING_ENTRIES}) g; \
              ANALYZE horsies.horsies_wake_up_queue; \
              ANALYZE horsies.horsies_claim_routes; \
              ANALYZE horsies.horsies_queue_pauses; \
@@ -35,6 +35,29 @@ pub(crate) async fn fill_wake_up_queue(client: &Client) {
         ))
         .await
         .expect("fill the wake-up queue");
+}
+
+/// Fills the attempt queue with due waiting entries on ten routes, and reads the
+/// statistics of the tables. The rows name runs and queues that do not exist, so the
+/// session switches the foreign keys off.
+pub(crate) async fn fill_attempt_queue(client: &Client) {
+    client
+        .batch_execute(&format!(
+            "SET session_replication_role = replica; \
+             INSERT INTO horsies.horsies_claim_routes (route_id, queue_id, kind, execution_mode) \
+             SELECT 9000 + g, 9000 + g, 1, 1 FROM generate_series(1, 10) g; \
+             INSERT INTO horsies.horsies_attempt_queue \
+                 (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+                  origin, suspect_count, retention_class_id) \
+             SELECT gen_random_uuid(), now() - interval '1 minute', 9001 + g % 10, 1, 50, 1, 1, 0, \
+                    1, 0, 1 \
+             FROM generate_series(1, {WAITING_ENTRIES}) g; \
+             ANALYZE horsies.horsies_attempt_queue; \
+             ANALYZE horsies.horsies_claim_routes; \
+             RESET session_replication_role;"
+        ))
+        .await
+        .expect("fill the attempt queue");
 }
 
 /// The lines of the plan of `sql` for any values of its parameters, under the
