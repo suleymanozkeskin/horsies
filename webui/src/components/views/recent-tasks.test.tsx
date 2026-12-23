@@ -94,6 +94,38 @@ describe('the newest task runs', () => {
   });
 });
 
+describe('the newest task runs in groups', () => {
+  const groups = [
+    { name: 'send_invoice', counts: [{ status: 'COMPLETED', count: 3 }] },
+    { name: 'charge_card', counts: [{ status: 'RUNNING', count: 2 }, { status: 'COMPLETED', count: 3 }, { status: 'FAILED', count: 1 }] },
+  ];
+
+  it('shows the states and the failed share of each task, the highest share first', async () => {
+    stubServer({ [SUMMARY]: { ...answer, tasks: groups } });
+    renderPage('/tasks');
+    fireEvent.click(await screen.findByRole('radio', { name: 'by task' }));
+
+    const rows = within(await screen.findByRole('list', { name: 'Runs by task' })).getAllByRole('listitem');
+    expect(rows.map(row => row.textContent)).toEqual(['charge_card62125.0%', 'send_invoice3––0.0%']);
+    expect(rows[0]?.querySelectorAll('[data-state-of]')).toHaveLength(3);
+  });
+
+  it.each([
+    ['by task', 'charge_card', 'tasks', 'task=charge_card'],
+    ['by queue', 'charge_card', 'queues', 'queue=charge_card'],
+    ['by worker', 'worker 7', 'workers', 'worker=7'],
+  ])('goes to the runs of a group: %s', async (label, name, member, filter) => {
+    const counts = [{ status: 'COMPLETED', count: 1 }];
+    const server = stubServer({ [SUMMARY]: { ...answer, [member]: [{ name: name.replace('worker ', ''), counts }] } });
+    renderPage('/tasks');
+    fireEvent.click(await screen.findByRole('radio', { name: label }));
+    fireEvent.click(await screen.findByRole('button', { name }));
+
+    await waitFor(() => expect(asked(server, filter)).toBe(true));
+    expect(screen.getByRole('radio', { name: 'runs' }).getAttribute('aria-checked')).toBe('true');
+  });
+});
+
 describe('the chart of the ends', () => {
   it('gives the counts of each part in words, and says when no run ended', () => {
     const part = { from: '2026-12-12T10:00:00.000000Z', completed: 3, failed: 1, cancelled: 0, deadline_passed: 0 };

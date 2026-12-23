@@ -13,6 +13,7 @@ import { SelectCombobox, type SelectOption } from '@/components/ui/select-combob
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EndsChart, endsKey } from '@/components/views/ends-chart';
 import { NoRows, ReadPart } from '@/components/views/read-states';
+import { RunGroups, type GroupBy } from '@/components/views/run-groups';
 import { RunLink, type RunToOpen } from '@/components/views/run-trail';
 import { Key, markStyle, StateChip, type KeyItem } from '@/components/views/shared';
 import { TaskDetailPanel } from '@/components/views/task-detail';
@@ -415,15 +416,10 @@ function WindowLine({ window }: { window: NewestWindow }): ReactNode {
   );
 }
 
-/** The newest runs. `onOpen` opens a run on a page of its own; a click on a
- * row shows it beside the list. */
-export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
-  const [filters, setFilters] = useState<RecentFilters>(NO_FILTERS);
-  const [sort, setSort] = useState<RecentSort>(NEWEST_FIRST);
-  const [rows, setRows] = useState(PAGE_ROWS);
-  const [selected, setSelected] = useState<string | null>(null);
+/** The newest runs, their counts and their groups, for `filters`. */
+function useRecentTasks(filters: RecentFilters, sort: RecentSort, rows: number) {
   const asked = recentQuery(filters, sort, rows);
-  const query = useQuery({
+  return useQuery({
     queryKey: ['recent-tasks', asked],
     queryFn: () => getRecentTasks(asked),
     // A new filter keeps the rows of the last one until its answer is here.
@@ -431,8 +427,45 @@ export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void })
     refetchInterval: ({ state }) =>
       whileLive(state.data?.statuses.some(({ status, count }) => count > 0 && !END.has(status)) ?? false, LIVE_LIST_REFRESH_MS),
   });
+}
+
+/** The newest runs by their task, queue or worker. `onPick` gets the filter of
+ * the group of a click. It reads the same answer as the runs with no filter. */
+export function RecentGroups({ by, onPick }: { by: GroupBy; onPick: (filters: RecentFilters) => void }): ReactNode {
+  const query = useRecentTasks(NO_FILTERS, NEWEST_FIRST, PAGE_ROWS);
+  return (
+    <ReadPart query={query}>
+      {answer =>
+        hasRuns(answer) ? (
+          <div className="flex flex-col gap-3">
+            <WindowLine window={answer.window} />
+            <RunGroups answer={answer} by={by} onPick={name => onPick({ ...NO_FILTERS, [by]: name })} />
+          </div>
+        ) : (
+          <FirstVisit />
+        )
+      }
+    </ReadPart>
+  );
+}
+
+/** The newest runs. `onOpen` opens a run on a page of its own; a click on a
+ * row shows it beside the list. */
+export function RecentTaskRuns({
+  filters,
+  onFilters,
+  onOpen,
+}: {
+  filters: RecentFilters;
+  onFilters: (filters: RecentFilters) => void;
+  onOpen: (run: RunToOpen) => void;
+}): ReactNode {
+  const [sort, setSort] = useState<RecentSort>(NEWEST_FIRST);
+  const [rows, setRows] = useState(PAGE_ROWS);
+  const [selected, setSelected] = useState<string | null>(null);
+  const query = useRecentTasks(filters, sort, rows);
   const change = (next: Partial<RecentFilters>): void => {
-    setFilters({ ...filters, ...next });
+    onFilters({ ...filters, ...next });
     setRows(PAGE_ROWS);
   };
   const noRows = recentFilterWords(filters);

@@ -25,9 +25,9 @@ export function LoadingRows(): ReactNode {
     <div role="status" aria-label="loading" className="flex animate-pulse flex-col">
       {ROW_SHAPES.map(([name, value]) => (
         <span key={name} className="flex h-9 items-center gap-3 border-t border-hairline first:border-t-0" aria-hidden>
-          <i className="size-3 shrink-0 rounded-sm bg-foreground/10" />
-          <i className="h-2.5 rounded-full bg-foreground/10" style={{ width: `${name}%` }} />
-          <i className="ml-auto h-2.5 rounded-full bg-foreground/10" style={{ width: `${value}%` }} />
+          <i className="size-3 shrink-0 rounded-sm bg-surface-muted" />
+          <i className="h-2.5 rounded-full bg-surface-muted" style={{ width: `${name}%` }} />
+          <i className="ml-auto h-2.5 rounded-full bg-surface-muted" style={{ width: `${value}%` }} />
         </span>
       ))}
     </div>
