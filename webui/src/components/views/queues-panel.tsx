@@ -3,18 +3,18 @@
 
 import type { ReactNode } from 'react';
 
-import { useQuery } from '@tanstack/react-query';
+import { CircleX } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
 import { CommandButton, Effect } from '@/components/views/command-button';
 import { NoRows, ReadPart } from '@/components/views/read-states';
 import { Chip, Key, markStyle, type KeyItem } from '@/components/views/shared';
+import { useFleet } from '@/hooks/use-fleet';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { queueLoads, queueSize, type Count, type CoverageGap, type QueueLoad } from '@/lib/queue-load';
-import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { statusLabel } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
-import { commandQueue, getFleet } from '@/services/api';
+import { commandQueue } from '@/services/api';
 
 const HELD: KeyItem = { label: 'held', color: 'var(--info)', hint: 'Tasks that a worker claimed or runs.' };
 const WAITING: KeyItem = { label: 'waits for a seat', color: 'var(--phase-enqueued-fill)', hint: 'Due tasks and turns that a worker can claim now.' };
@@ -55,18 +55,15 @@ function QueueRow({ queue, most, canAct }: { queue: QueueLoad; most: number; can
   const { name, held, waiting, parked, oldestMs, gaps, pausedAt } = queue;
   const isPaused = pausedAt !== null;
   return (
-    <li className={cn(COLUMNS, 'min-h-9 border-t border-hairline py-1 text-xs')}>
+    <li className={cn(COLUMNS, 'min-h-9 border-t border-hairline py-1 text-xs', gaps.length > 0 && 'bg-error-bg')}>
       <span className="truncate font-mono text-sm font-semibold" title={name}>
         {name}
       </span>
       <span className="flex min-w-0 flex-col gap-1">
         {queueSize(queue) > 0 && <QueueBar queue={queue} most={most} />}
-        {(gaps.length > 0 || isPaused) && (
-          <span className="flex flex-wrap gap-1.5">
-            {isPaused && <Chip label="paused" color="var(--warning)" hint={`Paused since ${formatTime(pausedAt)}. No worker claims from it.`} />}
-            {gaps.map(({ execution, why }) => (
-              <Chip key={execution} label={`${GAP_WORDS[why].label}: ${statusLabel(execution)}`} color="var(--error)" hint={`${GAP_WORDS[why].hint}: ${statusLabel(execution)}.`} />
-            ))}
+        {isPaused && (
+          <span className="flex">
+            <Chip label="paused" color="var(--warning)" hint={`Paused since ${formatTime(pausedAt)}. No worker claims from it.`} />
           </span>
         )}
       </span>
@@ -100,6 +97,16 @@ function QueueRow({ queue, most, canAct }: { queue: QueueLoad; most: number; can
           refreshKeys={['fleet']}
         />
       </span>
+      {gaps.length > 0 && (
+        <span className="col-span-4 col-start-2 flex flex-wrap gap-x-4 gap-y-1">
+          {gaps.map(({ execution, why }) => (
+            <Hint key={execution} text={`${GAP_WORDS[why].hint}: ${statusLabel(execution)}.`} className="inline-flex items-center gap-1.5">
+              <CircleX className="size-3.5 shrink-0 text-error" aria-hidden />
+              {GAP_WORDS[why].label}: {statusLabel(execution)}
+            </Hint>
+          ))}
+        </span>
+      )}
     </li>
   );
 }
@@ -128,7 +135,7 @@ function QueueRows({ queues, canAct }: { queues: QueueLoad[]; canAct: boolean })
 }
 
 export function QueuesPanel({ canAct }: { canAct: boolean }): ReactNode {
-  const query = useQuery({ queryKey: ['fleet'], queryFn: getFleet, refetchInterval: SNAPSHOT_REFRESH_MS });
+  const query = useFleet();
   return (
     <section className="flex flex-col gap-2" aria-label="Queues">
       <div className="flex flex-wrap items-center justify-between gap-2">

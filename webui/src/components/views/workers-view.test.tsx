@@ -5,7 +5,7 @@ import { seatsOfChild } from '@/components/views/child-processes';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { calledUrls, stubServer, type Answers } from '@/test/render';
 import { renderPage } from '@/test/render-page';
-import { actingMeta, commandAnswer, fleetNow, noRecentTasks, recentTasks, workerFacts, workerLoad } from '@/test/server-views';
+import { actingMeta, childExits, commandAnswer, fleetNow, noRecentTasks, recentTasks, workerFacts, workerLoad } from '@/test/server-views';
 
 const live = workerFacts.workers.find(worker => worker.liveness.kind === 'live')!;
 
@@ -13,6 +13,7 @@ function show(path: string, changes: Answers = {}) {
   const server = stubServer({
     '/meta': actingMeta,
     '/fleet': fleetNow,
+    '/workers/incidents': childExits,
     '/workers': workerFacts,
     '/history': workerLoad,
     '/tasks/recent-summary': recentTasks,
@@ -44,7 +45,8 @@ describe('the workers page', () => {
     show('/workers');
     for (const worker of workerFacts.workers) {
       const name = `worker ${worker.worker_id}`;
-      expect((await screen.findByRole('link', { name })).getAttribute('href')).toBe(`/workers/${worker.worker_id}`);
+      const links = await screen.findAllByRole('link', { name });
+      expect(new Set(links.map(link => link.getAttribute('href')))).toEqual(new Set([`/workers/${worker.worker_id}`]));
     }
     const ended = within(screen.getByRole('region', { name: 'Ended workers' }));
     expect(ended.getAllByRole('listitem')).toHaveLength(workerFacts.workers.filter(({ liveness }) => liveness.kind === 'stopped' || liveness.kind === 'dead').length);
@@ -63,6 +65,19 @@ describe('the workers page', () => {
     const queues = within(await screen.findByRole('list', { name: 'Queues' }));
     expect(queues.getAllByRole('listitem')[1]?.textContent).toContain('no worker: shared async');
     expect(queues.getAllByRole('listitem')[0]?.textContent).toContain('no seat: shared async');
+  });
+
+  it('shows the child processes that died by worker and exit, a square for each death', async () => {
+    show('/workers');
+    const rows = within(await screen.findByRole('list', { name: 'Child processes that died' })).getAllByRole('listitem');
+    expect(rows.map(row => row.textContent)).toEqual([expect.stringMatching(/^worker 7signal 9killed3/), expect.stringMatching(/^worker 7exit not seen3/)]);
+    expect(rows[0]?.querySelectorAll('i')).toHaveLength(3);
+  });
+
+  it('has no part for deaths while no child process died', async () => {
+    show('/workers', { '/workers/incidents': { groups: [] } });
+    await screen.findByRole('list', { name: 'Queues' });
+    await waitFor(() => expect(screen.queryByText('Child processes that died')).toBeNull());
   });
 
   it('pauses a queue, and resumes a paused one', async () => {

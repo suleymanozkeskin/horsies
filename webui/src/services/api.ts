@@ -2,6 +2,7 @@
 
 import { apiGet, type QueryParams } from '@/lib/http';
 import type {
+  ChildExits,
   BusiestKeys,
   DataSchedule,
   Fleet,
@@ -64,6 +65,9 @@ export const listRunLimits = (params: QueryParams): Promise<Page<RunLimit>> =>
 
 export const listSchedules = (params: QueryParams): Promise<Page<DataSchedule>> =>
   apiGet<Page<DataSchedule>>('/schedules', params);
+
+/** The deaths of child processes, by worker and exit kind. */
+export const getChildExits = (): Promise<ChildExits> => apiGet<ChildExits>('/workers/incidents');
 
 /** What the whole cluster does now: one reading for all viewers. */
 export const getFleet = (): Promise<Fleet> => apiGet<Fleet>('/fleet');

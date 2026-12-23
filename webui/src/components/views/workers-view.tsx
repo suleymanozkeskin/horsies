@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
 import { Hint } from '@/components/ui/hint';
+import { ChildDeaths } from '@/components/views/child-deaths';
 import { ChildProcesses, SEATS_KEY } from '@/components/views/child-processes';
 import { QueuesPanel } from '@/components/views/queues-panel';
 import { NoRows, ReadPart } from '@/components/views/read-states';
@@ -144,6 +145,7 @@ export function WorkersView(): ReactNode {
     <div className="grid gap-x-8 gap-y-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <div className="flex min-w-0 flex-col gap-6">
         <QueuesPanel canAct={canAct} />
+        <ChildDeaths />
         <EndedWorkers workers={workers} />
       </div>
       <div className="flex min-w-0 flex-col gap-4">
