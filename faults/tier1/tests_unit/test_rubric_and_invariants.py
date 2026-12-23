@@ -9116,11 +9116,12 @@ def test_lost_attempt_end_span_follows_the_core() -> None:
     ).read_text(encoding='utf-8')
     assert 'self.beat_interval.saturating_add(self.child_kill_wait)' in liveness_rs
 
-    # The documented times of the default settings: 185 s, then 35 s.
+    # The profile sets self_stop_after to 150 s and liveness_margin to 10 s, so its death span is
+    # not the one of the default settings of a worker (185 s).
     default = load_profile_timing('default-bounds')
-    assert default.death_span_s == 185.0
+    assert default.death_span_s == 195.0
     assert default.settle_span_ms == 35_000
-    assert default.lost_attempt_end_span_s == 220.0
+    assert default.lost_attempt_end_span_s == 230.0
 
 
 def test_caller_work_bound_pinned_to_core() -> None:
