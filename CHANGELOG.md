@@ -263,13 +263,15 @@ before you upgrade a 0.8 deployment.
 - **Exit codes of `horsies worker`.** The exit code names the cause, from the
   closed list `WorkerExitCode`: 0 stopped after a signal or a drain request,
   1 configuration or definition check failed, 2 the app has no worker
-  configuration, 3 incompatible schema, registration or permissions, at the
-  start or while the worker runs, 4 database unreachable at startup, 5 the
+  configuration, 3 incompatible schema, registration or permissions, or
+  child processes that cannot start, at the start or while the worker runs,
+  4 database unreachable at startup, 5 the
   worker stopped itself before its lease expired, 6 a module failed to
   import, and 64 a wrong command line. The codes 77 and 79 are removed.
   Migration: a supervisor must not restart after 1, 2, 3, 6 and 64 until the
   configuration, the code, the schema or the build changes. A restart can
-  help after 4 and 5.
+  help after 4 and 5, and after 3 when the output names a cause of the child
+  processes, such as `CHILD_START_HOOK_FAILED`.
 - **Exit codes of `horsies check`.** 0 clean, 1 findings only, 2 problems, or
   a live check that the deployment refused, 3 a transient failure, 5 the
   import of the app raised, and 64 a wrong command line. Migration: update a

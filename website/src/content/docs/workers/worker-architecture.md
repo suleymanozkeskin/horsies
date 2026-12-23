@@ -157,7 +157,7 @@ When the end of an inline step of a wake-up with a failed database call was not 
 
 ## Run the Worker under a Supervisor
 
-- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`) and 5 (`SELF_STOPPED_BY_LIVENESS`). After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. See [CLI Reference](/horsies/cli/).
+- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`) and 5 (`SELF_STOPPED_BY_LIVENESS`). After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/horsies/cli/).
 - Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
 
 ### Out-of-Memory Kills on Linux
