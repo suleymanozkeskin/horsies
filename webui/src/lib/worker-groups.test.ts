@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { sinceStart } from '@/lib/load-chart';
-import { endedWorkers, profilesOf, seatUse } from '@/lib/worker-groups';
-import { workerFacts, workerLoad } from '@/test/server-views';
+import { endedWorkers, modeSeats, profilesOf, seatUse } from '@/lib/worker-groups';
+import { fleetNow, workerFacts, workerLoad } from '@/test/server-views';
 import type { Worker, WorkerLiveness, WorkerSnapshot } from '@/types/api';
 
 const first: Worker = workerFacts.workers.find(each => each.snapshot !== null)!;
@@ -34,10 +34,30 @@ describe('the workers of the fleet', () => {
     expect(endedWorkers(WORKERS).map(each => each.worker.worker_id)).toEqual([4, 3]);
   });
 
-  it('count the seats of the workers that wrote a snapshot', () => {
-    const { seats, children } = snapshot;
-    const all = seats.isolated + seats.shared_async + seats.shared_thread;
-    expect(seatUse([WORKERS[0]!, WORKERS[4]!])).toEqual({ busy: children.reduce((sum, child) => sum + child.occupants, 0), seats: all });
+  it('have the seats of each mode, and the busy ones from the moment of the queues', () => {
+    const [child] = snapshot.children;
+    const children = (['SHARED_ASYNC', 'SHARED_ASYNC', 'SHARED_THREAD', 'SHARED_THREAD'] as const).map((mode, pid) => ({ ...child!, mode, pid }));
+    const own: Worker = { ...first, worker_id: 7, snapshot: { ...snapshot, seats: { isolated: 2, shared_async: 40, shared_thread: 3, down: 0 }, children } };
+    const modes = modeSeats(own, fleetNow);
+    expect(modes).toEqual([
+      { execution: 'ISOLATED', seats: 2, split: null, busy: 0 },
+      { execution: 'SHARED_ASYNC', seats: 40, split: { processes: 2, each: 20 }, busy: 2 },
+      { execution: 'SHARED_THREAD', seats: 3, split: null, busy: 0 },
+    ]);
+    expect(seatUse(modes)).toEqual({ busy: 2, seats: 45 });
+  });
+
+  it('have no busy number while the running work is not read, which is not zero', () => {
+    for (const fleet of [undefined, { ...fleetNow, busy_seats: { kind: 'FAILED' as const } }]) {
+      const modes = modeSeats(first, fleet);
+      expect(modes.length).toBeGreaterThan(0);
+      expect(modes.every(({ busy }) => busy === null)).toBe(true);
+      expect(seatUse(modes).busy).toBeNull();
+    }
+  });
+
+  it('have no seats before the first snapshot', () => {
+    expect(modeSeats(WORKERS[4]!, fleetNow)).toEqual([]);
     expect(seatUse([])).toEqual({ busy: 0, seats: 0 });
   });
 });

@@ -1,7 +1,7 @@
 // The model of the queues: what each one holds, what waits in it, and whether
 // a worker serves it. Pure.
 
-import type { ExecutionMode, Fleet, Part } from '@/types/api';
+import type { CapUse, ExecutionMode, Fleet, HeldTasks, Part } from '@/types/api';
 
 /** A number of the fleet reading. A part of the reading that failed gives no
  * number, which is not zero. */
@@ -13,14 +13,18 @@ export interface CoverageGap {
   why: 'unserved' | 'no_capacity';
 }
 
+export type QueueCap = { kind: 'NO_CAP' } | ({ kind: 'CAPPED' } & CapUse) | { kind: 'FAILED' };
+
+/** What the unclaimed work of a queue waits for. */
+export const WAITS = ['seat', 'cap', 'limit', 'later'] as const;
+export type Wait = (typeof WAITS)[number];
+
 export interface QueueLoad {
   name: string;
-  /** Claimed, running and cancelling. */
+  /** The claimed and running tasks and turns. */
   held: Count;
-  /** The due tasks and wake-ups that a worker can claim now. */
-  waiting: Count;
-  /** The live tasks that no worker can claim yet. */
-  parked: Count;
+  cap: QueueCap;
+  waits: Record<Wait, Count>;
   oldestMs: { kind: 'READ'; ms: number } | { kind: 'NOTHING_WAITS' } | { kind: 'FAILED' };
   gaps: CoverageGap[];
   /** `null`: the queue is not paused. */
@@ -43,15 +47,68 @@ const both = (a: Count, b: Count): Count =>
 
 const partCount = (part: Part<Counted[]>, queue: string): Count => (part.kind === 'FAILED' ? part : sumOf(part.value, queue));
 
-function heldCount({ held_tasks: held }: Fleet, queue: string, isParked: boolean): Count {
-  if (held.kind === 'FAILED') {
-    return held;
+const heldTasks = ({ held_tasks: held }: Fleet, queue: string, states: readonly HeldTasks['state'][]): Count =>
+  held.kind === 'FAILED'
+    ? held
+    : sumOf(
+        held.value.filter(each => states.includes(each.state)),
+        queue
+      );
+
+const turnsOf = ({ wake_ups }: Fleet, queue: string, which: 'held' | 'waits_for_limit_place' | 'waiting'): Count =>
+  wake_ups.kind === 'FAILED' ? wake_ups : sumOf(wake_ups.value[which], queue);
+
+function capOf({ caps }: Fleet, queue: string): QueueCap {
+  if (caps.kind === 'FAILED') {
+    return caps;
   }
-  const states = ['NOT_CLAIMABLE_YET', 'WAITS_FOR_WORKFLOW_RUN'];
-  return sumOf(
-    held.value.filter(each => states.includes(each.state) === isParked),
-    queue
-  );
+  const own = caps.value.queues.find(each => each.queue === queue);
+  return own === undefined ? { kind: 'NO_CAP' } : { kind: 'CAPPED', ...own.cap };
+}
+
+const freeOf = ({ limit, in_use }: CapUse): number => Math.max(limit - in_use, 0);
+
+/** How much more work of `queue` the caps allow now: what the cap of the queue
+ * and the cap of the cluster leave, the smaller one. */
+function roomOf({ caps }: Fleet, queue: string): number | 'NOT_READ' {
+  if (caps.kind === 'FAILED') {
+    return 'NOT_READ';
+  }
+  const own = caps.value.queues.filter(each => each.queue === queue).map(each => freeOf(each.cap));
+  return Math.min(...own, ...(caps.value.cluster === null ? [] : [freeOf(caps.value.cluster)]));
+}
+
+const NONE: Count = { kind: 'READ', count: 0, capped: false };
+
+/** The due work of a queue by what it waits for. A worker claims nothing from a
+ * paused queue; else the caps leave room for some of the work, which waits for a
+ * seat, and the rest waits for the end of another run. */
+function dueWaits(due: Count, room: number | 'NOT_READ', isPaused: boolean): Record<'seat' | 'cap' | 'later', Count> {
+  if (isPaused) {
+    return { seat: NONE, cap: NONE, later: due };
+  }
+  if (due.kind === 'FAILED' || room === 'NOT_READ') {
+    return { seat: { kind: 'FAILED' }, cap: { kind: 'FAILED' }, later: NONE };
+  }
+  const seat = Math.min(due.count, room);
+  const behind = due.count - seat;
+  return {
+    seat: { kind: 'READ', count: seat, capped: due.capped && behind === 0 },
+    cap: { kind: 'READ', count: behind, capped: due.capped && behind > 0 },
+    later: NONE,
+  };
+}
+
+function waitsOf(fleet: Fleet, queue: string, isPaused: boolean): Record<Wait, Count> {
+  const due = both(partCount(fleet.waiting_tasks, queue), turnsOf(fleet, queue, 'waiting'));
+  const { seat, cap, later } = dueWaits(due, roomOf(fleet, queue), isPaused);
+  const notDue = both(heldTasks(fleet, queue, ['NOT_CLAIMABLE_YET', 'WAITS_FOR_WORKFLOW_RUN']), partCount(fleet.later_tasks, queue));
+  return {
+    seat,
+    cap,
+    limit: both(heldTasks(fleet, queue, ['WAITS_FOR_LIMIT_PLACE']), turnsOf(fleet, queue, 'waits_for_limit_place')),
+    later: both(notDue, later),
+  };
 }
 
 function oldest({ oldest_tasks: tasks, wake_ups: wakeUps }: Fleet, queue: string): QueueLoad['oldestMs'] {
@@ -71,23 +128,23 @@ function gapsOf({ coverage }: Fleet, queue: string): CoverageGap[] {
 }
 
 const size = (count: Count): number => (count.kind === 'READ' ? count.count : 0);
-export const queueSize = ({ held, waiting, parked }: QueueLoad): number => size(held) + size(waiting) + size(parked);
+export const queueSize = ({ held, waits }: QueueLoad): number => size(held) + WAITS.reduce((sum, wait) => sum + size(waits[wait]), 0);
 
 /** Every queue that the reading names: first those that no worker serves, then
  * the fullest. */
 export function queueLoads(fleet: Fleet): QueueLoad[] {
   const covered = fleet.coverage.kind === 'READ' ? fleet.coverage.value.classes.map(each => each.queue) : [];
   const names = [...new Set([...fleet.queues, ...covered, ...fleet.paused_queues.map(each => each.queue_name)])];
-  const turns: Part<Counted[]> = fleet.wake_ups.kind === 'FAILED' ? fleet.wake_ups : { kind: 'READ', value: fleet.wake_ups.value.waiting };
+  const pausedAt = (name: string): string | null => fleet.paused_queues.find(each => each.queue_name === name)?.paused_at ?? null;
   return names
     .map(name => ({
       name,
-      held: heldCount(fleet, name, false),
-      waiting: both(partCount(fleet.waiting_tasks, name), partCount(turns, name)),
-      parked: both(heldCount(fleet, name, true), partCount(fleet.later_tasks, name)),
+      held: both(heldTasks(fleet, name, ['CLAIMED', 'RUNNING', 'CANCELLING']), turnsOf(fleet, name, 'held')),
+      cap: capOf(fleet, name),
+      waits: waitsOf(fleet, name, pausedAt(name) !== null),
       oldestMs: oldest(fleet, name),
       gaps: gapsOf(fleet, name),
-      pausedAt: fleet.paused_queues.find(each => each.queue_name === name)?.paused_at ?? null,
+      pausedAt: pausedAt(name),
     }))
     .sort((a, b) => Number(b.gaps.length > 0) - Number(a.gaps.length > 0) || queueSize(b) - queueSize(a) || a.name.localeCompare(b.name));
 }

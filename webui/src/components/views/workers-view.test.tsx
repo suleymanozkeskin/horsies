@@ -52,18 +52,28 @@ describe('the workers page', () => {
     expect(ended.getAllByRole('listitem')).toHaveLength(workerFacts.workers.filter(({ liveness }) => liveness.kind === 'stopped' || liveness.kind === 'dead').length);
   });
 
-  it('draws each child process with its state and its drain clock', async () => {
+  it('names each child process that does not simply serve', async () => {
     show('/workers');
-    const children = workerFacts.workers.flatMap(({ liveness, snapshot }) => (liveness.kind === 'live' || liveness.kind === 'draining' ? (snapshot?.children ?? []) : []));
-    for (const child of children) {
-      expect((await screen.findAllByText(new RegExp(`process ${child.pid}, `))).length).toBeGreaterThan(0);
+    const up = workerFacts.workers.filter(({ liveness }) => liveness.kind === 'live' || liveness.kind === 'draining');
+    const troubled = up.flatMap(({ snapshot }) => snapshot?.children ?? []).filter(child => child.state !== 'SERVING' || child.stuck > 0);
+    expect(troubled.length).toBeGreaterThan(0);
+    for (const child of troubled) {
+      expect((await screen.findAllByText(new RegExp(` ${child.pid} (is|has) `))).length).toBeGreaterThan(0);
     }
   });
 
-  it('says how old the seats of each profile are', async () => {
+  it('has a line for each mode with its busy seats, and their sum for the profile', async () => {
     show('/workers');
-    const [profile] = await screen.findAllByRole('heading', { name: /seats busy/ });
-    expect(profile?.textContent).toMatch(/ of \d+ seats busy, (up to )?\d+s ago$/);
+    const [modes] = await screen.findAllByRole('list', { name: 'Seats by mode' });
+    await waitFor(() => expect(modes?.textContent).toMatch(/\d+ \/ \d+/));
+    const [profile] = screen.getAllByRole('heading', { name: /seats busy/ });
+    expect(profile?.textContent).toMatch(/\d+ of \d+ seats busy$/);
+  });
+
+  it('shows the cap of a queue, and what its work waits for', async () => {
+    show('/workers');
+    const rows = within(await screen.findByRole('list', { name: 'Queues' })).getAllByRole('listitem');
+    expect(rows[2]?.textContent).toContain('11 of 12 held1 wait for a seat≥199,999 wait for the cap6 wait for a limit place8 not claimable yet');
   });
 
   it('alerts for a queue that no worker serves', async () => {
@@ -108,6 +118,13 @@ describe('the page of one worker', () => {
     expect(calledUrls(server).some(url => url.includes(`worker=${live.worker_id}`) && url.includes('status=RUNNING'))).toBe(true);
     expect(await screen.findByRole('group', { name: `Load of worker ${live.worker_id}` })).toBeTruthy();
     expect(await send(server, document.body, 'Drain worker', 'drain the worker')).toMatch(new RegExp(`/workers/${live.worker_id}/drain$`));
+  });
+
+  it('has the seats of each child process, and how old they are', async () => {
+    show(`/workers/${live.worker_id}`);
+    const children = within(await screen.findByRole('list', { name: 'Child processes' }));
+    expect(children.getAllByRole('listitem')).toHaveLength(live.snapshot!.children.length);
+    expect(screen.getByText(/^, \d+s ago$/)).toBeTruthy();
   });
 
   it('says when no run is on it', async () => {

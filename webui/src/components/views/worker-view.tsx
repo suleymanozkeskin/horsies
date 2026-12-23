@@ -140,7 +140,7 @@ function Snapshot({ worker }: { worker: Worker }): ReactNode {
         <h2 className="text-sm font-semibold">
           Child processes
           <span className="font-normal text-muted-foreground tabular-nums">
-            <SeatsAge snapshots={[snapshot.snapshot_at]} />
+            <SeatsAge snapshotAt={snapshot.snapshot_at} />
           </span>
         </h2>
         <Key items={SEATS_KEY} />
