@@ -1622,6 +1622,7 @@ export interface WorkerFacts {
   readonly memoryBytes?: number | undefined;
   readonly childrenMemoryBytes?: number | undefined;
   readonly cpuMillicores?: number | undefined;
+  readonly childrenCpuMillicores?: number | undefined;
   readonly attemptsRunning: number;
   readonly attemptsClaimed: number;
   readonly wakeUpsRunning: number;

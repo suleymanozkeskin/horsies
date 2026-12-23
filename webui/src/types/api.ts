@@ -707,8 +707,9 @@ export interface LimitLoad {
   points: LimitLoadPoint[];
 }
 
-/** The load of every limit over the newest task runs. Workflow runs are not
- *  in it: they keep no time of their place. */
+/** The load of every limit over the time of the newest task runs, with the runs
+ *  that waited before it. An ended workflow run is not in it: it keeps no time
+ *  of its place. */
 export type LimitLoadAnswer =
   | { kind: 'EMPTY' }
   | { kind: 'NEWEST'; runs: number; oldest_sent_at: Instant; as_of: Instant; limits: LimitLoad[] };
@@ -806,6 +807,7 @@ export interface WorkerSnapshot {
   memory_bytes: number | null;
   children_memory_bytes: number | null;
   cpu_millicores: number | null;
+  children_cpu_millicores: number | null;
   attempts_running: number;
   attempts_claimed: number;
   wake_ups_running: number;
@@ -851,6 +853,7 @@ export interface LoadPoint {
   attempts_claimed: number;
   /** `null`: no snapshot of the bucket has the value. */
   cpu_millicores: number | null;
+  children_cpu_millicores: number | null;
   memory_bytes: number | null;
   children_memory_bytes: number | null;
 }

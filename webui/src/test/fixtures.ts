@@ -347,6 +347,7 @@ export const workers: Worker[] = [
       memory_bytes: 1_000_000,
       children_memory_bytes: null,
       cpu_millicores: 250,
+      children_cpu_millicores: 1_500,
       attempts_running: 3,
       attempts_claimed: 1,
       wake_ups_running: 0,
