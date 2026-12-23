@@ -5,12 +5,12 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { stepsAround } from '@/components/views/quarantine-panel';
 import type { RunToOpen } from '@/components/views/run-trail';
 import { dueText, nodeNames, waitsForText } from '@/components/views/step-table';
 import {
   codeStage,
   holdLines,
-  quarantineLine,
   segmentSegments,
   WorkflowDetailBody,
 } from '@/components/views/workflow-detail';
@@ -76,6 +76,27 @@ describe('what holds a run', () => {
     expect(detail).toContain('review_claim');
   });
 
+  it('marks the step that the quarantine names, between the steps around it', () => {
+    renderDetail(quarantinedDurableRun);
+    const panel = within(screen.getByRole('region', { name: 'Quarantine' }));
+    expect(panel.getByRole('heading').textContent).toBe('the code differs from the record at step 2');
+    const steps = within(panel.getByRole('list', { name: 'The record' })).getAllByRole('listitem');
+    expect(steps.map(step => step.textContent?.[0])).toEqual(['1', '2', '3']);
+    expect(steps.map(step => step.getAttribute('aria-current'))).toEqual([null, 'step', null]);
+  });
+
+  it('shows no step for a reason that is about none, and for a step that the record does not hold', () => {
+    expect(stepsAround(quarantinedDurableRun.steps, null)).toEqual([]);
+    expect(stepsAround(quarantinedDurableRun.steps, 99)).toEqual([]);
+    expect(stepsAround(quarantinedDurableRun.steps, 1).map(step => step.step_seq)).toEqual([1, 2]);
+    expect(stepsAround(quarantinedDurableRun.steps, 5).map(step => step.step_seq)).toEqual([4, 5]);
+  });
+
+  it('has no quarantine for a run that moves', () => {
+    renderDetail(waitingGraphRun);
+    expect(screen.queryByRole('region', { name: 'Quarantine' })).toBeNull();
+  });
+
   // guarantee: E05p
   it('says that a quarantined run holds a limit place', () => {
     renderDetail(quarantinedDurableRun);
@@ -96,10 +117,6 @@ describe('what holds a run', () => {
     ]);
     expect(holdLines({ ...free, limit_place: 'WAITS_FOR_PLACE' })).toEqual(['Waits for a place of its run limit.']);
     expect(holdLines(quarantinedDurableRun.run)).toEqual(['limit place held by a quarantined run']);
-    expect(quarantineLine(quarantinedDurableRun.run)).toBe(
-      'Quarantined: journal mismatch. An operator unblocks it after the cause is fixed.'
-    );
-    expect(quarantineLine(free)).toBeNull();
     // The pause of a run that ended holds nothing any more.
     expect(holdLines(failedRun.run)).toEqual([]);
   });
@@ -159,6 +176,24 @@ describe('the operator actions of a run', () => {
     ]);
   });
 
+  it('moves a run to the version that the operator writes, and to no other text', async () => {
+    const run = withRun(quarantinedDurableRun, { allowed_commands: ['MOVE_TO_VERSION'] });
+    const server = stubServer({ '/meta': actingMeta, '/timing': stepTiming, '/commands/move_to_version': commandAnswer });
+    renderWithQueries(<WorkflowDetailBody detail={run} onOpen={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Move to version' }));
+    fireEvent.change(screen.getByLabelText('Reason for Move to version'), { target: { value: 'fixed' } });
+    const confirm = screen.getByRole('button', { name: 'Confirm Move to version' });
+    for (const text of ['', '0', '-1', '1.5', 'v4']) {
+      fireEvent.change(screen.getByLabelText('Version'), { target: { value: text } });
+      expect(confirm.hasAttribute('disabled')).toBe(true);
+    }
+    fireEvent.change(screen.getByLabelText('Version'), { target: { value: '4' } });
+    fireEvent.click(confirm);
+    const sent = () => server.mock.calls.find(([url]) => String(url).endsWith('/commands/move_to_version'));
+    await waitFor(() => expect(sent()).toBeDefined());
+    expect(JSON.parse(String((sent()?.[1] as RequestInit).body))).toEqual({ reason: 'fixed', version: 4 });
+  });
+
   // guarantee: E02p
   it('offers only the commands that the state of the run allows', async () => {
     renderDetail(quarantinedDurableRun);
@@ -206,6 +241,12 @@ describe('where the code of a run stands', () => {
   it('says waiting while the next turn is due later: a sleep, or a delayed start', () => {
     expect(stageOf({ ...wakeUp, queue_state: 'WAITING' }, dueMs - 1)).toBe('waiting');
     expect(stageOf({ ...wakeUp, queue_state: 'ARRIVES_WHEN_DUE' }, dueMs - 1)).toBe('waiting');
+  });
+
+  it('says nothing while a quarantine holds the run, although its deadline is a timer', () => {
+    const held = withRun(quarantinedDurableRun, { wake_up: { ...wakeUp, queue_state: 'ARRIVES_WHEN_DUE' } }).run;
+    expect(codeStage(held, dueMs - 1)).toBeNull();
+    expect(codeStage({ ...held, wake_up: wakeUp }, dueMs)).toBe('running');
   });
 
   it('marks the stage in the line, with the worker of a running turn', () => {
@@ -298,6 +339,53 @@ describe('the timeline of a durable function', () => {
     renderWithQueries(<WorkflowDetailBody detail={quarantinedDurableRun} onOpen={() => undefined} />);
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(screen.queryByRole('list', { name: 'Timeline' })).toBeNull();
+  });
+});
+
+describe('the drawing of a graph', () => {
+  const childId = waitingGraphRun.steps[3]?.child_workflow_run_id ?? '';
+  const answers = { '/meta': actingMeta, '/timing': stepTiming, [`/workflows/${childId}`]: quarantinedDurableRun };
+
+  function renderGraph(detail: WorkflowDetail = waitingGraphRun): RunToOpen[] {
+    stubServer(answers);
+    const opened: RunToOpen[] = [];
+    renderWithQueries(<WorkflowDetailBody detail={detail} onOpen={run => opened.push(run)} />);
+    return opened;
+  }
+
+  it('counts the nodes of each state and shows what the longest chain spent its time on', async () => {
+    renderGraph();
+    const counts = within(await screen.findByRole('list', { name: 'Nodes by state' })).getAllByRole('listitem');
+    expect(counts.map(item => item.textContent)).toEqual(['2pending', '2started', '1succeeded']);
+    expect(screen.getByRole('group', { name: 'Longest chain' }).textContent).toMatch(/waits for a signal|child run/);
+  });
+
+  it('shows the selected node, and opens its run', async () => {
+    const opened = renderGraph();
+    fireEvent.click(await screen.findByRole('button', { name: /^ship: / }));
+    const panel = within(screen.getByRole('region', { name: 'Selected node' }));
+    expect(panel.getByRole('heading', { name: 'ship' })).toBeTruthy();
+    fireEvent.click(panel.getByRole('link', { name: 'Open its run' }));
+    expect(opened.map(run => run.runId)).toEqual([childId]);
+  });
+
+  it('selects the first failed node by itself, and none when no node failed', async () => {
+    const steps = waitingGraphRun.steps.map(step => (step.step_seq === 3 ? { ...step, state: 'FAILED' as const } : step));
+    const { unmount } = (stubServer(answers), renderWithQueries(<WorkflowDetailBody detail={{ ...waitingGraphRun, steps }} onOpen={() => undefined} />));
+    expect((await screen.findByRole('region', { name: 'Selected node' })).textContent).toContain('charge');
+    unmount();
+    renderGraph();
+    await screen.findByRole('button', { name: /^ship: / });
+    expect(screen.queryByRole('region', { name: 'Selected node' })).toBeNull();
+  });
+
+  it('has a timeline with the steps of a child run, and closes them', async () => {
+    renderGraph();
+    fireEvent.click(await screen.findByRole('radio', { name: 'timeline' }));
+    const rows = () => within(screen.getByRole('list', { name: 'Timeline' })).getAllByRole('listitem');
+    await waitFor(() => expect(rows()).toHaveLength(10));
+    fireEvent.click(screen.getByRole('button', { name: 'Steps of ship', expanded: true }));
+    expect(rows()).toHaveLength(5);
   });
 });
 

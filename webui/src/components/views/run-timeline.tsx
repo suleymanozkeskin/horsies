@@ -4,10 +4,13 @@
 
 import { useState, type ReactNode } from 'react';
 
+import { ChevronRight } from 'lucide-react';
+
 import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { LogAxis } from '@/components/views/log-axis';
 import { runOfStep, STEP_MARKS } from '@/components/views/marks';
+import { StepMark } from '@/components/views/state-mark';
 import { RunLink, type RunToOpen } from '@/components/views/run-trail';
 import { Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { SIGNAL_MARKS, signalKey, signalMark, signalWords } from '@/components/views/signals';
@@ -28,6 +31,8 @@ import {
   type Timeline,
   type TimelinePhase,
   type TimelineRow,
+  workSpans,
+  type ChildTimes,
 } from '@/lib/run-timeline';
 import { instantMs } from '@/lib/time-text';
 import { cn } from '@/lib/utils';
@@ -58,6 +63,13 @@ export const TIMELINE_MARKS: Record<TimelinePhase, KeyItem> = {
 };
 
 const PUBLISH: KeyItem = { label: 'publishes a value', color: 'var(--primary)', shape: 'diamond', hint: 'The code published a value at this time.' };
+const QUARANTINED: KeyItem = { label: 'quarantined', color: 'var(--error-dark)', hint: 'The run stopped at this time, until an operator unblocks it.' };
+const ON_CHAIN: KeyItem = {
+  label: 'on the longest chain',
+  color: 'var(--foreground)',
+  shape: 'bold text',
+  hint: 'The nodes that decided when the run ended: each one is the last that the next one waited for.',
+};
 const CUT: KeyItem = {
   label: 'time cut out',
   color: 'var(--tick)',
@@ -69,6 +81,8 @@ const THIN: ReadonlySet<TimelinePhase> = new Set(['before start', 'sleep', 'step
 
 /** How many rows of steps the timeline draws at first, and with each click. */
 const ROWS = 200;
+
+const NO_CHILD_TIMES: ChildTimes = new Map();
 
 const COLUMNS = 'grid grid-cols-[minmax(9rem,16rem)_minmax(0,1.9fr)_minmax(0,1fr)_4.5rem] items-center gap-x-5';
 
@@ -138,7 +152,7 @@ function SpanBars({ what, spans, scales }: { what: string; spans: Span[]; scales
 }
 
 function TotalBars({ what, spans, domain }: { what: string; spans: Span[]; domain: LogDomain }): ReactNode {
-  const totals = phaseTotals(spans).filter(({ phase }) => phase !== 'before start');
+  const totals = phaseTotals(workSpans(spans));
   const words = `${what}: ${totals.map(({ phase, ms }) => `${TIMELINE_MARKS[phase].label} ${formatMilliseconds(ms)}`).join(', ')}`;
   return (
     <Hint text={words} className="relative flex h-full flex-col justify-center gap-px">
@@ -169,6 +183,16 @@ function SignalDot({ signal, runEnded, scales }: { signal: Signal; runEnded: boo
   );
 }
 
+function QuarantineMark({ atMs, scales }: { atMs: number; scales: Scales }): ReactNode {
+  const words = `quarantined at ${clockTextFrom(scales.baseMs, atMs)}`;
+  return (
+    <Hint text={words} className="absolute inset-y-[5px] z-20" style={{ left: `${timePct(scales.axis, atMs)}%` }}>
+      <span className="block h-full w-2 rounded-xs ring-2 ring-background" style={markStyle(QUARANTINED)} aria-hidden />
+      <span className="sr-only">{words}</span>
+    </Hint>
+  );
+}
+
 function PublishMark({ step, scales }: { step: Step; scales: Scales }): ReactNode {
   const atMs = instantMs(step.recorded_at);
   const words = `step ${step.step_seq} published a value at ${clockTextFrom(scales.baseMs, atMs)}`;
@@ -182,7 +206,7 @@ function PublishMark({ step, scales }: { step: Step; scales: Scales }): ReactNod
 
 // ---- the rows ----
 
-function Row({ name, spans, what, scales, totalMs, children, className }: { name: ReactNode; spans: Span[]; what: string; scales: Scales; totalMs: number; children?: ReactNode; className?: string }): ReactNode {
+function Row({ name, spans, what, scales, total, children, className }: { name: ReactNode; spans: Span[]; what: string; scales: Scales; total: string; children?: ReactNode; className?: string }): ReactNode {
   return (
     <li className={cn(COLUMNS, 'h-[26px] border-t border-hairline text-xs', className)}>
       <span className="flex min-w-0 items-center gap-1.5">{name}</span>
@@ -193,29 +217,64 @@ function Row({ name, spans, what, scales, totalMs, children, className }: { name
         <Cuts axis={scales.axis} />
       </span>
       <TotalBars what={what} spans={spans} domain={scales.domain} />
-      <span className="text-right font-mono tabular-nums">{formatMilliseconds(totalMs)}</span>
+      <span className="text-right font-mono tabular-nums">{total}</span>
     </li>
   );
 }
 
-function StepName({ step, subject, attempts, onOpen }: { step: Step; subject: string; attempts: number; onOpen: (run: RunToOpen) => void }): ReactNode {
+/** What a graph adds to its timeline. */
+export interface NodeRows {
+  chain: ReadonlySet<number>;
+  childTimes: ChildTimes;
+  toggle: ChildToggle;
+}
+
+/** Opens and closes the steps of a child run. */
+export interface ChildToggle {
+  isOpen: (runId: string) => boolean;
+  onToggle: (runId: string) => void;
+}
+
+function ChildButton({ runId, subject, toggle }: { runId: string; subject: string; toggle: ChildToggle }): ReactNode {
+  const isOpen = toggle.isOpen(runId);
+  return (
+    <button
+      type="button"
+      aria-expanded={isOpen}
+      aria-label={`Steps of ${subject}`}
+      onClick={() => toggle.onToggle(runId)}
+      className="shrink-0 rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <ChevronRight className={cn('size-3.5 text-muted-foreground', isOpen && 'rotate-90')} aria-hidden />
+    </button>
+  );
+}
+
+function StepName({ row, nodes, onOpen }: { row: TimelineRow; nodes: NodeRows | null; onOpen: (run: RunToOpen) => void }): ReactNode {
+  const { step, subject, attempts, childRunId } = row;
   const run = runOfStep(step);
-  const mark = STEP_MARKS[step.state];
+  const nameClass = cn('truncate', childRunId === null && nodes?.chain.has(step.step_seq) === true && 'font-semibold');
   return (
     <>
-      <Hint text={`${mark.label}: ${mark.hint}`} className="shrink-0">
-        <span className="block size-2 rounded-full" style={markStyle(mark)} role="img" aria-label={mark.label} />
-      </Hint>
-      <span className="w-5 shrink-0 font-mono text-muted-foreground tabular-nums">{step.step_seq}</span>
-      <span className="shrink-0 text-muted-foreground">{kindWords(step.kind)}</span>
+      {childRunId !== null && <span className="w-3 shrink-0" />}
+      <StepMark state={step.state} />
+      {nodes === null && (
+        <>
+          <span className="w-5 shrink-0 font-mono text-muted-foreground tabular-nums">{step.step_seq}</span>
+          <span className="shrink-0 text-muted-foreground">{kindWords(step.kind)}</span>
+        </>
+      )}
       {run === null ? (
-        <span className="truncate" title={subject}>
+        <span className={nameClass} title={subject}>
           {subject}
         </span>
       ) : (
-        <RunLink run={{ ...run, label: subject }} onOpen={onOpen} title={subject} className="truncate underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+        <RunLink run={{ ...run, label: subject }} onOpen={onOpen} title={subject} className={cn(nameClass, 'underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring')}>
           {subject}
         </RunLink>
+      )}
+      {nodes !== null && childRunId === null && step.child_workflow_run_id !== null && (
+        <ChildButton runId={step.child_workflow_run_id} subject={subject} toggle={nodes.toggle} />
       )}
       {attempts > 1 && <span className="shrink-0 text-muted-foreground">· {attempts} attempts</span>}
       {step.error_code !== null && (
@@ -228,14 +287,16 @@ function StepName({ step, subject, attempts, onOpen }: { step: Step; subject: st
 }
 
 /** The key: each mark that the drawing has. */
-function legendOf({ code, rows, keptSignals, publishes, axis }: Timeline, runEnded: boolean): KeyItem[] {
+function legendOf({ code, rows, keptSignals, publishes, quarantinedMs, axis }: Timeline, hasChain: boolean, runEnded: boolean): KeyItem[] {
   const present = new Set([...code, ...rows.flatMap(row => row.spans)].map(({ phase }) => phase));
   const signals = [...rows.flatMap(row => (row.signal === null ? [] : [row.signal])), ...keptSignals];
   return [
     ...TIMELINE_PHASES.filter(phase => present.has(phase)).map(phase => TIMELINE_MARKS[phase]),
     ...signalKey(signals, runEnded).map((item): KeyItem => ({ ...item, label: `signal ${item.label}`, shape: 'dot' })),
     ...(publishes.length > 0 ? [PUBLISH] : []),
+    ...(quarantinedMs !== null ? [QUARANTINED] : []),
     ...(axis.cuts.length > 0 ? [CUT] : []),
+    ...(hasChain ? [ON_CHAIN] : []),
   ];
 }
 
@@ -265,8 +326,8 @@ function AxisLine({ scales }: { scales: Scales }): ReactNode {
 /** The row of the turns, with the values that the code published and the
  * signals that no step has taken. */
 function CodeRow({ run, timeline, scales }: { run: WorkflowRun; timeline: Timeline; scales: Scales }): ReactNode {
-  const { code, publishes, keptSignals } = timeline;
-  const what = run.form === 'GRAPH' ? 'engine' : 'code';
+  const { code, publishes, keptSignals, quarantinedMs } = timeline;
+  const what = 'code';
   return (
     <Row
       name={
@@ -281,12 +342,13 @@ function CodeRow({ run, timeline, scales }: { run: WorkflowRun; timeline: Timeli
       what={what}
       spans={code}
       scales={scales}
-      totalMs={spansMs(code)}
+      total={formatMilliseconds(spansMs(code))}
       className="bg-surface-muted"
     >
       {publishes.map(step => (
         <PublishMark key={step.step_seq} step={step} scales={scales} />
       ))}
+      {quarantinedMs !== null && <QuarantineMark atMs={quarantinedMs} scales={scales} />}
       {keptSignals.map((signal, place) => (
         <SignalDot key={place} signal={signal} runEnded={run.ended_at !== null} scales={scales} />
       ))}
@@ -294,15 +356,16 @@ function CodeRow({ run, timeline, scales }: { run: WorkflowRun; timeline: Timeli
   );
 }
 
-function StepRow({ row, runEnded, scales, onOpen }: { row: TimelineRow; runEnded: boolean; scales: Scales; onOpen: (run: RunToOpen) => void }): ReactNode {
-  const { step, subject, attempts, spans, wholeMs, signal } = row;
+function StepRow({ row, nodes, runEnded, scales, onOpen }: { row: TimelineRow; nodes: NodeRows | null; runEnded: boolean; scales: Scales; onOpen: (run: RunToOpen) => void }): ReactNode {
+  const { step, subject, spans, workMs, signal } = row;
   return (
     <Row
-      name={<StepName step={step} subject={subject} attempts={attempts} onOpen={onOpen} />}
-      what={`step ${step.step_seq} ${subject}`}
+      name={<StepName row={row} nodes={nodes} onOpen={onOpen} />}
+      what={nodes === null ? `step ${step.step_seq} ${subject}` : subject}
       spans={spans}
       scales={scales}
-      totalMs={wholeMs}
+      total={workMs === 0 ? STEP_MARKS[step.state].label : formatMilliseconds(workMs)}
+      className={step.state === 'SKIPPED' ? 'opacity-60' : ''}
     >
       {signal !== null && <SignalDot signal={signal} runEnded={runEnded} scales={scales} />}
     </Row>
@@ -310,13 +373,14 @@ function StepRow({ row, runEnded, scales, onOpen }: { row: TimelineRow; runEnded
 }
 
 const longestPhaseMs = ({ code, rows }: Timeline): number =>
-  Math.max(0, ...[code, ...rows.map(row => row.spans)].flatMap(spans => phaseTotals(spans).map(({ ms }) => ms)));
+  Math.max(0, ...[code, ...rows.map(row => row.spans)].flatMap(spans => phaseTotals(workSpans(spans)).map(({ ms }) => ms)));
 
-/** The timeline of a run. `timing`: the attempts of its steps. */
-export function RunTimeline({ detail, timing, nowMs, onOpen }: { detail: WorkflowDetail; timing: StepTiming; nowMs: number; onOpen: (run: RunToOpen) => void }): ReactNode {
+/** The timeline of a run. `timing`: the attempts of its steps. `nodes`: `null`
+ * for a durable function. */
+export function RunTimeline({ detail, timing, nodes, nowMs, onOpen }: { detail: WorkflowDetail; timing: StepTiming; nodes: NodeRows | null; nowMs: number; onOpen: (run: RunToOpen) => void }): ReactNode {
   const [shown, setShown] = useState(ROWS);
   const { run } = detail;
-  const timeline = runTimeline(detail, timing, isLostTurn, nowMs, shown);
+  const timeline = runTimeline(detail, timing, nodes?.childTimes ?? NO_CHILD_TIMES, isLostTurn, nowMs, shown);
   const { axis, code, rows, hiddenRows } = timeline;
   if (code.length === 0 && rows.length === 0) {
     return <p className="text-sm text-muted-foreground">No turn and no step to draw yet.</p>;
@@ -325,19 +389,19 @@ export function RunTimeline({ detail, timing, nowMs, onOpen }: { detail: Workflo
   const scales: Scales = { axis, domain: logDomain(longestPhaseMs(timeline)), baseMs: instantMs(run.started_at) };
   return (
     <div className="flex flex-col gap-3">
-      <Key items={legendOf(timeline, runEnded)} />
+      <Key items={legendOf(timeline, nodes !== null, runEnded)} />
       {hiddenRows > 0 && (
         <Button variant="outline" size="sm" className="self-start" onClick={() => setShown(shown + ROWS)}>
-          Show {Math.min(hiddenRows, ROWS)} of {hiddenRows.toLocaleString('en-US')} earlier steps
+          Show {Math.min(hiddenRows, ROWS)} of {hiddenRows.toLocaleString('en-US')} {nodes === null ? 'earlier steps' : 'more nodes'}
         </Button>
       )}
       <div className="overflow-x-auto">
         <div className="min-w-[44rem]">
           <AxisLine scales={scales} />
           <ol aria-label="Timeline">
-            <CodeRow run={run} timeline={timeline} scales={scales} />
+            {nodes === null && <CodeRow run={run} timeline={timeline} scales={scales} />}
             {rows.map(row => (
-              <StepRow key={row.step.step_seq} row={row} runEnded={runEnded} scales={scales} onOpen={onOpen} />
+              <StepRow key={`${row.childRunId ?? ''} ${row.step.step_seq}`} row={row} nodes={nodes} runEnded={runEnded} scales={scales} onOpen={onOpen} />
             ))}
           </ol>
         </div>

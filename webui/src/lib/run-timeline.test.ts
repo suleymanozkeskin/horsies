@@ -228,7 +228,7 @@ describe('the time of the drawing', () => {
 
 describe('the whole drawing', () => {
   const nowMs = instantMs('2026-12-23T04:30:00Z');
-  const timelineOf = (each: WorkflowDetail, shown = 200) => runTimeline(each, stepTiming, () => false, nowMs, shown);
+  const timelineOf = (each: WorkflowDetail, shown = 200) => runTimeline(each, stepTiming, new Map(), () => false, nowMs, shown);
 
   it('has a row for each step that takes time, and marks for the others', () => {
     const publish = { ...detail.steps[0]!, step_seq: 6, kind: 'PUBLISHED_VALUE', task_run_id: null } as const;
@@ -238,6 +238,12 @@ describe('the whole drawing', () => {
     expect(timeline.publishes).toEqual([publish]);
     expect(timeline.keptSignals.map(signal => signal.name)).toEqual(['note']);
     expect(timeline.axis.startMs).toBe(instantMs(detail.run.started_at));
+  });
+
+  it('has the time of a quarantine only while one holds the run', () => {
+    expect(timelineOf(detail).quarantinedMs).toBe(instantMs(detail.run.quarantined_at!));
+    const free = { ...detail, run: { ...detail.run, quarantine_reason: null, quarantined_at: null } };
+    expect(timelineOf(free).quarantinedMs).toBeNull();
   });
 
   it('puts a taken signal on the row of its wait', () => {
@@ -267,5 +273,27 @@ describe('the whole drawing', () => {
     const later = { ...detail, run: { ...detail.run, segment: 9 }, steps_truncated: true };
     expect(timelineOf(later).axis.startMs).toBe(instantMs(detail.steps[0]!.recorded_at));
     expect(timelineOf({ ...later, steps: [] }).axis.startMs).toBe(instantMs(detail.wake_ups[0]!.began_at));
+  });
+
+  it('has the nodes of a graph in the order of their start, with no row for its engine', () => {
+    const graph: WorkflowDetail = waitingGraphRun;
+    const timeline = timelineOf(graph);
+    const starts = timeline.rows.flatMap(row => (row.step.started_at === null ? [] : [instantMs(row.step.started_at)]));
+    expect(starts).toEqual([...starts].sort((a, b) => a - b));
+    expect(timeline.rows).toHaveLength(graph.steps.length);
+    expect(timeline.rows.slice(starts.length).every(row => row.step.started_at === null)).toBe(true);
+    expect(timeline.code).toEqual([]);
+    expect(timeline.axis.startMs).toBe(instantMs(graph.run.started_at));
+    expect(timelineOf(graph, 1).hiddenRows).toBe(graph.steps.length - 1);
+  });
+
+  it('puts the steps of an opened child run under its node', () => {
+    const graph: WorkflowDetail = waitingGraphRun;
+    const childId = graph.steps.find(each => each.child_workflow_run_id !== null)!.child_workflow_run_id!;
+    const childTimes = new Map([[childId, { detail, timing: stepTiming }]]);
+    const { rows } = runTimeline(graph, { steps: [], attempts_truncated: false }, childTimes, () => false, nowMs, 200);
+    const place = rows.findIndex(row => row.step.child_workflow_run_id === childId);
+    expect(rows.slice(place + 1, place + 6).map(row => [row.childRunId, row.step.step_seq])).toEqual([1, 2, 3, 4, 5].map(seq => [childId, seq]));
+    expect(rows).toHaveLength(graph.steps.length + 5);
   });
 });
