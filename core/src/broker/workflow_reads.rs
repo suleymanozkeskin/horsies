@@ -1028,9 +1028,12 @@ pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &s
     )
 }
 
-/// Builds the leaf-named all-steps query on `horsies_workflow_run_steps_<leaf>`
-/// joined with `horsies_workflow_run_step_outcomes_<leaf>`. Names both partition
-/// PK columns `(workflow_run_id, retention_class_id)` on both leaves.
+/// Builds the leaf-named query of the steps of a run in `horsies_workflow_run_steps_<leaf>`,
+/// each with its outcome in `horsies_workflow_run_step_outcomes_<leaf>`: the steps after
+/// the step `$3`, in their order, at most `$4` (`NULL`: all). It reads the rows of that
+/// part only. The outcome of each step is a probe of its whole primary key (a `LATERAL`
+/// subquery with `OFFSET 0`): as a plain join, a plan of a leaf with no statistics can
+/// read every outcome of the run for each step.
 pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &str) -> String {
     format!(
         "SELECT \
@@ -1040,15 +1043,24 @@ pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &
              s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
              ec.code AS error_code \
-         FROM horsies.{steps_leaf} s \
-         LEFT JOIN horsies.{outcomes_leaf} o \
-           ON o.workflow_run_id = s.workflow_run_id \
-          AND o.step_seq = s.step_seq \
-          AND o.retention_class_id = s.retention_class_id \
+         FROM ( \
+             SELECT * FROM horsies.{steps_leaf} \
+             WHERE workflow_run_id = $1 \
+               AND retention_class_id = $2 \
+               AND step_seq > $3 \
+             ORDER BY step_seq ASC \
+             LIMIT $4 \
+         ) s \
+         LEFT JOIN LATERAL ( \
+             SELECT r.outcome_kind, r.error_code_id, r.signal_seq, r.envelope \
+             FROM horsies.{outcomes_leaf} r \
+             WHERE r.workflow_run_id = s.workflow_run_id \
+               AND r.step_seq = s.step_seq \
+               AND r.retention_class_id = s.retention_class_id \
+             OFFSET 0 \
+         ) o ON true \
          LEFT JOIN horsies.horsies_error_codes ec \
            ON ec.error_code_id = o.error_code_id \
-         WHERE s.workflow_run_id = $1 \
-           AND s.retention_class_id = $2 \
          ORDER BY s.step_seq ASC"
     )
 }
@@ -2112,14 +2124,48 @@ pub async fn read_workflow_step(
     Ok(WorkflowStepReadOutcome::Found(record))
 }
 
-/// Reads all stored steps (and their optional outcomes) of a workflow run in
-/// ascending `step_seq` order inside one `REPEATABLE READ` snapshot using
-/// leaf-named queries.
+/// The part of the steps of a run that a read gives, in step order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepRange {
+    /// Every step.
+    All,
+    /// The first `at_most` steps after the step `after` (0: from the first step).
+    After { after: i64, at_most: usize },
+}
+
+impl StepRange {
+    /// The step after which the read starts, and its row limit. Pure.
+    fn bounds(self) -> (i64, Option<i64>) {
+        match self {
+            Self::All => (0, None),
+            Self::After { after, at_most } => {
+                (after, Some(i64::try_from(at_most).unwrap_or(i64::MAX)))
+            }
+        }
+    }
+}
+
+/// Reads all stored steps of a workflow run ([`read_workflow_steps_in_range`]).
 pub async fn read_workflow_steps(
     pool: &CorePool,
     log: StatementLog,
     workflow_run_id: Uuid,
     retention_class_hint: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowStepsReadOutcome, WorkflowReadError> {
+    let (run, class, range) = (workflow_run_id, retention_class_hint, StepRange::All);
+    read_workflow_steps_in_range(pool, log, run, class, range, codec).await
+}
+
+/// Reads the stored steps of a workflow run that `range` names (and their optional
+/// outcomes) in ascending `step_seq` order inside one `REPEATABLE READ` snapshot
+/// using leaf-named queries. It reads no row of a step outside the range.
+pub async fn read_workflow_steps_in_range(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_hint: Option<i16>,
+    range: StepRange,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowStepsReadOutcome, WorkflowReadError> {
     if !is_valid_workflow_uuid(workflow_run_id) {
@@ -2232,18 +2278,19 @@ pub async fn read_workflow_steps(
         meta,
     )?;
     let steps_sql = build_workflow_steps_by_run_sql(&steps_leaf, &outcomes_leaf);
-
-    let step_rows = match query_leaf_with_savepoint(
-        &mut tx,
-        log,
-        "workflow_reads_steps_by_run",
-        &steps_sql,
-        workflow_run_id,
-        matched_class_id,
-        deadline,
-    )
-    .await?
-    {
+    let (after, at_most) = range.bounds();
+    let probe = LeafQuery {
+        label: "workflow_reads_steps_by_run",
+        sql: &steps_sql,
+        types: &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int8,
+            ParameterType::Int8,
+        ],
+        values: &[&workflow_run_id, &matched_class_id, &after, &at_most],
+    };
+    let step_rows = match query_leaf_probe(&mut tx, log, probe, deadline).await? {
         LeafProbe::MissingTable => Vec::new(),
         LeafProbe::Rows(rows) => rows,
     };
@@ -2553,18 +2600,23 @@ pub(crate) fn is_valid_workflow_uuid(id: Uuid) -> bool {
 }
 
 /// The definition that a workflow run is a run of: the name and the form of
-/// its workflow, and its current version.
+/// its workflow, and its current version; and the retention class of the run,
+/// which never changes, so the next read or write of the run need not look for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunDefinition {
     pub workflow_name: String,
     pub version: i16,
     pub form: WorkflowForm,
+    pub retention_class_id: i16,
 }
 
 /// The statement label of [`read_workflow_run_definition`].
 const DEFINITION_READ: &str = "workflow_reads_definition_by_id";
 
-fn decode_workflow_run_definition(row: &Row) -> Result<WorkflowRunDefinition, WorkflowReadError> {
+fn decode_workflow_run_definition(
+    row: &Row,
+    retention_class_id: i16,
+) -> Result<WorkflowRunDefinition, WorkflowReadError> {
     let form_code: i16 = row_col(row, DEFINITION_READ, "form")?;
     let form = WorkflowForm::from_i16(form_code).map_err(|_| {
         BrokerError::RowDecode(RowDecodeError::Shape {
@@ -2576,6 +2628,7 @@ fn decode_workflow_run_definition(row: &Row) -> Result<WorkflowRunDefinition, Wo
         workflow_name: row_col(row, DEFINITION_READ, "workflow_name")?,
         version: row_col(row, DEFINITION_READ, "version")?,
         form,
+        retention_class_id,
     })
 }
 
@@ -2629,7 +2682,8 @@ async fn look_for_definition_in(
             }
             LeafProbe::Rows(rows) => {
                 if let Some(row) = rows.first() {
-                    return decode_workflow_run_definition(row).map(DefinitionLook::Found);
+                    return decode_workflow_run_definition(row, *class_id)
+                        .map(DefinitionLook::Found);
                 }
             }
         }
@@ -2730,6 +2784,16 @@ enum LeafProbe {
     Rows(Vec<Row>),
 }
 
+/// One statement on a leaf that may not exist, with its parameters.
+struct LeafQuery<'a> {
+    label: &'static str,
+    sql: &'a str,
+    types: &'a [ParameterType],
+    values: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
+}
+
+/// The rows of a run in one class: [`query_leaf_probe`] with the run and the class
+/// as its parameters.
 async fn query_leaf_with_savepoint(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2739,21 +2803,36 @@ async fn query_leaf_with_savepoint(
     retention_class_id: i16,
     deadline: WorkDeadline,
 ) -> Result<LeafProbe, WorkflowReadError> {
+    let query = LeafQuery {
+        label,
+        sql,
+        types: &[ParameterType::Uuid, ParameterType::Int2],
+        values: &[&workflow_run_id, &retention_class_id],
+    };
+    query_leaf_probe(tx, log, query, deadline).await
+}
+
+/// Runs `query` inside a savepoint: a leaf that does not exist is an answer, and the
+/// transaction goes on.
+///
+/// Errors: any other failure of a statement.
+async fn query_leaf_probe(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    query: LeafQuery<'_>,
+    deadline: WorkDeadline,
+) -> Result<LeafProbe, WorkflowReadError> {
+    let LeafQuery {
+        label,
+        sql,
+        types,
+        values,
+    } = query;
     log.log_script(&SAVEPOINT_WF_LEAF_PROBE);
     tx.run_script(&SAVEPOINT_WF_LEAF_PROBE, deadline)
         .await
         .map_err(BrokerError::from)?;
-    match query_unnamed_in(
-        tx,
-        log,
-        label,
-        sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&workflow_run_id, &retention_class_id],
-        deadline,
-    )
-    .await
-    {
+    match query_unnamed_in(tx, log, label, sql, types, values, deadline).await {
         Ok(rows) => {
             log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
             tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)

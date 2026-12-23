@@ -1275,6 +1275,9 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                 cpu_millicores: snap
                     .cpu_millicores
                     .and_then(|cores| u32::try_from(cores).ok()),
+                children_cpu_millicores: snap
+                    .children_cpu_millicores
+                    .and_then(|cores| u32::try_from(cores).ok()),
                 attempts_running: snap.attempts_running,
                 attempts_claimed: snap.attempts_claimed,
                 wake_ups_running: snap.wake_ups_running,

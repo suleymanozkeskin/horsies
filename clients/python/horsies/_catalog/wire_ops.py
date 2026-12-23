@@ -13804,6 +13804,7 @@ class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot:
     memory_bytes: int | None = None
     children_memory_bytes: int | None = None
     cpu_millicores: int | None = None
+    children_cpu_millicores: int | None = None
     attempts_running: int
     attempts_claimed: int
     wake_ups_running: int
@@ -38317,6 +38318,8 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: object, dec:
     f_children_memory_bytes = None if raw_v is None else dec.expect_decimal_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.children_memory_bytes')
     raw_v = obj.get('cpu_millicores')
     f_cpu_millicores = None if raw_v is None else dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.cpu_millicores')
+    raw_v = obj.get('children_cpu_millicores')
+    f_children_cpu_millicores = None if raw_v is None else dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.children_cpu_millicores')
     if 'attempts_running' not in obj:
         raise WireDecodeError(f'missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.attempts_running')
     raw_v = obj['attempts_running']
@@ -38373,6 +38376,7 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: object, dec:
         memory_bytes=f_memory_bytes,
         children_memory_bytes=f_children_memory_bytes,
         cpu_millicores=f_cpu_millicores,
+        children_cpu_millicores=f_children_cpu_millicores,
         attempts_running=f_attempts_running,
         attempts_claimed=f_attempts_claimed,
         wake_ups_running=f_wake_ups_running,

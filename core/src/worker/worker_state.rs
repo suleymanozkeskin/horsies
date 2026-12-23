@@ -1,7 +1,8 @@
 //! Typed worker monitoring snapshots (`horsies_worker_states`).
 //!
 //! Every column is strictly typed (zero JSONB): scalar counts with explicit
-//! units (`memory_bytes`, `children_memory_bytes`, `cpu_millicores`), closed
+//! units (`memory_bytes`, `children_memory_bytes`, `cpu_millicores`,
+//! `children_cpu_millicores`), closed
 //! smallint codes (`ExecutionMode`, `ChildState`, `TelemetryState`), and bounded
 //! typed arrays (`queue_ids` <= 100, parallel `child_*` arrays <= 64,
 //! `tasks_without_body` <= 64) paired with true uncapped totals
@@ -184,6 +185,8 @@ pub struct WorkerStateSnapshot {
     pub children_memory_bytes: Option<i64>,
     pub pid: i32,
     pub cpu_millicores: Option<i32>,
+    /// The CPU use of the child processes together. `None`: no child was read.
+    pub children_cpu_millicores: Option<i32>,
     pub attempts_running: i32,
     pub attempts_claimed: i32,
     pub wake_ups_running: i32,
@@ -217,6 +220,8 @@ pub struct WorkerStateRow {
     pub children_memory_bytes: Option<i64>,
     pub pid: i32,
     pub cpu_millicores: Option<i32>,
+    /// The CPU use of the child processes together. `None`: no child was read.
+    pub children_cpu_millicores: Option<i32>,
     pub attempts_running: i32,
     pub attempts_claimed: i32,
     pub wake_ups_running: i32,
@@ -290,6 +295,13 @@ impl WorkerStateSnapshot {
             if cpu < 0 {
                 return Err(WorkerStateError::Validation(format!(
                     "cpu_millicores must be >= 0, got {cpu}"
+                )));
+            }
+        }
+        if let Some(cpu) = self.children_cpu_millicores {
+            if cpu < 0 {
+                return Err(WorkerStateError::Validation(format!(
+                    "children_cpu_millicores must be >= 0, got {cpu}"
                 )));
             }
         }
@@ -453,7 +465,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
          tasks_without_body, hostname, profile_name, handler_child_state, \
-         child_drain_started_at, child_drain_deadline \
+         child_drain_started_at, child_drain_deadline, children_cpu_millicores \
      ) VALUES ( \
          $1, COALESCE($2, horsies.horsies_now()), $3, $4, $5, \
          $6, $7, $8, $9, $10, \
@@ -461,7 +473,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          $15, $16, $17, $18, \
          $19, $20, $21, $22, $23, \
          $24, $25, $26, $27, \
-         $28, $29 \
+         $28, $29, $30 \
      ) \
      RETURNING snapshot_at",
     &[
@@ -494,6 +506,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
         ParameterType::Int2,             // $27 handler_child_state
         ParameterType::TimestamptzArray, // $28 child_drain_started_at
         ParameterType::TimestamptzArray, // $29 child_drain_deadline
+        ParameterType::Int4,             // $30 children_cpu_millicores
     ],
 );
 
@@ -506,7 +519,7 @@ static READ_LATEST_WORKER_STATES: TypedStatement = TypedStatement::new(
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
          tasks_without_body, hostname, profile_name, handler_child_state, \
-         child_drain_started_at, child_drain_deadline \
+         child_drain_started_at, child_drain_deadline, children_cpu_millicores \
      FROM horsies.horsies_worker_states \
      ORDER BY worker_id, snapshot_at DESC",
     &[],
@@ -582,6 +595,7 @@ pub async fn write_worker_state_snapshot(
         .value(&handler_child_state)
         .value(&child_drain_started_at)
         .value(&child_drain_deadline)
+        .value(&normalized.children_cpu_millicores)
         .finish();
     log.log(stmt);
     let rows = pool
@@ -677,6 +691,7 @@ pub async fn read_latest_worker_states(
             children_memory_bytes: column(row, stmt, "children_memory_bytes")?,
             pid: column(row, stmt, "pid")?,
             cpu_millicores: column(row, stmt, "cpu_millicores")?,
+            children_cpu_millicores: column(row, stmt, "children_cpu_millicores")?,
             attempts_running: column(row, stmt, "attempts_running")?,
             attempts_claimed: column(row, stmt, "attempts_claimed")?,
             wake_ups_running: column(row, stmt, "wake_ups_running")?,
@@ -704,10 +719,19 @@ pub struct ResourceMetrics {
     pub memory_bytes: Option<i64>,
     pub children_memory_bytes: Option<i64>,
     pub cpu_millicores: Option<i32>,
+    /// The CPU use of the child processes together. `None`: no child was read.
+    pub children_cpu_millicores: Option<i32>,
 }
 
-/// Collects `memory_bytes`, `children_memory_bytes`, and `cpu_millicores`
-/// (1,000 millicores = 1 CPU core) for `pid` and `child_pids` via `sysinfo`.
+/// The CPU use in millicores of `percent`, in which 100 is one full core.
+/// `None`: no finite number from zero on. Pure.
+fn millicores_of(percent: f64) -> Option<i32> {
+    (percent.is_finite() && percent >= 0.0)
+        .then(|| (percent * 10.0).round().min(f64::from(i32::MAX)) as i32)
+}
+
+/// Collects the memory and the CPU use (1,000 millicores = 1 CPU core) of `pid`
+/// and of `child_pids` together via `sysinfo`.
 pub fn collect_resource_metrics(sys: &mut System, pid: Pid, child_pids: &[Pid]) -> ResourceMetrics {
     let mut targets = Vec::with_capacity(1 + child_pids.len());
     targets.push(pid);
@@ -722,37 +746,33 @@ pub fn collect_resource_metrics(sys: &mut System, pid: Pid, child_pids: &[Pid]) 
     let (memory_bytes, cpu_millicores) = match sys.process(pid) {
         Some(process) => {
             let rss = i64::try_from(process.memory()).ok();
-            // sysinfo reports CPU usage as percentage where 100.0 = 1 full core,
-            // so 1,000 millicores per core equals percent * 10.0.
-            let cpu_pct = f64::from(process.cpu_usage());
-            let millicores = if cpu_pct.is_finite() && cpu_pct >= 0.0 {
-                let scaled = (cpu_pct * 10.0).round();
-                Some(scaled.min(f64::from(i32::MAX)) as i32)
-            } else {
-                None
-            };
-            (rss, millicores)
+            (rss, millicores_of(f64::from(process.cpu_usage())))
         }
         None => (None, None),
     };
 
     let mut children_sum: u64 = 0;
+    let mut children_cpu_percent: f64 = 0.0;
     let mut readable_children: usize = 0;
     for &child_pid in child_pids {
         if let Some(child_proc) = sys.process(child_pid) {
             children_sum = children_sum.saturating_add(child_proc.memory());
+            children_cpu_percent += f64::from(child_proc.cpu_usage());
             readable_children += 1;
         }
     }
-    let children_memory_bytes = if readable_children > 0 {
-        i64::try_from(children_sum).ok()
-    } else {
-        None
+    let (children_memory_bytes, children_cpu_millicores) = match readable_children {
+        0 => (None, None),
+        1.. => (
+            i64::try_from(children_sum).ok(),
+            millicores_of(children_cpu_percent),
+        ),
     };
 
     ResourceMetrics {
         memory_bytes,
         children_memory_bytes,
         cpu_millicores,
+        children_cpu_millicores,
     }
 }
