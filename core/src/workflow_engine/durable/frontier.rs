@@ -1301,7 +1301,6 @@ pub struct DurableContext {
     /// its inline steps.
     pub(super) work: Arc<WakeUpBodyScope>,
     pub(super) notice_pump: Arc<OpenPools>,
-    pub(super) emitted_notices: bool,
     pub(super) hook_targets: Arc<HookTargetCache>,
     pub(super) registry_cache: Arc<DurableRegistryCache>,
     /// The tasks of the inline and database steps that this wake-up called, by
@@ -1471,9 +1470,8 @@ impl DurableContext {
     /// pump at once: the doorbell of the new work rings while the body runs
     /// on, so a step can be claimed and begun when the body waits for it
     /// (the linger of the wake-up keeps the claim only for awaited steps in
-    /// flight). The end of the body pokes the pump again.
+    /// flight).
     pub(super) fn note_owed_notices(&mut self) {
-        self.emitted_notices = true;
         NoticePump::poke(&self.notice_pump);
     }
 
@@ -5870,7 +5868,6 @@ where
         cancel: options.cancel.clone(),
         work: Arc::clone(work),
         notice_pump: Arc::clone(&options.notice_pump),
-        emitted_notices: false,
         hook_targets: Arc::clone(&options.hook_targets),
         registry_cache: Arc::clone(&options.registry_cache),
         listed_tasks: HashMap::new(),
@@ -5911,9 +5908,6 @@ where
 
     let total_steps_recorded =
         phase1_steps_recorded.saturating_add(ctx.cursor.new_steps_recorded());
-    if ctx.emitted_notices {
-        NoticePump::poke(&options.notice_pump);
-    }
 
     // Phase 3: settle the wake-up turn based on body result.
     match body_res {

@@ -303,7 +303,6 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         cancel,
         work: Arc::new(work),
         notice_pump: Arc::clone(&inputs.notice_pump),
-        emitted_notices: false,
         hook_targets: Arc::new(HookTargetCache::new()),
         listed_tasks: std::collections::HashMap::new(),
         registry_cache: Arc::new(

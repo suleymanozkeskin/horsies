@@ -577,6 +577,7 @@ targets = ["broker::claims::tests"]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib sql_tests::state_events:: -- --test-threads 14"
 timeout_seconds = 600
 runner = "cargo"
+lane = "live"
 targets = ["sql_tests::state_events::"]
 
 [groups.core-broker-outbox]
@@ -1061,6 +1062,7 @@ targets = []
 command = "cd clients/rust && python3 -I scripts/gen_code_sets.py --check && python3 -I scripts/gen_mirror.py --check && python3 -I scripts/gen_blocking.py --check"
 timeout_seconds = 120
 runner = "shell"
+lane = "static"
 targets = []
 
 [groups.spec-rules]
