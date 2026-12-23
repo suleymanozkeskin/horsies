@@ -215,6 +215,8 @@ pub enum BuiltInCode {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    /// The stored record of the task run could not be read at its last claim, so no attempt began.
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,

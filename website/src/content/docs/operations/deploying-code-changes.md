@@ -57,6 +57,8 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `SYNCHRONOUS_REPLICATION_OFF`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND` | FINDING | Settings of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 
+The live check cannot see one conflict, because it depends on the workers that serve at the time of the start. A worker start is refused with `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD` when the runs of a run limit would wait for each other, through the workflow versions of this build and the ones that another live worker serves. The detail names the cycle. Stop the workers of the other build first, or drop one limit or one wait.
+
 The command prints three lines for each problem and finding: the code with its subject and detail, the place to change (`-->`) and the suggested fix (`= fix:`). The place is the definition in the code of this build. A setting of the server, a fact of the live workers or runs, and a definition that this build no longer declares have no place in the code, and the line names that cause.
 
 The command exits with 2 when it prints a problem and with 1 when it prints findings only:

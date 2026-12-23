@@ -26,6 +26,7 @@ mod broken_row_tests;
 mod changed_input_tests;
 #[cfg(test)]
 mod claim_fence_tests;
+mod codec_failure;
 mod context_database;
 #[cfg(test)]
 mod context_wire_not_known_tests;
@@ -808,8 +809,8 @@ pub enum DeferredCallCause {
     /// The end leaf of the task run that a cancel would end is not created
     /// yet; the partition maintenance creates it.
     TaskRunEndLeafMissing { task_run_id: Uuid },
-    /// The value codec of this worker did not encode a value of the call, or
-    /// did not decode the input of the run. The codec is code of the app: a
+    /// The value codec of this worker did not encode a value of the call or the
+    /// value that the body returned, or did not decode a stored value of the run. The codec is code of the app: a
     /// later wake-up, or another worker, can have one that works.
     ValueCodecRefused,
 }
@@ -1280,11 +1281,11 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 InvalidDurableCall::PublishedValueTooLarge { actual, limit },
             ))
         }
-        Err(other) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::record_unreadable(
-                UnreadableRecord::ValueToStore,
-                &format!("failed to encode published value {:?}: {other}", write.name),
-            ),
+        Err(other) => Err(codec_failure::end_of_codec_refusal(
+            write.step_seq,
+            UnreadableRecord::ValueToStore,
+            &format!("the published value {:?}", write.name),
+            &other,
         )),
     }
 }

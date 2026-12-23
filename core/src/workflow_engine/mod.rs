@@ -34,6 +34,7 @@ pub(crate) mod step_events;
 pub mod steps;
 pub(crate) mod stop_notices;
 pub(crate) mod stored_input;
+pub(crate) mod value_refusal;
 pub mod wake_up;
 
 pub use error::WorkflowError;

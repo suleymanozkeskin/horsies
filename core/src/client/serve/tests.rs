@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -21,7 +20,7 @@ use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStart
 use crate::events::FeedNotice;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::refusal::RefusalCode;
-use crate::test_support::{LogCapture, TestDatabase};
+use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     idle_child_recording_pid, idle_child_until_its_boots_fail, TestDir,
 };
@@ -547,26 +546,21 @@ async fn worker_self_stop_uses_each_configured_process_exit_choice() {
 
 /// The stored check of the limit cycle reads the versions of every build that
 /// registered, so it can refuse a worker start that the check of its own
-/// definitions passed.
+/// definitions passed. The refusal has a deploy code of its own and names the cycle.
 #[test]
-fn a_worker_start_that_a_limit_cycle_with_another_build_refuses_logs_the_cycle() {
+fn a_worker_start_that_a_limit_cycle_with_another_build_refuses_names_the_cycle() {
     const CYCLE: &str = "lim.orders -> lim.mail -> lim.orders";
-    let refused = WorkerStartRefused::Registration(RegistrationRefused::Refused(
-        RegistrationError::RunLimitWaitCycle {
+    let refused = start_refusal(WorkerStartRefused::Registration(
+        RegistrationRefused::Refused(RegistrationError::RunLimitWaitCycle {
             cycle: CYCLE.to_owned(),
-        },
+        }),
     ));
-    let capture = LogCapture::new();
 
-    let answer = {
-        let _default = capture.set_default();
-        std::panic::catch_unwind(AssertUnwindSafe(|| start_refusal(refused)))
-    };
-
-    assert!(answer.is_err(), "the start is a defect: {answer:?}");
-    let logged = capture.lines_starting(tracing::Level::ERROR, "the worker did not start: ");
-    assert_eq!(logged.len(), 1, "{logged:?}");
-    assert!(logged[0].message.contains(CYCLE), "{logged:?}");
+    assert_eq!(
+        refused.kind,
+        RefusalKind::Deploy(crate::catalog::DeployCode::RunLimitWaitCycleWithAnotherBuild)
+    );
+    assert!(refused.detail.as_str().contains(CYCLE), "{refused:?}");
 }
 
 #[test]
