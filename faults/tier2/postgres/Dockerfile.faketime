@@ -1,5 +1,5 @@
-# Digest-pinned PostgreSQL 16 (Debian 13 trixie) with pinned libfaketime for Tier 2 DB clock-jump fault rows (L19).
-FROM docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+# Digest-pinned PostgreSQL (Debian 13 trixie) with pinned libfaketime for Tier 2 DB clock-jump fault rows (L19).
+FROM docker.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
 
 ARG LIBFAKETIME_VERSION=0.9.10+2024-06-05+gba9ed5b2-0.6
 

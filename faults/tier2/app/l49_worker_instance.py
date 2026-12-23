@@ -195,15 +195,10 @@ def fault_l49_payload_isolated(attempt: horsies.Attempt, payload: dict[str, Any]
     return horsies.Ok(body)
 
 
-def l49_definitions(*, include_isolated: bool | None = None) -> horsies.Definitions:
-    want_isolated = (
-        include_isolated
-        if include_isolated is not None
-        else os.environ.get('FAULT_L49_ABOVE_BUDGET', '0') == '1'
-    )
+def l49_definitions(*, include_isolated: bool) -> horsies.Definitions:
     tasks = (
         (fault_l49_echo, fault_l49_payload, fault_l49_payload_isolated)
-        if want_isolated
+        if include_isolated
         else (fault_l49_echo, fault_l49_payload)
     )
     return horsies.Definitions(tasks=tasks)
@@ -215,8 +210,13 @@ def build_l49_worker_app(
     session_db_url: str | None = None,
     pgbouncer_transaction_mode: bool | None = None,
     with_worker: bool = True,
+    above_budget: bool = False,
 ) -> horsies.AsyncHorsies:
-    """Build the L49 ``AsyncHorsies`` app with the 16-seat ``fault-l49`` profile."""
+    """Build the L49 ``AsyncHorsies`` app with the 16-seat ``fault-l49`` profile.
+
+    With ``above_budget`` the app also has the ``ISOLATED`` payload task, and its worker one isolated seat for each end
+    that ``HELD_ENDS_BYTE_BOUND`` cannot hold together.
+    """
     timing = load_profile_timing()
     use_pgb = (
         pgbouncer_transaction_mode
@@ -230,7 +230,6 @@ def build_l49_worker_app(
         pool_size=L49_PARENT_POOL_CONNECTIONS,
         pgbouncer_transaction_mode=use_pgb,
     )
-    above_budget = os.environ.get('FAULT_L49_ABOVE_BUDGET', '0') == '1'
     core_bounds = read_core_held_end_byte_bounds() if above_budget else None
     claim_lease_ms = timing.claim_lease_ms if timing.claim_lease_ms is not None else 60_000
     l49_worker = (
@@ -287,7 +286,7 @@ def build_l49_worker_app(
     return target
 
 
-app = build_l49_worker_app()
+app = build_l49_worker_app(above_budget=os.environ.get('FAULT_L49_ABOVE_BUDGET', '0') == '1')
 
 if samples_parent_memory(os.environ):
     start_parent_memory_sampler(SHARED_DIR / EVENTS_DIR_NAME / l49_parent_memory_log_name(socket.gethostname()))

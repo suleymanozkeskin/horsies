@@ -913,7 +913,7 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
     decision = decide_sync_replication_load_verdict(obs)
     duration_s = round(time.monotonic() - started, 2)
     precondition = (
-        'Linux Docker host (Docker socket); PostgreSQL 16 synchronous streaming '
+        'Linux Docker host (Docker socket); PostgreSQL synchronous streaming '
         f'standby ({REQUIRED_SYNC_STANDBY_NAMES!r}); live worker and reaper; '
         f'profile={timing.name} end_write_deadline={bounds.end_write_deadline_ms}ms '
         f'producer_deadline={bounds.producer_deadline_s:g}s'

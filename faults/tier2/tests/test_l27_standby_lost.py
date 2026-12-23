@@ -893,7 +893,7 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
 
     duration_s = round(time.monotonic() - started, 2)
     precondition_label = (
-        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'ISOLATED tasks; profile={timing.name} (end_write_deadline={bounds.end_write_deadline_ms}ms, '
         f'E={bounds.worst_end_after_deadline_s:g}s, observe={bounds.task_end_observe_s:g}s < '
@@ -1709,7 +1709,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
 
     duration_s = round(time.monotonic() - started, 2)
     precondition_label = (
-        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'profile={timing.name} (end_write_deadline={bounds.end_write_deadline_ms}ms, '
         f'producer_timeout={L27_PRODUCER_POOL_TIMEOUT_S}s, E={bounds.worst_end_after_deadline_s:g}s, '
