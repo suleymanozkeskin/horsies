@@ -2043,6 +2043,22 @@ impl Stage {
         Err(format!("no step made a task run: {steps:?}"))
     }
 
+    /// Every event of a durable run, for the text of a problem. A task run gives none: its attempts are in the problem.
+    async fn record_of(&self, run: &Run) -> Option<String> {
+        let Run::Durable(run) = run else {
+            return None;
+        };
+        let events: Vec<String> = match self.client.history(run, PageRequest::first(100)).await {
+            Ok(page) => page
+                .items
+                .iter()
+                .map(|row| format!("{:?}", row.event))
+                .collect(),
+            Err(refused) => vec![format!("the history: {refused:?}")],
+        };
+        Some(format!("the events of the run: {}", events.join("; ")))
+    }
+
     /// The ends of the wake-ups of `run`, in their order. The one that ended the run has the end of the run, `end`.
     async fn wake_ups(
         &self,
@@ -2123,6 +2139,9 @@ impl Stage {
         }
         if case.body == BodyOf::DatabaseStep {
             problems.extend(self.wrong_marks().await);
+        }
+        if !problems.is_empty() {
+            problems.extend(self.record_of(run).await);
         }
         self.result_of(&problems, &bodies)
     }
