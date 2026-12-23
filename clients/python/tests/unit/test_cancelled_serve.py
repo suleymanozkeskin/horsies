@@ -10,7 +10,7 @@ import pytest
 import horsies._core as _core
 from horsies._app import end_of_serve
 
-ANSWER: dict[str, object] = {'ok': True}
+ANSWER = {'ok': True}
 
 
 async def _turns() -> None:
@@ -21,7 +21,7 @@ async def _turns() -> None:
 
 @pytest.mark.asyncio
 async def test_a_worker_that_ends_gives_its_answer() -> None:
-    ended: asyncio.Future[dict[str, object]] = asyncio.get_running_loop().create_future()
+    ended: asyncio.Future[dict[str, bool]] = asyncio.get_running_loop().create_future()
     stop_signal = _core.CoreStopSignal()
     waits = asyncio.create_task(end_of_serve(ended, stop_signal))
     await _turns()
@@ -33,7 +33,7 @@ async def test_a_worker_that_ends_gives_its_answer() -> None:
 
 @pytest.mark.asyncio
 async def test_a_cancel_asks_the_worker_to_stop_and_goes_on_after_its_drain() -> None:
-    ended: asyncio.Future[dict[str, object]] = asyncio.get_running_loop().create_future()
+    ended: asyncio.Future[dict[str, bool]] = asyncio.get_running_loop().create_future()
     stop_signal = _core.CoreStopSignal()
     waits = asyncio.create_task(end_of_serve(ended, stop_signal))
     await _turns()
@@ -51,7 +51,7 @@ async def test_a_cancel_asks_the_worker_to_stop_and_goes_on_after_its_drain() ->
 
 @pytest.mark.asyncio
 async def test_a_worker_that_breaks_during_the_drain_shows_its_error_and_not_the_cancel() -> None:
-    ended: asyncio.Future[dict[str, object]] = asyncio.get_running_loop().create_future()
+    ended: asyncio.Future[dict[str, bool]] = asyncio.get_running_loop().create_future()
     waits = asyncio.create_task(end_of_serve(ended, _core.CoreStopSignal()))
     await _turns()
     waits.cancel()

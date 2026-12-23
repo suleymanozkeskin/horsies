@@ -2,7 +2,7 @@
 //!
 //! A worker whose `wake_up_crash_limit` is 1 serves the durable function `ver02_ending_poison`. The body runs the
 //! inline step `ver02_ending_poison_step`, which records its start, waits at the gate `ending_poison`, then kills its
-//! own process with SIGKILL. The run end hook `ver02_ending_hook` starts only at the final end.
+//! own process with SIGKILL. That crash does not count for a run that a cancel ends. The run end hook `ver02_ending_hook` starts only at the final end.
 
 use std::convert::Infallible;
 use std::time::Duration;

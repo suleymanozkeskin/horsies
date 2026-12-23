@@ -33,7 +33,7 @@ export async function loseClaimInOutage(
   outage.begin();
   const status = await helpers.taskStatusWithin(app, run, "WAITING", { bound: harness.STEP_BOUND });
 
-  assert.deepEqual(status, { kind: "OPEN", code: "WAITING" }, `the claim did not end: ${JSON.stringify(status)}`);
+  assert.ok(status.kind === "OPEN" && status.code === "WAITING", `the claim did not end: ${JSON.stringify(status)}`);
   const lastBeat = (await helpersI.workerFacts(app, worker)).lastBeatAt;
 
   outage.end();

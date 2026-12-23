@@ -339,7 +339,7 @@ async fn dur_01_a_wait_with_an_open_step_returns_at_its_bound_on_a_worker_that_l
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dur_01_a_run_ends_at_its_deadline_on_a_worker_that_lingers_for_longer() {
     let mode = Mode::SharedAsync;
-    let mut scenario = Scenario::start(WORKER, "dur01_linger_deadline")
+    let mut scenario = Scenario::start(WORKER, "dur01_linger_end")
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
