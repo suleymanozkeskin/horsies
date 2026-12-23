@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import pickle
+from types import ModuleType
 from typing import Any, get_type_hints
 
 import pytest
@@ -63,9 +64,9 @@ def test_a_write_to_a_record_is_a_defect() -> None:
 
 
 @pytest.mark.parametrize('catalog', [wire_ops, wire_context])
-def test_every_record_class_of_a_catalog_shares_the_methods_of_the_base(catalog: Any) -> None:
+def test_every_record_class_of_a_catalog_shares_the_methods_of_the_base(catalog: ModuleType) -> None:
     """A class with methods of its own takes several times the memory, in every process."""
-    records = {value for value in vars(catalog).values() if isinstance(value, type) and issubclass(value, WireRecord)} - {WireRecord}
+    records = [value for value in vars(catalog).values() if isinstance(value, type) and issubclass(value, WireRecord) and value is not WireRecord]
     assert records
     own = {name for record in records for name, value in vars(record).items() if callable(value)}
     assert own == set()
