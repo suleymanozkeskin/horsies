@@ -151,6 +151,28 @@ describe("body scan: the context calls", () => {
   });
 });
 
+describe("body scan: the calls that observe another run", () => {
+  function observingCallsOf(source: string): readonly string[] {
+    const outcome = scanBody({ bodyKind: "DURABLE_BODY", source }, parseProgram);
+
+    return outcome.kind === "SCANNED" ? outcome.facts.observingCalls : [];
+  }
+
+  it("are the reads of the context and the members of ChangeOf", () => {
+    assert.deepEqual(
+      observingCallsOf("async (ctx, run) => { await ctx.state(run); await ctx.waitFirst([ChangeOf.end(run)], { until }); }"),
+      ["ctx.state", "ChangeOf.end"],
+    );
+    assert.deepEqual(observingCallsOf("async (ctx, run) => { await ctx.waitAll([horsies.ChangeOf.published(run, P)]); }"), [
+      "horsies.ChangeOf.published",
+    ]);
+  });
+
+  it("are no other calls", () => {
+    assert.deepEqual(observingCallsOf("async (ctx, x) => { await ctx.publish(P, x); store.state(x); }"), []);
+  });
+});
+
 describe("body scan: how the body uses its context", () => {
   function contextUseOf(source: string): string | undefined {
     const outcome = durable(source);

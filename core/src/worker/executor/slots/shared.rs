@@ -450,8 +450,12 @@ impl SharedPoolShared {
             };
             placer.choose(self.seats)
         };
-        if let Placement::OnSlot(slot) = chosen {
-            self.wakes[slot].notify_one();
+        match chosen {
+            Placement::OnSlot(slot) => self.wakes[slot].notify_one(),
+            Placement::NoSeatFree => match accepting {
+                Accepting::Open => self.board.note_place_open(),
+                Accepting::NotOpen => {}
+            },
         }
     }
 
