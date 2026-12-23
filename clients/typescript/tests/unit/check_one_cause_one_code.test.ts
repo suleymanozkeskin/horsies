@@ -191,6 +191,22 @@ describe("a shared thread task sends the cancel grace that it declares", () => {
   });
 });
 
+describe("the reuse delay of a run limit", () => {
+  it("declares a reuse delay with the point from which it counts", () => {
+    const declaredReuse = (delay: PlaceReuseDelay): unknown => {
+      const runLimit = RunLimit("occ_gap_limit", { initialMaxOpen: 1, whenFull: "WAIT", placeReuseDelay: delay });
+      const bundle = JSON.parse(serializeDefinitions(tasks(taskNamed("occ_gap", { runLimit }))).bundleJson) as {
+        readonly definitions: { readonly run_limits: readonly { readonly place_reuse: { readonly counts_from: string } }[] };
+      };
+
+      return bundle.definitions.run_limits[0]?.place_reuse.counts_from;
+    };
+
+    assert.equal(declaredReuse(PlaceReuseDelay.fromTake(Duration.seconds(3))), "TAKE");
+    assert.equal(declaredReuse(PlaceReuseDelay.fromEnd(Duration.seconds(3))), "HOLDER_END");
+  });
+});
+
 describe("each distinct queue, run limit and signal declaration is listed once", () => {
   it("two queues of one name with different priorities are QUEUE_NAME_REPEATED", () => {
     const first = taskNamed("occ_q_first", { queue: Queue("occ_shared_queue", { priority: 1 }) });

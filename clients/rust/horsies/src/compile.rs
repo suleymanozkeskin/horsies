@@ -1781,6 +1781,22 @@ mod tests {
     const DAY: Duration = Duration::from_secs(86_400);
 
     /// A window of whole days crosses as its days.
+    /// Each form of the reuse delay reaches the core with its length and with the point from which it counts.
+    #[test]
+    fn a_reuse_delay_is_declared_with_the_point_from_which_it_counts() {
+        let delay = std::time::Duration::from_secs(3);
+        let declared = |reuse| super::declared_place_reuse(reuse);
+        let take = declared(crate::definitions::PlaceReuseDelay::FromTake(delay));
+        let end = declared(crate::definitions::PlaceReuseDelay::FromEnd(delay));
+        assert_eq!(take.counts_from, super::PlaceReuseStart::Take);
+        assert_eq!(end.counts_from, super::PlaceReuseStart::HolderEnd);
+        assert_eq!(
+            take.delay_micros,
+            super::DeclaredNumber::microseconds_of(delay)
+        );
+        assert_eq!(end.delay_micros, take.delay_micros);
+    }
+
     #[test]
     fn a_cluster_window_of_whole_days_crosses_as_its_days() {
         assert_eq!(declared_days(7 * DAY), DeclaredNumber::Whole(7));
