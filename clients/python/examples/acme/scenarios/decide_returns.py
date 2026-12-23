@@ -88,10 +88,12 @@ def _decide[In, T, E: Error](
 ) -> str:
     """Signal one run when it waits for a person."""
     match app.published(workflow.ref(run_id), REVIEW_STAGE):
-        case Published(ReviewStage.WAITING_FOR_PERSON):
-            return _send_decision(workflow, run_id, decision)
-        case Published(ReviewStage.DECIDED):
-            return 'has its decision'
+        case Published(stage):
+            match stage:
+                case ReviewStage.WAITING_FOR_PERSON:
+                    return _send_decision(workflow, run_id, decision)
+                case ReviewStage.DECIDED:
+                    return 'has its decision'
         case NotPublishedYet():
             return 'does not wait for a person'
         case NotRead(reason):
