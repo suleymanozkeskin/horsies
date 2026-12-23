@@ -183,9 +183,9 @@ describe("a live worker ends and refuses as the spec says", () => {
       const noteOnTheTicket = { seat: 3, line: { quantity: 1 }, note: "extra" };
       const noteOnTheLine = { seat: 3, line: { quantity: 1, note: "extra" } };
 
-      const extras: ReadonlyArray<{ readonly input: { seat: number; line: { quantity: number } }; readonly path: string }> = [
-        { input: noteOnTheTicket, path: "note" },
-        { input: noteOnTheLine, path: "line.note" },
+      const extras: ReadonlyArray<{ readonly input: { seat: number; line: { quantity: number } }; readonly detail: string }> = [
+        { input: noteOnTheTicket, detail: "$[entry 2]: expected no member: the schema names seat, line" },
+        { input: noteOnTheLine, detail: "$.line[entry 1]: expected no member: the schema names quantity" },
       ];
 
       for (const task of [TICKET, TICKET_THREAD, TICKET_ISOLATED]) {
@@ -197,7 +197,7 @@ describe("a live worker ends and refuses as the spec says", () => {
             refused.kind === "NOT_SENT"
               && refused.reason.kind === "INVALID_CALL"
               && refused.reason.code === "INPUT_REFUSED"
-              && refused.reason.detail.includes(extra.path),
+              && refused.reason.detail === extra.detail,
             `refusal of the member that the type does not name: ${task.name}: ${JSON.stringify(refused)}`,
           );
         }
@@ -223,7 +223,16 @@ describe("a live worker ends and refuses as the spec says", () => {
         ["delay", "DUE_TIME_OVER_MAXIMUM", { delay: new Date("+010000-01-01T00:00:00Z") }],
       ];
 
-      type Refused = { readonly kind: string; readonly reason?: { readonly code: string } };
+      type Refused = { readonly kind: string; readonly reason?: { readonly code: string; readonly item?: number; readonly cause?: { readonly code: string } } };
+
+      /** A single call gives the code itself. A batch names the refused item and gives the code as its cause. */
+      const assertRefusedWith = (outcome: Refused, code: string, isBatch: boolean, message: string): void => {
+        if (isBatch) {
+          assert.deepEqual([outcome.reason?.code, outcome.reason?.item, outcome.reason?.cause?.code], ["BATCH_ITEM_REFUSED", 0, code], message);
+        } else {
+          assert.equal(outcome.reason?.code, code, message);
+        }
+      };
 
       const keyOf = (label: string) => Once(`option-${label}`, { keep: Duration.days(1) });
       const pg = new Client({ connectionString: databaseUrl });
@@ -252,7 +261,7 @@ describe("a live worker ends and refuses as the spec says", () => {
 
           for (const [entry, kind, outcome] of entries) {
             assert.equal(outcome.kind, kind, `${entry} with ${label}`);
-            assert.equal(outcome.reason?.code, code, `${entry} with ${label}`);
+            assertRefusedWith(outcome, code, entry.includes("Batch"), `${entry} with ${label}`);
           }
 
           let txEntries: ReadonlyArray<readonly [string, string, Refused]> = [];
@@ -274,7 +283,7 @@ describe("a live worker ends and refuses as the spec says", () => {
 
           for (const [entry, kind, outcome] of txEntries) {
             assert.equal(outcome.kind, kind, `${entry} with ${label}`);
-            assert.equal(outcome.reason?.code, code, `${entry} with ${label}`);
+            assertRefusedWith(outcome, code, entry.includes("Batch"), `${entry} with ${label}`);
           }
         }
 
@@ -292,7 +301,7 @@ describe("a live worker ends and refuses as the spec says", () => {
       await withTempDatabase("tsfix_liveness", async (databaseUrl) => {
         const scriptPath = path.join(directory, "worker_script.ts");
 
-        writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE), "utf8");
+        writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE, OTHER_SEATS), "utf8");
 
         const worker = spawnWorker([scriptPath], databaseUrl);
         const created = Horsies.create(SENDER, { database: { url: databaseUrl } });
