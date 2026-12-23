@@ -212,14 +212,9 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `process.exitCode = await cli.run(app)`, then `node main.ts worker --profile default` | `horsies worker ./app.ts` and `horsies check ./app.ts [--live]`; the module exports `app`, and the command takes the definitions from it. A program can call `app.serve()`. See [CLI Reference](/horsies/typescript/cli/). |
 | `app.provide(factory)`, `runtime.state(key)`, `app.onChildStart(hook)` | `worker: { childProcessStart: { run, maxDuration } }`, and state of the module |
 | `taskSchedule({ task, pattern: { kind: "daily", time } })`, `catchUpMissed` | `Schedule({ name, target, input, pattern: SchedulePattern.daily({ hour, minute }), timezone, catchUp })` in `Definitions`, and `scheduler: {}` in `create` |
-<<<<<<< HEAD
-| `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.rerun(...)` in `app.inTransaction(connection, body)` |
-| `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body, basePath })` behind your own authentication. The trace link and the custom style sheet are the options `traceLink` and `styleSheetUrl` of `webUi`. |
-=======
 | `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.rerun(...)` in `app.inTransaction(connection, body)`. A rerun takes the stored input, as in 0.8.2: for another input, send a new run. |
 | `retainRerunInput`, `RerunInputChoice` | No 0.9.0 form. The record of a run keeps its input until retention removes the record. |
-| `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body })` behind your own authentication |
->>>>>>> program/durable-execution
+| `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body, basePath })` behind your own authentication. The trace link and the custom style sheet are the options `traceLink` and `styleSheetUrl` of `webUi`. |
 | `app.monitoring.*`, `app.pingDatabase()`, `app.pingWorkers()` | `app.ops.health()`, `app.ops.listRuns(...)`, `app.state(run)` |
 | `app.onEvent("AttemptEnded", ...)` | `app.ops.onNotice(handler)`, and `app.feed` |
 | `tracing: { kind: "otelTracing" }`, `logFormat: { kind: "jsonLogs" }` | `telemetry: { otlpTraceEndpoint, logs: "JSON" }` |
