@@ -155,9 +155,18 @@ const KNOWN_SITES: &[Known] = &[
         file: "core/src/workflow_engine/durable/journal_state.rs",
         item: "ObservedFactMeta",
         kind: SiteKind::DeserializeField,
-        count: 4,
+        count: 7,
         allowed: Allowed::NotUserValue(
             "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "RecordedReadMeta",
+        kind: SiteKind::DeserializeField,
+        count: 2,
+        allowed: Allowed::NotUserValue(
+            "the codec role and the codec root of a published value, in the metadata of a journal frame; the value is a binary slot of the frame",
         ),
     },
     Known {
@@ -344,6 +353,13 @@ const KNOWN_SITES: &[Known] = &[
         kind: SiteKind::TurbofishValue,
         count: 1,
         allowed: Allowed::NotUserValue("the metadata of a call: `op` and `args` members of the wire, and a user value of the args is a slot of the value area"),
+    },
+    Known {
+        file: "core/src/web/limit_keys.rs",
+        item: "key_value",
+        kind: SiteKind::TypedLetParse,
+        count: 1,
+        allowed: Allowed::NotUserValue("the key member of a stored input: a JSON string or a signed 64-bit integer, which a `Value` holds exactly; the view shows it only when its digest is the digest of the key, and shows no other member"),
     },
 ];
 
@@ -1288,7 +1304,7 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 24);
+    assert_eq!(KNOWN_SITES.len(), 26);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);
