@@ -3,6 +3,7 @@
 //! board, started through the spawner thread.
 //!
 //! - [`ChildLaunch`]: what every child runs, from the host.
+//! - [`child_spawn_path`]: whether the children fork from a preload process.
 //! - [`WorkerChildren::start`]: the pools of the profile, booting at once;
 //!   [`WorkerChildren::wait_first_generation`]: the wait for the first
 //!   child of every slot, the placement of the worker's threads and the
@@ -42,9 +43,9 @@ use uuid::Uuid;
 
 use crate::client::SendsAndStarts;
 use crate::core::config::worker_profile::{
-    IsolatedPool as IsolatedPoolSetting, IsolatedSetting, MemoryLimitSetting, ParentCpu,
-    PoolMinAboveMax, ResolvedPool, SharedAsyncSetting, SharedThreadSetting, TaskLimitSetting,
-    WorkerProfile,
+    ChildPreload, IsolatedPool as IsolatedPoolSetting, IsolatedSetting, MemoryLimitSetting,
+    ParentCpu, PoolMinAboveMax, ResolvedPool, SharedAsyncSetting, SharedThreadSetting,
+    TaskLimitSetting, WorkerProfile,
 };
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
@@ -81,7 +82,9 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
-use crate::worker::executor::supervisor::{ChildCommand, SpawnerHandle, CHILD_KILL_WAIT};
+use crate::worker::executor::supervisor::{
+    ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
+};
 use crate::worker::held_ends::HeldEndsCapacity;
 use crate::worker::served_app::ServedApp;
 use crate::worker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState, ClassCounts};
@@ -111,6 +114,9 @@ pub struct ChildLaunch {
     /// The program of each child. The spawner appends the socket descriptor
     /// and the worker pid.
     pub command: ChildCommand,
+    /// How the preload process starts, for a profile whose children fork
+    /// from one.
+    pub preload: PreloadProgram,
     /// The Python app to import, or the tasks of the app program started
     /// again in child mode.
     pub program: ChildProgram,
@@ -130,6 +136,61 @@ pub struct ChildLaunch {
     pub ended_spans: WorkerEndedSpans,
     /// The app that the worker serves: each child compares it with its own.
     pub served_app: ServedApp,
+}
+
+/// How the preload process of the children starts (Linux).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreloadProgram {
+    /// The program and its first arguments. The spawner appends the
+    /// descriptor of the preload's socket, the worker pid and the mode.
+    Command(ChildCommand),
+    /// The child program has no preload process (a host child): every child
+    /// starts with `exec`.
+    NoPreloadProgram,
+}
+
+/// How the children of a worker start.
+#[derive(Debug, Clone)]
+pub enum ChildSpawnPath {
+    /// Each child forks from the preload process of this plan
+    /// ([`SpawnerHandle::start_preload`]). Boxed: a plan holds an init
+    /// frame.
+    FromPreload(Box<PreloadPlan>),
+    /// Each child starts with `exec`: the profile asks for no preload, or
+    /// the child program has no preload process.
+    ExecEachChild,
+}
+
+/// How the children of `profile` start with `launch`: from a preload
+/// process when the profile asks for one and the child program has one.
+/// The init frame of the preload process is the init frame of the first
+/// kind of child of the profile, in the order isolated, shared async, shared
+/// thread (Python sends the isolated init frame). Pure.
+pub fn child_spawn_path(
+    profile: &WorkerProfile,
+    launch: &ChildLaunch,
+    facts: &PoolFacts,
+) -> ChildSpawnPath {
+    let mode = match profile.preload {
+        ChildPreload::Library => PreloadMode::Library,
+        ChildPreload::App => PreloadMode::App,
+        ChildPreload::NoPreload => return ChildSpawnPath::ExecEachChild,
+    };
+    let command = match &launch.preload {
+        PreloadProgram::Command(command) => command.clone(),
+        PreloadProgram::NoPreloadProgram => return ChildSpawnPath::ExecEachChild,
+    };
+    let first_kind = isolated_kind(profile)
+        .or_else(|| shared_async_kind(profile))
+        .or_else(|| shared_thread_kind(profile));
+    match first_kind {
+        Some(child_kind) => ChildSpawnPath::FromPreload(Box::new(PreloadPlan {
+            command,
+            mode,
+            init: init_frame(launch, child_kind, facts),
+        })),
+        None => panic!("a selected worker profile has a child of at least one kind"),
+    }
 }
 
 use crate::core::config::bounded::ClaimLimit;

@@ -405,6 +405,53 @@ uses = [
 ]
 
 [[bound]]
+name = "PRELOAD_REPARENT_WAIT"
+value = 1
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long the preloaded Python child waits until its parent is the worker (the intermediate parent exits first). At the bound the child exits with `reparent_failed_exit_code`. No reason is written for 1 s; a loaded machine may need more."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_REPARENT_WAIT_SECONDS", expr = "1.0" },
+]
+
+[[bound]]
+name = "PRELOAD_REPARENT_POLL"
+value = 0.002
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The sleep between two checks of the parent pid while the child waits to be reparented. A shorter sleep shortens the wait by at most this time and costs a few more checks; the wait ends at `PRELOAD_REPARENT_WAIT`; chosen, no constraint, change freely."
+reason_source = "the loop in clients/python/horsies/core/worker/preload_main.py (the value changes only the delay of the loop)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_REPARENT_POLL_SECONDS", expr = "0.002" },
+]
+
+[[bound]]
+name = "PRELOAD_READ_CHUNK_BYTES"
+value = 4096
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The size of one `recv` on the preload socket; the frame reader keeps the bytes until a frame is complete, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "the frame read loop in clients/python/horsies/core/worker/preload_main.py (`push_bytes` after each `recv`)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_READ_CHUNK_BYTES", expr = "4096" },
+]
+
+[[bound]]
+name = "PRELOAD_PID_READ_BYTES"
+value = 32
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The size of one read of the grandchild pid text from the pipe; the loop reads until end of data, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "the read loop of `_fork_grandchild` in clients/python/horsies/core/worker/preload_main.py"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_PID_READ_BYTES", expr = "32" },
+]
+
+[[bound]]
 name = "PROCESS_MAPS_READ_BOUND_BYTES"
 value = 1048576
 unit = "bytes"

@@ -74,8 +74,9 @@ use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
 };
 use crate::worker::children::{
-    child_layout, claim_budget, claim_plan_of, finalize_queue_bound, pending_task_limit,
-    plan_placement, ChildLaunch, PoolFacts, WorkerChildren,
+    child_layout, child_spawn_path, claim_budget, claim_plan_of, finalize_queue_bound,
+    pending_task_limit, plan_placement, ChildLaunch, ChildSpawnPath, PoolFacts, PreloadProgram,
+    WorkerChildren,
 };
 use crate::worker::claim_pass::RegisteredTaskBodies;
 use crate::worker::config::ServedQueues;
@@ -92,7 +93,9 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
-use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
+use crate::worker::executor::supervisor::{
+    ChildCommand, PreloadMode, PreloadStart, Spawner, SpawnerHandle, SpawnerStopReport,
+};
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
 use crate::worker::metrics_endpoint::WorkerEndpoint;
@@ -112,7 +115,7 @@ use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::worker::worker_state::HandlerChildSnapshotState;
 use crate::worker_manifest::{
     ChildCommandManifest, ChildProgram as ManifestChildProgram, ChildStartHookManifest, ClaimLease,
-    EventHandlers, SchedulerChoice, WorkerLogLevel, WorkerManifest,
+    EventHandlers, PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
 };
 use crate::workflow_engine::wake_up::WakeUpPolicy;
 
@@ -273,6 +276,10 @@ fn launch_of(
     let launch = &manifest.child_launch;
     ChildLaunch {
         command: command_of(&launch.command),
+        preload: match &launch.preload {
+            PreloadLaunch::Command { command } => PreloadProgram::Command(command_of(command)),
+            PreloadLaunch::NoPreloadProgram => PreloadProgram::NoPreloadProgram,
+        },
         program: match &launch.program {
             ManifestChildProgram::Python {
                 app_locator,
@@ -1255,12 +1262,61 @@ fn attempt_route_of(context: &BootContext<'_>) -> AttemptRoute {
     )))
 }
 
-/// Starts the spawner and the pools of the profile of `plan` for worker
-/// `worker_id`, and waits for their first generation, or for `stop`.
+/// Starts the preload process of `path`, when it has one, and waits until it is
+/// ready, until its start failed, or for `stop`. The children start with `exec`
+/// when there is no ready preload process: a slower start with more memory.
+///
+/// Errors: [`WorkerStartRefused::PreloadOfTheApp`], for the mode `app` alone.
+async fn start_preload(
+    path: ChildSpawnPath,
+    spawner: &SpawnerHandle,
+    stop: &CancellationToken,
+) -> Result<(), WorkerStartRefused> {
+    let plan = match path {
+        ChildSpawnPath::FromPreload(plan) => *plan,
+        ChildSpawnPath::ExecEachChild => return Ok(()),
+    };
+    let mode = plan.mode;
+    let start = tokio::select! {
+        start = spawner.start_preload(plan) => start,
+        // The caller sees the stop at its next wait.
+        () = stop.cancelled() => return Ok(()),
+    };
+    let reason = match start {
+        PreloadStart::Ready { pid } => {
+            tracing::info!(
+                "Preload process pid={} is ready; the children fork from it",
+                pid.get()
+            );
+            return Ok(());
+        }
+        PreloadStart::SpawnerStopped => return Ok(()),
+        PreloadStart::Unsupported(why) => {
+            match cfg!(target_os = "linux") {
+                true => tracing::warn!("No preload process: {why}; each child starts with exec"),
+                false => tracing::debug!("No preload process: {why}; each child starts with exec"),
+            }
+            return Ok(());
+        }
+        PreloadStart::Refused { reason } => reason,
+        PreloadStart::StartFailed { detail } => detail,
+    };
+    match mode {
+        PreloadMode::Library => {
+            tracing::warn!("No preload process: {reason}; each child starts with exec");
+            Ok(())
+        }
+        PreloadMode::App => Err(WorkerStartRefused::PreloadOfTheApp { reason }),
+    }
+}
+
+/// Starts the spawner, the preload process and the pools of the profile of
+/// `plan` for worker `worker_id`, and waits for their first generation, or for
+/// `stop`.
 ///
 /// Errors: [`WorkerStartRefused::Spawner`], [`WorkerStartRefused::Placement`],
-/// [`WorkerStartRefused::ChildrenStart`]; started pools and the spawner
-/// are stopped.
+/// [`WorkerStartRefused::PreloadOfTheApp`], [`WorkerStartRefused::ChildrenStart`];
+/// started pools and the spawner are stopped.
 async fn start_children(
     context: &BootContext<'_>,
     worker_id: i32,
@@ -1285,6 +1341,11 @@ async fn start_children(
         seat_lease_bound: SeatLeaseBound::of(&plan.timing),
         wait_without_child: WaitWithoutChild::of(&plan.timing),
     };
+    let path = child_spawn_path(profile, &plan.launch, &facts);
+    if let Err(refused) = start_preload(path, &spawner.handle(), stop).await {
+        let _spawner: SpawnerStopReport = spawner.stop(SPAWNER_STOP_BOUND);
+        return Err(refused);
+    }
     let children = WorkerChildren::start(
         profile,
         &plan.launch,

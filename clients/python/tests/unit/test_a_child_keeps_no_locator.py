@@ -17,15 +17,15 @@ from horsies.core.settings import APP_LOCATOR_VARIABLE, app_locator_of_this_proc
 
 _PROGRAM = """
 import os, sys
-from horsies.core.worker import child_main
+from horsies.core.worker import child_main as entry
 
 def show(*given):
     sys.stdout.write(repr((given, os.environ.get('{variable}'))))
     sys.stdout.flush()
     os._exit(0)
 
-child_main.load_app_object = show
-child_main.main(['3', '1'])
+entry.load_app_object = show
+entry.main(['3', '1'])
 """
 
 
@@ -57,9 +57,8 @@ def test_a_program_that_the_app_module_starts_at_its_import_by_horsies_worker_se
 
 
 def test_a_child_process_reads_the_locator_and_removes_it_from_its_environment() -> None:
-    program = _PROGRAM.format(variable=APP_LOCATOR_VARIABLE)
     ran = subprocess.run(
-        [sys.executable, '-c', program],
+        [sys.executable, '-c', _PROGRAM.format(variable=APP_LOCATOR_VARIABLE)],
         env={**os.environ, APP_LOCATOR_VARIABLE: 'package.module:app'},
         capture_output=True,
         text=True,

@@ -303,8 +303,9 @@ def test_producer_metrics_and_protocol_catalog_pins() -> None:
         proto.core_stopped_exit_code,
         proto.parent_gone_exit_code,
         proto.bad_parent_frame_exit_code,
+        proto.reparent_failed_exit_code,
     }
-    assert len(exit_codes) == 5
+    assert len(exit_codes) == 6
 
     sql_files = _core.baseline_sql_files()
     assert len(sql_files) >= 6

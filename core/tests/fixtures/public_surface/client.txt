@@ -77,6 +77,8 @@ use ParentCpu
 use PoolProfile
 use PoolsCloseOutcome
 use PostgresConfigError
+use PreloadImports
+use PreloadSettings
 use ProcessExit
 use ProcessRole
 use QueueDefaults
