@@ -237,7 +237,7 @@ export async function appCalls(
     void (await app.repeat(sent));
   }
   const inline = await app.inTransaction(connection, async (tx) => {
-    const written = await tx.send(notify, ORDER);
+    const written = await tx.now.send(notify, ORDER);
     if (written.kind === "SENT_ON_COMMIT") {
       // @ts-expect-error NEG 35: only a held call has a call answer.
       void (await app.callAnswer(written));
@@ -245,7 +245,7 @@ export async function appCalls(
   });
   void inline;
   const deferred = await app.inTransaction(connection, async (tx) => {
-    const held = await tx.startKeyed(order, ORDER, { key: Once("k", { keep: Duration.days(1) }) });
+    const held = await tx.afterCommit.startKeyed(order, ORDER, { key: Once("k", { keep: Duration.days(1) }) });
     if (held.kind === "START_HELD") {
       // @ts-expect-error NEG 54: a held start does not know if its key named an earlier run; `callAnswer` knows.
       void held.alreadyStarted;

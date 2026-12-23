@@ -71,14 +71,17 @@ async fn place_order(app: &Client, url: &str, order_id: &str, commit: bool) -> P
             order_id: order_id.to_owned(),
         };
         let sent = tx
+            .now()
             .send(program::confirm_email_call(reference.clone()))
             .await
             .expect("the send confirm_email");
         let started = tx
+            .after_commit()
             .start(program::fulfil_call(reference.clone()))
             .await
             .expect("the held start fulfil");
         let signalled = tx
+            .after_commit()
             .signal(
                 &started.run,
                 program::PAID.with_match_key(
@@ -91,10 +94,12 @@ async fn place_order(app: &Client, url: &str, order_id: &str, commit: bool) -> P
             .await
             .expect("the held signal Paid");
         let invoiced = tx
+            .after_commit()
             .start(program::invoice_call(reference.clone()))
             .await
             .expect("the held start invoice");
         let keyed = tx
+            .after_commit()
             .send_keyed(
                 program::send_receipt_call(reference),
                 Once::keep(format!("receipt-{order_id}"), Duration::from_secs(60 * 60)),
@@ -535,10 +540,12 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
     let (sent, held) = {
         let mut tx = app.transaction(&mut pg_tx);
         let sent = tx
+            .now()
             .send(program::confirm_email_call(order("o1")))
             .await
             .expect("the send confirm_email");
         let held = tx
+            .after_commit()
             .start(program::invoice_call(order("o1")))
             .await
             .expect("the held start invoice");
@@ -700,22 +707,27 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
     let (sent, held_signals, keyed, graph) = {
         let mut tx = app.transaction(&mut pg_tx);
         let sent = tx
+            .now()
             .send(program::confirm_email_call(order("o1")))
             .await
             .expect("the send confirm_email");
         let first = tx
+            .after_commit()
             .signal(&to_signal, paid("to-signal"))
             .await
             .expect("the held signal to-signal");
         let second = tx
+            .after_commit()
             .signal(&to_cancel, paid("to-cancel"))
             .await
             .expect("the held signal to-cancel");
         let keyed = tx
+            .after_commit()
             .send_keyed(program::send_receipt_call(order("o1")), key.clone())
             .await
             .expect("the held keyed send send_receipt");
         let graph = tx
+            .after_commit()
             .start(program::invoice_call(order("o1")))
             .await
             .expect("the held start invoice");

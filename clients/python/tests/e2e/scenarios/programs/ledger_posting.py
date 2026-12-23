@@ -482,9 +482,9 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
         def post_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.TaskResult[EntryPosted]:
             number = record_db_step_start('post_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'post', number))
-            sent = tx.send(notify, NotifyIn(entry_id=value.entry_id))
+            sent = tx.now.send(notify, NotifyIn(entry_id=value.entry_id))
             assert isinstance(sent, horsies.SentOnCommit), sent
-            started = tx.start(reconcile, ReconcileIn(entry_id=value.entry_id))
+            started = tx.after_commit.start(reconcile, ReconcileIn(entry_id=value.entry_id))
             assert isinstance(started, horsies.StartHeld), started
             ledger.record_start(POST_ENTRY_OPEN, value.entry_id, open_facts(number))
             closed = ledger.wait_gate(GATE_POST_ENTRY)
@@ -518,9 +518,9 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
         async def post_entry(tx: horsies.AsyncCallerTransaction, value: PostingRef) -> horsies.TaskResult[EntryPosted]:
             number = await record_db_step_start_async('post_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'post', number))
-            sent = await tx.send(notify, NotifyIn(entry_id=value.entry_id))
+            sent = await tx.now.send(notify, NotifyIn(entry_id=value.entry_id))
             assert isinstance(sent, horsies.SentOnCommit), sent
-            started = await tx.start(reconcile, ReconcileIn(entry_id=value.entry_id))
+            started = await tx.after_commit.start(reconcile, ReconcileIn(entry_id=value.entry_id))
             assert isinstance(started, horsies.StartHeld), started
             await ledger.record_start_async(POST_ENTRY_OPEN, value.entry_id, open_facts(number))
             closed = await ledger.wait_gate_async(GATE_POST_ENTRY)

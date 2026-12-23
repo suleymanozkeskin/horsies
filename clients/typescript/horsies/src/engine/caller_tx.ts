@@ -85,6 +85,8 @@ import type {
   CallName,
   CallerConnection,
   CallerTransaction,
+  CallsAfterCommit,
+  CallsNow,
   CommandOptions,
   Deadline,
   Definitions,
@@ -95,6 +97,7 @@ import type {
   MaybeCommitted,
   NotCommitted,
   Once,
+  OutboxCallsAfterCommit,
   OutboxTransaction,
   OutcomeUnknowable,
   Reason,
@@ -1020,9 +1023,9 @@ type SendOptionsOf = Omit<SendOptions, "key"> & { readonly key?: Once | undefine
 
 type StartOptionsOf = Omit<StartOptions, "key"> & { readonly key?: Once | undefined };
 
-/** The call name of the subject text of a transaction call (`tx.sendBatchKeyed` is `SEND_BATCH`). */
+/** The call name of the subject text of a transaction call (`tx.afterCommit.sendBatchKeyed` is `SEND_BATCH`). */
 function callNameOfSubject(subject: string): CallName {
-  const verb = subject.replace(/^tx\./u, "").replace(/Keyed$/u, "");
+  const verb = subject.replace(/^tx\.(?:now|afterCommit)\./u, "").replace(/Keyed$/u, "");
 
   switch (verb) {
     case "send":
@@ -1044,21 +1047,20 @@ function callNameOfSubject(subject: string): CallName {
   }
 }
 
-class HorsiesCallerTransaction<Conn extends CallerConnection> {
-  readonly connection: Conn;
+/** Builds, dispatches and answers the calls of one transaction. The public objects `tx.now` and `tx.afterCommit` give each
+ * public name its form (a keyed name sets `keyed`). */
+class TransactionCalls {
   readonly #dispatch: CallerWireDispatcher;
   readonly #database: CallerDatabaseTarget;
   readonly #env: TransactionEnvironment;
   readonly #state: TransactionState;
 
   constructor(
-    connection: Conn,
     dispatch: CallerWireDispatcher,
     database: CallerDatabaseTarget,
     env: TransactionEnvironment,
     state: TransactionState,
   ) {
-    this.connection = connection;
     this.#dispatch = async (call: WireCall): Promise<NativeWireReply> => {
       if (!state.open) {
         return NOT_OPEN_REPLY;
@@ -1082,6 +1084,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
   /** True for the transaction of an app database: every call is written to the outbox and held. */
   get #isOutbox(): boolean {
     return this.#database.kind === "app";
+  }
+
+  /** The subject text of an unkeyed send, send batch or rerun: a call of `tx.now` on the horsies database, and of
+   * `tx.afterCommit` on an app database. */
+  #unkeyedSubject(verb: "send" | "sendBatch" | "rerun"): string {
+    return this.#isOutbox ? `tx.afterCommit.${verb}` : `tx.now.${verb}`;
   }
 
   #buildSendItem<I, O, E>(
@@ -1259,7 +1267,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     options: SendOptionsOf | undefined,
     keyed: boolean,
   ): Promise<unknown> {
-    const subject = keyed ? "tx.sendKeyed" : "tx.send";
+    const subject = keyed ? "tx.afterCommit.sendKeyed" : this.#unkeyedSubject("send");
     const notUtf8 = this.#textNotUtf8("NOT_SENT", "SEND", subject, { key: onceKeyText(options?.key) });
 
     if (notUtf8 !== undefined) {
@@ -1328,7 +1336,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     options: StartOptionsOf | undefined,
     keyed: boolean,
   ): Promise<unknown> {
-    const subject = keyed ? "tx.startKeyed" : "tx.start";
+    const subject = keyed ? "tx.afterCommit.startKeyed" : "tx.afterCommit.start";
     const notUtf8 = this.#textNotUtf8("NOT_STARTED", "START", subject, { key: onceKeyText(options?.key) });
 
     if (notUtf8 !== undefined) {
@@ -1391,7 +1399,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     payload: P,
     options: SignalOptions | undefined,
   ): Promise<unknown> {
-    const subject = "tx.signal";
+    const subject = "tx.afterCommit.signal";
 
     const notUtf8 = this.#textNotUtf8("NOT_SIGNALED", "SIGNAL", subject, {
       matchKey: options?.matchKey,
@@ -1447,7 +1455,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     payload: P,
     options: SignalOrStartOptions,
   ): Promise<unknown> {
-    const subject = "tx.signalOrStart";
+    const subject = "tx.afterCommit.signalOrStart";
 
     const notUtf8 = this.#textNotUtf8("NOT_SIGNALED_OR_STARTED", "SIGNAL_OR_START", subject, {
       key: onceKeyText(options.key),
@@ -1549,7 +1557,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     key: Once | undefined,
   ): Promise<unknown> {
     const keyed = key !== undefined;
-    const subject = keyed ? "tx.rerunKeyed" : "tx.rerun";
+    const subject = keyed ? "tx.afterCommit.rerunKeyed" : this.#unkeyedSubject("rerun");
     const notUtf8 = this.#textNotUtf8("NOT_RERUN", "RERUN", subject, { reason: options.reason, key: onceKeyText(key) });
 
     if (notUtf8 !== undefined) {
@@ -1710,7 +1718,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     items: readonly (SendOptionsOf & { readonly input: I })[],
     keyed: boolean,
   ): Promise<unknown> {
-    const subject = keyed ? "tx.sendBatchKeyed" : "tx.sendBatch";
+    const subject = keyed ? "tx.afterCommit.sendBatchKeyed" : this.#unkeyedSubject("sendBatch");
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const encodedItems: SendTaskInCallerReqCallItem[] = [];
@@ -1788,7 +1796,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     items: readonly (StartOptionsOf & { readonly input: I })[],
     keyed: boolean,
   ): Promise<unknown> {
-    const subject = keyed ? "tx.startBatchKeyed" : "tx.startBatch";
+    const subject = keyed ? "tx.afterCommit.startBatchKeyed" : "tx.afterCommit.startBatch";
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const encodedItems: StartWorkflowInCallerReqCallItem[] = [];
@@ -1860,23 +1868,22 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
   }
 }
 
-/**
- * The public tx object of v10. The class above holds the calls; this adapter gives each public name its form (a
- * keyed name sets `keyed`) and records the call as running in `state`. It has no state of its own.
- */
-function publicTransaction<Conn extends CallerConnection>(
-  connection: Conn,
-  inner: HorsiesCallerTransaction<Conn>,
-  state: TransactionState,
-): CallerTransaction<Conn> & OutboxTransaction<Conn> {
-  const running = (call: Promise<unknown>): Promise<unknown> => runningCall(state, call);
+type Running = (call: Promise<unknown>) => Promise<unknown>;
 
-  const surface = {
-    connection,
+/** The unkeyed send, send batch and rerun: the calls of `tx.now`, and calls of `tx.afterCommit` on an app database. */
+function unkeyedCalls(inner: TransactionCalls, running: Running) {
+  return {
     send: (task: AnyTaskDefinition, input: unknown, options?: SendOptionsOf) => running(inner.send(task, input, options, false)),
-    sendKeyed: (task: AnyTaskDefinition, input: unknown, options: SendOptionsOf) => running(inner.send(task, input, options, true)),
     sendBatch: (task: AnyTaskDefinition, items: readonly (SendOptionsOf & { readonly input: unknown })[]) =>
       running(inner.sendBatch(task, items, false)),
+    rerun: (source: AnyRunRef, options: CommandOptions) => running(inner.rerun(source, options, undefined)),
+  };
+}
+
+/** The calls that are held on each database: every keyed call, start and signal. */
+function heldCalls(inner: TransactionCalls, running: Running) {
+  return {
+    sendKeyed: (task: AnyTaskDefinition, input: unknown, options: SendOptionsOf) => running(inner.send(task, input, options, true)),
     sendBatchKeyed: (task: AnyTaskDefinition, items: readonly (SendOptionsOf & { readonly input: unknown })[]) =>
       running(inner.sendBatch(task, items, true)),
     start: (workflow: AnyWorkflowDefinition, input: unknown, options?: StartOptionsOf) =>
@@ -1896,14 +1903,9 @@ function publicTransaction<Conn extends CallerConnection>(
       payload: unknown,
       options: SignalOrStartOptions,
     ) => running(inner.signalOrStart(workflow, input, signal, payload, options)),
-    rerun: (source: AnyRunRef, options: CommandOptions) => running(inner.rerun(source, options, undefined)),
     rerunKeyed: (source: AnyRunRef, options: CommandOptions & { readonly key: Once }) =>
       running(inner.rerun(source, options, options.key)),
   };
-
-  // SAFETY: each member is the call of the interface with its overloads erased to one implementation signature; the
-  // outcome of each call is built by `HorsiesCallerTransaction` as the interface lists.
-  return surface as unknown as CallerTransaction<Conn> & OutboxTransaction<Conn>;
 }
 
 // ---- Public factories ----
@@ -1915,15 +1917,43 @@ function wireDispatcher(client: NativeCoreClient, connection: CallerConnection):
     );
 }
 
-/** The one place that makes a transaction object. */
-function makeTransaction<Conn extends CallerConnection>(
+/** The transaction object of the horsies database. The calls record themselves as running in `state`. */
+function makeCallerTransaction<Conn extends CallerConnection>(
   connection: Conn,
   dispatch: CallerWireDispatcher,
-  database: CallerDatabaseTarget,
   env: TransactionEnvironment,
   state: TransactionState,
-): CallerTransaction<Conn> & OutboxTransaction<Conn> {
-  return publicTransaction(connection, new HorsiesCallerTransaction<Conn>(connection, dispatch, database, env, state), state);
+): CallerTransaction<Conn> {
+  const inner = new TransactionCalls(dispatch, { kind: "horsies" }, env, state);
+  const running: Running = (call) => runningCall(state, call);
+
+  return {
+    connection,
+    // SAFETY: each member is the call of the interface with its overloads erased to one implementation signature; the
+    // outcome of each call is built by `TransactionCalls` as the interface lists.
+    now: unkeyedCalls(inner, running) as unknown as CallsNow,
+    // SAFETY: as `now`.
+    afterCommit: heldCalls(inner, running) as unknown as CallsAfterCommit,
+  };
+}
+
+/** The transaction object of the app database `name`: every call is held. */
+function makeOutboxTransaction<Conn extends CallerConnection>(
+  connection: Conn,
+  dispatch: CallerWireDispatcher,
+  name: string,
+  env: TransactionEnvironment,
+  state: TransactionState,
+): OutboxTransaction<Conn> {
+  const inner = new TransactionCalls(dispatch, { kind: "app", name }, env, state);
+  const running: Running = (call) => runningCall(state, call);
+
+  return {
+    connection,
+    // SAFETY: each member is the call of the interface with its overloads erased to one implementation signature; the
+    // outcome of each call is built by `TransactionCalls` as the interface lists.
+    afterCommit: { ...unkeyedCalls(inner, running), ...heldCalls(inner, running) } as unknown as OutboxCallsAfterCommit,
+  };
 }
 
 /** Runs the body of a database step with the transaction of the step. A statement or a call that the body left running
@@ -1951,10 +1981,9 @@ export async function inDatabaseStep<T>(
   const dispatch: CallerWireDispatcher = (call: WireCall): Promise<NativeWireReply> =>
     unwrapAsync("CoreStepTx.runCallerWire", () => stepTx.runCallerWire(call.meta, call.values));
 
-  const tx = makeTransaction<CallerConnection>(
+  const tx = makeCallerTransaction<CallerConnection>(
     connection,
     dispatch,
-    { kind: "horsies" },
     { ledger: options.ledger, defaultRetention: options.defaultRetention, valueCodec: options.valueCodec },
     state,
   );
@@ -2133,12 +2162,10 @@ async function commitTransaction<T>(
  * of the database (a permission or syntax failure of `BEGIN`) is thrown as it is: it is not a horsies failure.
  * It does not close the connection.
  */
-export async function runInTransaction<Conn extends CallerConnection, T>(
-  client: NativeCoreClient,
-  connection: Conn,
-  target: CallerDatabaseTarget,
-  env: TransactionEnvironment,
-  body: (tx: CallerTransaction<Conn> & OutboxTransaction<Conn>) => Promise<T>,
+async function runInTransaction<Tx, T>(
+  connection: CallerConnection,
+  transactionOf: (state: TransactionState) => Tx,
+  body: (tx: Tx) => Promise<T>,
 ): Promise<TransactionOutcome<T>> {
   let begun: unknown;
 
@@ -2156,7 +2183,7 @@ export async function runInTransaction<Conn extends CallerConnection, T>(
   }
 
   const state = newTransactionState();
-  const tx = makeTransaction<Conn>(connection, wireDispatcher(client, connection), target, env, state);
+  const tx = transactionOf(state);
   let value: T;
 
   try {
@@ -2230,14 +2257,18 @@ export function createInTransaction(
       );
     }
 
+    const dispatch = wireDispatcher(client, connection);
+
     if (typeof bodyOrOptions === "function") {
-      return runInTransaction(client, connection, { kind: "horsies" }, env, bodyOrOptions);
+      return runInTransaction(connection, (state) => makeCallerTransaction(connection, dispatch, env, state), bodyOrOptions);
     }
 
     if (body === undefined) {
       throw new HorsiesDefect("app.inTransaction", "a call with { database } needs a body as its third argument");
     }
 
-    return runInTransaction(client, connection, { kind: "app", name: bodyOrOptions.database }, env, body);
+    const { database } = bodyOrOptions;
+
+    return runInTransaction(connection, (state) => makeOutboxTransaction(connection, dispatch, database, env, state), body);
   };
 }

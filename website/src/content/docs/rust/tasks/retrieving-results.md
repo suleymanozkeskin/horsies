@@ -112,7 +112,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Reads and waits:** `state`, `input`, `attempts`, `steps`, `history`, `published`, `wait`, `wait_change`, `wait_published`, `wait_output` (and `ctx.state`, `ctx.published`, wait helpers in durable bodies)
 - **Signal and end request:** `signal`, `request_end` (on the client and on `ctx`)
 - **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel`, `move_to_version` (on the client and on `ctx`)
-- **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction`, and in an app outbox via `transaction_in`, where the relay locates the run by id and keeps the workflow form from the ref's type)
+- **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction` as `tx.now().rerun` and `tx.after_commit().rerun_keyed`, and in an app outbox via `transaction_in` as calls of `tx.after_commit()`, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
 An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun or a command by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run, and nothing changes. A signal does not check the form.
 

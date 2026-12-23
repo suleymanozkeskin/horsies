@@ -170,7 +170,7 @@ async def _int_end_hook(
     retry=horsies.Retry.none(),
 )
 async def _int_db_batch_step(tx: horsies.AsyncCallerTransaction, base: int) -> horsies.TaskResult[list[str]]:
-    res = await tx.send_batch(
+    res = await tx.now.send_batch(
         _int_double,
         (horsies.SendItem(base + 1), horsies.SendItem(base + 2)),
     )
@@ -895,7 +895,7 @@ async def test_blocking_caller_transaction_commit_and_rollback(db_url: str) -> N
                     with conn.transaction():
                         conn.execute("INSERT INTO caller_audit (tag) VALUES ('committed')")
                         tx = sync_app.transaction(conn)
-                        c_res = tx.send(_int_double, 15)
+                        c_res = tx.now.send(_int_double, 15)
                         assert isinstance(c_res, horsies.SentOnCommit), c_res
                         committed = c_res.run
                     rolled_back: horsies.AnyTaskRunRef | None = None
@@ -903,7 +903,7 @@ async def test_blocking_caller_transaction_commit_and_rollback(db_url: str) -> N
                         with conn.transaction():
                             conn.execute("INSERT INTO caller_audit (tag) VALUES ('aborted')")
                             tx2 = sync_app.transaction(conn)
-                            rb_res = tx2.send(_int_double, 88)
+                            rb_res = tx2.now.send(_int_double, 88)
                             assert isinstance(rb_res, horsies.SentOnCommit), rb_res
                             rolled_back = rb_res.run
                             raise RuntimeError('abort sync tx')
@@ -925,7 +925,7 @@ async def test_blocking_caller_transaction_commit_and_rollback(db_url: str) -> N
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_database_step_send_batch_in_caller_transaction(db_url: str) -> None:
-    """`@database_step_task` executes `tx.send_batch` inside a durable workflow and all batch runs complete."""
+    """`@database_step_task` executes `tx.now.send_batch` inside a durable workflow and all batch runs complete."""
     async with await _open_rt(db_url) as rt:
         started = await rt.app.start(_int_db_batch_flow, 10)
         assert isinstance(started, horsies.Started), started

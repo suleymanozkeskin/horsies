@@ -267,14 +267,16 @@ describe("a live worker ends and refuses as the spec says", () => {
           let txEntries: ReadonlyArray<readonly [string, string, Refused]> = [];
 
           ignore(await client.inTransaction(pg, async (tx) => {
-            const inTx = tx as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
+            // SAFETY: the options break the types on purpose; the client refuses each of them at run time.
+            const written = tx.now as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
+            const held = tx.afterCommit as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
 
             txEntries = [
-              ["tx.send", "NOT_SENT", await inTx["send"]!(ECHO, 1, options)],
-              ["tx.sendKeyed", "NOT_SENT", await inTx["sendKeyed"]!(ECHO, 1, { ...options, key: keyOf(label) })],
-              ["tx.sendBatch", "NOT_SENT", await inTx["sendBatch"]!(ECHO, [{ input: 1, ...options }])],
-              ["tx.start", "NOT_STARTED", await inTx["start"]!(OPTION_WORKFLOW, 1, options)],
-              ["tx.startBatch", "NOT_STARTED", await inTx["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
+              ["tx.now.send", "NOT_SENT", await written["send"]!(ECHO, 1, options)],
+              ["tx.afterCommit.sendKeyed", "NOT_SENT", await held["sendKeyed"]!(ECHO, 1, { ...options, key: keyOf(label) })],
+              ["tx.now.sendBatch", "NOT_SENT", await written["sendBatch"]!(ECHO, [{ input: 1, ...options }])],
+              ["tx.afterCommit.start", "NOT_STARTED", await held["start"]!(OPTION_WORKFLOW, 1, options)],
+              ["tx.afterCommit.startBatch", "NOT_STARTED", await held["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
             ];
 
           }));

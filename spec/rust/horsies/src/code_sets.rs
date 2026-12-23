@@ -9694,7 +9694,7 @@ reason_set!(RunForKeyReason {
     TransientError
 });
 
-/// The reasons of `caller_transaction.send:NotSent`.
+/// The reasons of `calls_now.send:NotSent`.
 #[derive(Debug, Clone)]
 pub enum TransactionSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendCallerCause>),
@@ -9708,7 +9708,7 @@ reason_set!(TransactionSendReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.send_keyed:NotSent`.
+/// The reasons of `calls_after_commit.send_keyed:NotSent`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendKeyedCallerCause>),
@@ -9722,7 +9722,7 @@ reason_set!(TransactionKeyedSendReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.send_batch:NotSent`.
+/// The reasons of `calls_now.send_batch:NotSent`.
 #[derive(Debug, Clone)]
 pub enum TransactionBatchSendReason {
     BatchItemRefused(BatchItemRefused),
@@ -9738,7 +9738,7 @@ reason_set!(TransactionBatchSendReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.send_batch_keyed:NotSent`.
+/// The reasons of `calls_after_commit.send_batch_keyed:NotSent`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedBatchSendReason {
     BatchItemRefused(BatchItemRefused),
@@ -9754,7 +9754,7 @@ reason_set!(TransactionKeyedBatchSendReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.start:NotStarted`.
+/// The reasons of `calls_after_commit.start:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartCallerCause>),
@@ -9768,7 +9768,7 @@ reason_set!(TransactionStartReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.start_keyed:NotStarted`.
+/// The reasons of `calls_after_commit.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartKeyedCallerCause>),
@@ -9782,7 +9782,7 @@ reason_set!(TransactionKeyedStartReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.start_batch:NotStarted`, `caller_transaction.start_batch_keyed:NotStarted`.
+/// The reasons of `calls_after_commit.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionBatchStartReason {
     BatchItemRefused(BatchItemRefused),
@@ -9798,7 +9798,7 @@ reason_set!(TransactionBatchStartReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.signal:NotSignaled`.
+/// The reasons of `calls_after_commit.signal:NotSignaled`.
 #[derive(Debug, Clone)]
 pub enum TransactionSignalReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalCallerCause>),
@@ -9812,7 +9812,7 @@ reason_set!(TransactionSignalReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.signal_or_start:NotSignaledOrStarted`.
+/// The reasons of `calls_after_commit.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionSignalOrStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalOrStartCallerCause>),
@@ -9826,7 +9826,7 @@ reason_set!(TransactionSignalOrStartReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.rerun.task:NotRerun`.
+/// The reasons of `calls_now.rerun.task:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum TransactionTaskRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
@@ -9852,7 +9852,7 @@ reason_set!(TransactionTaskRerunReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.rerun.workflow:NotRerun`.
+/// The reasons of `calls_now.rerun.workflow:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum TransactionWorkflowRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
@@ -9880,7 +9880,7 @@ reason_set!(TransactionWorkflowRerunReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.rerun_keyed:NotRerun`.
+/// The reasons of `calls_after_commit.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
@@ -9908,7 +9908,7 @@ reason_set!(TransactionKeyedRerunReason {
     DeployError
 });
 
-/// The reasons of `outbox_transaction.send:NotSent`, `outbox_transaction.send_keyed:NotSent`, `outbox_transaction.start:NotStarted`, `outbox_transaction.start_keyed:NotStarted`, `outbox_transaction.signal:NotSignaled`, `outbox_transaction.signal_or_start:NotSignaledOrStarted`, `outbox_transaction.rerun:NotRerun`, `outbox_transaction.rerun_keyed:NotRerun`.
+/// The reasons of `outbox_calls_after_commit.send:NotSent`, `outbox_calls_after_commit.send_keyed:NotSent`, `outbox_calls_after_commit.start:NotStarted`, `outbox_calls_after_commit.start_keyed:NotStarted`, `outbox_calls_after_commit.signal:NotSignaled`, `outbox_calls_after_commit.signal_or_start:NotSignaledOrStarted`, `outbox_calls_after_commit.rerun:NotRerun`, `outbox_calls_after_commit.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum OutboxCallReason {
     CallerTransactionFailed(CallerTransactionFailed<OutboxCallCallerCause>),
@@ -9922,7 +9922,7 @@ reason_set!(OutboxCallReason {
     DeployError
 });
 
-/// The reasons of `outbox_transaction.send_batch:NotSent`, `outbox_transaction.send_batch_keyed:NotSent`, `outbox_transaction.start_batch:NotStarted`, `outbox_transaction.start_batch_keyed:NotStarted`.
+/// The reasons of `outbox_calls_after_commit.send_batch:NotSent`, `outbox_calls_after_commit.send_batch_keyed:NotSent`, `outbox_calls_after_commit.start_batch:NotStarted`, `outbox_calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum OutboxBatchReason {
     BatchItemRefused(BatchItemRefused),

@@ -156,10 +156,14 @@ pub async fn create_invoice(
     // reason itself. The send is written in the transaction (SentOnCommit); the start is held and
     // horsies applies it after the commit (StartHeld, with its pre-assigned run).
     let email = SendInvoiceEmail::call(created_email(&invoice));
-    if let Err(reason) = tx.send(email).await {
+    if let Err(reason) = tx.now().send(email).await {
         return reply_for(&reason);
     }
-    let StartHeld { run, .. } = match tx.start(InvoiceLifecycle::call(invoice)).await {
+    let StartHeld { run, .. } = match tx
+        .after_commit()
+        .start(InvoiceLifecycle::call(invoice))
+        .await
+    {
         Ok(held) => held,
         Err(reason) => return reply_for(&reason),
     };

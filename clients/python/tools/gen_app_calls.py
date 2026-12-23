@@ -19,7 +19,10 @@ import gen_class_from_stub as gen  # noqa: E402
 ASYNC_TO_BLOCKING_NAMES = {
     'AsyncHorsies': 'Horsies',
     'AsyncNoWaitApp': 'NoWaitApp',
+    'AsyncCallsNow': 'CallsNow',
+    'AsyncCallsAfterCommit': 'CallsAfterCommit',
     'AsyncCallerTransaction': 'CallerTransaction',
+    'AsyncOutboxCallsAfterCommit': 'OutboxCallsAfterCommit',
     'AsyncOutboxTransaction': 'OutboxTransaction',
     'AsyncSchedules': 'Schedules',
     'AsyncQueues': 'Queues',
@@ -34,10 +37,8 @@ ASYNC_TO_BLOCKING_NAMES = {
 def to_blocking(text: str) -> str:
     """The blocking form of async source: one transform, never edited by hand."""
     text = text.replace('await _run_send(', '_run_send_sync(').replace('await _run_start(', '_run_start_sync(')
-    text = text.replace('await _run(', '_run_sync(').replace('await self._tx_run(', 'self._tx_run_sync(')
+    text = text.replace('await _run(', '_run_sync(').replace('await self._calls.run(', 'self._calls.run(')
     text = text.replace('await self._core.run_wire_async(', 'self._core.run_wire_blocking(')
-    text = text.replace('await self._run_caller_wire(', 'self._run_caller_wire(')
-    text = re.sub(r'await (self\._inner\.)', r'\1', text)
     text = text.replace('async def ', 'def ')
     text = text.replace('from horsies._app_calls import', 'from horsies._blocking_calls import')
     for old, new in ASYNC_TO_BLOCKING_NAMES.items():
@@ -71,14 +72,14 @@ def main(argv: list[str]) -> int:
     except gen.MissingBody as missing:
         print(f'gen_app_calls: no body for {missing}', file=sys.stderr)
         return 2
-    (package / '_app_calls.py').write_text(app_bodies.PRELUDE + '\n\n' + body + '\n' + app_bodies.ASYNC_EPILOGUE)
+    (package / '_app_calls.py').write_text(app_bodies.PRELUDE + '\n\n' + app_bodies.ASYNC_TRANSACTION_CALLS + '\n\n' + body + '\n' + app_bodies.ASYNC_EPILOGUE)
     blocking_bodies, blocking_extras = blocking_tables()
     try:
         blocking = gen.render_classes(stubs / '_blocking.pyi', app_bodies.BLOCKING_CLASSES, blocking_bodies, blocking_extras)
     except gen.MissingBody as missing:
         print(f'gen_app_calls: no blocking body for {missing}', file=sys.stderr)
         return 2
-    (package / '_blocking_calls.py').write_text(to_blocking_prelude() + '\n\n' + blocking + '\n' + app_bodies.BLOCKING_EPILOGUE)
+    (package / '_blocking_calls.py').write_text(to_blocking_prelude() + '\n\n' + app_bodies.BLOCKING_TRANSACTION_CALLS + '\n\n' + blocking + '\n' + app_bodies.BLOCKING_EPILOGUE)
     for name in ('_app_calls.py', '_blocking_calls.py'):
         doc_texts.apply_texts(package / name, stubs)
     return 0

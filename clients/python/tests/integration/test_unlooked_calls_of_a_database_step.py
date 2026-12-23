@@ -25,13 +25,13 @@ async def _work(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult
 
 @horsies.database_step_task('ul_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
 async def _step(tx: horsies.AsyncCallerTransaction, by_the_core: bool) -> horsies.TaskResult[str]:
-    _ = await (tx.send(_work, 1, priority=0) if by_the_core else tx.send(_work, _MISFIT))
+    _ = await (tx.now.send(_work, 1, priority=0) if by_the_core else tx.now.send(_work, _MISFIT))
     return horsies.Ok('returned')
 
 
 @horsies.database_step_task('ul_blocking_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
 def _blocking_step(tx: horsies.CallerTransaction, by_the_core: bool) -> horsies.TaskResult[str]:
-    _ = tx.send(_work, 1, priority=0) if by_the_core else tx.send(_work, _MISFIT)
+    _ = tx.now.send(_work, 1, priority=0) if by_the_core else tx.now.send(_work, _MISFIT)
     return horsies.Ok('returned')
 
 
@@ -79,4 +79,4 @@ async def test_a_refused_call_of_a_database_step_that_nobody_looks_at_ends_the_s
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         assert isinstance(ended, horsies.Completed), ended
         assert ended.value.startswith('UNHANDLED_FAILED_OUTCOME: '), ended
-        assert 'NotSent' in ended.value and 'tx.send' in ended.value, ended
+        assert 'NotSent' in ended.value and 'tx.now.send' in ended.value, ended

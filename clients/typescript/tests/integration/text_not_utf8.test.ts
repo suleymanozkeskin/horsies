@@ -182,10 +182,10 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
         const key = Once(LONE, { keep: WINDOW });
 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
-          seen.push(refusalOf(await tx.sendKeyed(work, { tag: "a" }, { key })));
-          seen.push(refusalOf(await tx.startKeyed(target, { tag: "a" }, { key })));
-          seen.push(refusalOf(await tx.sendBatchKeyed(work, [{ input: { tag: "a" }, key }])));
-          seen.push(refusalOf(await tx.startBatchKeyed(target, [{ input: { tag: "a" }, key }])));
+          seen.push(refusalOf(await tx.afterCommit.sendKeyed(work, { tag: "a" }, { key })));
+          seen.push(refusalOf(await tx.afterCommit.startKeyed(target, { tag: "a" }, { key })));
+          seen.push(refusalOf(await tx.afterCommit.sendBatchKeyed(work, [{ input: { tag: "a" }, key }])));
+          seen.push(refusalOf(await tx.afterCommit.startBatchKeyed(target, [{ input: { tag: "a" }, key }])));
 
           return seen;
         });

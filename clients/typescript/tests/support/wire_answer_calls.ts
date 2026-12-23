@@ -166,13 +166,22 @@ function inTransaction(body: (tx: any) => Promise<unknown>, database?: string): 
   };
 }
 
-/** Each call in a caller transaction on the horsies database, and in one on an app database. The spec has one rerun for
- * each kind of run in the first one, and one for both kinds in the second one. */
-function inBothTransactions(calls: Readonly<Record<string, (tx: any) => Promise<unknown>>>): Readonly<Record<string, Call>> {
+/** The calls that a transaction on the horsies database writes (`tx.now`); every other call is in `tx.afterCommit`. */
+const WRITTEN_CALL = /^(?:send|send_batch|rerun\.task|rerun\.workflow)(?: \(|$)/u;
+
+/** Each call in a caller transaction on the horsies database, and in one on an app database. `calls`: the object of the
+ * transaction that has the call. The spec has one rerun for each kind of run in the first transaction, and one for both
+ * kinds in the second one. */
+function inBothTransactions(calls: Readonly<Record<string, (calls: any) => Promise<unknown>>>): Readonly<Record<string, Call>> {
   return Object.fromEntries(
     Object.entries(calls).flatMap(([name, body]) => [
-      [`caller_transaction.${name}`, inTransaction(body)],
-      [`outbox_transaction.${name.replace(/^rerun\.(task|workflow)/u, "rerun")}`, inTransaction(body, "sample_app_database")],
+      WRITTEN_CALL.test(name)
+        ? [`calls_now.${name}`, inTransaction((tx) => body(tx.now))]
+        : [`calls_after_commit.${name}`, inTransaction((tx) => body(tx.afterCommit))],
+      [
+        `outbox_calls_after_commit.${name.replace(/^rerun\.(task|workflow)/u, "rerun")}`,
+        inTransaction((tx) => body(tx.afterCommit), "sample_app_database"),
+      ],
     ]),
   );
 }
@@ -301,45 +310,45 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
     "app.call_answer signal_or_start": held("SIGNAL_OR_START", RUNS_OF_FLOW),
   },
   send_task_in_caller: inBothTransactions({
-    send: (tx) => tx.send(SampleTask, 1),
-    send_keyed: (tx) => tx.sendKeyed(SampleTask, 1, { key: KEY }),
+    send: (calls) => calls.send(SampleTask, 1),
+    send_keyed: (calls) => calls.sendKeyed(SampleTask, 1, { key: KEY }),
   }),
   send_task_batch_in_caller: inBothTransactions({
-    send_batch: (tx) => tx.sendBatch(SampleTask, [{ input: 1 }]),
-    send_batch_keyed: (tx) => tx.sendBatchKeyed(SampleTask, [{ input: 1, key: KEY }]),
+    send_batch: (calls) => calls.sendBatch(SampleTask, [{ input: 1 }]),
+    send_batch_keyed: (calls) => calls.sendBatchKeyed(SampleTask, [{ input: 1, key: KEY }]),
   }),
   rerun_task_run_in_caller: inBothTransactions({
-    "rerun.task (task)": (tx) => tx.rerun(TASK_RUN, REASON),
-    "rerun.task (task by id)": (tx) => tx.rerun(TaskRunRef.ofId(TASK_ID), REASON),
-    "rerun_keyed (task)": (tx) => tx.rerunKeyed(TASK_RUN, { reason: "r", key: KEY }),
-    "rerun_keyed (task by id)": (tx) => tx.rerunKeyed(TaskRunRef.ofId(TASK_ID), { reason: "r", key: KEY }),
+    "rerun.task (task)": (calls) => calls.rerun(TASK_RUN, REASON),
+    "rerun.task (task by id)": (calls) => calls.rerun(TaskRunRef.ofId(TASK_ID), REASON),
+    "rerun_keyed (task)": (calls) => calls.rerunKeyed(TASK_RUN, { reason: "r", key: KEY }),
+    "rerun_keyed (task by id)": (calls) => calls.rerunKeyed(TaskRunRef.ofId(TASK_ID), { reason: "r", key: KEY }),
   }),
   start_workflow_in_caller: inBothTransactions({
-    start: (tx) => tx.start(SampleFlow, 1),
-    "start (graph)": (tx) => tx.start(SampleGraph, 1),
-    start_keyed: (tx) => tx.startKeyed(SampleFlow, 1, { key: KEY }),
-    "start_keyed (graph)": (tx) => tx.startKeyed(SampleGraph, 1, { key: KEY }),
+    start: (calls) => calls.start(SampleFlow, 1),
+    "start (graph)": (calls) => calls.start(SampleGraph, 1),
+    start_keyed: (calls) => calls.startKeyed(SampleFlow, 1, { key: KEY }),
+    "start_keyed (graph)": (calls) => calls.startKeyed(SampleGraph, 1, { key: KEY }),
   }),
   start_workflow_batch_in_caller: inBothTransactions({
-    start_batch: (tx) => tx.startBatch(SampleFlow, [{ input: 1 }]),
-    "start_batch (graph)": (tx) => tx.startBatch(SampleGraph, [{ input: 1 }]),
-    start_batch_keyed: (tx) => tx.startBatchKeyed(SampleFlow, [{ input: 1, key: KEY }]),
-    "start_batch_keyed (graph)": (tx) => tx.startBatchKeyed(SampleGraph, [{ input: 1, key: KEY }]),
+    start_batch: (calls) => calls.startBatch(SampleFlow, [{ input: 1 }]),
+    "start_batch (graph)": (calls) => calls.startBatch(SampleGraph, [{ input: 1 }]),
+    start_batch_keyed: (calls) => calls.startBatchKeyed(SampleFlow, [{ input: 1, key: KEY }]),
+    "start_batch_keyed (graph)": (calls) => calls.startBatchKeyed(SampleGraph, [{ input: 1, key: KEY }]),
   }),
   rerun_workflow_run_in_caller: inBothTransactions({
-    "rerun.workflow (durable)": (tx) => tx.rerun(FLOW_RUN, REASON),
-    "rerun_keyed (durable)": (tx) => tx.rerunKeyed(FLOW_RUN, { reason: "r", key: KEY }),
-    "rerun.workflow (graph)": (tx) => tx.rerun(GRAPH_RUN, REASON),
-    "rerun_keyed (graph)": (tx) => tx.rerunKeyed(GRAPH_RUN, { reason: "r", key: KEY }),
-    "rerun.workflow (durable by id)": (tx) => tx.rerun(DurableRunRef.ofId(WORKFLOW_ID), REASON),
-    "rerun_keyed (durable by id)": (tx) => tx.rerunKeyed(DurableRunRef.ofId(WORKFLOW_ID), { reason: "r", key: KEY }),
-    "rerun.workflow (graph by id)": (tx) => tx.rerun(GraphRunRef.ofId(WORKFLOW_ID), REASON),
-    "rerun_keyed (graph by id)": (tx) => tx.rerunKeyed(GraphRunRef.ofId(WORKFLOW_ID), { reason: "r", key: KEY }),
+    "rerun.workflow (durable)": (calls) => calls.rerun(FLOW_RUN, REASON),
+    "rerun_keyed (durable)": (calls) => calls.rerunKeyed(FLOW_RUN, { reason: "r", key: KEY }),
+    "rerun.workflow (graph)": (calls) => calls.rerun(GRAPH_RUN, REASON),
+    "rerun_keyed (graph)": (calls) => calls.rerunKeyed(GRAPH_RUN, { reason: "r", key: KEY }),
+    "rerun.workflow (durable by id)": (calls) => calls.rerun(DurableRunRef.ofId(WORKFLOW_ID), REASON),
+    "rerun_keyed (durable by id)": (calls) => calls.rerunKeyed(DurableRunRef.ofId(WORKFLOW_ID), { reason: "r", key: KEY }),
+    "rerun.workflow (graph by id)": (calls) => calls.rerun(GraphRunRef.ofId(WORKFLOW_ID), REASON),
+    "rerun_keyed (graph by id)": (calls) => calls.rerunKeyed(GraphRunRef.ofId(WORKFLOW_ID), { reason: "r", key: KEY }),
   }),
-  signal_workflow_in_caller: inBothTransactions({ signal: (tx) => tx.signal(FLOW_RUN, SampleQuestion, { n: 1 }) }),
+  signal_workflow_in_caller: inBothTransactions({ signal: (calls) => calls.signal(FLOW_RUN, SampleQuestion, { n: 1 }) }),
   signal_or_start_workflow_in_caller: inBothTransactions({
-    signal_or_start: (tx) => tx.signalOrStart(SampleFlow, 1, SampleQuestion, { n: 1 }, { key: KEY }),
-    "signal_or_start (graph)": (tx) => tx.signalOrStart(SampleGraph, 1, SampleSignal, { n: 1 }, { key: KEY }),
+    signal_or_start: (calls) => calls.signalOrStart(SampleFlow, 1, SampleQuestion, { n: 1 }, { key: KEY }),
+    "signal_or_start (graph)": (calls) => calls.signalOrStart(SampleGraph, 1, SampleSignal, { n: 1 }, { key: KEY }),
   }),
   repeat: {
     "app.repeat.send": repeatOf((app) => app.send(SampleTask, 1), "SEND", "task"),

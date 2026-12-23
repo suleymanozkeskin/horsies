@@ -7,7 +7,7 @@ tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransact
 
 # Send in Your Transaction
 
-`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. A written call (`tx.send`, `tx.sendBatch`, an unkeyed `tx.rerun`) makes its runs if and only if the transaction commits. A held call commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.callAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
+`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A call of `tx.now` is written: its runs exist if and only if the transaction commits. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.callAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
 
@@ -29,7 +29,7 @@ await orders.query("CREATE TABLE IF NOT EXISTS public.orders (id text PRIMARY KE
 async function placeOrder(id: string, email: string, failAfterSend: boolean): Promise<string> {
   const outcome = await app.inTransaction(orders, async (tx) => {
     await tx.connection.query("INSERT INTO public.orders (id, email) VALUES ($1, $2)", [id, email]);
-    const sent = await tx.send(sendReceipt, { orderId: id, email });
+    const sent = await tx.now.send(sendReceipt, { orderId: id, email });
     if (failAfterSend) {
       // The row is a duplicate: the statement fails and PostgreSQL turns the COMMIT into a rollback.
       await tx.connection.query("INSERT INTO public.orders (id, email) VALUES ($1, $2)", [id, email]).catch(() => undefined);
@@ -144,12 +144,12 @@ In `place_order.ts` the second order inserts a duplicate row. The statement fail
 
 ## Written or Held
 
-A call in `tx` has one of two forms.
+`tx` has no call of its own. Its two objects have the calls.
 
-| Call | Outcome | Form |
-|------|---------|------|
-| `tx.send`, `tx.sendBatch`, `tx.rerun` (no key) | `SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `RERUN_ON_COMMIT` | Written with the transaction. The run exists if and only if it commits. |
-| Every other call: `sendKeyed`, `sendBatchKeyed`, `start`, `startKeyed`, `startBatch`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed` | `SEND_HELD`, `START_HELD`, `SEND_BATCH_HELD`, `START_BATCH_HELD`, `SIGNAL_HELD`, `SIGNAL_OR_START_HELD`, `RERUN_HELD` | Held: one row, applied after the commit. No writer of horsies waits for your transaction. |
+| Object and calls | Outcome | Form |
+|------------------|---------|------|
+| `tx.now`: `send`, `sendBatch`, `rerun` | `SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `RERUN_ON_COMMIT` | Written with the transaction. The run exists if and only if it commits. |
+| `tx.afterCommit`: `sendKeyed`, `sendBatchKeyed`, `start`, `startKeyed`, `startBatch`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed` | `SEND_HELD`, `START_HELD`, `SEND_BATCH_HELD`, `START_BATCH_HELD`, `SIGNAL_HELD`, `SIGNAL_OR_START_HELD`, `RERUN_HELD` | Held: one row, applied after the commit. No writer of horsies waits for your transaction. |
 
 To start a run once and give it a signal in the same transaction, use `signalOrStart`. A `startKeyed` and then a `signal` to `run` of its answer works only for a new key: when the key has a run already, no run ever gets that id, and the signal is refused after the commit.
 
@@ -195,7 +195,7 @@ appDatabases: [{ name: "orders", url, relayWake: { kind: "POLL", every: Duration
 - `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with a `url` of a session-mode connection) or `POLL` (with `every`, at least 100 ms). A worker refuses to start when the listen wake does not deliver.
 - `schema` names the schema that holds the outbox table. The default is `public`.
 
-Every call in a transaction on an app database writes one outbox row in that database, in your transaction. The row holds the names, the input and the pre-assigned run id. A call on an app database works while the horsies database is down. A rollback writes nothing. The relay of each worker reads the rows after the commit and applies them. All calls are held.
+Every call in a transaction on an app database writes one outbox row in that database, in your transaction. The row holds the names, the input and the pre-assigned run id. A call on an app database works while the horsies database is down. A rollback writes nothing. The relay of each worker reads the rows after the commit and applies them. All calls are held, so `tx` has only `tx.afterCommit`, also for `send`, `sendBatch` and `rerun`.
 
 The application installs the outbox table before the worker starts with `app.ops.installOutbox("orders")`. The call is idempotent and works in the app database. `OUTBOX_INSTALLED` created the outbox table, its queue index and its owner table, `OUTBOX_ALREADY_CURRENT` found them current, and `OUTBOX_NOT_INSTALLED` carries the reason and left the database unchanged. An app-outbox row uses payload version 4 (the names form). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `installOutbox` again); an outbox that another horsies installation owns is `DeployError(APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION)`. The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
 
@@ -235,7 +235,7 @@ await main.connect();
 try {
   const held = await app.inTransaction(ordersDatabase, { database: "orders" }, async (tx) => {
     await tx.connection.query("INSERT INTO public.orders (id, email) VALUES ('o-9', 'z@example.com')");
-    return tx.sendKeyed(sendReceipt, { orderId: "o-9", email: "z@example.com" }, { key: Once("receipt-o-9", { keep: Duration.days(1) }) });
+    return tx.afterCommit.sendKeyed(sendReceipt, { orderId: "o-9", email: "z@example.com" }, { key: Once("receipt-o-9", { keep: Duration.days(1) }) });
   });
   if (held.kind !== "COMMITTED" || held.value.kind !== "SEND_HELD") {
     throw new Error(`not held: ${held.kind}`);
@@ -269,7 +269,7 @@ answer: SENT
 receipt for o-9 to z@example.com
 ```
 
-`app.inTransaction(connection, { database: "orders" }, body)` gives the body an `OutboxTransaction`. A connection of another database than the named one is refused with `CALLER_CONNECTION_OTHER_DATABASE`. `horsies check --live` reports a missing outbox table as `APP_DATABASE_OUTBOX_MISSING`, an old one as `APP_DATABASE_OUTBOX_SCHEMA_OLD`, one of another horsies installation as `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, an app database that is the horsies database as `APP_DATABASE_IS_HORSIES_DATABASE` and one that cannot be read as `APP_DATABASE_UNREADABLE`.
+`app.inTransaction(connection, { database: "orders" }, body)` gives the body an `OutboxTransaction`, which has no `tx.now`. A connection of another database than the named one is refused with `CALLER_CONNECTION_OTHER_DATABASE`. `horsies check --live` reports a missing outbox table as `APP_DATABASE_OUTBOX_MISSING`, an old one as `APP_DATABASE_OUTBOX_SCHEMA_OLD`, one of another horsies installation as `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, an app database that is the horsies database as `APP_DATABASE_IS_HORSIES_DATABASE` and one that cannot be read as `APP_DATABASE_UNREADABLE`.
 
 A worker compares the installation id of each app database with the id of the horsies database at its start. The same id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`, and `horsies worker` exits with the code 3. An app database that the worker cannot read does not stop the start: the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger `horsies.worker`.
 

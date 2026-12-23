@@ -347,7 +347,7 @@ def can_read(operation: str, call: str, answer: Json) -> bool:
         return True
     members = object_of(answer)
     kind = text_of(members['kind'])
-    if call.startswith('outbox_transaction.') != (kind in _OUTBOX_ANSWERS):
+    if call.startswith('outbox_calls_after_commit.') != (kind in _OUTBOX_ANSWERS):
         return False
     definitions = [object_of(part['definition']) for part in objects_in(answer) if 'definition' in part]
     if not all(_names_the_target(call, definition) for definition in definitions):

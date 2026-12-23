@@ -1168,11 +1168,14 @@ def decode_serve_outcome(
 # The calls of the app are written by tools/gen_app_calls.py in horsies/_app_calls.py; the names are public here.
 from horsies._app_calls import (  # noqa: E402
     AsyncCallerTransaction as AsyncCallerTransaction,
+    AsyncCallsAfterCommit as AsyncCallsAfterCommit,
+    AsyncCallsNow as AsyncCallsNow,
     AsyncFeed as AsyncFeed,
     AsyncHorsies as AsyncHorsies,
     AsyncLimits as AsyncLimits,
     AsyncNoWaitApp as AsyncNoWaitApp,
     AsyncOps as AsyncOps,
+    AsyncOutboxCallsAfterCommit as AsyncOutboxCallsAfterCommit,
     AsyncOutboxTransaction as AsyncOutboxTransaction,
     AsyncQueues as AsyncQueues,
     AsyncSchedules as AsyncSchedules,

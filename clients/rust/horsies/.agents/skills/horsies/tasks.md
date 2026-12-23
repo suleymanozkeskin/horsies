@@ -491,7 +491,12 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 ## Caller transactions
 
 `app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies database.
-An unkeyed send is written in that transaction. The run exists if and only if the caller commits.
+The object of a call says when the call takes effect:
+
+- `tx.now()` writes the call in that transaction: `send`, `send_batch`, `rerun`. The run exists if and only if the caller commits.
+- `tx.after_commit()` holds the call: `send_keyed`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. horsies applies it after the commit, and the apply can refuse it.
+
+The transaction has no call of its own.
 Horsies never commits or rolls back for the caller.
 
 The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`).
@@ -509,7 +514,7 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
     let sent = {
         let mut tx = app.transaction(&mut pg_tx);
         let call = ChargeCard::call(ChargeInput { account: order_id.to_owned(), cents: 500 });
-        let sent = tx.send(call).await;
+        let sent = tx.now().send(call).await;
         sent
     };
     let answer: Result<String, Box<dyn std::error::Error>> = match sent {
@@ -528,13 +533,13 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-  An unkeyed send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
+  `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-- Every call except an unkeyed send, send batch and rerun is held and applied after the commit. It gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`.
+- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`.
   `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
   Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
-  Each call then writes one outbox row, and a worker relays it. See `configs.md`.
+  It has only `tx.after_commit()`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
 
 ## The blocking client
 

@@ -271,7 +271,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.wait_change`, `app.wait_published`, `app.wait_output`, the context forms `ctx.state` and `ctx.published`, and the `ChangeOf` members of the durable waits
 - **Signal and end request:** `app.signal`, `ctx.signal`, `app.request_end`, `ctx.request_end`
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.move_to_version`, and their context forms
-- **Rerun:** `app.rerun`, `app.rerun_keyed`, and caller-transaction `tx.rerun` / `tx.rerun_keyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
+- **Rerun:** `app.rerun`, `app.rerun_keyed`, and in a caller transaction `tx.now.rerun` / `tx.after_commit.rerun_keyed` (in an app outbox both are in `tx.after_commit`, and the relay locates the run by id and keeps the workflow form from the ref's type)
 
 When you do not know the form of a workflow run, `await app.workflow_run(id)` reads it: `Found` with a `DurableRunRef` or a `GraphRunRef`, or `NotRead(reason)`.
 

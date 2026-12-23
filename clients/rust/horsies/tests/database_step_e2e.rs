@@ -126,9 +126,13 @@ impl DatabaseStepTask for Ledger {
             .expect("select");
         let refused = connection.execute("COMMIT", &[]).await;
         assert!(refused.is_err(), "transaction control is refused");
-        let sent = tx.send(Echo::call(format!("from-step:{input}"))).await;
+        let sent = tx
+            .now()
+            .send(Echo::call(format!("from-step:{input}")))
+            .await;
         assert!(sent.is_ok(), "send in the step transaction: {sent:?}");
         let batch = tx
+            .now()
             .send_batch(vec![
                 Echo::call("b1".to_owned()),
                 Echo::call("b2".to_owned()),
@@ -137,6 +141,7 @@ impl DatabaseStepTask for Ledger {
             .expect("unkeyed batch is written at once");
         assert_eq!(batch.runs.len(), 2);
         let keyed = tx
+            .after_commit()
             .send_batch_keyed(vec![(
                 Echo::call("k1".to_owned()),
                 horsies::Once::keep("step-batch-key", Duration::from_secs(60)),
@@ -179,7 +184,7 @@ impl BlockingDatabaseStepTask for BlockingLedger {
         let connection = tx.connection();
         let rows = blocking::CallerConnection::query(connection, "SELECT $1::int + 1", &["41"])
             .expect("select");
-        let sent = tx.send(Echo::call(format!("blocking:{input}")));
+        let sent = tx.now().send(Echo::call(format!("blocking:{input}")));
         assert!(sent.is_ok(), "send in the step transaction: {sent:?}");
         Ok(format!("{rows:?}"))
     }
@@ -222,7 +227,7 @@ impl DatabaseStepTask for GoesOn {
         DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
     }
     async fn run(tx: &mut CallerTransaction<'_>, input: String) -> Result<String, GoesOnErr> {
-        let refused = tx.send(Echo::call(input).priority(0)).await;
+        let refused = tx.now().send(Echo::call(input).priority(0)).await;
         assert!(
             matches!(refused, Err(TransactionSendReason::InvalidCall(_))),
             "{refused:?}"
@@ -231,7 +236,7 @@ impl DatabaseStepTask for GoesOn {
             Ok(count) => format!("ran:{count}"),
             Err(error) => error.sqlstate,
         };
-        let call = match tx.send(Echo::call("later".to_owned())).await {
+        let call = match tx.now().send(Echo::call("later".to_owned())).await {
             Err(TransactionSendReason::CallerTransactionFailed(failed)) => {
                 match CallerStatementCause::from(failed.cause) {
                     CallerStatementCause::TransactionAlreadyAborted => "already aborted".to_owned(),

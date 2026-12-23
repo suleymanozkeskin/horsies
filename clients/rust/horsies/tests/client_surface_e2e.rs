@@ -595,10 +595,12 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
             let (inline_run, deferred_keyed, deferred_wf, batch_inline) = {
                 let mut htx = runtime.app().transaction(&mut pg_tx);
                 let inline = htx
+                    .now()
                     .send(EchoTask::call("tp-inline".to_owned()))
                     .await
                     .expect("inline send in tx");
                 let keyed = htx
+                    .after_commit()
                     .send_keyed(
                         EchoTask::call("tp-keyed".to_owned()),
                         Once::keep("tp-k1", Duration::from_secs(3600)),
@@ -606,10 +608,12 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                     .await
                     .expect("keyed send in tx");
                 let wf = htx
+                    .after_commit()
                     .start(SimpleWf::call("tp-wf".to_owned()))
                     .await
                     .expect("start workflow in tx");
                 let batch = htx
+                    .now()
                     .send_batch(vec![
                         EchoTask::call("tp-b1".to_owned()),
                         EchoTask::call("tp-b2".to_owned()),
@@ -720,10 +724,12 @@ async fn caller_transaction_works_with_sqlx_adapter() {
             let (inline_run, deferred_wf) = {
                 let mut htx = runtime.app().transaction(&mut sqlx_tx);
                 let inline = htx
+                    .now()
                     .send(EchoTask::call("sqlx-inline".to_owned()))
                     .await
                     .expect("inline send in sqlx tx");
                 let wf = htx
+                    .after_commit()
                     .start_keyed(
                         SimpleWf::call("sqlx-wf".to_owned()),
                         Once::keep("sqlx-wf-1", Duration::from_secs(3600)),

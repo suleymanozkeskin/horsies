@@ -331,25 +331,29 @@ pub async fn caller_transaction(
     {
         let mut outbox = app.transaction_in(connection, "orders");
         let _ = outbox.connection();
-        let _: Result<horsies::DeferredCall<horsies::Sent<_>>, TransactionCallError> =
-            outbox.send(Charge::call(order.clone())).await;
-        let _ = outbox.rerun(&workflow_run, "outbox").await;
+        let _: Result<horsies::DeferredCall<horsies::Sent<_>>, TransactionCallError> = outbox
+            .after_commit()
+            .send(Charge::call(order.clone()))
+            .await;
+        let _ = outbox.after_commit().rerun(&workflow_run, "outbox").await;
     }
     let mut tx = app.transaction(connection);
     let _ = tx.connection();
-    match tx.send(Charge::call(order.clone())).await {
+    match tx.now().send(Charge::call(order.clone())).await {
         Ok(sent) => {}
         Err(refusal) => {
             refusals!(refusal, TransactionCallError::{CallerTransactionFailed, InvalidCall, DeployError, TransientError})
         }
     }
     let _: Result<horsies::DeferredCall<horsies::Started<_>>, TransactionCallError> =
-        tx.start(Fulfill::call(order.clone())).await;
+        tx.after_commit().start(Fulfill::call(order.clone())).await;
     let _ = tx
+        .after_commit()
         .send_keyed(Charge::call(order.clone()), Once::new("s", Duration::ZERO))
         .await
         .map(|call| call.to_text());
     let _ = tx
+        .after_commit()
         .signal(
             &workflow_run,
             NUDGE.with(Nudge {
@@ -358,6 +362,7 @@ pub async fn caller_transaction(
         )
         .await;
     let _ = tx
+        .after_commit()
         .signal_or_start(
             Fulfill::call(order.clone()),
             Once::new("o", Duration::ZERO),
@@ -366,7 +371,7 @@ pub async fn caller_transaction(
             }),
         )
         .await;
-    match tx.rerun(&task_run, "again").await {
+    match tx.now().rerun(&task_run, "again").await {
         Ok(sent) => {
             let _: TaskRunRef<Order, Receipt, ChargeError> = sent.run;
         }
@@ -376,7 +381,7 @@ pub async fn caller_transaction(
             InvalidCall, DeployError, TransientError
         }),
     }
-    match tx.rerun(&workflow_run, "again").await {
+    match tx.now().rerun(&workflow_run, "again").await {
         Ok(started) => {
             let _: WorkflowRunRef<Order, Receipt, OrderError> = started.run;
         }
@@ -387,12 +392,14 @@ pub async fn caller_transaction(
         }),
     }
     let _ = (
-        tx.rerun_keyed(&task_run, Once::new("rk1", Duration::ZERO), "keyed")
+        tx.after_commit()
+            .rerun_keyed(&task_run, Once::new("rk1", Duration::ZERO), "keyed")
             .await,
-        tx.rerun_keyed(&workflow_run, Once::new("rk2", Duration::ZERO), "keyed")
+        tx.after_commit()
+            .rerun_keyed(&workflow_run, Once::new("rk2", Duration::ZERO), "keyed")
             .await,
     );
-    match tx.send_batch(vec![Charge::call(order.clone())]).await {
+    match tx.now().send_batch(vec![Charge::call(order.clone())]).await {
         Ok(sent) => {
             let _ = sent.answers;
         }
@@ -401,6 +408,7 @@ pub async fn caller_transaction(
         }
     }
     match tx
+        .after_commit()
         .send_batch_keyed(vec![(
             Charge::call(order.clone()),
             Once::new("bk", Duration::ZERO),
@@ -413,9 +421,11 @@ pub async fn caller_transaction(
         }
     }
     let _ = tx
+        .after_commit()
         .start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))])
         .await;
     let call = match tx
+        .after_commit()
         .start_keyed(Fulfill::call(order), Once::new("t", Duration::ZERO))
         .await
     {
@@ -1313,7 +1323,7 @@ pub async fn caller_transaction_transient(
     order: Order,
 ) -> Option<RetryCondition> {
     let mut tx = app.transaction(connection);
-    match tx.send(Charge::call(order)).await {
+    match tx.now().send(Charge::call(order)).await {
         Err(TransactionCallError::TransientError(transient)) => Some(Refusal::retry(&transient)),
         Err(
             TransactionCallError::CallerTransactionFailed(_)

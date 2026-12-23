@@ -110,7 +110,7 @@ async fn a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause()
             assert!(aborted.is_err(), "the division by zero must fail");
             let refused = {
                 let mut caller = runtime.app().transaction(&mut pg_tx);
-                caller.send(EchoTask::call("late".to_owned())).await
+                caller.now().send(EchoTask::call("late".to_owned())).await
             };
             match refused {
                 Err(TransactionSendReason::CallerTransactionFailed(CallerTransactionFailed {
@@ -257,14 +257,14 @@ async fn a_call_that_the_client_refuses_leaves_the_caller_transaction_able_only_
                 {
                     let mut caller = runtime.app().transaction(&mut pg_tx);
                     match refused {
-                        RefusedByTheClient::Send => match caller.send(bad).await {
+                        RefusedByTheClient::Send => match caller.now().send(bad).await {
                             Err(TransactionSendReason::InvalidCall(reason)) => {
                                 assert_eq!(reason.field, "priority");
                             }
                             other => panic!("the client refuses the priority, got {other:?}"),
                         },
                         RefusedByTheClient::SendBatch => {
-                            match caller.send_batch(vec![good, bad]).await {
+                            match caller.now().send_batch(vec![good, bad]).await {
                                 Err(TransactionBatchSendReason::BatchItemRefused(reason)) => {
                                     assert_second_item_refused(&reason);
                                 }
@@ -336,6 +336,7 @@ async fn a_send_on_a_healthy_caller_transaction_commits_with_the_caller() {
             let sent = {
                 let mut caller = runtime.app().transaction(&mut pg_tx);
                 caller
+                    .now()
                     .send(EchoTask::call("on-commit".to_owned()))
                     .await
                     .expect("the send on a healthy transaction")

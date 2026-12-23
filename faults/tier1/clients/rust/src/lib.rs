@@ -24,8 +24,7 @@ use sqlx::postgres::PgPoolOptions;
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 
-const DEFAULT_DB_URL: &str =
-    "postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_rust_default";
+const DEFAULT_DB_URL: &str = "postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_rust_default";
 const DEFAULT_SHARED_DIR: &str = "/fault-shared";
 const GATE_POLL_MS: u64 = 20;
 const HEALTHCHECK_WAIT_SLICE_S: u64 = 5;
@@ -1986,6 +1985,7 @@ async fn run_tx_action<C: horsies::CallerConnection>(
             let key = Once::keep(idempotency_key.clone(), Duration::from_secs(RERUN_KEEP_S));
             match kind {
                 SendInKind::L47 => caller
+                    .after_commit()
                     .send_keyed(
                         FaultL47SendInEcho::call(LabelInput {
                             label: label.clone(),
@@ -1996,6 +1996,7 @@ async fn run_tx_action<C: horsies::CallerConnection>(
                     .map(|held| held.call.to_string())
                     .map_err(|reason| reason_phase_error(&reason)),
                 SendInKind::L48SendIn => caller
+                    .after_commit()
                     .send_keyed(
                         FaultL48SendInEcho::call(LabelInput {
                             label: label.clone(),
@@ -2021,6 +2022,7 @@ async fn run_tx_action<C: horsies::CallerConnection>(
             let source_ref = FaultL48RerunSource::ref_of(source_id);
             let _ = client;
             caller
+                .after_commit()
                 .rerun_keyed(
                     &source_ref,
                     Once::keep(idempotency_key.clone(), Duration::from_secs(RERUN_KEEP_S)),
@@ -2043,7 +2045,7 @@ async fn run_sqlx_tx(client: &Client, request: &TxRequest) -> Result<TxOutcome, 
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: connect_error(format!("{error}")),
-            })
+            });
         }
     };
     let outcome = run_sqlx_tx_on(client, &pool, request).await;
@@ -2061,7 +2063,7 @@ async fn run_sqlx_tx_on(
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: sqlx_phase_error(TxPhase::Begin, &error),
-            })
+            });
         }
     };
     if let OrderInsert::Insert {
@@ -2106,7 +2108,7 @@ async fn run_tokio_pg_tx(client: &Client, request: &TxRequest) -> Result<TxOutco
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: connect_error(format!("{error}")),
-            })
+            });
         }
     };
     let connection_task = tokio::spawn(connection);
@@ -2130,7 +2132,7 @@ async fn run_tokio_pg_tx_on(
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: tokio_pg_phase_error(TxPhase::Begin, &error),
-            })
+            });
         }
     };
     if let OrderInsert::Insert {

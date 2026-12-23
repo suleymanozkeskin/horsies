@@ -143,7 +143,7 @@ class Surface:
     app: horsies.AsyncHorsies
     no_wait: horsies.AsyncNoWaitApp
     tx: horsies.AsyncCallerTransaction[Any]
-    outbox: horsies.AsyncCallerTransaction[Any]
+    outbox: horsies.AsyncOutboxTransaction[Any]
 
 
 def surface_over(core: CoreStandIn) -> Surface:
@@ -156,7 +156,7 @@ def surface_over(core: CoreStandIn) -> Surface:
         app=horsies.AsyncHorsies(client, DEFINITIONS, database, None, None),
         no_wait=horsies.AsyncNoWaitApp(client),
         tx=horsies.AsyncCallerTransaction(client, connection),
-        outbox=horsies.AsyncCallerTransaction(client, connection, database='sample_app_database'),
+        outbox=horsies.AsyncOutboxTransaction(client, connection, database='sample_app_database'),
     )
 
 
@@ -224,32 +224,50 @@ def _held(verb: HeldVerb) -> horsies.DeferredCall:
     return deferred_call_of(verb, 'sample held text', HeldApply(verb, ref, run_ids, reply_type))
 
 
-class _TransactionCall(Protocol):
-    """One call of a caller transaction, as `Call` is one of the app."""
+class _HeldCall(Protocol):
+    """One call that both databases hold, as `Call` is one of the app."""
 
-    def __call__(self, tx: horsies.AsyncCallerTransaction[Any], /) -> Awaitable[object]: ...
-
-
-def _reruns_of(run: horsies.AnyWorkflowRunRef) -> dict[str, _TransactionCall]:
-    return {
-        'rerun.workflow': lambda tx: tx.rerun(run, reason='r'),
-        'rerun_keyed': lambda tx: tx.rerun_keyed(run, reason='r', key=_KEY),
-    }
+    def __call__(
+        self, calls: horsies.AsyncCallsAfterCommit | horsies.AsyncOutboxCallsAfterCommit, /
+    ) -> Awaitable[object]: ...
 
 
-def _in_transaction(calls: Mapping[str, _TransactionCall]) -> dict[str, Call]:
-    """Each call in a caller transaction on the horsies database, and in one on an app database."""
+class _UnkeyedCall(Protocol):
+    """One call that a transaction on the horsies database writes, and that an app database holds."""
 
-    def in_both(name: str, call: _TransactionCall) -> dict[str, Call]:
+    def __call__(self, calls: horsies.AsyncCallsNow | horsies.AsyncOutboxCallsAfterCommit, /) -> Awaitable[object]: ...
+
+
+def _rerun_of(run: horsies.AnyWorkflowRunRef) -> _UnkeyedCall:
+    return lambda calls: calls.rerun(run, reason='r')
+
+
+def _keyed_rerun_of(run: horsies.AnyWorkflowRunRef) -> _HeldCall:
+    return lambda calls: calls.rerun_keyed(run, reason='r', key=_KEY)
+
+
+def _in_transaction(*, now: Mapping[str, _UnkeyedCall], after_commit: Mapping[str, _HeldCall]) -> dict[str, Call]:
+    """Each call in a caller transaction on the horsies database, and in one on an app database. `now`: the calls of
+    `tx.now`, which an app database has in `tx.after_commit`."""
+
+    def written(name: str, call: _UnkeyedCall) -> dict[str, Call]:
         # The spec has one rerun for each kind of run in a transaction on the horsies database, and one for both on an
         # app database.
         on_outbox = name.replace('rerun.task', 'rerun').replace('rerun.workflow', 'rerun')
         return {
-            f'caller_transaction.{name}': lambda s: call(s.tx),
-            f'outbox_transaction.{on_outbox}': lambda s: call(s.outbox),
+            f'calls_now.{name}': lambda s: call(s.tx.now),
+            f'outbox_calls_after_commit.{on_outbox}': lambda s: call(s.outbox.after_commit),
         }
 
-    return {key: entry for name, call in calls.items() for key, entry in in_both(name, call).items()}
+    def held(name: str, call: _HeldCall) -> dict[str, Call]:
+        return {
+            f'calls_after_commit.{name}': lambda s: call(s.tx.after_commit),
+            f'outbox_calls_after_commit.{name}': lambda s: call(s.outbox.after_commit),
+        }
+
+    return {key: entry for name, call in now.items() for key, entry in written(name, call).items()} | {
+        key: entry for name, call in after_commit.items() for key, entry in held(name, call).items()
+    }
 
 
 def _repeat_of(lost_call: Call, call: horsies.CallName, runs: Literal['task', 'workflow']) -> Call:
@@ -320,56 +338,60 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     'workflow_run_for_key': {'app.run_for_key': lambda s: s.app.run_for_key(sample_flow, 'k')},
     'call_answer': {f'app.call_answer {name}': _call_answer_of(_held(verb)) for name, verb in _HELD_VERBS.items()},
     'send_task_in_caller': _in_transaction(
-        {
-            'send': lambda tx: tx.send(sample_task, 1),
-            'send_keyed': lambda tx: tx.send_keyed(sample_task, 1, key=_KEY),
-        }
+        now={'send': lambda calls: calls.send(sample_task, 1)},
+        after_commit={'send_keyed': lambda calls: calls.send_keyed(sample_task, 1, key=_KEY)},
     ),
     'send_task_batch_in_caller': _in_transaction(
-        {
-            'send_batch': lambda tx: tx.send_batch(sample_task, (horsies.SendItem(1),)),
-            'send_batch_keyed': lambda tx: tx.send_batch_keyed(sample_task, (horsies.KeyedSendItem(1, key=_KEY),)),
-        }
+        now={'send_batch': lambda calls: calls.send_batch(sample_task, (horsies.SendItem(1),))},
+        after_commit={
+            'send_batch_keyed': lambda calls: calls.send_batch_keyed(sample_task, (horsies.KeyedSendItem(1, key=_KEY),))
+        },
     ),
     'rerun_task_run_in_caller': _in_transaction(
-        {
-            'rerun.task (task)': lambda tx: tx.rerun(TASK_RUN, reason='r'),
-            'rerun.task (task by id)': lambda tx: tx.rerun(_TASK_BY_ID, reason='r'),
-            'rerun_keyed (task)': lambda tx: tx.rerun_keyed(TASK_RUN, reason='r', key=_KEY),
-            'rerun_keyed (task by id)': lambda tx: tx.rerun_keyed(_TASK_BY_ID, reason='r', key=_KEY),
-        }
+        now={
+            'rerun.task (task)': lambda calls: calls.rerun(TASK_RUN, reason='r'),
+            'rerun.task (task by id)': lambda calls: calls.rerun(_TASK_BY_ID, reason='r'),
+        },
+        after_commit={
+            'rerun_keyed (task)': lambda calls: calls.rerun_keyed(TASK_RUN, reason='r', key=_KEY),
+            'rerun_keyed (task by id)': lambda calls: calls.rerun_keyed(_TASK_BY_ID, reason='r', key=_KEY),
+        },
     ),
     'start_workflow_in_caller': _in_transaction(
-        {
-            'start': lambda tx: tx.start(sample_flow, 1),
-            'start (graph)': lambda tx: tx.start(sample_graph, 1),
-            'start_keyed': lambda tx: tx.start_keyed(sample_flow, 1, key=_KEY),
-            'start_keyed (graph)': lambda tx: tx.start_keyed(sample_graph, 1, key=_KEY),
-        }
+        now={},
+        after_commit={
+            'start': lambda calls: calls.start(sample_flow, 1),
+            'start (graph)': lambda calls: calls.start(sample_graph, 1),
+            'start_keyed': lambda calls: calls.start_keyed(sample_flow, 1, key=_KEY),
+            'start_keyed (graph)': lambda calls: calls.start_keyed(sample_graph, 1, key=_KEY),
+        },
     ),
     'start_workflow_batch_in_caller': _in_transaction(
-        {
-            'start_batch': lambda tx: tx.start_batch(sample_flow, (horsies.StartItem(1),)),
-            'start_batch (graph)': lambda tx: tx.start_batch(sample_graph, (horsies.StartItem(1),)),
-            'start_batch_keyed': lambda tx: tx.start_batch_keyed(sample_flow, (horsies.KeyedStartItem(1, key=_KEY),)),
-            'start_batch_keyed (graph)': lambda tx: tx.start_batch_keyed(
+        now={},
+        after_commit={
+            'start_batch': lambda calls: calls.start_batch(sample_flow, (horsies.StartItem(1),)),
+            'start_batch (graph)': lambda calls: calls.start_batch(sample_graph, (horsies.StartItem(1),)),
+            'start_batch_keyed': lambda calls: calls.start_batch_keyed(
+                sample_flow, (horsies.KeyedStartItem(1, key=_KEY),)
+            ),
+            'start_batch_keyed (graph)': lambda calls: calls.start_batch_keyed(
                 sample_graph, (horsies.KeyedStartItem(1, key=_KEY),)
             ),
-        }
+        },
     ),
     'rerun_workflow_run_in_caller': _in_transaction(
-        {
-            f'{name} ({target})': call
-            for target, run in _WORKFLOW_RUNS.items()
-            for name, call in _reruns_of(run).items()
-        }
+        now={f'rerun.workflow ({target})': _rerun_of(run) for target, run in _WORKFLOW_RUNS.items()},
+        after_commit={f'rerun_keyed ({target})': _keyed_rerun_of(run) for target, run in _WORKFLOW_RUNS.items()},
     ),
-    'signal_workflow_in_caller': _in_transaction({'signal': lambda tx: tx.signal(FLOW_RUN, SampleQuestion(1))}),
+    'signal_workflow_in_caller': _in_transaction(
+        now={}, after_commit={'signal': lambda calls: calls.signal(FLOW_RUN, SampleQuestion(1))}
+    ),
     'signal_or_start_workflow_in_caller': _in_transaction(
-        {
-            'signal_or_start': lambda tx: tx.signal_or_start(sample_flow, 1, SampleQuestion(1), key=_KEY),
-            'signal_or_start (graph)': lambda tx: tx.signal_or_start(sample_graph, 1, SampleSignal(1), key=_KEY),
-        }
+        now={},
+        after_commit={
+            'signal_or_start': lambda calls: calls.signal_or_start(sample_flow, 1, SampleQuestion(1), key=_KEY),
+            'signal_or_start (graph)': lambda calls: calls.signal_or_start(sample_graph, 1, SampleSignal(1), key=_KEY),
+        },
     ),
     'repeat': {
         'app.repeat.send': _repeat_of(lambda s: s.app.send(sample_task, 1), horsies.CallName.SEND, 'task'),

@@ -54,12 +54,12 @@ async function fail(tx: CallerTransaction, first: FirstFailure): Promise<void> {
   switch (first) {
     case "CALL_REFUSED_BY_THE_CLIENT":
       // The client refuses a priority that is no whole number.
-      ignore(assertKind(await tx.send(work, { label: "refused" }, { priority: 0.5 }), "NOT_SENT"));
+      ignore(assertKind(await tx.now.send(work, { label: "refused" }, { priority: 0.5 }), "NOT_SENT"));
 
       return;
     case "CALL_REFUSED_BY_THE_CORE":
       // The core refuses a priority below 1.
-      ignore(assertKind(await tx.send(work, { label: "refused" }, { priority: 0 }), "NOT_SENT"));
+      ignore(assertKind(await tx.now.send(work, { label: "refused" }, { priority: 0 }), "NOT_SENT"));
 
       return;
     case "STATEMENT_FAILED":
@@ -125,7 +125,7 @@ const DEFINITIONS = Definitions({
         () => "failed",
       );
 
-      const later = await tx.send(work, { label: "later" });
+      const later = await tx.now.send(work, { label: "later" });
       const reason = later.kind === "NOT_SENT" ? later.reason : undefined;
       const seen = [statement, later.kind, reason?.kind === "CALLER_TRANSACTION_FAILED" ? reason.cause : `${reason?.kind}`];
 
@@ -141,7 +141,7 @@ const DEFINITIONS = Definitions({
           () => "ran",
           (error: unknown) => (error instanceof Error && "code" in error ? error.code : error),
         );
-      hurriedSend = tx.send(work, { label: "hurried" });
+      hurriedSend = tx.now.send(work, { label: "hurried" });
 
       return ok("returned");
     }),

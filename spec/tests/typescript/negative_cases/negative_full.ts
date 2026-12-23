@@ -236,7 +236,7 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
   void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) }));
   void (await app.inTransaction(conn, async (tx) => {
     // @ts-expect-error NEG 87: a caller transaction signal has the signal's payload type.
-    await tx.signal(workflow, Approval, { approved: "yes" });
+    await tx.afterCommit.signal(workflow, Approval, { approved: "yes" });
   }));
   const ended = await app.wait(TaskRunRef.ofId(task.id), { maxWait: Duration.seconds(1) });
   switch (ended.kind) {
@@ -257,7 +257,7 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
     }
   }
   const outbox = await app.inTransaction(conn, { database: "billing" }, async (tx) => {
-    const outboxSend = await tx.send(notify, ORDER);
+    const outboxSend = await tx.afterCommit.send(notify, ORDER);
     switch (outboxSend.kind) {
       // @ts-expect-error NEG 95: every call on a separate `AppDatabase` outbox transaction is held, never written on commit.
       case "SENT_ON_COMMIT":
@@ -268,7 +268,7 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
   });
   void outbox;
   const unkeyed = await app.inTransaction(conn, async (tx) => {
-    const unkeyedTxStart = await tx.start(order, ORDER);
+    const unkeyedTxStart = await tx.afterCommit.start(order, ORDER);
     // @ts-expect-error NEG 96: even an unkeyed workflow start in a caller transaction is held, never `STARTED`.
     return unkeyedTxStart.kind === "STARTED";
   });
@@ -288,8 +288,8 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
     // @ts-expect-error NEG 100: a task wait that is still open carries TaskRunStateCode, never QUARANTINED.
     if (taskWait.state === "QUARANTINED") void taskWait;
   }
-  // @ts-expect-error NEG 101: unkeyed `tx.sendBatch` rejects keyed items (use `tx.sendBatchKeyed`).
-  void (await app.inTransaction(conn, (tx) => tx.sendBatch(notify, [{ input: ORDER, key: Once("k", { keep: Duration.days(1) }) }])));
+  // @ts-expect-error NEG 101: unkeyed `tx.now.sendBatch` rejects keyed items (use `tx.afterCommit.sendBatchKeyed`).
+  void (await app.inTransaction(conn, (tx) => tx.now.sendBatch(notify, [{ input: ORDER, key: Once("k", { keep: Duration.days(1) }) }])));
   // @ts-expect-error NEG 102: a task run has no state wait; `ChangeOf.state` takes a workflow run.
   void ChangeOf.state(task);
   // @ts-expect-error NEG 103: a task run has no state wait; `app.waitChange` takes a workflow run.
@@ -333,7 +333,7 @@ export function neg109(): StateChangeCause {
 
 export async function neg110(app: Horsies, connection: CallerConnection): Promise<string> {
   const outcome = await app.inTransaction(connection, async (tx): Promise<string> => {
-    const result = await tx.send(notify, ORDER);
+    const result = await tx.now.send(notify, ORDER);
     if (result.kind === "SENT_ON_COMMIT") return "";
     switch (result.reason.kind) {
       case "CALLER_TRANSACTION_FAILED":

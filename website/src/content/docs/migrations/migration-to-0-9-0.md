@@ -55,7 +55,7 @@ The names in this table are the names of the Python client. The names of the oth
 | `pause_workflow`, `resume_workflow`, `handle.cancel()` | `app.pause`, `app.resume`, `app.cancel` |
 | `cancel_task(app, task_id, policy=CancelPolicy.INCLUDE_RUNNING)`: a running task was `CANCELLED` at once | `app.cancel(run, scope=CancelScope.STOP_IF_RUNNING, reason=)`. The run is `CANCELLING` until its attempt stops, and then it ends cancelled. A wait gets the end at that time. |
 | `TaskStatus`: `PENDING`, `CLAIMED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED` | The states `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`. The state `ENDED` holds the end: completed, failed, cancelled or deadline passed. See [Task Lifecycle](/horsies/concepts/task-lifecycle/). |
-| `rerun_task_in_async`, `app.rerun_task_in` | `app.rerun(run, reason=)`, and `tx.rerun(...)` in a caller transaction |
+| `rerun_task_in_async`, `app.rerun_task_in` | `app.rerun(run, reason=)`, and `tx.now.rerun(...)` in a caller transaction |
 | `HORSIES_SUPPRESS_SENDS=1` in the environment, `TaskSendSuppressed` | The variable is gone. **A process that relied on it now sends.** Build the app of such a process with `refuse_sends_and_starts=True`: each send and each start answers `SENDS_AND_STARTS_TURNED_OFF`. In a test, use `TestRuntime`. |
 | `PostgresConfig` | `Database(url=, pool_size=, ...)`. `pool_size` is the most connections of the pool: put `pool_size` + `max_overflow` of the old config into it (15 with the old defaults, which is the new default). `pool_timeout_seconds` is `acquire_timeout=`, a `timedelta` above zero: `0`, a checkout that does not wait, has no 0.9.0 form. See [Database Config](/horsies/configuration/broker-config/). |
 | `pgbouncer_transaction_mode=True` with `session_database` | `Database(url=, pooler_session_url=)`: `url` is the pooled URL, and `pooler_session_url` is the direct one. See [PgBouncer](/horsies/troubleshooting/pgbouncer/). |
@@ -195,7 +195,7 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `process.exitCode = await cli.run(app)`, then `node main.ts worker --profile default` | `horsies worker ./app.ts` and `horsies check ./app.ts [--live]`; the module exports `app` and `definitions`. A program can call `app.serve()`. See [CLI Reference](/horsies/typescript/cli/). |
 | `app.provide(factory)`, `runtime.state(key)`, `app.onChildStart(hook)` | `worker: { childProcessStart: { run, maxDuration } }`, and state of the module |
 | `taskSchedule({ task, pattern: { kind: "daily", time } })`, `catchUpMissed` | `Schedule({ name, target, input, pattern: SchedulePattern.daily({ hour, minute }), timezone, catchUp })` in `Definitions({ schedules: ScheduleSet({ name, schedules }) })` |
-| `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.rerun(...)` in `app.inTransaction(connection, body)` |
+| `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.now.rerun(...)` in `app.inTransaction(connection, body)` |
 | `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body })` behind your own authentication |
 | `app.monitoring.*`, `app.pingDatabase()`, `app.pingWorkers()` | `app.ops.health()`, `app.ops.listRuns(...)`, `app.state(run)` |
 | `app.onEvent("AttemptEnded", ...)` | `app.ops.onNotice(handler)`, and `app.feed` |
@@ -226,7 +226,7 @@ The model changes above apply to Rust too. The names of the Rust client:
 | `worker --profile <name>`, `scheduler`, `metrics` of `horsies::cli::run(app)` | `worker` and `check [--live]` of `horsies::cli::run(client)` |
 | The binary `horsies` of the crate (`web`, `get-docs`, `skills install`) | The crate has no binary. The docs are on the site, and the skill files are in the crate and in the repository. |
 | `ScheduleConfig`, `TaskSchedule::new(...)` | `Schedule::new(name, BuildReport::call(input), SchedulePattern::daily(3, 0), zone, catch_up)` in `Definitions::schedules(ScheduleSet::new(name).schedule(..))` |
-| `app.rerun_task(...)`, `horsies::rerun::rerun_task_in`, `SqlxCaller` | `app.rerun(&run, reason)`, and `app.transaction(&mut connection).rerun(...)` |
+| `app.rerun_task(...)`, `horsies::rerun::rerun_task_in`, `SqlxCaller` | `app.rerun(&run, reason)`, and `app.transaction(&mut connection).now().rerun(...)` |
 | `horsies::web::router(app, config, policy)` (axum) | `app.ops().web_ui(false)` and `ui.handle(method, path)` behind your own route. The handler serves the reads only: call the client command in your own route for each action. See [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/). |
 | `app.on_event::<AttemptEnded>(name, handler)`, `app.on_child_start(hook)` | `app.ops().on_notice(handler)`, `app.feed()`, `Worker::child_process_start(..)` |
 | Cargo features `cli` (default), `web`, `otel` | Gone. The features are `tokio-postgres` and `sqlx`, and none is on by default. |

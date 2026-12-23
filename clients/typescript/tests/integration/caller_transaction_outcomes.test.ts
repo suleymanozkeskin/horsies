@@ -157,10 +157,10 @@ describe("app.inTransaction (v10)", () => {
       let heldRun: TaskRunRef<unknown, unknown, unknown> | undefined;
 
       const outcome = await rt.app.inTransaction(pg, async (tx) => {
-        const one = await tx.send(WORK, { label: "one" });
-        const batch = await tx.sendBatch(WORK, [{ input: { label: "b1" } }, { input: { label: "b2" } }]);
-        const keyed = await tx.sendKeyed(WORK, { label: "k" }, { key: Once("txv10-k", { keep: DAY_KEY_WINDOW }) });
-        const started = await tx.start(FLOW, { tag: "t" });
+        const one = await tx.now.send(WORK, { label: "one" });
+        const batch = await tx.now.sendBatch(WORK, [{ input: { label: "b1" } }, { input: { label: "b2" } }]);
+        const keyed = await tx.afterCommit.sendKeyed(WORK, { label: "k" }, { key: Once("txv10-k", { keep: DAY_KEY_WINDOW }) });
+        const started = await tx.afterCommit.start(FLOW, { tag: "t" });
 
         assert.equal(one.kind, "SENT_ON_COMMIT");
         assert.equal(batch.kind, "BATCH_SENT_ON_COMMIT");
@@ -203,9 +203,9 @@ describe("app.inTransaction (v10)", () => {
   test("ROLLED_BACK: a failed call of the body rolls the transaction back, and the value of the body is kept", async () => {
     await withRuntime("txv10_failed_call", async (rt, pg) => {
       const outcome: TransactionOutcome<string> = await rt.app.inTransaction(pg, async (tx) => {
-        assertDone(await tx.send(WORK, { label: "kept-out" }));
+        assertDone(await tx.now.send(WORK, { label: "kept-out" }));
         // The input has the wrong type on purpose: the call fails with INPUT_REFUSED, nothing is written for it.
-        const failed = await tx.send(WORK, { label: 5 } as unknown as { label: string });
+        const failed = await tx.now.send(WORK, { label: 5 } as unknown as { label: string });
 
         assert.equal(failed.kind, "NOT_SENT");
 
@@ -221,7 +221,7 @@ describe("app.inTransaction (v10)", () => {
   test("ROLLED_BACK: a failed statement of the body turns the COMMIT into a rollback", async () => {
     await withRuntime("txv10_failed_sql", async (rt, pg) => {
       const outcome = await rt.app.inTransaction(pg, async (tx) => {
-        assertDone(await tx.send(WORK, { label: "kept-out" }));
+        assertDone(await tx.now.send(WORK, { label: "kept-out" }));
 
         try {
           await pg.query("SELECT * FROM table_that_does_not_exist");
@@ -243,7 +243,7 @@ describe("app.inTransaction (v10)", () => {
 
       await assert.rejects(
         rt.app.inTransaction(pg, async (tx) => {
-          assertDone(await tx.send(WORK, { label: "kept-out" }));
+          assertDone(await tx.now.send(WORK, { label: "kept-out" }));
 
           throw boom;
         }),
@@ -266,7 +266,7 @@ describe("app.inTransaction (v10)", () => {
       const conflictAtCommit = await rt.app.inTransaction(
         failingConnection(pg, { sql: "COMMIT", error: driverError("40001") }),
         async (tx) => {
-          assertDone(await tx.send(WORK, { label: "kept-out" }));
+          assertDone(await tx.now.send(WORK, { label: "kept-out" }));
 
           return "ran";
         },
@@ -289,7 +289,7 @@ describe("app.inTransaction (v10)", () => {
       const outcome = await rt.app.inTransaction(
         failingConnection(pg, { sql: "COMMIT", error: driverError("ECONNRESET"), after: true }),
         async (tx) => {
-          const one = await tx.send(WORK, { label: "one" });
+          const one = await tx.now.send(WORK, { label: "one" });
 
           if (one.kind === "SENT_ON_COMMIT") {
             written = one.run;
@@ -329,8 +329,8 @@ describe("app.inTransaction (v10)", () => {
       let failed: TaskRunRef<unknown, unknown, unknown> | undefined;
 
       const setup = await rt.app.inTransaction(pg, async (tx) => {
-        const started = await tx.start(FLOW, { tag: "target" });
-        const sent = await tx.send(FAILING, { label: "to-rerun" });
+        const started = await tx.afterCommit.start(FLOW, { tag: "target" });
+        const sent = await tx.now.send(FAILING, { label: "to-rerun" });
 
         parked = started.kind === "START_HELD" ? started.run : undefined;
         failed = sent.kind === "SENT_ON_COMMIT" ? sent.run : undefined;
@@ -346,16 +346,16 @@ describe("app.inTransaction (v10)", () => {
       const kinds: string[] = [];
 
       const outcome = await rt.app.inTransaction(pg, async (tx) => {
-        const signaled = await tx.signal(parked as DurableRunRef<unknown, unknown, unknown>, PING, { note: "n" });
-        const orStart = await tx.signalOrStart(FLOW, { tag: "s" }, PING, { note: "m" }, { key: Once("txv10-sos", { keep: DAY_KEY_WINDOW }) });
-        const batch = await tx.startBatch(FLOW, [{ input: { tag: "b" } }]);
+        const signaled = await tx.afterCommit.signal(parked as DurableRunRef<unknown, unknown, unknown>, PING, { note: "n" });
+        const orStart = await tx.afterCommit.signalOrStart(FLOW, { tag: "s" }, PING, { note: "m" }, { key: Once("txv10-sos", { keep: DAY_KEY_WINDOW }) });
+        const batch = await tx.afterCommit.startBatch(FLOW, [{ input: { tag: "b" } }]);
 
-        const keyedRerun = await tx.rerunKeyed(failed as TaskRunRef<unknown, unknown, unknown>, {
+        const keyedRerun = await tx.afterCommit.rerunKeyed(failed as TaskRunRef<unknown, unknown, unknown>, {
           reason: "again",
           key: Once("txv10-rr", { keep: DAY_KEY_WINDOW }),
         });
 
-        const plainRerun = await tx.rerun(failed as TaskRunRef<unknown, unknown, unknown>, { reason: "once more" });
+        const plainRerun = await tx.now.rerun(failed as TaskRunRef<unknown, unknown, unknown>, { reason: "once more" });
 
         kinds.push(signaled.kind, orStart.kind, batch.kind, keyedRerun.kind, plainRerun.kind);
 
@@ -380,8 +380,8 @@ describe("app.inTransaction (v10)", () => {
 
         const done = await rt.app.inTransaction(pg, async (tx) =>
           keyed
-            ? tx.rerunKeyed(source, { reason: "again", key: Once("txv10-newer", { keep: DAY_KEY_WINDOW }) })
-            : tx.rerun(source, { reason: "again" }),
+            ? tx.afterCommit.rerunKeyed(source, { reason: "again", key: Once("txv10-newer", { keep: DAY_KEY_WINDOW }) })
+            : tx.now.rerun(source, { reason: "again" }),
         );
 
         assert.equal(done.kind, "COMMITTED", inspect(done));
@@ -411,7 +411,7 @@ describe("app.inTransaction (v10)", () => {
   test("a call of a transaction on an unknown app database is refused, and the transaction rolls back", async () => {
     await withRuntime("txv10_outbox_unknown", async (rt, pg) => {
       const outcome = await rt.app.inTransaction(pg, { database: "no_such_database" }, async (tx) => {
-        const sent = await tx.send(WORK, { label: "x" });
+        const sent = await tx.afterCommit.send(WORK, { label: "x" });
 
         return sent.kind;
       });

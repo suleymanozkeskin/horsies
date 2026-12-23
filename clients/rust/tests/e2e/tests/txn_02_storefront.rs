@@ -126,14 +126,17 @@ async fn commit_cart(app: &Client, app_url: &str, cart_id: &str) -> CartCalls {
             cart_id: cart_id.to_owned(),
         };
         let started = tx
+            .after_commit()
             .start(program::checkout_call(reference.clone()))
             .await
             .expect("the held start checkout");
         let sent = tx
+            .after_commit()
             .send(program::email_call(reference.clone()))
             .await
             .expect("the held send email");
         let session = tx
+            .after_commit()
             .signal_or_start(
                 program::cart_session_call(reference),
                 Once::keep(

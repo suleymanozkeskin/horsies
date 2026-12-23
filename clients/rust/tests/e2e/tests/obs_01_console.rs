@@ -1228,6 +1228,7 @@ async fn obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one() {
     // The first send writes its feed row in this transaction, which stays open.
     let first = app
         .transaction(&mut pg_tx)
+        .now()
         .send(pack("f1", "a"))
         .await
         .expect("the send in the open transaction");

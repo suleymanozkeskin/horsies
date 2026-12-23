@@ -1,6 +1,6 @@
 ---
 title: Rerun in Your Transaction
-summary: Rerun a failed, cancelled or deadline-passed run inside the caller's database transaction with CallerTransaction::rerun and rerun_keyed, and read the answer after the commit.
+summary: Rerun a failed, cancelled or deadline-passed run inside the caller's database transaction with tx.now().rerun and tx.after_commit().rerun_keyed, and read the answer after the commit.
 related: [send-in-your-transaction, testing, ../tasks/sending-tasks, ../../operations/send-in-your-transaction]
 tags: [rust, caller transaction, rerun, CallerTransaction, RerunOnCommit, RerunHeld, DeferredRerun]
 ---
@@ -9,7 +9,7 @@ tags: [rust, caller transaction, rerun, CallerTransaction, RerunOnCommit, RerunH
 
 `Client::rerun(&run, reason)` and `Client::rerun_keyed(&run, key, reason)` rerun a failed, cancelled or
 deadline-passed run outside a transaction. Inside a caller transaction that holds an open transaction on the horsies
-database, `CallerTransaction::rerun` writes the new run in that transaction: the rerun exists if and only if the
+database, `tx.now().rerun` writes the new run in that transaction: the rerun exists if and only if the
 caller commits. Horsies never commits or rolls back for the caller.
 
 ## Rerun in the Caller Transaction
@@ -29,7 +29,7 @@ pub async fn rerun_in_the_order(
     let mut pg_tx = pg_client.transaction().await?;
     let answer = {
         let mut tx = app.transaction(&mut pg_tx);
-        match tx.rerun(source, "operator retry").await {
+        match tx.now().rerun(source, "operator retry").await {
             Ok(on_commit) => {
                 pg_tx.commit().await?;
                 Ok(format!("rerun exists after the commit: {}", on_commit.run.id()))
@@ -45,11 +45,11 @@ pub async fn rerun_in_the_order(
 }
 ```
 
-- An unkeyed rerun gives `Ok(RerunOnCommit { run })`, or an `Err` of the rerun reason type. The source run ref decides whether the new run is a task run, a durable-function run or a graph run.
-- A keyed rerun gives `Ok(RerunHeld { run, call })` or an `Err` of the keyed rerun reason type. It is held in the transaction and applied after the commit. Read its answer with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads a stored deferred call back.
+- `tx.now().rerun` gives `Ok(RerunOnCommit { run })`, or an `Err` of the rerun reason type. The source run ref decides whether the new run is a task run, a durable-function run or a graph run.
+- `tx.after_commit().rerun_keyed` gives `Ok(RerunHeld { run, call })` or an `Err` of the keyed rerun reason type. It is held in the transaction and applied after the commit. Read its answer with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads a stored deferred call back.
 - Both forms read the source at the call. A source that completed, that is open, that does not exist or that is a run of another definition gives an `Err` with this reason before the commit.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-- A caller transaction on a separate app database (`app.transaction_in(&mut connection, "name")`) writes one outbox row for a rerun; a worker relays it after the commit. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/#separate-app-database-and-outbox).
+- A caller transaction on a separate app database (`app.transaction_in(&mut connection, "name")`) writes one outbox row for a rerun of `tx.after_commit()`; a worker relays it after the commit. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/#separate-app-database-and-outbox).
 
 ## Rerun Outside a Transaction
 

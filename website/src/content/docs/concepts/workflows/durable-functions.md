@@ -415,7 +415,7 @@ async def record_payment(tx: AsyncCallerTransaction, input: Payment) -> TaskResu
         "UPDATE orders SET paid_cents = paid_cents + $1 WHERE order_id = $2",
         (input.cents, input.order_id),
     )
-    match await tx.send(send_receipt, input):
+    match await tx.now.send(send_receipt, input):
         case SentOnCommit() as sent:
             return Ok(sent.run.id.to_text())
         case NotSent() as refused:
@@ -438,7 +438,7 @@ async def take_payment(ctx: AsyncWorkflowContext, input: Payment) -> WorkflowRes
 
 The tables of a database step are in the horsies database, and the database role of the worker has the rights to write them. For another database, use a task whose write is safe to repeat.
 
-`tx` is a [caller transaction](/horsies/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
+`tx` is a [caller transaction](/horsies/operations/send-in-your-transaction/). A call of `tx.now` (an unkeyed send, send batch or rerun) is written with the step. A call of `tx.after_commit` (a keyed send, a start, a signal) is held: horsies applies it after the commit.
 
 ### How a Database Step Ends
 
