@@ -11,9 +11,8 @@ import { PageHeader } from '@/components/ui/page-header';
 import { ErrorState } from '@/components/views/error-state';
 import { errorText, Key, type KeyItem } from '@/components/views/shared';
 import { getHealth } from '@/services/api';
+import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import type { HealthCheck, HealthCheckName } from '@/types/api';
-
-const REFRESH_MS = 10_000;
 
 /** What each check looks at, in a short line. */
 export const CHECK_WORDS: Record<HealthCheckName, { title: string; meaning: string }> = {
@@ -86,7 +85,11 @@ function Tile({ check }: { check: HealthCheck }): ReactNode {
 }
 
 export function HealthView(): ReactNode {
-  const query = useQuery({ queryKey: ['health'], queryFn: getHealth, refetchInterval: REFRESH_MS });
+  const query = useQuery({
+    queryKey: ['health'],
+    queryFn: getHealth,
+    refetchInterval: SNAPSHOT_REFRESH_MS,
+  });
   if (query.error !== null) {
     return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
   }
