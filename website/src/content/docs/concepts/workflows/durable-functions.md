@@ -174,6 +174,7 @@ from horsies import (
     Completed,
     Database,
     Err,
+    NoMoreValues,
     NoNewValueYet,
     NotCompleted,
     NotRead,
@@ -209,7 +210,7 @@ async def main() -> None:
                     break
                 case Seen(_, new_token):
                     token = new_token
-                case NoNewValueYet() | NotRead():
+                case NoMoreValues() | NoNewValueYet() | NotRead():
                     raise SystemExit("the run did not reach the approval")
 
         match await app.signal(run, Approved(by="ada"), match_key="o-1"):

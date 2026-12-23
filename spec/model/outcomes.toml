@@ -514,12 +514,18 @@ params = ["S"]
 fields = { state = "WorkflowRunStateCode" }
 meaning = "max_wait passed with no newer state. One name per wait."
 
+[outcome.NoMoreValues]
+verb = "wait_published"
+fact = "answer"
+fields = { end = "RunEndKind" }
+meaning = "The run ended, and it published no value after the given token (or none, with no token). An ended run cannot publish, so no later wait finds one."
+
 [outcome.NoNewValueYet]
 verb = "wait_published"
 fact = "answer"
 params = ["S"]
 fields = { state = "the state code of the run" }
-meaning = "No newer value within max_wait, or the run ended with none (state says which)."
+meaning = "max_wait passed on an open run with no newer value. One name per wait."
 
 [outcome.OutputRead]
 verb = "wait_output"

@@ -245,7 +245,7 @@ const importRowsBody = implement(importRows, async (attempt, input): Promise<Tas
 ```
 
 A task that uses a published value lists it in `published: [...]`.
-Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.waitPublished(...)`.
+Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.waitPublished(...)`: `SEEN` (`value`, `token`), `NO_NEW_VALUE_YET` (the run is open: wait again) or `NO_MORE_VALUES` (`end`; the run ended: stop).
 
 ## Send a task
 

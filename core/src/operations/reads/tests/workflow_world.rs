@@ -143,6 +143,14 @@ pub(super) fn publishes_one(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     })
 }
 
+/// The body of [`publishes_one`] at its next turn: the publish is in the record, and the body completes.
+pub(super) fn publishes_one_and_completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        ctx.publish("status", b"\"one\"").await?;
+        Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+    })
+}
+
 /// A body that publishes `"one"` and then `"two"` as `status`, then yields.
 pub(super) fn publishes_two(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {

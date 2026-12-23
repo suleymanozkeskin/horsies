@@ -221,7 +221,7 @@ async def import_rows(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[i
 ```
 
 A task that uses a published value lists it in `published=(...)`.
-Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.wait_published(...)`.
+Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.wait_published(...)`: `Seen(value, token)`, `NoNewValueYet(state)` (the run is open: wait again) or `NoMoreValues(end)` (the run ended: stop).
 
 ## Send a task
 

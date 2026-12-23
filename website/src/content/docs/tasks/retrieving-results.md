@@ -86,6 +86,7 @@ from horsies import (
     Database,
     Err,
     Found,
+    NoMoreValues,
     NoNewValueYet,
     NotCompleted,
     NotRead,
@@ -133,6 +134,8 @@ async def main() -> None:
                 case Seen(value, new_token):
                     latest, token = value, new_token
                 case NoNewValueYet():
+                    continue
+                case NoMoreValues():
                     break
                 case NotRead(reason):
                     raise SystemExit(f"published wait refused ({reason.code}): {reason.detail}")
@@ -236,7 +239,7 @@ The type checker knows this list from the ref. A task with no declared error has
 A task declares a `PublishedValue(name, type)` in `published=` and writes it with `await attempt.publish(value_declaration, value)`. A reader sees the latest value.
 
 - `app.published(run, declaration)` gives `Published(value)`, or `NotPublishedYet` when the run has not written one.
-- `app.wait_published(run, declaration, after=token, max_wait=)` waits for a value newer than `token`. `Seen(value, token)` carries the value and its token. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NoNewValueYet(state)` says that no newer value came within `max_wait`, or that the run ended with none. After the end of the run the answer comes at once, with the state `ENDED`: leave the loop when you read it.
+- `app.wait_published(run, declaration, after=token, max_wait=)` waits for a value newer than `token`. `Seen(value, token)` carries the value and its token. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NoNewValueYet(state)` says that no newer value came within `max_wait` and that the run is open: wait again. `NoMoreValues(end)` says that the run ended and published no newer value: leave the loop. It comes at once after the end of the run. A value that the run published before its end and that you have not seen comes first, as `Seen`.
 - A token belongs to one run. A token of another run gives `NotRead(TokenOfAnotherRun)`.
 - A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value over the protocol size is a defect (`HorsiesDefect`).
 

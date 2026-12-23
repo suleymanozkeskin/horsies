@@ -921,9 +921,17 @@ class NoChangeYet[S = WorkflowRunStateCode]:
         object.__setattr__(self, 'state', state)
 
 @final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+class NoMoreValues:
+    """`wait_published`: the run ended, and it published no value after the given token (or none, with no token). An
+    ended run cannot publish, so no later wait finds one."""
+    __match_args__ = ('end',)
+    end: RunEndKind
+
+@final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NoNewValueYet[S = TaskRunStateCode | WorkflowRunStateCode]:
-    """`wait_published`: no newer value within `max_wait`, or the run ended with none (`state` says which)."""
+    """`wait_published`: `max_wait` passed on an open run with no newer value. `state` is the state of the run then."""
     __match_args__ = ('state',)
     state: S
     def __init__(self, state: S) -> None:
@@ -1350,9 +1358,9 @@ type TokenChangeWaitOutcome = Seen[WorkflowRunState] | NoChangeYet[WorkflowRunSt
 
 type ReplyWaitOutcome[V] = Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunDroppedByRetention] | NotRead[ValueErased] | NotRead[InvalidCall[WaitReplyInvalid]] | NotRead[DeployError[WaitReplyDeploy]] | NotRead[TransientError[WaitReplyTransient]]
 
-type PublishedWaitOutcome[V, S] = Seen[V] | NoNewValueYet[S] | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[WaitPublishedInvalid]] | NotRead[DeployError[WaitPublishedDeploy]] | NotRead[TransientError[WaitPublishedTransient]]
+type PublishedWaitOutcome[V, S] = Seen[V] | NoMoreValues | NoNewValueYet[S] | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[WaitPublishedInvalid]] | NotRead[DeployError[WaitPublishedDeploy]] | NotRead[TransientError[WaitPublishedTransient]]
 
-type TokenPublishedWaitOutcome[V, S] = Seen[V] | NoNewValueYet[S] | _ReadTarget | NotRead[TokenOfAnotherRun] | NotRead[ValueErased] | NotRead[InvalidCall[WaitPublishedAfterInvalid]] | NotRead[DeployError[WaitPublishedAfterDeploy]] | NotRead[TransientError[WaitPublishedAfterTransient]]
+type TokenPublishedWaitOutcome[V, S] = Seen[V] | NoMoreValues | NoNewValueYet[S] | _ReadTarget | NotRead[TokenOfAnotherRun] | NotRead[ValueErased] | NotRead[InvalidCall[WaitPublishedAfterInvalid]] | NotRead[DeployError[WaitPublishedAfterDeploy]] | NotRead[TransientError[WaitPublishedAfterTransient]]
 
 type OutputWaitOutcome = OutputRead | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[WaitOutputInvalid]] | NotRead[DeployError[WaitOutputDeploy]] | NotRead[TransientError[WaitOutputTransient]]
 
@@ -1510,7 +1518,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | NotCreated | MaybeCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | NotRegistered | MaybeRegistered | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | NotCreated | MaybeCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | NotRegistered | MaybeRegistered | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 
 'Every outcome of a call (no base class joins them).'
 

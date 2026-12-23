@@ -112,6 +112,7 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 169] = [
     "NOT_STARTED",
     "NOT_TESTED",
     "NO_CHANGE_YET",
+    "NO_MORE_VALUES",
     "NO_NEW_VALUE_YET",
     "NO_OUTPUT_YET",
     "NO_RUN_FOR_KEY",

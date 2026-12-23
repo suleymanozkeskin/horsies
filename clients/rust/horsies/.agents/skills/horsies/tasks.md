@@ -310,7 +310,7 @@ impl Task for ImportRows {
 ```
 
 A task that uses a published value lists it in `.publish(VALUE)` of its spec.
-Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`.
+Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`: `PublishedWaitAnswer::Seen(seen)`, `NoNewValueYet { state }` (the run is open: wait again) or `NoMoreValues { end }` (the run ended: stop).
 
 ## Send a task
 

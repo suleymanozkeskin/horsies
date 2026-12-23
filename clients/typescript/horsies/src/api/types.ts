@@ -2512,7 +2512,12 @@ export interface Seen<V> extends Outcome<"SEEN"> {
 export interface NoChangeYet<S extends WorkflowRunStateCode = WorkflowRunStateCode> extends Outcome<"NO_CHANGE_YET"> {
   readonly state: S;
 }
-/** (`waitPublished`) No newer value within `maxWait`, or the run ended with none (`state` says which). */
+/** (`waitPublished`) The run ended, and it published no value after the given token (or none, with no token). An ended
+ * run cannot publish, so no later wait finds one. */
+export interface NoMoreValues extends Outcome<"NO_MORE_VALUES"> {
+  readonly end: RunEndKind;
+}
+/** (`waitPublished`) `maxWait` passed on an open run with no newer value. `state` is the state of the run then. */
 export interface NoNewValueYet<S extends TaskRunStateCode | WorkflowRunStateCode = TaskRunStateCode | WorkflowRunStateCode>
   extends Outcome<"NO_NEW_VALUE_YET"> {
   readonly state: S;
@@ -5590,18 +5595,17 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
   ): Promise<Seen<WorkflowRunState> | NoChangeYet | NotRead<WaitChangeAfterTokenReason>>;
   /** Waits for the next published value after `after` (absent: the latest one, or the first publish), up to `maxWait`
-   * (>= 0; zero reads once). A run that ended with no newer value answers `NO_NEW_VALUE_YET` with its ended state at
-   * once. */
+   * (>= 0; zero reads once). A run that ended with no newer value answers `NO_MORE_VALUES` at once. */
   waitPublished<V, Ref extends AnyRunRef>(
     run: Ref,
     published: PublishedValue<V>,
     options: { readonly after?: undefined; readonly maxWait: Duration },
-  ): Promise<Seen<V> | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedReason>>;
+  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedReason>>;
   waitPublished<V, Ref extends AnyRunRef>(
     run: Ref,
     published: PublishedValue<V>,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
-  ): Promise<Seen<V> | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedAfterTokenReason>>;
+  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedAfterTokenReason>>;
   /** Waits up to `maxWait` (>= 0; zero reads once and gives `STILL_OPEN` when no reply came yet) for the reply to a
    * signal sent with a reply type. */
   waitReply<R>(sent: SignalAwaitingReply<R>, options: { readonly maxWait: Duration }): Promise<WaitReplyOutcome<R>>;
@@ -5814,7 +5818,8 @@ export type OutcomeKind =
   | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"
   | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
   | "NOT_REGISTERED" | "NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
-  | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET" | "NO_RUN_FOR_KEY"
+  | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_MORE_VALUES" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET"
+  | "NO_RUN_FOR_KEY"
   | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_DONE"
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"

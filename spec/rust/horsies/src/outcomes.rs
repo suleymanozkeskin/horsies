@@ -904,12 +904,14 @@ pub enum StateWaitAnswer<V> {
     NoChangeYet { state: WorkflowRunStateCode },
 }
 
-/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or no newer value
-/// within `max_wait` or a run that ended with none (`state` says which).
+/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, no more values because
+/// the run ended and published none after the token, or no newer value of an open run within `max_wait` (`state`:
+/// the run's state then).
 #[derive(Debug, Clone)]
-#[must_use = "a published wait answers Seen or NoNewValueYet"]
+#[must_use = "a published wait answers Seen, NoMoreValues or NoNewValueYet"]
 pub enum PublishedWaitAnswer<V, S> {
     Seen(Seen<V>),
+    NoMoreValues { end: RunEndKind },
     NoNewValueYet { state: S },
 }
 
@@ -1393,6 +1395,7 @@ pub enum OutcomeKind {
     NodeNotEnded,
     Seen,
     NoChangeYet,
+    NoMoreValues,
     NoNewValueYet,
     OutputRead,
     OutputDone,

@@ -77,6 +77,7 @@ from horsies._outcomes import (
     OutboxNotInstalled,
     MaxOpenChanged,
     NoChangeYet,
+    NoMoreValues,
     NoNewValueYet,
     NoOutputYet,
     MaybeApplied,
@@ -1267,6 +1268,8 @@ def decode_wait_published_reply[V](
             if has_after
             else wo.decode_wait_task_published_answer(meta, values)
         )
+        if isinstance(t_ans, (wo.WaitTaskPublishedAnsNoMoreValues, wo.WaitTaskPublishedAfterAnsNoMoreValues)):
+            return NoMoreValues(end=run_end_kind_of(t_ans.end, 'wire.task_published'))
         if isinstance(t_ans, (wo.WaitTaskPublishedAnsTimedOut, wo.WaitTaskPublishedAfterAnsTimedOut)):
             return NoNewValueYet(state=TaskRunStateCode(t_ans.last_state))
         stored = _decoded_or_unreadable(decode_bytes(t_ans.value, published._value_type), CallName.WAIT_PUBLISHED)
@@ -1280,6 +1283,8 @@ def decode_wait_published_reply[V](
         if has_after
         else wo.decode_wait_workflow_published_answer(meta, values)
     )
+    if isinstance(w_ans, (wo.WaitWorkflowPublishedAnsNoMoreValues, wo.WaitWorkflowPublishedAfterAnsNoMoreValues)):
+        return NoMoreValues(end=run_end_kind_of(w_ans.end, 'wire.workflow_published'))
     if isinstance(w_ans, (wo.WaitWorkflowPublishedAnsTimedOut, wo.WaitWorkflowPublishedAfterAnsTimedOut)):
         return NoNewValueYet(state=WorkflowRunStateCode(w_ans.state))
     stored_w = _decoded_or_unreadable(decode_bytes(w_ans.value, published._value_type), CallName.WAIT_PUBLISHED)

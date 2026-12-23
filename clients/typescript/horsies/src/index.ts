@@ -366,6 +366,7 @@ export type {
   NewSegmentWithOpenSteps,
   NoChangeYet,
   NoDrainClock,
+  NoMoreValues,
   NoNewValueYet,
   NoOutputYet,
   NoRunForKey,

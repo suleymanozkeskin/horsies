@@ -195,6 +195,14 @@ pub(super) fn completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     })
 }
 
+/// The body of [`publishes_one`] at its next turn: the publish is in the record, and the body completes.
+pub(super) fn publishes_one_and_completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        ctx.publish("status", b"\"one\"").await?;
+        Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+    })
+}
+
 /// Moves the waiting attempt of `run` to begun, and gives its claim
 /// generation.
 pub(super) async fn begin_attempt(fx: &TaskSendFixture, run: TaskRunId) -> i64 {
