@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tokio::time::Instant;
 
+use super::seat_places::WakeUpsWait;
 use crate::broker::claims::{LeftInRoutes, NextDue};
 use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::doorbells::RungTurns;
@@ -162,6 +163,33 @@ impl StepRest {
             | LeftInRoutes::NotRead => true,
             LeftInRoutes::NoneDue(_) => false,
         })
+    }
+
+    /// Whether a claim ahead of the free seats can find due entries once the buffer
+    /// has room: it had none at its last turn, or that turn saw no end of them. Pure.
+    pub(super) fn can_claim_ahead(&self) -> bool {
+        match self.left.get(&ClaimTurn::AttemptsAhead) {
+            None
+            | Some(
+                LeftInRoutes::MoreCanBeDue
+                | LeftInRoutes::QueueWithoutPermit(_)
+                | LeftInRoutes::NotRead,
+            ) => true,
+            Some(LeftInRoutes::NoneDue(_)) => false,
+        }
+    }
+
+    /// Whether a due wake-up of `budget` can wait for a seat: its last turn saw no
+    /// end of them, or had no seat to claim for and read nothing. Pure.
+    pub(super) fn wake_ups_wait(&self, budget: ExecutionMode) -> WakeUpsWait {
+        match self.left.get(&ClaimTurn::WakeUpsOf(budget)) {
+            Some(
+                LeftInRoutes::MoreCanBeDue
+                | LeftInRoutes::QueueWithoutPermit(_)
+                | LeftInRoutes::NotRead,
+            ) => WakeUpsWait::MaybeDue,
+            None | Some(LeftInRoutes::NoneDue(_)) => WakeUpsWait::NoneDue,
+        }
     }
 
     /// The end of a wait for work: the first later due time of any turn, or the
