@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, CallAnswer, CallerTransaction, ChangeToken, Client,
-    DatabaseStepSpec, DatabaseStepTask, DeferredCall, Definitions, DurableFunction,
+    CommandOutcome, DatabaseStepSpec, DatabaseStepTask, DeferredCall, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, EndRequestAnswer, EndRequestOutcome, Execution, FirstOf1,
     Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HeldSignalReason, NameKind, NamedTarget,
     NoError, PageRequest, PublishedValue, RecordedRequestEndReason, RecordedVersionMoveReason,
@@ -458,6 +458,71 @@ async fn each_read_and_wait_by_a_ref_of_the_other_form_answers_the_workflow_of_t
         for (call, answer) in each_read!(&client, &graph_by_id, &of_graph, "node") {
             assert!(!answer.contains(OTHER_DEFINITION), "{call}: {answer}");
         }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_command_by_a_ref_of_the_other_form_answers_the_workflow_of_the_run_and_changes_nothing()
+ {
+    with_runtime(async |rt: &TestRuntime, _database: &TestDatabase| {
+        let client = client_of(rt);
+        let receiver = started(rt.app().start(Receiver::call("x".to_owned())).await);
+        let graph = started(rt.app().start(OneNode::call("x".to_owned())).await);
+        let as_graph = GraphRunRef::of_id(receiver.id().clone());
+        let as_durable = DurableRunRef::of_id(graph.id().clone());
+        let stop = RunningSteps::StopRunningSteps;
+        let why = "by another form";
+        for (command, answer) in [
+            ("pause", format!("{:?}", client.pause(&as_graph, why).await)),
+            (
+                "resume",
+                format!("{:?}", client.resume(&as_graph, why).await),
+            ),
+            (
+                "fail",
+                format!("{:?}", client.fail(&as_graph, stop, why).await),
+            ),
+            (
+                "cancel",
+                format!("{:?}", client.cancel(&as_graph, stop, why).await),
+            ),
+        ] {
+            assert!(
+                answer.contains(OTHER_DEFINITION) && answer.contains(RECEIVER),
+                "{command} of a durable run by a graph ref: {answer}"
+            );
+        }
+        let minute = Duration::from_secs(60);
+        for (command, answer) in [
+            (
+                "pause",
+                format!("{:?}", client.pause(&as_durable, why).await),
+            ),
+            (
+                "request_end",
+                format!("{:?}", client.request_end(&as_durable, minute, why).await),
+            ),
+            (
+                "move_to_version",
+                format!("{:?}", client.move_to_version(&as_durable, 2, why).await),
+            ),
+            (
+                "cancel",
+                format!("{:?}", client.cancel(&as_durable, stop, why).await),
+            ),
+        ] {
+            assert!(
+                answer.contains(OTHER_DEFINITION) && answer.contains(GRAPH),
+                "{command} of a graph run by a durable ref: {answer}"
+            );
+        }
+        let own = DurableRunRef::of_id(receiver.id().clone());
+        let paused = client.pause(&own, why).await;
+        assert!(
+            matches!(paused, CommandOutcome::Applied { .. }),
+            "{paused:?}"
+        );
     })
     .await;
 }

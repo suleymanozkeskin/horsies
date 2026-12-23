@@ -41,6 +41,7 @@ use crate::core::config::recovery::RecoveryConfig;
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker::liveness::WorkerLivenessTiming;
 
 /// The recovery config of the live test that found the long wait: a claim
 /// lease of 3 s, a beat every second, a self-stop after 3 s and a margin of
@@ -210,43 +211,50 @@ async fn beat_while_the_serving_worker_observes(scene: &Scene) -> Instant {
     Instant::now()
 }
 
-/// The ticks of the recovery loop that the bound allows after the death
-/// span: a recovery turn runs at each beat interval, and a declaration waits
-/// for the first wake after the death span.
-const TICKS_AFTER_THE_DEATH_SPAN: u32 = 3;
+/// The ticks of the recovery loop that the bound allows after the death span
+/// and the settle span: a recovery turn runs at each beat interval, a
+/// declaration waits for the first turn after the death span, and the end of the
+/// attempt waits for the first turn after the settle span.
+const TICKS_AFTER_BOTH_SPANS: u32 = 4;
 
 /// The time that the engine itself needs after the last tick: the reap, the
 /// end write and the poll of the test.
 const WRITE_AND_POLL_ALLOWANCE: Duration = Duration::from_secs(3);
 
-/// The attempt that a dead worker began ends after the death span of the
-/// config and before the span plus a few ticks of the beat interval: the
-/// declaration does not wait for the check interval (30 s), and the end is
-/// never earlier than the death span after the last beat.
+/// The attempt that a dead worker began ends after the death span and the settle
+/// span of the config, and before both plus a few ticks of the beat interval: no
+/// step waits for the check interval (30 s). The end is never earlier than both
+/// spans after the last beat, so a worker that still runs has the settle span to
+/// learn of its death and to end its children.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals() {
     let scene = scene_with_a_begun_attempt_of_a_beating_worker().await;
     let recovery = short_timing_recovery();
     let death_span = Duration::from_micros(recovery.death_span_micros());
     assert_eq!(death_span, Duration::from_secs(10));
+    let settle_span = WorkerLivenessTiming::from_recovery_config(&recovery)
+        .expect("a valid timing")
+        .settle_span();
+    assert_eq!(settle_span, Duration::from_secs(6));
+    let both_spans = death_span + settle_span;
     let dead_since = beat_while_the_serving_worker_observes(&scene).await;
-    let bound = death_span
-        + Duration::from_micros(recovery.beat_interval_micros) * TICKS_AFTER_THE_DEATH_SPAN
+    let bound = both_spans
+        + Duration::from_micros(recovery.beat_interval_micros) * TICKS_AFTER_BOTH_SPANS
         + WRITE_AND_POLL_ALLOWANCE;
     let waited = tokio::time::timeout(bound, ended_run(&scene.pool, scene.run)).await;
     let ended_after = dead_since.elapsed();
     let record = waited.unwrap_or_else(|_| {
         panic!(
             "the attempt of the dead worker did not end within {bound:?} of its last beat \
-             (death span {death_span:?}, beat interval {:?})",
+             (death span and settle span {both_spans:?}, beat interval {:?})",
             Duration::from_micros(recovery.beat_interval_micros)
         )
     });
-    println!("the attempt of the dead worker ended {ended_after:?} after its last beat (death span {death_span:?})");
+    println!("the attempt of the dead worker ended {ended_after:?} after its last beat (death span and settle span {both_spans:?})");
     assert_eq!(record.outcome, RunEndKind::Failed);
     assert!(
-        ended_after >= death_span,
-        "the attempt ended {ended_after:?} after the last beat of its worker: before the death span {death_span:?}"
+        ended_after >= both_spans,
+        "the attempt ended {ended_after:?} after the last beat of its worker: before the death span and the settle span {both_spans:?}"
     );
     let row = scene
         .database

@@ -4945,6 +4945,7 @@ export function createHorsiesApp(
       const encode = () => encodeCancelWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
+        form: run.form,
         runningSteps: requiredCancelOption(
           "runningSteps" in cancelOptions ? cancelOptions.runningSteps : undefined,
           "the cancel of a workflow run must name its runningSteps",
@@ -4964,6 +4965,7 @@ export function createHorsiesApp(
       const encode = () => encodePauseWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
+        form: run.form,
         reason: pauseOptions.reason,
       });
 
@@ -4979,6 +4981,7 @@ export function createHorsiesApp(
       const encode = () => encodeResumeWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
+        form: run.form,
         reason: resumeOptions.reason,
       });
 
@@ -4994,6 +4997,7 @@ export function createHorsiesApp(
       const encode = () => encodeUnblockWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
+        form: run.form,
         quarantine: parseQuarantineEventSeq(unblockOptions.quarantine.toText()),
         reason: unblockOptions.reason,
       });
@@ -5010,6 +5014,7 @@ export function createHorsiesApp(
       const encode = () => encodeFailWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
+        form: run.form,
         runningSteps: failOptions.runningSteps,
         reason: failOptions.reason,
       });
@@ -5033,6 +5038,7 @@ export function createHorsiesApp(
       const encode = () => encodeRequestWorkflowEnd({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
+        form: run.form,
         window,
         reason: endOptions.reason,
       });
@@ -5056,6 +5062,7 @@ export function createHorsiesApp(
       const encode = () => encodeMoveWorkflowToVersion({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
+        form: run.form,
         version: moveOptions.version,
         reason: moveOptions.reason,
       });

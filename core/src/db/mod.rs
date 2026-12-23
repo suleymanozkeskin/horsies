@@ -101,6 +101,7 @@ pub use listener::{
 pub(crate) use payload::OversizedEvictions;
 #[cfg(test)]
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
+pub(crate) use pool::{core_planner_settings, server_planner_settings};
 pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,

@@ -542,6 +542,7 @@ async fn counted_pause(
     let facts = WorkflowCommandFacts {
         run,
         expected,
+        form: ExpectedForm::Any,
         command_id: CommandId::mint().expect("a command id"),
         reason,
     };

@@ -27,7 +27,7 @@ use crate::operations::commands::{
     NoWait, PauseWorkflowRun, RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,
     VersionMoveRecorded, WorkflowCommandFacts,
 };
-use crate::operations::reads::ExpectedDefinition;
+use crate::operations::reads::{ExpectedDefinition, ExpectedForm};
 use crate::operations::wire::operation::{
     AttemptRunFuture, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind,
     WireOperation,
@@ -70,12 +70,14 @@ wire_request!(CancelTaskRunArgs {
 pub struct WorkflowRunArgs {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub reason: OperatorReason,
 }
 
 wire_request!(WorkflowRunArgs {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     reason: OperatorReason => CallField::Reason,
 });
 
@@ -83,6 +85,7 @@ wire_request!(WorkflowRunArgs {
 pub struct EndingArgs {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub running_steps: RunningSteps,
     pub reason: OperatorReason,
 }
@@ -90,6 +93,7 @@ pub struct EndingArgs {
 wire_request!(EndingArgs {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     running_steps: RunningSteps => CallField::RunningSteps,
     reason: OperatorReason => CallField::Reason,
 });
@@ -98,6 +102,7 @@ wire_request!(EndingArgs {
 pub struct UnblockArgs {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub quarantine: QuarantineId,
     pub reason: OperatorReason,
 }
@@ -105,6 +110,7 @@ pub struct UnblockArgs {
 wire_request!(UnblockArgs {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     quarantine: QuarantineId => CallField::Quarantine,
     reason: OperatorReason => CallField::Reason,
 });
@@ -113,6 +119,7 @@ wire_request!(UnblockArgs {
 pub struct RequestEndArgs {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub window: EndWindow,
     pub reason: OperatorReason,
 }
@@ -120,6 +127,7 @@ pub struct RequestEndArgs {
 wire_request!(RequestEndArgs {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     window: EndWindow => CallField::Window,
     reason: OperatorReason => CallField::Reason,
 });
@@ -128,6 +136,7 @@ wire_request!(RequestEndArgs {
 pub struct MoveToVersionArgs {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub version: VersionNumber,
     pub reason: OperatorReason,
 }
@@ -135,6 +144,7 @@ pub struct MoveToVersionArgs {
 wire_request!(MoveToVersionArgs {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     version: VersionNumber => CallField::Version,
     reason: OperatorReason => CallField::Reason,
 });
@@ -156,7 +166,7 @@ wire_answer_rw!(VersionMoveRecorded {
 /// Errors: the refusal of the command id (see [`new_command_id`]).
 async fn workflow_facts<O: CoreOperation>(
     run: WorkflowRunId,
-    expected: ExpectedDefinition,
+    (expected, form): (ExpectedDefinition, ExpectedForm),
     reason: OperatorReason,
     context: &BuildContext<'_>,
 ) -> Result<WorkflowCommandFacts, BuildFailure> {
@@ -165,6 +175,7 @@ async fn workflow_facts<O: CoreOperation>(
     Ok(WorkflowCommandFacts {
         run,
         expected,
+        form,
         command_id,
         reason,
     })
@@ -227,7 +238,7 @@ impl WireOperation for CancelWorkflowRun {
             Ok(CancelWorkflowRun {
                 facts: workflow_facts::<Self>(
                     request.run,
-                    request.expected,
+                    (request.expected, request.form),
                     request.reason,
                     context,
                 )
@@ -260,7 +271,7 @@ impl WireOperation for PauseWorkflowRun {
             Ok(PauseWorkflowRun {
                 facts: workflow_facts::<Self>(
                     request.run,
-                    request.expected,
+                    (request.expected, request.form),
                     request.reason,
                     context,
                 )
@@ -292,7 +303,7 @@ impl WireOperation for ResumeWorkflowRun {
             Ok(ResumeWorkflowRun {
                 facts: workflow_facts::<Self>(
                     request.run,
-                    request.expected,
+                    (request.expected, request.form),
                     request.reason,
                     context,
                 )
@@ -324,7 +335,7 @@ impl WireOperation for UnblockWorkflowRun {
             Ok(UnblockWorkflowRun {
                 facts: workflow_facts::<Self>(
                     request.run,
-                    request.expected,
+                    (request.expected, request.form),
                     request.reason,
                     context,
                 )
@@ -357,7 +368,7 @@ impl WireOperation for FailWorkflowRun {
             Ok(FailWorkflowRun {
                 facts: workflow_facts::<Self>(
                     request.run,
-                    request.expected,
+                    (request.expected, request.form),
                     request.reason,
                     context,
                 )
@@ -390,7 +401,7 @@ impl WireOperation for RequestWorkflowEnd {
             Ok(RequestWorkflowEnd {
                 facts: workflow_facts::<Self>(
                     request.run,
-                    request.expected,
+                    (request.expected, request.form),
                     request.reason,
                     context,
                 )
@@ -426,7 +437,7 @@ impl WireOperation for MoveWorkflowToVersion {
             Ok(MoveWorkflowToVersion {
                 facts: workflow_facts::<Self>(
                     request.run,
-                    request.expected,
+                    (request.expected, request.form),
                     request.reason,
                     context,
                 )

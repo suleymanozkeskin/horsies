@@ -20,7 +20,7 @@ use crate::broker::workflow_reads::{
 use crate::client::Connected;
 use crate::operations::commands::support::{issuer_of, no_op_time, open_pools};
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
-use crate::operations::reads::check_workflow_run_target;
+use crate::operations::reads::{check_workflow_run_target, ExpectedWorkflow};
 use crate::operations::{CallMode, CallSite};
 use crate::refusal::convert::database::defect;
 use crate::refusal::{ContractDefect, CoreComponent, DefectCause, Failure, RefusalOf, RunId};
@@ -48,7 +48,11 @@ pub(super) async fn target_of_command(
     site: &CallSite,
     facts: &WorkflowCommandFacts,
 ) -> Result<WorkflowRunLocation, Failure> {
-    let checked = check_workflow_run_target(on, site.call, facts.run, &facts.expected).await?;
+    let expected = ExpectedWorkflow {
+        definition: &facts.expected,
+        form: facts.form,
+    };
+    let checked = check_workflow_run_target(on, site.call, facts.run, expected).await?;
     if let Some(location) = checked {
         return Ok(location);
     }

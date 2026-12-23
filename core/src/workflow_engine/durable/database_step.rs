@@ -29,7 +29,8 @@
 //!    due time of a retried step from its superseded attempt rows, the hooks; a
 //!    retry that is not due yet ends the attempt unbegun.
 //! 3. **Body**: `SET LOCAL statement_timeout` and `lock_timeout` to the
-//!    budget, `SAVEPOINT horsies_db_step_body`, and a watchdog that fires at
+//!    budget, the planner settings of the server in place of those of the core,
+//!    `SAVEPOINT horsies_db_step_body`, and a watchdog that fires at
 //!    the budget, at the wake-up's cancel or at the stop of the run. After that fire no statement of
 //!    the body's own SQL starts, and the watchdog sends a cancel request for
 //!    the session when the body goes on. The request takes no connection of a
@@ -124,6 +125,7 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
+use crate::db::{core_planner_settings, server_planner_settings};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
     CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
@@ -226,6 +228,17 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
 
 const SAVEPOINT_NAME: &str = "horsies_db_step_body";
 
+/// The last script before the body: the planner settings of the server, because
+/// the SQL of the body is the user's, and then the savepoint. The settings stand
+/// before the savepoint, so a rollback to it keeps them.
+static OPEN_BODY_SCOPE_SCRIPT: SqlScript = SqlScript::new(
+    "durable_db_step_open_body_scope",
+    concat!(
+        server_planner_settings!(),
+        "; SAVEPOINT horsies_db_step_body"
+    ),
+);
+
 static ROLLBACK_SAVEPOINT_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_rollback_savepoint",
     "ROLLBACK TO SAVEPOINT horsies_db_step_body",
@@ -239,11 +252,14 @@ static CHECK_DEFERRED_CONSTRAINTS_SCRIPT: SqlScript = SqlScript::new(
     "SET CONSTRAINTS ALL IMMEDIATE",
 );
 
-/// The role and the bounds of the engine's own statements, after the body: a
-/// `SET LOCAL ROLE` of the body would hold until the commit.
+/// The role, the bounds and the planner settings of the engine's own statements,
+/// after the body: a `SET LOCAL` of the body would hold until the commit.
 static RESTORE_ENGINE_SESSION_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_restore_engine_session",
-    "RESET ROLE; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'",
+    concat!(
+        "RESET ROLE; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'; ",
+        core_planner_settings!("SET LOCAL")
+    ),
 );
 
 // ---------------------------------------------------------------------------
@@ -1374,8 +1390,9 @@ fn budget_within(step_timeout: Option<Duration>, wake_up_left: Duration) -> Opti
 /// (an `integer` of milliseconds).
 const STATEMENT_TIMEOUT_MAXIMUM_MS: u64 = i32::MAX as u64;
 
-/// Opens the scope of the body: the budget as `SET LOCAL` timeouts, then
-/// the savepoint that a failed body rolls back to.
+/// Opens the scope of the body: the budget as `SET LOCAL` timeouts, then the
+/// planner settings of the server and the savepoint that a failed body rolls
+/// back to ([`OPEN_BODY_SCOPE_SCRIPT`]).
 async fn enter_body_scope_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1383,7 +1400,10 @@ async fn enter_body_scope_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     apply_local_timeouts(tx, log, budget.millis, deadline).await?;
-    create_savepoint(tx, log, deadline).await
+    log.log_script(&OPEN_BODY_SCOPE_SCRIPT);
+    tx.run_script(&OPEN_BODY_SCOPE_SCRIPT, deadline)
+        .await
+        .map_err(BrokerError::from)
 }
 
 /// Runs the body of one attempt with the watchdog armed at its budget, checks
@@ -2734,7 +2754,8 @@ async fn apply_local_timeouts(
     Ok(())
 }
 
-/// Puts the role and the bounds of the engine's own statements back.
+/// Puts the role, the bounds and the planner settings of the engine's own
+/// statements back.
 async fn restore_engine_session(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2744,25 +2765,6 @@ async fn restore_engine_session(
     tx.run_script(&RESTORE_ENGINE_SESSION_SCRIPT, deadline)
         .await
         .map_err(BrokerError::from)
-}
-
-async fn create_savepoint(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let sql = format!("SAVEPOINT {SAVEPOINT_NAME}");
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_savepoint",
-        &sql,
-        &[],
-        &[],
-        deadline,
-    )
-    .await?;
-    Ok(())
 }
 
 async fn release_savepoint(

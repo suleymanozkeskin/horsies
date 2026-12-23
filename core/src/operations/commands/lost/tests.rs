@@ -11,7 +11,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::operations::reads::ExpectedDefinition;
+use crate::operations::reads::{ExpectedDefinition, ExpectedForm};
 use std::time::Duration;
 
 use chrono::NaiveTime;
@@ -44,6 +44,7 @@ fn facts() -> WorkflowCommandFacts {
     WorkflowCommandFacts {
         run: WorkflowRunId::new(Uuid::from_u128(1)),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         command_id: command_id(),
         reason: reason(),
     }

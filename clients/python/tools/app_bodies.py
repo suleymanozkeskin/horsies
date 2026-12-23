@@ -584,26 +584,26 @@ async def cancel(
         else 'STOP_RUNNING_STEPS'
     )
     meta, values = wo.encode_cancel_workflow_run(
-        wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, running_steps=steps, reason=reason)
+        wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), running_steps=steps, reason=reason)
     )
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)'''
 APP_BODIES[(_NW, 'pause')] = '''\
 meta, values = wo.encode_pause_workflow_run(
-    wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
+    wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), reason=reason)
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)'''
 APP_BODIES[(_NW, 'resume')] = '''\
 meta, values = wo.encode_resume_workflow_run(
-    wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
+    wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), reason=reason)
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)'''
 APP_BODIES[(_NW, 'unblock')] = '''\
 meta, values = wo.encode_unblock_workflow_run(
     wo.UnblockWorkflowRunReq(
-        run=run.id._uuid, expected=run._workflow_name or None, quarantine=quarantine._event_seq, reason=reason
+        run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), quarantine=quarantine._event_seq, reason=reason
     )
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -613,20 +613,20 @@ steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
     'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
 )
 meta, values = wo.encode_fail_workflow_run(
-    wo.FailWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, running_steps=steps, reason=reason)
+    wo.FailWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), running_steps=steps, reason=reason)
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)'''
 APP_BODIES[(_NW, 'request_end')] = '''\
 meta, values = wo.encode_request_workflow_end(
-    wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run._workflow_name or None, window=window, reason=reason)
+    wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), window=window, reason=reason)
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_request_end_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_NW, 'move_to_version')] = '''\
 meta, values = wo.encode_move_workflow_to_version(
     wo.MoveWorkflowToVersionReq(
-        run=run.id._uuid, expected=run._workflow_name or None, version=version, reason=reason
+        run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), version=version, reason=reason
     )
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)

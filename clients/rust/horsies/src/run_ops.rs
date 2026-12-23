@@ -333,7 +333,7 @@ macro_rules! run_ops_impl {
             }
             fn cancel<'a, N: FromAnyRefusal + 'a>(shared: &'a CallRunner, run: &'a Self, how: $how, reason: &'a str)
                 -> BoxedCall<'a, CommandOutcome<N>> {
-                Box::pin($cancel_fn(shared, run.id(), run.$name(), how, reason))
+                Box::pin($cancel_fn(shared, run.id(), run.$named(), how, reason))
             }
             fn change_end_decode(
                 kind: &crate::context::WaitMemberKind,
