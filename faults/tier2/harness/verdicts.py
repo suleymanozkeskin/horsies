@@ -62,6 +62,9 @@ L24_FAST_TOLERANCE_MARGIN_S: Final = 2.0
 L24_FAST_MIN_OUTAGE_S: Final = 4.0
 L24_OUTAGE_LOWER_SLACK_S: Final = 0.25
 L24_REAPER_PROBE_MARGIN_S: Final = 2.0
+# The reaper looks for gone owners several times a second, so the looks are counted: two of them bound an interval in which
+# it saw the unheld owner and did not judge it.
+L24_REAPER_PROBES_MINIMUM: Final = 2
 # PostgreSQL flushes per-backend pg_stat_user_functions counters after IDLE_STATS_UPDATE_TIMEOUT (10 s).
 L24_STATS_FLUSH_ALLOWANCE_S: Final = 10.5
 # Allowance for standby promotion + reaper reconnect before its unheld-owner probe window begins.
@@ -112,6 +115,9 @@ DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
 L27_END_TASK_COUNT: Final = 2
 L27_PRODUCER_SEND_COUNT: Final = 3
 L27_PRODUCER_POOL_TIMEOUT_S: Final = 1
+# `CALLER_WORK_BOUND` of `core/src/broker/pools.rs`: the bound of the reply to one statement of a caller. The pool timeout
+# bounds only the wait for a connection.
+L27_PRODUCER_STATEMENT_BOUND_S: Final = 30.0
 L27_PROBE_ENQUEUE_DELAY_S: Final = 3_600
 L27_WAITER_POLL_S: Final = 0.05
 L27_WAITER_CHECKOUT_ALLOWANCE_S: Final = 0.35
@@ -894,8 +900,7 @@ def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
         )
     if obs.tolerance_separable and (
         obs.reaper_probe_window_s is None
-        or obs.reaper_probe_window_s < obs.reaper_min_probe_window_s
-        or obs.reaper_unheld_owners_calls_delta < 1
+        or obs.reaper_unheld_owners_calls_delta < L24_REAPER_PROBES_MINIMUM
     ):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
@@ -1451,7 +1456,7 @@ def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBound
     )
     end_waiter_min_s = round(end_write_deadline_s - waiter_deadline_lower_tolerance_s, 3)
     end_waiter_max_s = round(end_write_deadline_s + worst_end_after_deadline_s, 3)
-    producer_deadline_s = float(L27_PRODUCER_POOL_TIMEOUT_S)
+    producer_deadline_s = L27_PRODUCER_STATEMENT_BOUND_S
     producer_waiter_min_s = round(producer_deadline_s - waiter_deadline_lower_tolerance_s, 3)
     producer_waiter_max_s = round(producer_deadline_s + worst_end_after_deadline_s, 3)
     if end_waiter_min_s <= 0.0:

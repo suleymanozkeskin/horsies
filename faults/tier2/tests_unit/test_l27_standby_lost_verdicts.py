@@ -208,8 +208,8 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     assert fast.max_child_unbeat_span_s == 24.0
     assert fast.end_waiter_min_s == 0.6
     assert fast.end_waiter_max_s == 11.0
-    assert fast.producer_waiter_min_s == 0.6
-    assert fast.producer_waiter_max_s == 11.0
+    assert fast.producer_waiter_min_s == 29.6
+    assert fast.producer_waiter_max_s == 40.0
     assert fast.task_end_observe_s == round(2.0 * 1.0 + end_send_wait_s(1) + end_send_wait_s(2) + 4.0, 3)
     assert fast.failover_end_observe_s == 2.5
     assert fast.task_end_observe_s <= fast.held_span_s - fast.min_span_headroom_s

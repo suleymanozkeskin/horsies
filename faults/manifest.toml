@@ -661,7 +661,7 @@ runner = "harness-row"
 id = "L37-rust-L3-claim"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost claim_pass reply (net.reset during claim burst); orphan CLAIMED rows reclaimed within lease + renew bound"
+note = "Lost claim_pass reply (the link is cut after the claim commits and while its reply is delayed); orphan CLAIMED rows reclaimed within lease + renew bound"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/lost-claim-reply-clients"
@@ -671,7 +671,7 @@ runner = "harness-row"
 id = "L37-ts-L3-claim"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost claim_pass reply (net.reset during claim burst); orphan CLAIMED rows reclaimed within lease + renew bound"
+note = "Lost claim_pass reply (the link is cut after the claim commits and while its reply is delayed); orphan CLAIMED rows reclaimed within lease + renew bound"
 
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent"
@@ -3528,9 +3528,9 @@ guarantee = "sync-replication-no-loss"
 client = "python"
 runner = "harness-row"
 id = "L27-standby-lost"
-requires = ["docker-tier2"]
+requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); stop synchronous PostgreSQL standby, run 3 delayed short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves producer and worker SyncRep waiters cancel on server clock within [deadline - tol, deadline + E], 3/3 locally committed sends return retryable TaskSendEnqueueFailed (0 Ok), worker emits 0 AttemptRecordCompleted before kill, fault proof confirms unacknowledged primary-only rows are absent on promoted standby (0 acked commits during outage; acknowledged-commit durability is exercised by L24), and the surviving worker stores its held end once on timeline 2 with 0 restarts"
+note = "A producer send that waits for the standby ends at its statement bound of 30 s, which is above the 25 s after which the worker of the fast profile stops itself: so default-bounds. Linux Docker host (Docker socket); stop synchronous PostgreSQL standby, run 3 delayed short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves producer and worker SyncRep waiters cancel on server clock within [deadline - tol, deadline + E], 3/3 locally committed sends return retryable TaskSendEnqueueFailed (0 Ok), worker emits 0 AttemptRecordCompleted before kill, fault proof confirms unacknowledged primary-only rows are absent on promoted standby (0 acked commits during outage; acknowledged-commit durability is exercised by L24), and the surviving worker stores its held end once on timeline 2 with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/under-load"
