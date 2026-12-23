@@ -1,174 +1,184 @@
 # clients/python/examples/acme/tasks/notify.py
 """Customer notifications.
 
-`send_order_email` is the workflow's recovery handler. Its node sets
-`allow_failed_dependencies=True`, so it runs whether the capture completed, failed, or
-was skipped — it reads the upstream `TaskOutcome` and picks the template. The
-workflow still fails by policy; the customer still hears from Acme Clothing.
+`send_order_email` waits for the capture to end, not to complete. It runs after
+a completed, failed or skipped capture and picks the template from the outcome.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Final
+
+import horsies
 from horsies import (
+    Attempt,
+    Completed,
     Err,
-    Failed,
+    Error,
+    Execution,
+    NodeNotEnded,
+    NodeOutcome,
+    NotCompleted,
     Ok,
-    OperationalCode,
-    Result,
-    RetryPolicy,
-    Succeeded,
-    TaskError,
-    TaskOutcome,
+    TaskResult,
 )
 
 from .. import simulate, store, tuning
-from ..app import QUEUE_NOTIFICATIONS, app
 from ..domain import (
-    ORDER_NOT_FOUND,
     AbandonedCartSweep,
+    CaptureError,
+    DependencyNotCompleted,
     EmailReceipt,
     MarketingBlast,
+    OrderNotFound,
     PaymentCapture,
     ShippingNotice,
+    StoreUnavailable,
 )
-from . import store_failure
+from ..queues import QUEUE_NOTIFICATIONS
+from . import CRASH_RETRY, SHARED_TASK_TIMEOUT, store_failure
 
-CONFIRMATION_TEMPLATE = 'order-confirmed'
-APOLOGY_TEMPLATE = 'order-problem'
+CONFIRMATION_TEMPLATE: Final[str] = 'order-confirmed'
+APOLOGY_TEMPLATE: Final[str] = 'order-problem'
 
 
-@app.task(
+@dataclass(frozen=True)
+class OrderEmailInput:
+    order_id: str
+    capture: NodeOutcome[PaymentCapture, CaptureError]
+
+
+@horsies.task(
     'send_order_email',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
     queue=QUEUE_NOTIFICATIONS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def send_order_email(
-    *,
-    order_id: str,
-    capture: TaskOutcome[PaymentCapture, TaskError],
-) -> Result[EmailReceipt, TaskError]:
-    """Tell the customer how their order went — either way."""
-    match store.get_order(order_id):
+    attempt: Attempt,
+    input: OrderEmailInput,
+) -> TaskResult[EmailReceipt, OrderNotFound | StoreUnavailable]:
+    """Tell the customer how the order went, in both cases."""
+    match store.get_order(input.order_id):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(order):
             if order is None:
-                return Err(
-                    TaskError(
-                        code=ORDER_NOT_FOUND,
-                        message=f'no order {order_id} to write about',
-                        data={'order_id': order_id},
-                    ),
-                )
+                return Err(OrderNotFound(order_id=input.order_id))
             recipient = f'{order.customer_id}@customers.acme.invalid'
 
-    simulate.perform(tuning.SEND_ORDER_EMAIL_WORK, order_id, 'email')
+    simulate.perform(tuning.SEND_ORDER_EMAIL_WORK, input.order_id, 'email')
 
-    # The upstream outcome decides the template, and an upstream failure is not
-    # this task's failure: the apology went out, so the handler completed.
-    match capture:
-        case Failed(_):
-            template = APOLOGY_TEMPLATE
-        case Succeeded(_):
+    # A failed capture is not a failure of this task: the apology went out.
+    match input.capture:
+        case Completed(_):
             template = CONFIRMATION_TEMPLATE
+        case Error() | NotCompleted() | NodeNotEnded():
+            template = APOLOGY_TEMPLATE
     return Ok(
-        EmailReceipt(order_id=order_id, template=template, recipient=recipient),
-    )
-
-
-@app.task(
-    'send_shipping_sms',
-    queue=QUEUE_NOTIFICATIONS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
-)
-def send_shipping_sms(
-    *,
-    order_id: str,
-    tracking_code: str,
-) -> Result[ShippingNotice, TaskError]:
-    """Text the customer their tracking code."""
-    match store.get_order(order_id):
-        case Err(error):
-            return Err(store_failure(error))
-        case Ok(order):
-            if order is None:
-                return Err(
-                    TaskError(
-                        code=ORDER_NOT_FOUND,
-                        message=f'no order {order_id} to notify',
-                        data={'order_id': order_id},
-                    ),
-                )
-            recipient = f'+00{simulate.integer(1_000_000, 9_999_999, order.customer_id, "phone")}'
-
-    simulate.perform(tuning.SEND_SHIPPING_SMS_WORK, order_id, 'sms')
-
-    return Ok(
-        ShippingNotice(
-            order_id=order_id,
+        EmailReceipt(
+            order_id=input.order_id,
+            template=template,
             recipient=recipient,
-            tracking_code=tracking_code,
         ),
     )
 
 
-@app.task(
-    'marketing_blast',
-    queue=QUEUE_NOTIFICATIONS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
-)
-def marketing_blast(*, segment: str) -> Result[MarketingBlast, TaskError]:
-    """Send one segment of a campaign.
+@dataclass(frozen=True)
+class ShippingSmsInput:
+    order_id: str
+    tracking_code: str
 
-    Slow, and sent in bulk onto a queue capped at 3. The backlog that builds is
-    the point: it is what the queue pivot and the cancel-a-PENDING-task action
-    are demonstrated on. Takes no upstream result, so it is equally usable from
-    a schedule and from a scenario burst.
-    """
-    simulate.perform(tuning.MARKETING_BLAST_WORK, segment, 'blast')
+
+@horsies.task(
+    'send_shipping_sms',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
+    queue=QUEUE_NOTIFICATIONS,
+    retry=CRASH_RETRY,
+)
+def send_shipping_sms(
+    attempt: Attempt,
+    input: ShippingSmsInput,
+) -> TaskResult[ShippingNotice, OrderNotFound | StoreUnavailable]:
+    """Text the customer the tracking code."""
+    match store.get_order(input.order_id):
+        case Err(error):
+            return store_failure(error)
+        case Ok(order):
+            if order is None:
+                return Err(OrderNotFound(order_id=input.order_id))
+            number = simulate.integer(1_000_000, 9_999_999, order.customer_id, 'phone')
+            recipient = f'+00{number}'
+
+    simulate.perform(tuning.SEND_SHIPPING_SMS_WORK, input.order_id, 'sms')
+
+    return Ok(
+        ShippingNotice(
+            order_id=input.order_id,
+            recipient=recipient,
+            tracking_code=input.tracking_code,
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class MarketingBlastInput:
+    segment: str
+
+
+@horsies.task(
+    'marketing_blast',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
+    queue=QUEUE_NOTIFICATIONS,
+    retry=CRASH_RETRY,
+)
+def marketing_blast(
+    attempt: Attempt,
+    input: MarketingBlastInput,
+) -> TaskResult[MarketingBlast]:
+    """Send one segment of a campaign."""
+    simulate.perform(tuning.MARKETING_BLAST_WORK, input.segment, 'blast')
 
     return Ok(
         MarketingBlast(
-            segment=segment,
+            segment=input.segment,
             recipients=tuning.MARKETING_SEGMENT_SIZE,
         ),
     )
 
 
-@app.task(
+@dataclass(frozen=True)
+class WinbackBlastInput:
+    segment: str
+    sweep: NodeOutcome[AbandonedCartSweep, StoreUnavailable]
+
+
+@horsies.task(
     'winback_blast',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
     queue=QUEUE_NOTIFICATIONS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def winback_blast(
-    *,
-    segment: str,
-    sweep: TaskOutcome[AbandonedCartSweep, TaskError],
-) -> Result[MarketingBlast, TaskError]:
-    """Mail the carts a sweep actually found.
+    attempt: Attempt,
+    input: WinbackBlastInput,
+) -> TaskResult[MarketingBlast, StoreUnavailable | DependencyNotCompleted]:
+    """Mail the carts that a sweep found.
 
-    The `sweep` parameter is a required `TaskOutcome`. The workflow fills it
-    through `from_node`. A failed sweep fails the blast with the error of the
-    sweep. A send that has no upstream sweep uses `marketing_blast` above.
+    A failed sweep fails the blast with the error of the sweep. A send with no
+    sweep before it uses `marketing_blast`.
     """
-    simulate.perform(tuning.MARKETING_BLAST_WORK, segment, 'winback')
+    simulate.perform(tuning.MARKETING_BLAST_WORK, input.segment, 'winback')
 
-    match sweep:
-        case Failed(upstream_error):
-            return Err(upstream_error)
-        case Succeeded(found):
-            return Ok(
-                MarketingBlast(segment=segment, recipients=found.swept),
-            )
+    match input.sweep:
+        case Completed(found):
+            return Ok(MarketingBlast(segment=input.segment, recipients=found.swept))
+        case NotCompleted() | NodeNotEnded():
+            return Err(DependencyNotCompleted(node='abandoned_cart_sweep'))
+        case Error() as declared:
+            return Err(declared)
