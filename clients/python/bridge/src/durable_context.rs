@@ -51,6 +51,12 @@ impl CoreDurableContext {
         self.handle.workflow_run_id().to_string()
     }
 
+    /// Whether the body runs in a replay test, which changes nothing.
+    #[getter]
+    fn is_replay_test(&self) -> bool {
+        self.handle.is_replay_test()
+    }
+
     #[getter]
     fn input_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.handle.facts().input)

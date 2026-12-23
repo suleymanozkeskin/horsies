@@ -10,7 +10,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::core::config::recovery::RecoveryConfig;
 use crate::db::{
@@ -40,6 +40,7 @@ fn registration_request(name: &str) -> RegistrationRequest {
             process_name: name.to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
@@ -985,4 +986,112 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
         "the self-stop hook does not run for a schema stop"
     );
     runtime.stop();
+}
+
+/// A worker that a reaper declared dead stops at the notice of the declaration
+/// and not at its next beat, which is a minute away.
+#[tokio::test]
+async fn a_worker_that_is_declared_dead_stops_at_the_notice() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("told-to-stop"))
+        .await
+        .expect("register worker");
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_secs(60),
+        Duration::from_secs(120),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
+    let runtime = WorkerBeatRuntime::start(
+        Arc::new(test_beat_pool(db.url())),
+        liveness,
+        WorkerBeatRuntimeConfig {
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let _first = stop_tx.try_send(trigger);
+            })),
+            ..WorkerBeatRuntimeConfig::production(
+                ids.worker_id,
+                timing,
+                StatementLog::Off,
+                crate::process_exit::ProcessExit::Standard,
+            )
+        },
+    )
+    .expect("start beat runtime");
+    let listener = crate::broker::process_listener::ProcessListener::on_session_url(
+        db.url(),
+        crate::db::DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    );
+    let notice = crate::worker::death_notice::subscribe_death_notice(&listener, ids.worker_id)
+        .await
+        .expect("subscribe the death notice");
+    let _beat_at_notice =
+        crate::worker::death_notice::BeatAtDeathNotice::start(notice, runtime.beat_now());
+    let first_beat_by = Instant::now() + Duration::from_secs(10);
+    while beat_count_of(&client, ids.worker_id).await == 0 {
+        assert!(
+            Instant::now() < first_beat_by,
+            "the first beat did not commit"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The first beat and a second one that a gap of the listener asked for are over.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    declare_dead_as_a_reaper(&db, &client).await;
+
+    let trigger =
+        tokio::task::spawn_blocking(move || stop_rx.recv_timeout(Duration::from_secs(10)))
+            .await
+            .expect("the wait for the stop joins")
+            .expect("the worker stops long before its next beat");
+    assert_eq!(
+        trigger.reason,
+        SelfStopReason::DeclaredDead {
+            worker_id: ids.worker_id
+        }
+    );
+    runtime.stop();
+}
+
+async fn beat_count_of(client: &tokio_postgres::Client, worker_id: i32) -> i64 {
+    client
+        .query_one(
+            "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("read the beat count")
+        .get(0)
+}
+
+/// Two reads of a reaper, a death span apart on its clock, declare the one
+/// worker of `db` dead; then the notices that the declaration owes are sent.
+async fn declare_dead_as_a_reaper(db: &TestDatabase, client: &tokio_postgres::Client) {
+    let pool = crate::broker::pools::core_pool_for_test_url(db.url());
+    let mut tracker = crate::worker::recovery::owner_gone::OwnerDeathTracker::new();
+    let first = Instant::now();
+    let mut declared = Vec::new();
+    for now in [first, first + TEST_DEATH_SPAN] {
+        declared = crate::worker::recovery::declare_stalled_workers_dead(
+            &pool,
+            StatementLog::Off,
+            &mut tracker,
+            now,
+            None,
+        )
+        .await
+        .expect("a read of the reaper");
+    }
+    assert_eq!(declared.len(), 1);
+    client
+        .batch_execute("SELECT horsies.horsies_send_owed_notices(100)")
+        .await
+        .expect("send the owed notices");
+    pool.close();
 }

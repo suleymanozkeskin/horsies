@@ -186,7 +186,8 @@ impl DeadlinePassReport {
 ///
 /// Returns expired claimed-not-begun (`state = 2`) attempts and wake-ups back
 /// to waiting (`state = 1`), at most `batch_size` of each, without ending a
-/// run or acquiring any run-limit key lock. Gives how many went back.
+/// run or acquiring any run-limit key lock. The claim of a wake-up whose worker
+/// was declared dead is expired at once. Gives how many went back.
 pub async fn run_lease_expiry_pass(
     pool: &CorePool,
     log: StatementLog,

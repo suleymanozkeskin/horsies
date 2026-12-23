@@ -13,6 +13,7 @@ pub(crate) mod claim_skips;
 // pub mod cli;
 pub mod config;
 pub mod connection_fit;
+pub(crate) mod death_notice;
 pub(crate) mod doorbells;
 pub mod end_write_span;
 pub mod error;

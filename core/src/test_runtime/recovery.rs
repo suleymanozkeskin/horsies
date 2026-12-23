@@ -20,10 +20,11 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use super::engine::{Worker, OWNER_DEATH_SPAN};
+use super::engine::{Worker, OWNER_DEATH_SPAN, OWNER_SETTLE_SPAN};
 use crate::core::history::purge::{PurgePassReport, RangePurgeOutcome};
 use tokio_util::sync::CancellationToken;
 
+use crate::worker::recovery::owner_gone::WorkerReapOutcome;
 use crate::worker::recovery::ReaperPassReport;
 use crate::worker::worker::WorkerCoordinatorError;
 
@@ -51,7 +52,7 @@ pub(crate) fn report_did_work(report: &ReaperPassReport) -> bool {
         || report
             .reaped
             .done()
-            .is_some_and(|reaped| !reaped.workers.is_empty())
+            .is_some_and(|reaped| reaped.workers.iter().any(WorkerReapOutcome::did_work))
         || report
             .lease_expired_returned
             .done()
@@ -86,11 +87,11 @@ pub(crate) fn report_did_work(report: &ReaperPassReport) -> bool {
 }
 
 /// Declares every worker that the old worker row stands for dead, and
-/// recovers its entries, as a peer's reaper does: two recovery turns of
-/// `worker`, the second one a death span after the first. The beat count of
-/// a worker of a test runtime never moves, so the second turn finds it
-/// stalled for the span and declares it dead; the reap of the same turn
-/// releases its claims and ends its begun attempts.
+/// recovers its entries, as a peer's reaper does: three recovery turns of
+/// `worker`, the second one a death span after the first and the third one a
+/// settle span after the second. The beat count of a worker of a test runtime
+/// never moves, so the second turn finds it stalled for the span, declares it
+/// dead and releases its claims; the third turn ends its begun attempts.
 ///
 /// Errors: [`WorkerCoordinatorError`] of a turn; the first turn may have
 /// changed rows.
@@ -100,9 +101,11 @@ pub(crate) async fn recover_dead_peers(worker: &Worker) -> Result<(), WorkerCoor
     let _observed = recovery_turn_without_failed_step(worker, first, &never_stopped).await?;
     let _declared =
         recovery_turn_without_failed_step(worker, first + OWNER_DEATH_SPAN, &never_stopped).await?;
-    // The reap of a worker declared dead runs in the pass after its declaration.
+    // The second turn took real time too, which its clock adds to the instant of
+    // its start: the third turn starts from the instant after it.
+    let after_both_spans = Instant::now() + OWNER_DEATH_SPAN + OWNER_SETTLE_SPAN;
     let _reaped =
-        recovery_turn_without_failed_step(worker, first + OWNER_DEATH_SPAN, &never_stopped).await?;
+        recovery_turn_without_failed_step(worker, after_both_spans, &never_stopped).await?;
     Ok(())
 }
 

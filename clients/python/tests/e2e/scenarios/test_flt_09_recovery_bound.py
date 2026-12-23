@@ -13,7 +13,12 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, wait_for_end
-from tests.e2e.scenarios.helpers_i import DEATH_SPAN_OF_PROFILE, DEATH_WATCH_BOUND, is_lost_with_worker
+from tests.e2e.scenarios.helpers_i import (
+    DEATH_SPAN_OF_PROFILE,
+    DEATH_WATCH_BOUND,
+    SETTLE_SPAN_OF_PROFILE,
+    is_lost_with_worker,
+)
 from tests.e2e.scenarios.mix import send_task, wait_body_starts
 from tests.e2e.scenarios.programs.gated import Label
 from tests.e2e.scenarios.programs.recovery_bound import BOUND_STAGE, program
@@ -30,6 +35,7 @@ END_AFTER_KILL_BOUND: Final = DEATH_WATCH_BOUND + MACHINE_SLACK
 async def beat_of(app: horsies.AsyncHorsies, worker: horsies.WorkerId) -> datetime:
     health = await app.ops.health()
     # guarantee: B23
+    # guarantee: L17
     assert isinstance(health, horsies.Found), health
     for facts in health.value.workers:
         if isinstance(facts, horsies.WorkerFacts) and facts.id == worker:
@@ -71,9 +77,11 @@ async def test_flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_
         after_last_beat = ended_at - last_beat
         after_kill = ended_at - killed_at
         print(f'FLT-09: ended {after_last_beat} after the last beat, {after_kill} after the kill')
-        # No earlier than the death span after the last beat; within the death span, three beat intervals and the slack.
-        assert after_last_beat >= DEATH_SPAN_OF_PROFILE, (
-            f'the attempt ended {after_last_beat} after the last beat, before the death span {DEATH_SPAN_OF_PROFILE}'
+        # No earlier than the death span and the settle span after the last beat; within both, a few beat intervals and
+        # the slack.
+        both_spans = DEATH_SPAN_OF_PROFILE + SETTLE_SPAN_OF_PROFILE
+        assert after_last_beat >= both_spans, (
+            f'the attempt ended {after_last_beat} after the last beat, before the death and settle spans {both_spans}'
         )
         assert after_kill <= END_AFTER_KILL_BOUND, (
             f'the attempt ended {after_kill} after the kill, above the bound {END_AFTER_KILL_BOUND}'

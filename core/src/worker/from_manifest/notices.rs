@@ -28,10 +28,12 @@
 //! - the linger wakes ([`LingerWakeNotices`]): the payloads of each served
 //!   wake-up route, whose run ids the linger wake router routes to the
 //!   seats that hold the wake-ups.
+//! - the death notice of this worker ([`subscribe_death_notice`]): a reaper that
+//!   declared it dead owes it, and the worker sends a beat at once.
 //!
 //! A reconnect of the listener reads as a gap on every subscription, so each
 //! of them reads its state again: one claim turn, one stop poll, one relay
-//! pass, one round of the waiting runs.
+//! pass, one round of the waiting runs, one beat.
 
 #![deny(
     clippy::too_many_lines,
@@ -61,6 +63,7 @@ use crate::core::defaults::{
 use crate::db::{PayloadFilter, PayloadSubscription, WakeEvent, WakeSubscription};
 use crate::worker::cancel_router::CANCEL_CHANNEL;
 use crate::worker::config::CLAIM_POLL_INTERVAL;
+use crate::worker::death_notice::subscribe_death_notice;
 use crate::worker::doorbells::{ClaimWakes, RingDemand};
 use crate::worker::executor::slots::route::ClaimRoute;
 use crate::worker::linger_wakes::LingerWakeNotices;
@@ -88,10 +91,13 @@ pub(super) struct WaitingRunNotices {
 }
 
 /// Every subscription of a worker: the stop notices go to the stop notice
-/// router, the others to the serve loops.
+/// router, the death notice to the task that asks for a beat, the others to the
+/// serve loops.
 pub(super) struct WorkerNotices {
     pub(super) serving: ServingNotices,
     pub(super) stop_notices: PayloadSubscription,
+    /// The notice that a reaper declared this worker dead.
+    pub(super) death_notice: WakeSubscription,
 }
 
 /// The claim routes of `setup` whose doorbells the worker hears, with what
@@ -132,12 +138,14 @@ pub(super) fn served_wake_up_route_ids(setup: &ClaimSetup) -> BTreeSet<i32> {
 /// Subscribes, on `listener`, to the claim wakes of the routes `routes`
 /// (with what the ring of each tells), the linger wakes of the wake-up
 /// routes `wake_up_route_ids`, the stop notices, the relay notice of the
-/// horsies database and the notices of the waiting runs.
+/// horsies database, the notices of the waiting runs and the death notice of the
+/// worker `worker_id`.
 ///
 /// Errors: [`ChannelSubscriptionRefused`] of the first channel that the
 /// listener refuses; every subscription made before it is dropped.
 pub(super) async fn subscribe_worker_notices(
     listener: &ProcessListener,
+    worker_id: i32,
     routes: &BTreeMap<i32, RingDemand>,
     wake_up_route_ids: &BTreeSet<i32>,
 ) -> Result<WorkerNotices, ChannelSubscriptionRefused> {
@@ -167,6 +175,7 @@ pub(super) async fn subscribe_worker_notices(
         )
         .await?,
     };
+    let death_notice = subscribe_death_notice(listener, worker_id).await?;
     Ok(WorkerNotices {
         serving: ServingNotices {
             claim_wakes,
@@ -175,6 +184,7 @@ pub(super) async fn subscribe_worker_notices(
             linger_wakes,
         },
         stop_notices,
+        death_notice,
     })
 }
 

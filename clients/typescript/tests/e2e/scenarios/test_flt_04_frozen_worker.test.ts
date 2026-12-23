@@ -29,7 +29,7 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { DEATH_SPAN_MS, type Mode } from "./programs/common.ts";
+import { DEATH_SPAN_MS, SETTLE_SPAN_MS, type Mode } from "./programs/common.ts";
 import {
   BATCH_ID,
   IMPORT_GATE,
@@ -48,13 +48,16 @@ const REAPER_PASS_INTERVAL_MS = harness.REAPER_PASS_INTERVAL_MS;
 /** The default `check_interval` of a worker's recovery pass (`core/src/core/config/recovery.rs`, 30 s). */
 const DEATH_SPAN_MS_PROFILE = DEATH_SPAN_MS;
 
+/** From the last beat of W1 to the first retry of its attempts at the earliest: the death span and the settle span. */
+const RECOVERY_SPAN_MS = DEATH_SPAN_MS + SETTLE_SPAN_MS;
+
 /** `WorkerLivenessTiming::death_span` of `core/src/worker/liveness.rs`: 3 + 1 + 5 + 1 = 10 s. */
 const RECOVERY_BOUND_MS =
-  DEATH_SPAN_MS_PROFILE + 3 * REAPER_PASS_INTERVAL_MS + harness.durationMs(harness.STEP_BOUND);
+  RECOVERY_SPAN_MS + 3 * REAPER_PASS_INTERVAL_MS + harness.durationMs(harness.STEP_BOUND);
 
 const RECOVERY_BOUND = H.Duration.milliseconds(RECOVERY_BOUND_MS);
 
-/** From SIGSTOP to the recovered attempts: the 10 s death span, three recovery passes, and the boot of W2. */
+/** From SIGSTOP to the recovered attempts: the 10 s death span, the 6 s settle span, three recovery passes, and the boot of W2. */
 const MODE_PARAMS: readonly Mode[] = ["shared_async", "isolated"];
 const KEYS: readonly string[] = ITEMS.map((item) => itemKey(item));
 const SELF_STOPPED_BY_LIVENESS_EXIT = 5;
@@ -264,8 +267,8 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     });
 
     assert.ok(
-      performance.now() - stoppedAt >= DEATH_SPAN_MS_PROFILE,
-      `W1 was declared dead before its death span (${String(performance.now() - stoppedAt)} ms)`,
+      performance.now() - stoppedAt >= RECOVERY_SPAN_MS,
+      `an attempt of W1 was retried before the settle span (${String(performance.now() - stoppedAt)} ms)`,
     );
     assert.ok(processStopped(w1.pid), "W1 was not frozen at the recovery");
     assert.ok(
@@ -554,7 +557,7 @@ describe("FLT-04 frozen inline and database steps", () => {
           { bound: harness.RECOVERY_BOUND, what: "the retried stamp body of W2 at its gate" },
         );
 
-        assert.ok(performance.now() - stoppedAt >= DEATH_SPAN_MS, "W1 was declared dead before its death span");
+        assert.ok(performance.now() - stoppedAt >= RECOVERY_SPAN_MS, "an attempt of W1 was retried before the settle span");
         assert.ok(processStopped(w1.pid), "W1 was not frozen at the recovery");
         // The late writes of the frozen wake-up, while W2 holds the wake-up claim inside the retried step: the end of its
         // inline attempt, then the end of the wake-up itself.
@@ -729,7 +732,7 @@ describe("FLT-04 frozen inline and database steps", () => {
         );
 
         assert.equal(startsCount, 2, String(startsCount));
-        assert.ok(performance.now() - stoppedAt >= DEATH_SPAN_MS, "W1 was declared dead before its death span");
+        assert.ok(performance.now() - stoppedAt >= RECOVERY_SPAN_MS, "an attempt of W1 was retried before the settle span");
         assert.ok(processStopped(w1.pid), "W1 was not frozen at the recovery");
         assert.deepEqual(await lp.ledgerRows(url), [], "a database step row committed while its gate stayed closed");
         const w2Id = await harness.liveWorkerId(app, w2.pid);

@@ -25,6 +25,7 @@
 //!       with exit code `5`).
 
 pub(crate) mod suspend;
+mod wall_clock;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -54,6 +55,7 @@ use crate::worker::liveness::{
 };
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
+use crate::worker::runner_beats::wall_clock::{WallClockSeen, WallClockWatch};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
 /// Connect and checkout timeout for the dedicated worker beat pool.
@@ -570,6 +572,7 @@ impl WorkerBeatRuntime {
                     writer_wake: dog_writer_wake,
                     rx: watchdog_rx,
                     suspend_watch,
+                    wall_clock_watch: WallClockWatch::system(watch_interval),
                     child_kill_hook: dog_child_kill,
                     self_stop_hook: dog_self_stop,
                 });
@@ -599,6 +602,11 @@ impl WorkerBeatRuntime {
     #[cfg(test)]
     pub fn gate(&self) -> LivenessGate {
         self.liveness.gate()
+    }
+
+    /// The handle that asks this runtime for a beat at once.
+    pub(crate) fn beat_now(&self) -> BeatNow {
+        BeatNow(Arc::clone(&self.writer_wake))
     }
 
     /// Wakes the beat writer to send a beat immediately.
@@ -631,6 +639,18 @@ impl WorkerBeatRuntime {
 impl Drop for WorkerBeatRuntime {
     fn drop(&mut self) {
         self.shutdown_threads();
+    }
+}
+
+/// Asks the beat writer of a worker for a beat at once.
+#[derive(Clone)]
+pub(crate) struct BeatNow(Arc<Notify>);
+
+impl BeatNow {
+    /// The writer sends its next beat now. While a beat is on its way, the writer
+    /// sends one more after it. Never waits.
+    pub(crate) fn ask(&self) {
+        self.0.notify_one();
     }
 }
 
@@ -831,8 +851,29 @@ struct WatchdogArgs {
     writer_wake: Arc<Notify>,
     rx: mpsc::Receiver<WatchdogSignal>,
     suspend_watch: SuspendWatch,
+    wall_clock_watch: WallClockWatch,
     child_kill_hook: Arc<dyn ChildKillHook>,
     self_stop_hook: Arc<dyn SelfStopHook>,
+}
+
+/// Asks for a beat when the wall clock jumped ahead of the monotonic clock: the
+/// machine can have stood still for a time that its monotonic clock did not
+/// count, and a reaper can have declared this worker dead in it.
+fn beat_at_a_wall_clock_jump(args: &mut WatchdogArgs) {
+    match args.wall_clock_watch.tick() {
+        WallClockSeen::NoJumpAhead => {}
+        WallClockSeen::JumpedAhead { gap } => {
+            tracing::warn!(
+                worker_id = args.worker_id,
+                gap_s = gap.as_secs_f64(),
+                "the wall clock of worker {} jumped {:.3}s ahead of its monotonic clock; the \
+                 worker sends a beat now",
+                args.worker_id,
+                gap.as_secs_f64(),
+            );
+            args.writer_wake.notify_one();
+        }
+    }
 }
 
 fn run_watchdog_loop(mut args: WatchdogArgs) {
@@ -843,6 +884,7 @@ fn run_watchdog_loop(mut args: WatchdogArgs) {
             return;
         }
 
+        beat_at_a_wall_clock_jump(&mut args);
         if let Some((reason, now, elapsed)) = evaluate_watchdog_tick(&mut args, &mut unread_log) {
             // 1. Immediately close claim gate so no new claim can start.
             args.liveness.close_claim_gate();
@@ -1094,6 +1136,7 @@ mod tests {
                 writer_wake,
                 rx,
                 suspend_watch: SuspendWatch::system(Duration::from_millis(10)),
+                wall_clock_watch: WallClockWatch::system(Duration::from_millis(10)),
                 child_kill_hook: Arc::new(FnChildKillHook(
                     move |reason: &SelfStopReason, _: Duration| {
                         assert_eq!(*reason, SelfStopReason::BeatWriterDied);
@@ -1130,5 +1173,53 @@ mod tests {
             .expect("self_stop_hook must be called");
         assert_eq!(trigger.reason, SelfStopReason::BeatWriterDied);
         assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    }
+
+    /// The watchdog asks for a beat at a jump of the wall clock, and only then.
+    #[test]
+    fn a_wall_clock_jump_asks_for_a_beat() {
+        let jump_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let read_jump = Arc::clone(&jump_ms);
+        let (first, first_wall) = (Instant::now(), std::time::SystemTime::now());
+        let read = Box::new(move || {
+            let monotonic = Instant::now();
+            let jump = Duration::from_millis(read_jump.load(Ordering::Acquire));
+            wall_clock::WallReading {
+                monotonic,
+                wall: first_wall + monotonic.saturating_duration_since(first) + jump,
+            }
+        });
+        let writer_wake = Arc::new(Notify::new());
+        let (_tx, rx) = mpsc::sync_channel::<WatchdogSignal>(4);
+        let mut args = WatchdogArgs {
+            worker_id: 12,
+            timing: WorkerLivenessTiming::default(),
+            watch_interval: Duration::from_millis(10),
+            liveness: LivenessState::new(CancellationToken::new()),
+            stopping: Arc::new(AtomicBool::new(false)),
+            writer_died: Arc::new(AtomicBool::new(false)),
+            leases_open: Arc::new(AtomicBool::new(true)),
+            writer_cancel: CancellationToken::new(),
+            writer_wake: Arc::clone(&writer_wake),
+            rx,
+            suspend_watch: SuspendWatch::system(Duration::from_secs(3600)),
+            wall_clock_watch: WallClockWatch::of_reader(read, Duration::from_millis(100)),
+            child_kill_hook: Arc::new(NoopChildKillHook),
+            self_stop_hook: Arc::new(FnSelfStopHook(|_| {})),
+        };
+        let asked = || {
+            use std::future::Future;
+            let mut wake = Box::pin(writer_wake.notified());
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            wake.as_mut().poll(&mut context).is_ready()
+        };
+
+        beat_at_a_wall_clock_jump(&mut args);
+        assert!(!asked(), "the clocks ran beside each other");
+        jump_ms.store(5_000, Ordering::Release);
+        beat_at_a_wall_clock_jump(&mut args);
+        assert!(asked(), "the wall clock jumped");
+        beat_at_a_wall_clock_jump(&mut args);
+        assert!(!asked(), "one jump asks for one beat");
     }
 }

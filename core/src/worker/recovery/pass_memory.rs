@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::core::history::purge::PurgePlaces;
 use crate::worker::recovery::failure_log::FailureStreaks;
-use crate::worker::recovery::owner_gone::OwnerDeathTracker;
+use crate::worker::recovery::owner_gone::{DeadWorkerClock, OwnerDeathTracker};
 use crate::worker::relay::RelayWalk;
 use crate::workflow_engine::graph_shape_sweep::GraphShapeSweepPosition;
 
@@ -89,6 +89,8 @@ impl PurgeCadence {
 pub struct ReaperPassMemory {
     /// The observed heartbeat counts of the peer workers.
     pub death_tracker: OwnerDeathTracker,
+    /// Since when this worker knows each dead peer.
+    pub dead_worker_clock: DeadWorkerClock,
     /// The graph shape after which the next sweep of the shapes goes on.
     pub graph_shape_sweep: GraphShapeSweepPosition,
     /// When the purge step ran last.
@@ -113,6 +115,7 @@ impl ReaperPassMemory {
     pub fn new() -> Self {
         Self {
             death_tracker: OwnerDeathTracker::new(),
+            dead_worker_clock: DeadWorkerClock::new(),
             graph_shape_sweep: GraphShapeSweepPosition::default(),
             purge_cadence: PurgeCadence::NeverRan,
             purge_places: PurgePlaces::default(),

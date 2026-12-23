@@ -12,12 +12,17 @@
 //!    WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2
 //!    RETURNING dead_at`. A stopped worker (`stopped_at` set) is not read and not declared.
 //! - [`reap_unreaped_workers`] reads `horsies_workers_unreaped`
-//!   (`dead_at IS NOT NULL AND reaped_at IS NULL`), releases claimed
-//!   `horsies_attempt_queue` and `horsies_wake_up_queue` entries (atomically
-//!   returning held queue and cluster permits, and owing the notice of each
-//!   released route), delegates begun/stop-requested attempts
-//!   (`state IN (3, 5)`) to an optional [`DeadWorkerEntryReleaser`] hook, and
-//!   once zero entries remain for the dead worker atomically deletes its
+//!   (`dead_at IS NOT NULL AND reaped_at IS NULL`) and releases the claimed
+//!   `horsies_attempt_queue` entries at once (atomically returning held queue
+//!   and cluster permits, and owing the notice of each released route). The
+//!   begun work of the dead worker waits for the settle span that this worker
+//!   registered (`horsies_workers.settle_span`), counted by [`DeadWorkerClock`]:
+//!   a worker that still runs has that time to learn of its death and to kill
+//!   its children, so no retry begins beside them. Then the pass delegates the
+//!   begun and stop-requested attempts (`state IN (3, 5)`) to an optional
+//!   [`DeadWorkerEntryReleaser`] hook and releases the wake-ups. (A wake-up that
+//!   was claimed and never began goes back at once, in the claim expiry pass.)
+//!   Once zero entries remain for the dead worker it atomically deletes its
 //!   `horsies_worker_workflow_versions` rows and marks
 //!   `reaped_at = greatest(horsies_now(), dead_at)`. One pass reaps every dead
 //!   worker, each on its own: a release that fails keeps its entries with the
@@ -67,18 +72,26 @@ static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
     &[],
 );
 
+/// The compare-and-swap of one death. It owes the notice to the dead worker: a
+/// worker that still runs then sends a beat at once, which tells it that it is
+/// dead.
 static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
     "declare_worker_dead_cas",
-    "UPDATE horsies.horsies_workers \
-     SET dead_at = greatest(horsies.horsies_now(), alive_at) \
-     WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2 \
-     RETURNING dead_at",
+    "WITH dead AS ( \
+         UPDATE horsies.horsies_workers \
+         SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+         WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2 \
+         RETURNING worker_id, dead_at \
+     ) \
+     SELECT dead.dead_at, \
+            horsies.horsies_owe_notice('horsies_worker_' || dead.worker_id, 'declared_dead') \
+     FROM dead",
     &[ParameterType::Int4, ParameterType::Int8],
 );
 
 static SELECT_UNREAPED_WORKERS: TypedStatement = TypedStatement::new(
     "select_unreaped_workers",
-    "SELECT worker_id \
+    "SELECT worker_id, extract(epoch FROM settle_span)::float8 AS settle_span_seconds \
      FROM horsies.horsies_workers \
      WHERE dead_at IS NOT NULL AND reaped_at IS NULL AND worker_id > $1 \
      ORDER BY worker_id \
@@ -387,6 +400,98 @@ impl OwnerDeathTracker {
     }
 }
 
+/// One dead worker that no reaper finished, as a reaper reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnreapedWorker {
+    worker_id: i32,
+    /// The time from the declaration of the death to the settlement of the
+    /// begun work, as the worker registered it.
+    settle_span: Duration,
+}
+
+/// Since when one reaper knows each dead worker, on its own monotonic clock.
+///
+/// The count starts at the first read that finds the worker dead, so at or after
+/// the declaration: a step of a database clock never shortens the settle span.
+/// Each reaper counts on its own; one that starts later settles later.
+#[derive(Debug, Clone, Default)]
+pub struct DeadWorkerClock {
+    first_read_dead_at: BTreeMap<i32, Instant>,
+}
+
+impl DeadWorkerClock {
+    /// A clock that knows no dead worker yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Notes that a read which answered at `read_at` found `worker` dead, and
+    /// gives whether its begun work is settled now.
+    fn begun_work_at(&mut self, worker: UnreapedWorker, read_at: Instant) -> BegunWork {
+        let first = *self
+            .first_read_dead_at
+            .entry(worker.worker_id)
+            .or_insert(read_at);
+        match read_at.saturating_duration_since(first) >= worker.settle_span {
+            true => BegunWork::Settled,
+            false => BegunWork::WaitsForTheSettleSpan,
+        }
+    }
+
+    /// Forgets each worker that is not in `unreaped`: its entries are gone.
+    fn keep_only(&mut self, unreaped: &HashSet<i32>) {
+        self.first_read_dead_at
+            .retain(|worker_id, _| unreaped.contains(worker_id));
+    }
+}
+
+/// What a pass does with the begun work of a dead worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BegunWork {
+    /// The settle span of the worker did not pass yet: its begun attempts and
+    /// wake-ups stay with it.
+    WaitsForTheSettleSpan,
+    /// The settle span passed: the pass ends its begun attempts and releases
+    /// its wake-ups.
+    Settled,
+}
+
+/// When a reap pass settles the begun work of a dead worker.
+pub enum SettleRule<'a> {
+    /// After the settle span of the worker, counted by `clock`. `now` is the
+    /// instant at which the pass starts.
+    AfterTheSettleSpan {
+        clock: &'a mut DeadWorkerClock,
+        now: Instant,
+    },
+    /// At once, as if the settle span of every dead worker had passed.
+    #[cfg(test)]
+    AtOnce,
+}
+
+impl SettleRule<'_> {
+    /// Whether the begun work of `worker`, found dead by a read that answered
+    /// `after_start` after the pass started, is settled now.
+    fn begun_work_of(&mut self, worker: UnreapedWorker, after_start: Duration) -> BegunWork {
+        match self {
+            Self::AfterTheSettleSpan { clock, now } => {
+                clock.begun_work_at(worker, *now + after_start)
+            }
+            #[cfg(test)]
+            Self::AtOnce => BegunWork::Settled,
+        }
+    }
+
+    /// Ends a pass that read every dead worker: `unreaped`.
+    fn end_pass(&mut self, unreaped: &HashSet<i32>) {
+        match self {
+            Self::AfterTheSettleSpan { clock, .. } => clock.keep_only(unreaped),
+            #[cfg(test)]
+            Self::AtOnce => {}
+        }
+    }
+}
+
 /// Record of one worker declared dead by the reaper compare-and-swap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeadWorkerDeclared {
@@ -568,6 +673,7 @@ pub trait DeadWorkerEntryReleaser: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerReapOutcome {
     pub worker_id: i32,
+    pub begun_work: BegunWork,
     pub claimed_attempts_released: u64,
     pub begun_attempts_handled: u64,
     pub claimed_wake_ups_released: u64,
@@ -578,9 +684,10 @@ pub struct WorkerReapOutcome {
 }
 
 impl WorkerReapOutcome {
-    const fn nothing_done(worker_id: i32) -> Self {
+    const fn nothing_done(worker_id: i32, begun_work: BegunWork) -> Self {
         Self {
             worker_id,
+            begun_work,
             claimed_attempts_released: 0,
             begun_attempts_handled: 0,
             claimed_wake_ups_released: 0,
@@ -588,6 +695,14 @@ impl WorkerReapOutcome {
             workflow_versions_deleted: 0,
             reaped_at: None,
         }
+    }
+
+    /// Whether the pass changed a row of the worker. Pure.
+    pub const fn did_work(&self) -> bool {
+        self.claimed_attempts_released > 0
+            || self.begun_attempts_handled > 0
+            || self.claimed_wake_ups_released > 0
+            || self.reaped_at.is_some()
     }
 }
 
@@ -700,8 +815,9 @@ struct Reaper<'a> {
 }
 
 /// Reaps every dead worker of `horsies_workers_unreaped`, in ascending worker
-/// id: its claimed attempts and wake-ups wait again, its begun attempts end
-/// through `release_hook`, and a worker that holds no entry any more is marked
+/// id: its claimed attempts wait again at once; when `settle` says that its
+/// begun work is settled, its begun attempts end through `release_hook` and its
+/// wake-ups wait again; and a worker that holds no entry any more is marked
 /// reaped.
 ///
 /// Each worker is reaped on its own, and so is each release: one that fails is
@@ -712,12 +828,14 @@ struct Reaper<'a> {
 ///
 /// Errors: the read of the dead workers failed, or no statement reaches the
 /// database. The releases before it stay.
-pub async fn reap_unreaped_workers(
+pub async fn reap_dead_workers(
     pool: &CorePool,
     log: StatementLog,
     options: ReapWorkersOptions,
     release_hook: Option<&dyn DeadWorkerEntryReleaser>,
+    mut settle: SettleRule<'_>,
 ) -> Result<ReapWorkersReport, BrokerError> {
+    let started = Instant::now();
     let workers_per_read = options.max_workers_per_read.max(1);
     let reaper = Reaper {
         pool,
@@ -728,17 +846,36 @@ pub async fn reap_unreaped_workers(
     let mut report = ReapWorkersReport::default();
     // The first worker id of the sequence is 1.
     let mut after = 0;
+    let mut unreaped = HashSet::new();
     loop {
-        let worker_ids = read_unreaped_workers(pool, log, after, workers_per_read).await?;
-        for &worker_id in &worker_ids {
-            let outcome = reap_dead_worker(reaper, worker_id, &mut report.failed_releases).await?;
+        let workers = read_unreaped_workers(pool, log, after, workers_per_read).await?;
+        let after_start = started.elapsed();
+        for &worker in &workers {
+            let _new = unreaped.insert(worker.worker_id);
+            let begun_work = settle.begun_work_of(worker, after_start);
+            let outcome = WorkerReapOutcome::nothing_done(worker.worker_id, begun_work);
+            let outcome = reap_dead_worker(reaper, outcome, &mut report.failed_releases).await?;
             report.workers.push(outcome);
         }
-        match worker_ids.last() {
-            Some(&last) if read_was_full(worker_ids.len(), workers_per_read) => after = last,
-            Some(_) | None => return Ok(report),
+        match workers.last() {
+            Some(last) if read_was_full(workers.len(), workers_per_read) => after = last.worker_id,
+            Some(_) | None => {
+                settle.end_pass(&unreaped);
+                return Ok(report);
+            }
         }
     }
+}
+
+/// [`reap_dead_workers`] for workers whose settle span passed.
+#[cfg(test)]
+pub(crate) async fn reap_unreaped_workers(
+    pool: &CorePool,
+    log: StatementLog,
+    options: ReapWorkersOptions,
+    release_hook: Option<&dyn DeadWorkerEntryReleaser>,
+) -> Result<ReapWorkersReport, BrokerError> {
+    reap_dead_workers(pool, log, options, release_hook, SettleRule::AtOnce).await
 }
 
 /// Whether a read of at most `limit` rows that gave `rows` rows can have left
@@ -753,7 +890,7 @@ async fn read_unreaped_workers(
     log: StatementLog,
     after: i32,
     limit: i64,
-) -> Result<Vec<i32>, BrokerError> {
+) -> Result<Vec<UnreapedWorker>, BrokerError> {
     let statement = &SELECT_UNREAPED_WORKERS;
     let bound = statement.bind().value(&after).value(&limit).finish();
     log.log(statement);
@@ -764,27 +901,38 @@ async fn read_unreaped_workers(
             pool.worker_parent_work_deadline(),
         )
         .await?;
-    let mut worker_ids = Vec::with_capacity(rows.len());
+    let mut workers = Vec::with_capacity(rows.len());
     for row in &rows {
-        worker_ids.push(column::<i32>(row, statement, "worker_id")?);
+        let settle_span: f64 = column(row, statement, "settle_span_seconds")?;
+        workers.push(UnreapedWorker {
+            worker_id: column(row, statement, "worker_id")?,
+            // A span past the range of a duration holds for ever.
+            settle_span: Duration::try_from_secs_f64(settle_span).unwrap_or(Duration::MAX),
+        });
     }
-    Ok(worker_ids)
+    Ok(workers)
 }
 
-/// Reaps one dead worker: each kind of its entries, then the reaped mark, which
-/// matches only a worker with no entry.
+/// Reaps the dead worker of `outcome`: its claimed attempts, its begun work when
+/// that is settled, then the reaped mark, which matches only a worker with no
+/// entry.
 ///
 /// Errors: no statement reaches the database. Every other failure is recorded
 /// in `failed` and the next part runs.
 async fn reap_dead_worker(
     reaper: Reaper<'_>,
-    worker_id: i32,
+    mut outcome: WorkerReapOutcome,
     failed: &mut FailedReleases,
 ) -> Result<WorkerReapOutcome, BrokerError> {
-    let mut outcome = WorkerReapOutcome::nothing_done(worker_id);
+    let worker_id = outcome.worker_id;
     release_claimed_attempts(reaper, &mut outcome, failed).await?;
-    settle_begun_attempts(reaper, &mut outcome, failed).await?;
-    release_claimed_wake_ups(reaper, &mut outcome, failed).await?;
+    match outcome.begun_work {
+        BegunWork::WaitsForTheSettleSpan => {}
+        BegunWork::Settled => {
+            settle_begun_attempts(reaper, &mut outcome, failed).await?;
+            release_claimed_wake_ups(reaper, &mut outcome, failed).await?;
+        }
+    }
     match finalize_reaped_worker_if_empty(reaper.pool, reaper.log, worker_id).await {
         Ok((reaped_at, workflow_versions_deleted)) => {
             outcome.reaped_at = reaped_at;

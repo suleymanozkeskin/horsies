@@ -158,8 +158,8 @@ async fn a_command_id_of_another_subject_is_refused_as_reused() {
     client
         .execute(
             "INSERT INTO horsies.horsies_workers (worker_id, beat_count, booted_at, alive_at, pid, \
-                 hostname, process_name, capabilities, schema_version, death_span, claim_lease) \
-             VALUES ($1, 0, horsies.horsies_now(), horsies.horsies_now(), 1, 'h', 'p', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '60 seconds')",
+                 hostname, process_name, capabilities, schema_version, death_span, settle_span, claim_lease) \
+             VALUES ($1, 0, horsies.horsies_now(), horsies.horsies_now(), 1, 'h', 'p', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds')",
             &[&other],
         )
         .await

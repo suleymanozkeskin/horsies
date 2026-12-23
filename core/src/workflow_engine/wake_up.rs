@@ -1833,7 +1833,7 @@ mod tests {
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
         RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
         WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-        TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+        TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1900,6 +1900,7 @@ mod tests {
                 process_name: name.to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
@@ -3663,6 +3664,38 @@ mod tests {
         begin_wake_up(&fx.pool, StatementLog::Off, &request)
             .await
             .expect("the begin answers")
+    }
+
+    /// A worker that was declared dead renews no claim: the wake-up that it never
+    /// began goes back at once. The one that it began stays with it until its
+    /// settle span passed.
+    #[tokio::test]
+    async fn the_claim_of_a_dead_worker_ends_at_once_and_its_begun_wake_up_stays() {
+        let fx = setup_wake_up_fixture().await;
+        let (begun, claimed) = claimed_run(&fx).await;
+        assert!(matches!(
+            begin_of(&fx, &claimed).await,
+            BeginWakeUpOutcome::Begun(_)
+        ));
+        let (unbegun, _claimed) = claimed_run(&fx).await;
+        lease_pass_after(&fx, unbegun, 1, 1).await;
+        assert_eq!(entry_state(&fx, unbegun).await, 2, "its worker lives");
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies.horsies_workers \
+                 SET dead_at = greatest(horsies.horsies_now(), alive_at) WHERE worker_id = $1",
+                &[&fx.worker_a],
+            )
+            .await
+            .expect("declare worker A dead");
+
+        lease_pass_after(&fx, unbegun, 1, 1).await;
+        assert_eq!(entry_state(&fx, unbegun).await, 1);
+        assert_eq!(entry_state(&fx, begun).await, 2);
+
+        fx.pool.close();
+        fx.db.drop().await;
     }
 
     /// The child process of a begun wake-up can still run, so its claim lasts while its

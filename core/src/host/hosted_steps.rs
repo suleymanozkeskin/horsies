@@ -113,6 +113,14 @@ impl HostServices {
         }
     }
 
+    /// Whether the calls run in a replay test, which runs no step body. Pure.
+    pub(crate) fn is_replay_test(&self) -> bool {
+        match &self.code {
+            CodeAccess::ReplayTest(_) => true,
+            CodeAccess::Hosted(_) | CodeAccess::NoCode => false,
+        }
+    }
+
     /// The hosted code, and the step body that `find` finds in it, for a call
     /// of the step task `task_name`.
     ///
