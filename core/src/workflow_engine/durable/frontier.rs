@@ -4014,7 +4014,7 @@ impl DurableContext {
             deadline: self.wake_up_deadline,
             cancel: &self.cancel,
             run_stop: RunStopWatch {
-                pool: self.database.pool_for(PoolUse::InlineStep),
+                pool: self.database.pool_for(PoolUse::RunStopWatch),
                 log: self.log,
                 run: self.wake_up.location(),
                 wake_up_generation: claim.begun.claim_generation,
@@ -4280,7 +4280,10 @@ impl DurableContext {
         // The step holds its connection for its whole time, and the pool of a
         // wake-up can have one only: then the watch reads beside that pool.
         let beside_the_step = match &self.step_pool {
-            StepPool::SameAsWakeUp => Some(self.pool.one_connection_beside()),
+            StepPool::SameAsWakeUp => {
+                let pool = self.database.pool_for(PoolUse::RunStopWatch);
+                Some(pool.one_connection_beside())
+            }
             StepPool::Separate { .. } => None,
         };
         let call = DatabaseStepCall {
@@ -4292,7 +4295,9 @@ impl DurableContext {
             wake_up_deadline: self.wake_up_deadline,
             cancel: &self.cancel,
             run_stop: RunStopWatch {
-                pool: beside_the_step.as_ref().unwrap_or(&self.pool),
+                pool: beside_the_step
+                    .as_ref()
+                    .unwrap_or_else(|| self.database.pool_for(PoolUse::RunStopWatch)),
                 log: self.log,
                 run: self.wake_up.location(),
                 wake_up_generation: claim.begun.claim_generation,

@@ -51,6 +51,10 @@ pub(super) enum PoolUse {
     InlineStep,
     /// The transaction of a database step on the pool of the wake-up.
     DatabaseStep,
+    /// The reads that tell a running step that its run stops ([`RunStopWatch`]).
+    ///
+    /// [`RunStopWatch`]: crate::workflow_engine::durable::run_stop_watch::RunStopWatch
+    RunStopWatch,
     /// The delivery of a stop to child runs, after the commit that asks for it.
     ChildCascade,
     /// The end or the release of the wake-up, after its body.
