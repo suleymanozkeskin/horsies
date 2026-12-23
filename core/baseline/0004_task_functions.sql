@@ -9,6 +9,7 @@
 --      `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`.
 --   3. State-7 delayed/transactional run-limit arrival helper.
 --   4. Attempt lease helpers (release, renew, lease-expiry pass).
+--   5. The claim of a call that an attempt makes (`horsies_hold_claim_of_attempt`).
 --
 -- Rules enforced throughout:
 --   - Every clock read goes through `horsies_now()` or `horsies_clock_timestamp()`.
@@ -2747,5 +2748,69 @@ BEGIN
     END LOOP;
 
     RETURN v_returned;
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- The claim of a call of an attempt
+------------------------------------------------------------------------------------------------------------------------
+
+-- Holds the claim of a begun attempt (state 3, or 5 with a stop request) up to the end of the transaction: the last
+-- statement before the COMMIT of a call that the attempt makes. FOR KEY SHARE keeps away the DELETE of an end and the
+-- FOR UPDATE of a release, and lets a stop request and a publish pass. An entry is replaced by a retry, not changed, so
+-- the fence names one attempt.
+--
+-- p_waits false: the lock is tried, so a call that holds other locks never waits here. p_waits true: the caller holds
+-- no lock and waits for the transaction that holds the entry.
+--
+-- Raises 22H03 when the claim is gone, and 22H04 when another transaction holds the entry (p_waits false only).
+CREATE FUNCTION horsies_hold_claim_of_attempt(
+    p_task_run_id uuid,
+    p_worker_id integer,
+    p_claim_generation bigint,
+    p_attempt smallint,
+    p_waits boolean
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+BEGIN
+    IF p_waits THEN
+        PERFORM 1
+        FROM horsies_attempt_queue
+        WHERE task_run_id = p_task_run_id
+          AND worker_id = p_worker_id
+          AND claim_generation = p_claim_generation
+          AND attempt = p_attempt
+          AND state IN (3, 5)
+        FOR KEY SHARE;
+    ELSE
+        PERFORM 1
+        FROM horsies_attempt_queue
+        WHERE task_run_id = p_task_run_id
+          AND worker_id = p_worker_id
+          AND claim_generation = p_claim_generation
+          AND attempt = p_attempt
+          AND state IN (3, 5)
+        FOR KEY SHARE SKIP LOCKED;
+    END IF;
+    IF FOUND THEN
+        RETURN;
+    END IF;
+
+    IF NOT p_waits AND EXISTS (
+        SELECT 1
+        FROM horsies_attempt_queue
+        WHERE task_run_id = p_task_run_id
+          AND worker_id = p_worker_id
+          AND claim_generation = p_claim_generation
+          AND attempt = p_attempt
+          AND state IN (3, 5)
+    ) THEN
+        RAISE EXCEPTION 'the claim of attempt % of task run % is held by another transaction', p_attempt, p_task_run_id
+            USING ERRCODE = '22H04';
+    END IF;
+    RAISE EXCEPTION 'attempt % of task run % no longer holds its claim', p_attempt, p_task_run_id
+        USING ERRCODE = '22H03';
 END;
 $horsies$;

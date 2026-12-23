@@ -132,6 +132,14 @@ const variantKindByName = new Map(
 // ── the program, with one probe file next to the entry ─────────────────────────────────────────────────────────────
 
 const probeOwners = [...new Set(["app", "no_wait_app"].flatMap((s) => (formsFile.surface[s] ?? "").split(" ")))];
+/** A lost write with no key for each Maybe kind that every owner repeats: `repeat` of it gives the outcome of the repeat. */
+const LOST_WRITES: Readonly<Record<string, string>> = {
+  MaybeSent: 'Extract<H.SendOutcome, { readonly kind: "MAYBE_SENT" }>',
+  MaybeBatchSent: 'Extract<H.SendBatchOutcome, { readonly kind: "MAYBE_BATCH_SENT" }>',
+  MaybeStarted: 'Extract<H.StartOutcome, { readonly kind: "MAYBE_STARTED" }>',
+  MaybeBatchStarted: 'Extract<H.StartBatchOutcome, { readonly kind: "MAYBE_BATCH_STARTED" }>',
+  MaybeSignaled: 'Extract<H.SignalOutcome<H.SignalSent, H.LostReply<"ONLY_AS_REPEAT">>, { readonly kind: "MAYBE_SIGNALED" }>',
+};
 const PROBE_TEXT = [
   `import type * as H from "${ENTRY_SPECIFIER}";`,
   "declare const run: H.DurableRunRef<unknown, unknown, unknown>;",
@@ -140,12 +148,14 @@ const PROBE_TEXT = [
   'declare const signal: H.SignalDefinition<"probe", { readonly probe: number }, never>;',
   "export declare const repeatable: H.Repeatable<unknown>;",
   "export declare const waitMember: H.WaitMember<unknown>;",
+  ...Object.entries(LOST_WRITES).map(([maybe, type]) => `declare const lost_${maybe}: ${type};`),
   ...probeOwners.flatMap((owner) => [
     `declare const owner_${owner}: H.${owner};`,
     `export const keyed_${owner} = owner_${owner}.signal(run, signal, { probe: 1 }, { dedupKey: "probe" });`,
     `export const unkeyed_${owner} = owner_${owner}.signal(run, signal, { probe: 1 });`,
     `export const keyed_${owner}_signalOrStart = owner_${owner}.signalOrStart(workflow, 1, signal, { probe: 1 }, { key: onceKey, dedupKey: "probe" });`,
     `export const unkeyed_${owner}_signalOrStart = owner_${owner}.signalOrStart(workflow, 1, signal, { probe: 1 }, { key: onceKey });`,
+    ...Object.keys(LOST_WRITES).map((maybe) => `export const repeat_${owner}_${maybe} = owner_${owner}.repeat(lost_${maybe});`),
   ]),
 ].join("\n");
 
@@ -519,9 +529,13 @@ const repeatPhantom = checker
 if (repeatPhantom === undefined) fail("Repeatable", "no symbol-keyed property for the outcome of the repeat");
 const repeatFacts = new Map<string, { maybe: string; retry: string; repeatable: boolean }>();
 const repeatOutcomes = new Map<string, ts.Type[]>();
-/** The model call of the repeat of a lost call: by the Maybe kind, and for a rerun by the target of the first call. */
+const onNoWaitApp = (callId: string): boolean => callId.startsWith("no_wait_app.");
+/** The model call of the repeat of a lost call: by the surface of the first call and the Maybe kind, and for a rerun by
+ * the target of the first call. */
 function repeatCallOf(maybe: string, firstCall: string): ModelCall | undefined {
-  const candidates = repeatCalls.filter((call) => call.repeat_of === maybe);
+  const candidates = repeatCalls.filter(
+    (call) => call.repeat_of === maybe && onNoWaitApp(call.id) === onNoWaitApp(firstCall),
+  );
   if (candidates.length <= 1) return candidates[0];
   const target = firstCall.split(".")[2] === "task" ? "task" : "workflow";
   return candidates.find((call) => call.id.endsWith(`_${target}`));
@@ -561,7 +575,9 @@ for (const call of repeatCalls) {
       notFound.push(`${call.id}: no repeatable ${call.repeat_of} answer on any call form`);
       continue;
     }
-    forms.push({ call: call.id, owner, member: camel(call.name), form: "", key: null, outcomes: outcomesJson(outcomesOfTypes(types, call.family)) });
+    const answer = probeExports.get(`repeat_${owner}_${call.repeat_of}`);
+    const answers = answer === undefined ? types : [answer];
+    forms.push({ call: call.id, owner, member: camel(call.name), form: "", key: null, outcomes: outcomesJson(outcomesOfTypes(answers, call.family)) });
   }
 }
 

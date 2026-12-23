@@ -2290,7 +2290,7 @@ impl Client {
     /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
     /// makes the same request now.
     pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        maybe.repeat_with(&self.runner()).await
+        crate::run_ops::RepeatOps::<M::Outcome>::repeat_with(maybe, &self.runner()).await
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub async fn workflow_run(

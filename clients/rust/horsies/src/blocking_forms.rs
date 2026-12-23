@@ -1213,14 +1213,14 @@ impl NoWaitApp {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
-    ) -> SendOutcome<TaskRunRef<In, T, E>> {
+    ) -> SendOutcome<TaskRunRef<In, T, E>, NoWaitSendReason> {
         self.runtime.run("NoWaitApp::send", self.inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
+    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>, NoWaitKeyedSendReason> {
         self.runtime
             .run("NoWaitApp::send_keyed", self.inner.send_keyed(call, key))
     }
@@ -1228,7 +1228,7 @@ impl NoWaitApp {
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, NoWaitBatchSendReason> {
         self.runtime
             .run("NoWaitApp::send_batch", self.inner.send_batch(calls))
     }
@@ -1236,22 +1236,32 @@ impl NoWaitApp {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
-    {
+    ) -> BatchSendOutcome<
+        TaskRunRef<In, T, E>,
+        NoWaitKeyedBatchSendReason,
+        LostReply<RepairBySameCall>,
+    > {
         self.runtime.run(
             "NoWaitApp::send_batch_keyed",
             self.inner.send_batch_keyed(items),
         )
     }
-    pub fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
+    pub fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run, NoWaitStartReason> {
         self.runtime.run("NoWaitApp::start", self.inner.start(call))
     }
-    pub fn start_keyed<S: StartCall>(&self, call: S, key: Once) -> KeyedStartOutcome<S::Run> {
+    pub fn start_keyed<S: StartCall>(
+        &self,
+        call: S,
+        key: Once,
+    ) -> KeyedStartOutcome<S::Run, NoWaitKeyedStartReason> {
         self.runtime
             .run("NoWaitApp::start_keyed", self.inner.start_keyed(call, key))
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
-    pub fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
+    pub fn start_batch<S: StartCall>(
+        &self,
+        calls: Vec<S>,
+    ) -> BatchStartOutcome<S::Run, NoWaitBatchStartReason> {
         self.runtime
             .run("NoWaitApp::start_batch", self.inner.start_batch(calls))
     }
@@ -1259,7 +1269,7 @@ impl NoWaitApp {
     pub fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> BatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason, LostReply<RepairBySameCall>> {
         self.runtime.run(
             "NoWaitApp::start_batch_keyed",
             self.inner.start_batch_keyed(items),
@@ -1270,7 +1280,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         self.runtime
             .run("NoWaitApp::signal", self.inner.signal(run, signal))
     }
@@ -1280,7 +1290,7 @@ impl NoWaitApp {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
         self.runtime.run(
             "NoWaitApp::signal_or_start",
             self.inner.signal_or_start(call, key, signal),
@@ -1306,7 +1316,7 @@ impl NoWaitApp {
             .run("NoWaitApp::published", self.inner.published(run, value))
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
-    pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
+    pub fn repeat<M: NoWaitRepeatable>(&self, maybe: M) -> M::NoWaitOutcome {
         self.runtime
             .run("NoWaitApp::repeat", self.inner.repeat(maybe))
     }
