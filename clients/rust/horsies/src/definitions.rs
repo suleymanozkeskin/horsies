@@ -828,14 +828,33 @@ impl<In> crate::sealed::LimitSource<In> for KeyedRunLimit<In> {
 // Signals, the end request, patches, definition values
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply) and how many signals of it
-/// may wait in one run's buffer (1 to 10,000). `reply` and `wait_reply` take only a reply type that crosses the wire,
-/// so neither compiles for a signal with no reply.
+/// Whether the sends and the waits of a signal give a match key: [`MatchKeyNotTaken`] or [`MatchKeyRequired`]. A send
+/// or a wait of the other form does not compile, so a forgotten key does not leave the signal in the buffer for a wait
+/// that has another key. Sealed.
+pub trait MatchKey: Sealed {}
+
+/// No send and no wait of the signal gives a match key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKeyNotTaken {}
+
+/// Each send and each wait of the signal gives a match key; a wait takes only the signals of its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKeyRequired {}
+
+impl Sealed for MatchKeyNotTaken {}
+impl MatchKey for MatchKeyNotTaken {}
+impl Sealed for MatchKeyRequired {}
+impl MatchKey for MatchKeyRequired {}
+
+/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply), how many signals of it
+/// may wait in one run's buffer (1 to 10,000), and whether each send and each wait of it gives a match key (`M`, a
+/// [`MatchKey`]). `reply` and `wait_reply` take only a reply type that crosses the wire, so neither compiles for a
+/// signal with no reply.
 #[derive(Debug)]
-pub struct Signal<P, R> {
+pub struct Signal<P, R, M = MatchKeyNotTaken> {
     name: &'static str,
     buffer_limit: u32,
-    types: PhantomData<fn(P, R) -> (P, R)>,
+    types: PhantomData<fn(P, R, M) -> (P, R)>,
 }
 
 impl<P, R> Signal<P, R> {
@@ -846,8 +865,13 @@ impl<P, R> Signal<P, R> {
             types: PhantomData,
         }
     }
-    pub fn name(&self) -> &'static str {
-        self.name
+    /// The signal whose sends and waits each give a match key.
+    pub const fn match_key_required(self) -> Signal<P, R, MatchKeyRequired> {
+        Signal {
+            name: self.name,
+            buffer_limit: self.buffer_limit,
+            types: PhantomData,
+        }
     }
     /// A send of this signal with `payload`.
     pub fn with(&self, payload: P) -> SignalCall<P, R> {
@@ -861,26 +885,48 @@ impl<P, R> Signal<P, R> {
     }
 }
 
+impl<P, R, M> Signal<P, R, M> {
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl<P, R> Signal<P, R, MatchKeyRequired> {
+    /// A send of this signal with `payload` and its match key (1 to 255 bytes): only a wait with this key takes it.
+    pub fn with_match_key(&self, payload: P, match_key: impl Into<String>) -> SignalCall<P, R> {
+        SignalCall {
+            name: self.name,
+            payload,
+            match_key: Some(match_key.into()),
+            dedup_key: None,
+            types: PhantomData,
+        }
+    }
+}
+
 impl<P: Value, R: 'static> Signal<P, R> {
-    /// A wait member: the next signal of this name sent without a `match_key`.
+    /// A wait member: the next signal of this name.
     pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
         WaitMember::of_signal(self.name, None)
     }
+}
+
+impl<P: Value, R: 'static> Signal<P, R, MatchKeyRequired> {
     /// A wait member: the next signal of this name with this match key.
     pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
         WaitMember::of_signal(self.name, Some(match_key.to_owned()))
     }
 }
 
-impl<P, R> Clone for Signal<P, R> {
+impl<P, R, M> Clone for Signal<P, R, M> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<P, R> Copy for Signal<P, R> {}
+impl<P, R, M> Copy for Signal<P, R, M> {}
 
-/// One signal to send. `match_key`: only a wait with this key takes it. `dedup_key`: a second signal with this key
+/// One signal to send ([`Signal::with`], or [`Signal::with_match_key`]). `dedup_key`: a second signal with this key
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
 /// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
@@ -907,13 +953,6 @@ where
             dedup_key: self.dedup_key.clone(),
             types: PhantomData,
         }
-    }
-}
-
-impl<P, R, K: LostReplyRepair> SignalCall<P, R, K> {
-    pub fn match_key(mut self, key: impl Into<String>) -> SignalCall<P, R, K> {
-        self.match_key = Some(key.into());
-        self
     }
 }
 
@@ -1872,7 +1911,10 @@ macro_rules! durable_function_spec {
                 self.draft.shared.retention = Some(retention);
                 self
             }
-            pub fn signal<P: Value, R: Send + 'static>(mut self, signal: Signal<P, R>) -> $spec<D> {
+            pub fn signal<P: Value, R: Send + 'static, M: MatchKey>(
+                mut self,
+                signal: Signal<P, R, M>,
+            ) -> $spec<D> {
                 self.draft
                     .shared
                     .add_signal(signal.name(), signal.buffer_limit());
@@ -2010,7 +2052,10 @@ impl<D: Graph> GraphSpec<D> {
         self
     }
     /// A graph signal takes no reply (`Infallible`).
-    pub fn signal<P: Value>(mut self, signal: Signal<P, std::convert::Infallible>) -> GraphSpec<D> {
+    pub fn signal<P: Value, M: MatchKey>(
+        mut self,
+        signal: Signal<P, std::convert::Infallible, M>,
+    ) -> GraphSpec<D> {
         self.draft
             .shared
             .add_signal(signal.name(), signal.buffer_limit());
@@ -2955,7 +3000,7 @@ impl<I> EndHook<I> {
     }
 }
 
-impl<P, R> Signal<P, R> {
+impl<P, R, M> Signal<P, R, M> {
     /// How many signals of this name may wait in one run's buffer.
     pub(crate) fn buffer_limit(&self) -> u32 {
         self.buffer_limit
@@ -3602,8 +3647,9 @@ mod tests {
 
     #[test]
     fn a_signal_call_keeps_its_keys_and_a_dedup_key_changes_its_repair() {
-        const PAID: Signal<Order, std::convert::Infallible> = Signal::new("paid", 8);
-        let call = PAID.with(order()).match_key("order-7").dedup_key("pay-1");
+        const PAID: Signal<Order, std::convert::Infallible, MatchKeyRequired> =
+            Signal::new("paid", 8).match_key_required();
+        let call = PAID.with_match_key(order(), "order-7").dedup_key("pay-1");
         let copy = call.clone();
         let (name, payload, match_key, dedup_key) = copy.parts();
         assert_eq!((name, payload), ("paid", order()));
@@ -3617,6 +3663,8 @@ mod tests {
     #[test]
     fn a_signal_arrival_waits_for_its_name_and_match_key() {
         const PAID: Signal<Order, std::convert::Infallible> = Signal::new("paid", 8);
+        const PAID_OF_ORDER: Signal<Order, std::convert::Infallible, MatchKeyRequired> =
+            Signal::new("paid", 8).match_key_required();
         let any = PAID.arrival();
         assert!(matches!(
             any.kind,
@@ -3625,7 +3673,7 @@ mod tests {
                 match_key: None
             }
         ));
-        let keyed = PAID.arrival_matching("order-7");
+        let keyed = PAID_OF_ORDER.arrival_matching("order-7");
         assert!(
             matches!(keyed.kind, crate::context::WaitMemberKind::Signal { name: "paid", match_key: Some(ref key) } if key == "order-7")
         );

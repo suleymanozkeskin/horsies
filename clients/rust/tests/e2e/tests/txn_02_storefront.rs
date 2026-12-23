@@ -140,11 +140,12 @@ async fn commit_cart(app: &Client, app_url: &str, cart_id: &str) -> CartCalls {
                     format!("cart-session-{cart_id}"),
                     Duration::from_secs(60 * 60),
                 ),
-                program::GO_SIGNAL
-                    .with(GoSignal {
+                program::GO_SIGNAL.with_match_key(
+                    GoSignal {
                         note: format!("note-{cart_id}"),
-                    })
-                    .match_key(cart_id),
+                    },
+                    cart_id,
+                ),
             )
             .await
             .expect("the held signal_or_start cart_session");

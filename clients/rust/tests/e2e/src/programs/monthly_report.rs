@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, NoError, NodeValue, Signal, Task, TaskCall, TaskRunRef, TaskSpec,
-    Worker, values_of,
+    GraphRunRef, GraphSpec, MatchKeyRequired, NoError, NodeValue, Signal, Task, TaskCall,
+    TaskRunRef, TaskSpec, Worker, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,8 @@ pub const SECTION_TASK_NAME: &str = "ver04_section";
 pub const ASSEMBLE_TASK_NAME: &str = "ver04_assemble";
 pub const PING_TASK_NAME: &str = "ver04_ping";
 
-pub const APPROVE: Signal<Approve, Infallible> = Signal::new("ver04_approve", 2);
+pub const APPROVE: Signal<Approve, Infallible, MatchKeyRequired> =
+    Signal::new("ver04_approve", 2).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approve {

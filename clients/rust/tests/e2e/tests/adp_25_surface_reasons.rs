@@ -137,10 +137,12 @@ where
 
 /// `sr_go` with `note` and the match key `key`.
 fn go_signal(note: &str, key: &str) -> horsies::SignalCall<Go, Infallible> {
-    GO.with(Go {
-        note: note.to_owned(),
-    })
-    .match_key(key)
+    GO.with_match_key(
+        Go {
+            note: note.to_owned(),
+        },
+        key,
+    )
 }
 
 /// A connection of the application to `url`, with the task that drives it.
@@ -246,10 +248,12 @@ async fn surface_02_ending_run_refuses_signal_fail_and_keyed_calls() {
         app.signal_or_start(
             program::keyed_call("keyed"),
             key.clone(),
-            GO.with(Go {
-                note: note.to_owned(),
-            })
-            .match_key("keyed"),
+            GO.with_match_key(
+                Go {
+                    note: note.to_owned(),
+                },
+                "keyed",
+            ),
         )
         .await
     };
@@ -296,10 +300,12 @@ async fn surface_02_ending_run_refuses_signal_fail_and_keyed_calls() {
     let late_signal = app
         .signal(
             &run,
-            GO.with(Go {
-                note: "late".to_owned(),
-            })
-            .match_key("keyed"),
+            GO.with_match_key(
+                Go {
+                    note: "late".to_owned(),
+                },
+                "keyed",
+            ),
         )
         .await;
     // guarantee: R14p
@@ -1306,11 +1312,12 @@ async fn surface_02_version_move_refusals_for_changed_limit_and_buffered_signal(
     let extra = app
         .signal(
             &moved,
-            EXTRA
-                .with(Go {
+            EXTRA.with_match_key(
+                Go {
                     note: "stays buffered".to_owned(),
-                })
-                .match_key("buffered-extra"),
+                },
+                "buffered-extra",
+            ),
         )
         .await;
     assert!(

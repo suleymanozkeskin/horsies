@@ -51,7 +51,7 @@ VERDICT_SIGNAL: Final = 'obs02_verdict'
 SHARED_SEATS: Final = 6
 
 
-@horsies.signal(VERDICT_SIGNAL, buffer_limit=2)
+@horsies.signal(VERDICT_SIGNAL, buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Verdict(horsies.Signal):
     officer: str

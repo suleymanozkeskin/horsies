@@ -84,6 +84,7 @@ import type {
   TaskRunRef,
   Weekday,
   WhenFull,
+  MatchKey,
   WorkflowContext,
   WorkflowDefinition,
   WorkflowImplementation,
@@ -167,8 +168,8 @@ export interface RunLimitInternal extends RunLimitType {
   readonly _site?: SourceSite | undefined;
 }
 
-export interface SignalDefinitionInternal<N extends string, P, R>
-  extends SignalDefinition<N, P, R> {
+export interface SignalDefinitionInternal<N extends string, P, R, M extends MatchKey = MatchKey>
+  extends SignalDefinition<N, P, R, M> {
   readonly _payloadSchema: Schema<P>;
   readonly _replySchema?: Schema<R> | undefined;
   readonly _bufferLimit: number;
@@ -763,26 +764,37 @@ export function RunLimit(
   );
 }
 
-export function defineSignal<const N extends string, P, R = never>(declaration: {
+/** The match key of one send or one wait on the wire, beside the declaration of its signal: the core compares the two. */
+export function matchKeyOnWire(
+  signal: { readonly matchKey: MatchKey },
+  key: string | undefined,
+): { readonly declared: MatchKey; readonly key: string | null } {
+  return { declared: signal.matchKey, key: key ?? null };
+}
+
+export function defineSignal<const N extends string, P, R = never, const M extends MatchKey = "NOT_TAKEN">(declaration: {
   readonly name: N;
   readonly payload: Schema<P>;
   readonly reply?: Schema<R> | undefined;
   readonly bufferLimit: number;
-}): SignalDefinition<N, P, R> {
-  const sig: SignalDefinitionInternal<N, P, R> = {
+  readonly matchKey?: M | undefined;
+}): SignalDefinition<N, P, R, M> {
+  const sig: SignalDefinitionInternal<N, P, R, M> = {
     name: declaration.name,
+    // SAFETY: with no `matchKey` in the declaration, `M` is its default `"NOT_TAKEN"`.
+    matchKey: declaration.matchKey ?? ("NOT_TAKEN" as M),
     _payloadSchema: declaration.payload,
     _replySchema: declaration.reply,
     _bufferLimit: declaration.bufferLimit,
     _site: callerSite(),
-    arrival(options?: { readonly matchKey?: string | undefined }) {
+    arrival(...[options]: readonly [{ readonly matchKey?: string | undefined }?]) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return Object.freeze({
         [brand]: "SignalArrival" as const,
         _waitKind: "SIGNAL" as const,
         _signal: sig,
         _matchKey: options?.matchKey,
-      }) as unknown as ReturnType<SignalDefinition<N, P, R>["arrival"]>;
+      }) as unknown as ReturnType<SignalDefinition<N, P, R, M>["arrival"]>;
     },
   };
 

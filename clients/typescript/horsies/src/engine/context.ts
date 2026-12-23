@@ -128,7 +128,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
+import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
 import {
   decodeEncodedError,
@@ -199,6 +199,8 @@ import type {
   SendOptions,
   SentAnswer,
   Seventh,
+  MatchKey,
+  SignalArguments,
   SignalOptions,
   SignalOrStartOptions,
   Sixth,
@@ -1636,8 +1638,7 @@ function encodeWaitFirstMember(member: WaitMember<unknown>): CtxWaitFirstReqMemb
       arrival: {
         kind: "declared",
         name: sig.name,
-        matchKey:
-          raw._matchKey !== undefined ? { kind: "key", key: raw._matchKey } : { kind: "no_key" },
+        matchKey: matchKeyOnWire(sig, raw._matchKey),
       },
     };
   }
@@ -1684,8 +1685,7 @@ function encodeWaitAllEarly(member: WaitMember<unknown, "SignalArrival">): CtxWa
     return {
       kind: "declared",
       name: raw._signal.name,
-      matchKey:
-        raw._matchKey !== undefined ? { kind: "key", key: raw._matchKey } : { kind: "no_key" },
+      matchKey: matchKeyOnWire(raw._signal, raw._matchKey),
     };
   }
 
@@ -2765,17 +2765,17 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return this.#outcome("NOT_STARTED", { reason: reason as Why }, "ctx.start");
   }
 
-  signal<N extends string, P>(
+  signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<RecordedSignalOutcome<SignalSent>>;
-  signal<N extends string, P, R>(
+  signal<N extends string, P, R, M extends MatchKey>(
     run: AnyDurableRunRef,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<RecordedSignalOutcome<SentAnswer<R>>>;
   async signal(
     run: AnyWorkflowRunRef,
@@ -2808,8 +2808,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       expectedWorkflowName: knownWorkflowName(run) ?? null,
       signalName: sigDef.name,
       payload: payloadBytes,
-      matchKey:
-        options?.matchKey !== undefined ? { kind: "key", key: options.matchKey } : { kind: "no_key" },
+      matchKey: matchKeyOnWire(sigDef, options?.matchKey),
       dedup:
         options?.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
       requestId,
@@ -2860,19 +2859,19 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return this.#outcome("NOT_SIGNALED", { reason: reason as Why }, "ctx.signal");
   }
 
-  signalOrStart<I, O, E, N extends string, P, R>(
+  signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
-  signalOrStart<I, O, N extends string, P>(
+  signalOrStart<I, O, N extends string, P, M extends MatchKey>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   async signalOrStart(
     workflow: AnyWorkflowDefinition,
@@ -2945,8 +2944,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         },
         signalName: sigDef.name,
         payload: payloadBytes,
-        matchKey:
-          options.matchKey !== undefined ? { kind: "key", key: options.matchKey } : { kind: "no_key" },
+        matchKey: matchKeyOnWire(sigDef, options.matchKey),
         dedup:
           options.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
       }),

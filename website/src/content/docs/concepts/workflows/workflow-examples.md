@@ -154,7 +154,7 @@ class Rejected(horsies.Error, code="REJECTED"):
     by: str
 
 
-@horsies.signal("decision", buffer_limit=3)
+@horsies.signal("decision", buffer_limit=3, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Decision(Signal):
     approved: bool

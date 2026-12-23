@@ -171,6 +171,8 @@ members = [
   "INPUT_NOT_JSON",
   "ID_GENERATION_FAILED",
   "TEXT_HAS_NUL",
+  "SIGNAL_MATCH_KEY_MISSING",
+  "SIGNAL_MATCH_KEY_NOT_TAKEN",
 ]
 
 [catalog.ReasonCode]

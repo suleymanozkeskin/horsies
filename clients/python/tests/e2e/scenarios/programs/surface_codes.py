@@ -91,7 +91,7 @@ class InlineIn:
     watch: bool
 
 
-@horsies.signal('surface_codes_go', buffer_limit=4)
+@horsies.signal('surface_codes_go', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(horsies.Signal):
     note: str

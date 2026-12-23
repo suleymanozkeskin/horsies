@@ -148,14 +148,13 @@ pub fn calls(order: Order, approval: Approval, nudge: Nudge, at: DateTime<Utc>) 
         .priority(3);
     let reconcile = Reconcile::call(order.clone());
     let batch = Batch::call(vec![order]);
-    let with_reply = APPROVAL
-        .with(approval)
-        .match_key("order-1")
+    let with_reply = APPROVAL_OF_ORDER
+        .with_match_key(approval, "order-1")
         .dedup_key("approval-1");
     let without_reply = NUDGE.with(nudge);
     let members = (
         APPROVAL.arrival(),
-        APPROVAL.arrival_matching("order-1"),
+        APPROVAL_OF_ORDER.arrival_matching("order-1"),
         NUDGE.arrival(),
         EndRequest::arrival(),
     );

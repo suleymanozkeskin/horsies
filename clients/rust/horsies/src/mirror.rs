@@ -709,6 +709,12 @@ pub(crate) fn invalid_call_code_to_core(
             horsies_core::catalog::InvalidCallCode::IdGenerationFailed
         }
         InvalidCallCode::TextHasNul => horsies_core::catalog::InvalidCallCode::TextHasNul,
+        InvalidCallCode::SignalMatchKeyMissing => {
+            horsies_core::catalog::InvalidCallCode::SignalMatchKeyMissing
+        }
+        InvalidCallCode::SignalMatchKeyNotTaken => {
+            horsies_core::catalog::InvalidCallCode::SignalMatchKeyNotTaken
+        }
     }
 }
 
@@ -846,6 +852,12 @@ pub(crate) fn invalid_call_code_of_core(
             InvalidCallCode::IdGenerationFailed
         }
         horsies_core::catalog::InvalidCallCode::TextHasNul => InvalidCallCode::TextHasNul,
+        horsies_core::catalog::InvalidCallCode::SignalMatchKeyMissing => {
+            InvalidCallCode::SignalMatchKeyMissing
+        }
+        horsies_core::catalog::InvalidCallCode::SignalMatchKeyNotTaken => {
+            InvalidCallCode::SignalMatchKeyNotTaken
+        }
     }
 }
 
@@ -2179,6 +2191,8 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::GraphSignalWaitOfEndRequest => {
             Some(CheckProblemCode::GraphSignalWaitOfEndRequest)
         }
+        horsies_core::check::CheckProblemCode::SignalMatchKeyMissing => None,
+        horsies_core::check::CheckProblemCode::SignalMatchKeyNotTaken => None,
         horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid => {
             Some(CheckProblemCode::ErrorCodeTextInvalid)
         }
@@ -3066,6 +3080,12 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
             Some(horsies_core::refusal::RefusalCode::IdGenerationFailed)
         }
         ReasonCode::TextHasNul => Some(horsies_core::refusal::RefusalCode::TextHasNul),
+        ReasonCode::SignalMatchKeyMissing => {
+            Some(horsies_core::refusal::RefusalCode::SignalMatchKeyMissing)
+        }
+        ReasonCode::SignalMatchKeyNotTaken => {
+            Some(horsies_core::refusal::RefusalCode::SignalMatchKeyNotTaken)
+        }
         ReasonCode::UnhandledException => None,
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
@@ -3578,6 +3598,12 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
             Some(ReasonCode::IdGenerationFailed)
         }
         horsies_core::refusal::RefusalCode::TextHasNul => Some(ReasonCode::TextHasNul),
+        horsies_core::refusal::RefusalCode::SignalMatchKeyMissing => {
+            Some(ReasonCode::SignalMatchKeyMissing)
+        }
+        horsies_core::refusal::RefusalCode::SignalMatchKeyNotTaken => {
+            Some(ReasonCode::SignalMatchKeyNotTaken)
+        }
         horsies_core::refusal::RefusalCode::KeyConflict => None,
         horsies_core::refusal::RefusalCode::RunLimitFull => Some(ReasonCode::RunLimitFull),
         horsies_core::refusal::RefusalCode::RunOfAnotherDefinition => {

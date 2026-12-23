@@ -450,11 +450,12 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
     let sent = app
         .signal(
             &order,
-            fulfilment::APPROVED
-                .with(Approved {
+            fulfilment::APPROVED.with_match_key(
+                Approved {
                     approver: APPROVER.to_owned(),
-                })
-                .match_key(ORDER_ID),
+                },
+                ORDER_ID,
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
@@ -846,11 +847,12 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
         let sent = app
             .signal(
                 &run,
-                LETTER
-                    .with(Letter {
+                LETTER.with_match_key(
+                    Letter {
                         text: match_key.to_owned(),
-                    })
-                    .match_key(match_key),
+                    },
+                    match_key,
+                ),
             )
             .await;
         assert!(

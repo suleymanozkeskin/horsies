@@ -81,11 +81,12 @@ async fn place_order(app: &Client, url: &str, order_id: &str, commit: bool) -> P
         let signalled = tx
             .signal(
                 &started.run,
-                program::PAID
-                    .with(program::Paid {
+                program::PAID.with_match_key(
+                    program::Paid {
                         amount_cents: 1_000,
-                    })
-                    .match_key(order_id),
+                    },
+                    order_id,
+                ),
             )
             .await
             .expect("the held signal Paid");
@@ -656,9 +657,7 @@ async fn lockable_workflow_runs(url: &str) -> usize {
 }
 
 fn paid(order_id: &str) -> horsies::SignalCall<program::Paid, Infallible> {
-    program::PAID
-        .with(program::Paid { amount_cents: 1 })
-        .match_key(order_id)
+    program::PAID.with_match_key(program::Paid { amount_cents: 1 }, order_id)
 }
 
 /// The application's transaction signals two waiting runs, sends under a key and starts a graph, and stays open. The

@@ -161,7 +161,7 @@ class BatchReport:
     failed: tuple[tuple[str, str], ...]
 
 
-@horsies.signal('approved', buffer_limit=4)
+@horsies.signal('approved', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Approved(horsies.Signal):
     approver: str

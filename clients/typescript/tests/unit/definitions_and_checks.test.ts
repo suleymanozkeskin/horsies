@@ -170,6 +170,13 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       bufferLimit: 4,
     });
 
+    const sigWithKey = defineSignal({
+      name: "paid",
+      payload: h.object({ amount: h.int() }),
+      bufferLimit: 4,
+      matchKey: "REQUIRED",
+    });
+
     const sigWithReply = defineSignal({
       name: "approve",
       payload: h.object({ approver: h.string() }),
@@ -180,7 +187,9 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     assert.equal(sigNoReply.name, "cancel_note");
     assert.equal(sigWithReply.name, "approve");
     assert.ok(Object.isFrozen(sigNoReply.arrival()));
-    assert.ok(Object.isFrozen(sigNoReply.arrival({ matchKey: "mk-1" })));
+    assert.equal(sigNoReply.matchKey, "NOT_TAKEN");
+    assert.equal(sigWithKey.matchKey, "REQUIRED");
+    assert.ok(Object.isFrozen(sigWithKey.arrival({ matchKey: "mk-1" })));
     assert.ok(Object.isFrozen(EndRequest.arrival()));
 
     const patch = Patch("v2_branch");

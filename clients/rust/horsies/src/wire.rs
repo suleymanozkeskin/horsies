@@ -21,6 +21,7 @@ use horsies_core::operations::wire::families::sends::values::{
     SendOnce, TaskDeadlineWire, TaskSendDeadline, TaskSendDue, WorkflowDeadlineWire,
     WorkflowStartDeadline,
 };
+use horsies_core::operations::wire::match_key::MatchKeyWire;
 use horsies_core::operations::wire::scalars::{
     Int, Items, KeyTextWire, Span, Text, UserJson, micros_of_instant,
 };
@@ -820,6 +821,20 @@ pub(crate) fn start_workflow_batch_request<S: StartCall>(
     }
 }
 
+/// The match key of a send or a wait of a signal. The type of the signal ([`crate::MatchKey`]) gives a key exactly
+/// when its declaration requires one, so the key says what the declaration says.
+pub(crate) fn match_key_wire(
+    call: CallName,
+    key: Option<&str>,
+) -> Result<MatchKeyWire, InvalidCall> {
+    match key {
+        Some(key) => Ok(MatchKeyWire::Key {
+            key: text(call, "match_key", key)?,
+        }),
+        None => Ok(MatchKeyWire::NoKey {}),
+    }
+}
+
 /// The signal member of a request.
 pub(crate) fn signal_wire<P: Value, R, K>(
     call: CallName,
@@ -839,10 +854,7 @@ pub(crate) fn signal_wire<P: Value, R, K>(
     Ok(SignalWire {
         name: text(call, "signal", name)?,
         payload,
-        match_key: match_key
-            .as_deref()
-            .map(|key| text(call, "match_key", key))
-            .transpose()?,
+        match_key: match_key_wire(call, match_key.as_deref())?,
         dedup_key: dedup_key
             .as_deref()
             .map(|key| text(call, "dedup_key", key))
@@ -1328,19 +1340,28 @@ mod tests {
     #[test]
     fn a_signal_request_holds_its_name_payload_and_keys() {
         const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
+        const PAID_OF_ORDER: Signal<Payment, std::convert::Infallible, crate::MatchKeyRequired> =
+            Signal::new("paid", 8).match_key_required();
         let run = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
             uuid::Uuid::from_u128(9),
         ));
         let request = signal_workflow_request(
             &run,
             "order",
-            PAID.with(payment()).match_key("o-1").dedup_key("d-1"),
+            PAID_OF_ORDER
+                .with_match_key(payment(), "o-1")
+                .dedup_key("d-1"),
         )
         .expect("built");
         assert_eq!(request.signal.name.as_str(), "paid");
-        assert!(request.signal.match_key.is_some() && request.signal.dedup_key.is_some());
+        assert!(matches!(
+            request.signal.match_key,
+            MatchKeyWire::Key { ref key } if key.as_str() == "o-1"
+        ));
+        assert!(request.signal.dedup_key.is_some());
         let bare = signal_workflow_request(&run, "order", PAID.with(payment())).expect("built");
-        assert!(bare.signal.match_key.is_none() && bare.signal.dedup_key.is_none());
+        assert_eq!(bare.signal.match_key, MatchKeyWire::NoKey {});
+        assert!(bare.signal.dedup_key.is_none());
     }
 
     #[test]

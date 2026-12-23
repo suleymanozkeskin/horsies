@@ -73,7 +73,7 @@ type CheckoutError = OutOfStock | NotApproved | PricingTimedOut
 STAGE = PublishedValue("stage", str)
 
 
-@horsies.signal("approved", buffer_limit=5)
+@horsies.signal("approved", buffer_limit=5, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Approved(Signal):
     by: str

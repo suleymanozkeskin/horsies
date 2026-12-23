@@ -343,6 +343,7 @@ export type {
   LostReply,
   LostReplyCallingAgain,
   LostReplyRetry,
+  MatchKey,
   MaxOpenChanged,
   MaybeApplied,
   MaybeBatchSent,

@@ -19,7 +19,7 @@ import asyncio
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -84,7 +84,7 @@ class NoReply(horsies.Error, code='NO_REPLY'):
     ticket_id: str
 
 
-@horsies.signal('sig01_customer_reply', buffer_limit=8)
+@horsies.signal('sig01_customer_reply', buffer_limit=8, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class CustomerReply(horsies.Signal):
     text: str
@@ -94,6 +94,20 @@ class CustomerReply(horsies.Signal):
 @dataclass(frozen=True)
 class CustomerNote(horsies.Signal):
     text: str
+
+
+@horsies.signal('sig01_customer_note', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
+@dataclass(frozen=True)
+class KeyedCustomerNote(CustomerNote):
+    """The same signal, as another program declares it: with a match key. The engine keeps the two forms apart."""
+
+
+def note_arrival(match_key: str | None) -> horsies.SignalArrival[horsies.SignalReceived[CustomerNote]]:
+    """The wait for a note with this match key, or for a note with none."""
+    if match_key is None:
+        return CustomerNote.arrival()
+    # SAFETY: a `KeyedCustomerNote` is a `CustomerNote`, and the wait only gives the payload to its reader.
+    return cast('horsies.SignalArrival[horsies.SignalReceived[CustomerNote]]', KeyedCustomerNote.arrival(match_key=match_key))
 
 
 @dataclass(frozen=True)
@@ -198,7 +212,7 @@ def program(mode: Mode) -> Program:
                     return failure
             texts: list[str] = []
             for match_key in value.match_keys:
-                match ctx.wait_first(CustomerNote.arrival(match_key=match_key), until=BUFFERED_NOTE_WINDOW):
+                match ctx.wait_first(note_arrival(match_key), until=BUFFERED_NOTE_WINDOW):
                     case horsies.First(horsies.SignalReceived(payload=CustomerNote(text=text))):
                         texts.append(text)
                     case horsies.TimeReached():
@@ -247,7 +261,7 @@ def program(mode: Mode) -> Program:
                     return failure
             texts: list[str] = []
             for match_key in value.match_keys:
-                match await ctx.wait_first(CustomerNote.arrival(match_key=match_key), until=BUFFERED_NOTE_WINDOW):
+                match await ctx.wait_first(note_arrival(match_key), until=BUFFERED_NOTE_WINDOW):
                     case horsies.First(horsies.SignalReceived(payload=CustomerNote(text=text))):
                         texts.append(text)
                     case horsies.TimeReached():

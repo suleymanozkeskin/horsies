@@ -301,11 +301,12 @@ async fn signal_order(app: &Client, run: &FulfilOrderRef, order_id: &str) {
     let sent = app
         .signal(
             run,
-            fulfilment::APPROVED
-                .with(Approved {
+            fulfilment::APPROVED.with_match_key(
+                Approved {
                     approver: APPROVER.to_owned(),
-                })
-                .match_key(order_id),
+                },
+                order_id,
+            ),
         )
         .await;
     match sent {

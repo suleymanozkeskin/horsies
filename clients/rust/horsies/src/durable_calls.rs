@@ -22,8 +22,8 @@ use horsies_core::host::{
 };
 use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
+use horsies_core::operations::wire::context::members::HandleWire;
 use horsies_core::operations::wire::context::members::TimerWire;
-use horsies_core::operations::wire::context::members::{HandleWire, MatchKeyWire};
 use horsies_core::operations::wire::context::request_members::{
     RetryWire, SignalArrivalWire, WaitMemberWire, WaitUntilWire,
 };
@@ -1112,15 +1112,6 @@ where
 // Waits
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn match_key_wire(call: CallName, key: Option<String>) -> Result<MatchKeyWire, InvalidCall> {
-    match key {
-        Some(key) => Ok(MatchKeyWire::Key {
-            key: crate::wire::text(call, "match_key", &key)?,
-        }),
-        None => Ok(MatchKeyWire::NoKey {}),
-    }
-}
-
 /// The wire form of a wait member.
 pub(crate) fn wait_member_wire_of(
     call: CallName,
@@ -1130,7 +1121,7 @@ pub(crate) fn wait_member_wire_of(
         WaitMemberKind::Signal { name, match_key } => Ok(WaitMemberWire::Signal {
             arrival: SignalArrivalWire::Declared {
                 name: crate::wire::text(call, "signal", name)?,
-                match_key: match_key_wire(call, match_key.clone())?,
+                match_key: crate::wire::match_key_wire(call, match_key.as_deref())?,
             },
         }),
         WaitMemberKind::EndRequest => Ok(WaitMemberWire::Signal {
@@ -1153,7 +1144,7 @@ pub(crate) fn early_signal_wire_of(
     match kind {
         WaitMemberKind::Signal { name, match_key } => Ok(SignalArrivalWire::Declared {
             name: crate::wire::text(call, "signal", name)?,
-            match_key: match_key_wire(call, match_key.clone())?,
+            match_key: crate::wire::match_key_wire(call, match_key.as_deref())?,
         }),
         WaitMemberKind::EndRequest => Ok(SignalArrivalWire::EndRequest {}),
         WaitMemberKind::ChangeEnd { .. }

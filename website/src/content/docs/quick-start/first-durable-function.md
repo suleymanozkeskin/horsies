@@ -62,7 +62,7 @@ class SignupDone:
     welcome_id: str
 
 
-@horsies.signal("email_confirmed", buffer_limit=10)
+@horsies.signal("email_confirmed", buffer_limit=10, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class EmailConfirmed(Signal):
     token: str
@@ -116,7 +116,7 @@ DEFINITIONS = Definitions(tasks=(create_account, send_welcome), workflows=(signu
 ```
 
 - `@horsies.durable_function` takes four required arguments: the name, `version`, `execution` and `deadline`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
-- `signals=(EmailConfirmed,)` declares the signals that the function receives. `@horsies.signal(name, buffer_limit=)` declares a signal type. A signal is a dataclass. `buffer_limit` is from 1 to 10,000.
+- `signals=(EmailConfirmed,)` declares the signals that the function receives. `@horsies.signal(name, buffer_limit=, match_key=)` declares a signal type. A signal is a dataclass. `buffer_limit` is from 1 to 10,000. `MatchKey.REQUIRED` says that each send and each wait gives a match key: a call with none is refused.
 - `class SignupExpired(horsies.Error, code="SIGNUP_EXPIRED")` declares an error of the function. `WorkflowResult[SignupDone, SignupExpired]` is the contract of the run: a value of `SignupDone`, or the declared error.
 - `ctx.run_step(task, input)` runs a task as a step and waits for its end. It returns `Completed(value)`, a declared error of the task, or a `NotCompleted`. The function returns a `NotCompleted` as it is. The run then ends as failed, and the step is the cause.
 - `ctx.wait_first(EmailConfirmed.arrival(match_key=...), until=CONFIRM_WINDOW)` waits for the first of two events: a signal with the match key, or two days. It returns `First(SignalReceived())` or `TimeReached()`.

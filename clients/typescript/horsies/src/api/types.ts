@@ -251,7 +251,9 @@ export type InvalidCallCode =
   | "CALL_STORAGE_MISMATCH"
   | "INPUT_NOT_JSON"
   | "ID_GENERATION_FAILED"
-  | "TEXT_HAS_NUL";
+  | "TEXT_HAS_NUL"
+  | "SIGNAL_MATCH_KEY_MISSING"
+  | "SIGNAL_MATCH_KEY_NOT_TAKEN";
 
 /** Built-in failure codes that horsies writes for a task run, a step or a workflow run. `Retry.on` can name the
  * retryable attempt codes. A passed deadline is no failure: its codes are a `DeadlineCause`.
@@ -3632,16 +3634,29 @@ export interface KeyedRunLimit<I> {
   readonly [phantom]?: (input: I) => void;
 }
 
+/** Whether the sends and the waits of a signal give a match key (`matchKey`: only a wait with the key of a signal takes
+ * the signal). `NOT_TAKEN`: none of them gives one. `REQUIRED`: each of them gives one. So a forgotten key is refused, and
+ * the signal does not stay in the buffer for a wait that has another key. */
+export type MatchKey = "NOT_TAKEN" | "REQUIRED";
+/** The match key of one send or one wait of a signal that declares `M`. */
+export type MatchKeyOption<M extends MatchKey> = M extends "REQUIRED"
+  ? { readonly matchKey: string }
+  : { readonly matchKey?: undefined };
+/** The argument of `arrival`: the match key of a signal that requires one, else no argument. */
+export type ArrivalArguments<M extends MatchKey> = M extends "REQUIRED" ? [options: MatchKeyOption<M>] : [];
+
 /** The base of every signal definition. */
 export interface AnySignal {
   readonly name: string;
 }
-/** A signal: its name, payload type `P` and reply type `R` (`never`: the signal takes no reply, so a reply to it and a
- * wait for its reply are type errors). */
-export interface SignalDefinition<N extends string, P, R> extends AnySignal {
+/** A signal: its name, payload type `P`, reply type `R` (`never`: the signal takes no reply, so a reply to it and a
+ * wait for its reply are type errors) and whether it takes a match key (`M`). */
+export interface SignalDefinition<N extends string, P, R, M extends MatchKey = MatchKey> extends AnySignal {
   readonly name: N;
-  /** A wait member: the next signal of this name with this `matchKey` (absent: one sent with no `matchKey`). */
-  arrival(options?: { readonly matchKey?: string | undefined }): WaitMember<SignalReceived<N, P, R>, "SignalArrival">;
+  readonly matchKey: M;
+  /** A wait member: the next signal of this name. A signal that requires a match key takes `{ matchKey }`: the next
+   * signal with this key. */
+  arrival(...options: ArrivalArguments<M>): WaitMember<SignalReceived<N, P, R>, "SignalArrival">;
   readonly [phantom]?: { readonly payload: P; readonly reply: (value: R) => R };
 }
 
@@ -4164,15 +4179,16 @@ export interface StartItem<I> extends StartOptions {
 export interface KeyedStartItem<I> extends KeyedStartOptions {
   readonly input: I;
 }
-/** The options of a signal. `matchKey` (1 to 255 bytes): only a wait with this key takes it. `dedupKey` (1 to 255
- * bytes): a second signal with this key and payload is `"DUPLICATE"`, and a lost reply is repaired by the same call
- * again. */
-export interface SignalOptions {
-  readonly matchKey?: string | undefined;
-  readonly dedupKey?: string | undefined;
-}
+/** The options of a signal that declares `M`. `matchKey` (1 to 255 bytes): only a wait with this key takes it; given
+ * exactly when the signal declares `matchKey: "REQUIRED"`. `dedupKey` (1 to 255 bytes): a second signal with this key
+ * and payload is `"DUPLICATE"`, and a lost reply is repaired by the same call again. */
+export type SignalOptions<M extends MatchKey = MatchKey> = { readonly dedupKey?: string | undefined } & MatchKeyOption<M>;
+/** The options argument of a signal that declares `M`: required when the signal requires a match key. */
+export type SignalArguments<M extends MatchKey, Opt extends SignalOptions = SignalOptions> = M extends "REQUIRED"
+  ? [options: Opt & MatchKeyOption<M>]
+  : [options?: Opt & MatchKeyOption<M>];
 /** The options of a signal-or-start: the start, the key, and the signal. */
-export interface SignalOrStartOptions extends KeyedStartOptions, SignalOptions {}
+export type SignalOrStartOptions<M extends MatchKey = MatchKey> = KeyedStartOptions & SignalOptions<M>;
 
 /** Who makes a write call: the app (`"APP"`) or `attempt.app` (`"NO_WAIT"`). */
 export type WriteCaller = "APP" | "NO_WAIT";
@@ -4257,33 +4273,33 @@ export interface WriteCalls<Self extends WriteCaller> {
     items: readonly KeyedStartItem<NoInfer<I>>[],
   ): Promise<KeyedStartBatchOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   /** Sends a signal with no reply type to a workflow run. The lost reply follows the dedup key. */
-  signal<N extends string, P, const Opt extends SignalOptions = {}>(
+  signal<N extends string, P, M extends MatchKey, const Opt extends SignalOptions = {}>(
     run: AnyWorkflowRunRef,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options?: Opt,
+    ...options: SignalArguments<M, Opt>
   ): Promise<SignalOutcome<SignalSent, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaled<AttemptLostClaim>>>;
   /** Sends a signal with the reply type `R` to a durable-function run (a graph takes no reply). Wait for the reply with
    * `app.waitReply(signaled.sent, ...)`. */
-  signal<N extends string, P, R, const Opt extends SignalOptions = {}>(
+  signal<N extends string, P, R, M extends MatchKey, const Opt extends SignalOptions = {}>(
     run: AnyDurableRunRef,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options?: Opt,
+    ...options: SignalArguments<M, Opt>
   ): Promise<SignalOutcome<SentAnswer<R>, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaled<AttemptLostClaim>>>;
   /** In one transaction: signals the open run of the key, or starts a run with the key and the signal. The lost reply
    * follows the dedup key. */
-  signalOrStart<I, O, E, N extends string, P, R, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
+  signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey, const Opt extends SignalOrStartOptions<M> = SignalOrStartOptions<M>>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
     options: Opt,
   ): Promise<SignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
-  signalOrStart<I, O, N extends string, P, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
+  signalOrStart<I, O, N extends string, P, M extends MatchKey, const Opt extends SignalOrStartOptions<M> = SignalOrStartOptions<M>>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
     options: Opt,
   ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
@@ -4444,31 +4460,31 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     input: NoInfer<I>,
     options: KeyedStartOptions,
   ): Promise<RecordedKeyedStartOutcome<GraphRunRef<I, O>>>;
-  signal<N extends string, P>(
+  signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<RecordedSignalOutcome<SignalSent>>;
-  signal<N extends string, P, R>(
+  signal<N extends string, P, R, M extends MatchKey>(
     run: AnyDurableRunRef,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<RecordedSignalOutcome<SentAnswer<R>>>;
-  signalOrStart<I, O, E, N extends string, P, R>(
+  signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
-  signalOrStart<I, O, N extends string, P>(
+  signalOrStart<I, O, N extends string, P, M extends MatchKey>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   /** A recorded read of the state of another run. */
   state(run: AnyTaskRunRef): Promise<Found<TaskRunState> | NotRead<RecordedStateReason>>;
@@ -4673,10 +4689,10 @@ export interface GraphBuilder {
     },
   ): GraphChildNode<O>;
   /** A node that waits for a signal until `until` (> 0, counted from when the node is ready, or a future time). */
-  signalWait<N extends string, P>(
+  signalWait<N extends string, P, M extends MatchKey>(
     nodeId: string,
-    signal: SignalDefinition<N, P, never>,
-    options: NodeOptions & { readonly until: Duration | Date; readonly matchKey?: string | undefined },
+    signal: SignalDefinition<N, P, never, M>,
+    options: NodeOptions & { readonly until: Duration | Date } & MatchKeyOption<M>,
   ): SignalWaitNode<P>;
   /** A durable timer node that completes after `until` (> 0, counted from when its join holds, or a future time). */
   sleep(nodeId: string, until: Duration | Date, options?: NodeOptions): SleepNode;
@@ -4929,6 +4945,8 @@ export type CheckProblemCode =
   | "LIMITED_WORKFLOW_WITHOUT_DEADLINE"
   | "SIGNAL_NAME_RESERVED"
   | "GRAPH_SIGNAL_WAIT_OF_END_REQUEST"
+  | "SIGNAL_MATCH_KEY_MISSING"
+  | "SIGNAL_MATCH_KEY_NOT_TAKEN"
   | "ERROR_CODE_TEXT_INVALID"
   | "ERROR_CODE_REPEATED"
   | "ERROR_CODE_RESERVED"
@@ -5183,31 +5201,31 @@ export interface CallerTransaction<Conn extends CallerConnection = CallerConnect
     items: readonly KeyedStartItem<NoInfer<I>>[],
   ): Promise<TransactionKeyedStartBatchOutcome<GraphRunRef<I, O>>>;
   /** Held: the apply finds its run after the commit, so a signal to a run that the same transaction starts arrives. */
-  signal<N extends string, P>(
+  signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<TransactionSignalOutcome<SignalSent>>;
-  signal<N extends string, P, R>(
+  signal<N extends string, P, R, M extends MatchKey>(
     run: AnyDurableRunRef,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<TransactionSignalOutcome<SentAnswer<R>>>;
-  signalOrStart<I, O, E, N extends string, P, R>(
+  signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<TransactionSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
-  signalOrStart<I, O, N extends string, P>(
+  signalOrStart<I, O, N extends string, P, M extends MatchKey>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<TransactionSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   /** An unkeyed rerun, written with the transaction. */
   rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TransactionRerunTaskOutcome<TaskRunRef<I, O, E>>>;
@@ -5281,31 +5299,31 @@ export interface OutboxTransaction<Conn extends CallerConnection = CallerConnect
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
   ): Promise<OutboxKeyedStartBatchOutcome<GraphRunRef<I, O>>>;
-  signal<N extends string, P>(
+  signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<OutboxSignalOutcome<SignalSent>>;
-  signal<N extends string, P, R>(
+  signal<N extends string, P, R, M extends MatchKey>(
     run: AnyDurableRunRef,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<OutboxSignalOutcome<SentAnswer<R>>>;
-  signalOrStart<I, O, E, N extends string, P, R>(
+  signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<OutboxSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
-  signalOrStart<I, O, N extends string, P>(
+  signalOrStart<I, O, N extends string, P, M extends MatchKey>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<OutboxSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   rerun<R extends AnyRunRef>(source: R, options: CommandOptions): Promise<OutboxRerunOutcome<R>>;
   rerunKeyed<R extends AnyRunRef>(
@@ -6117,7 +6135,8 @@ export type SignalDeploy =
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "RUN_VALUE_UNREADABLE";
 export type SignalInvalid =
   | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL"
+  | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
 export type SignalFaults = TransientError<SignalTransient> | DeployError<SignalDeploy> | InvalidCall<SignalInvalid>;
 
 // profile signal_or_start
@@ -6149,7 +6168,8 @@ export type SignalOrStartInvalid =
   | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL";
+  | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL"
+  | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
 export type SignalOrStartFaults =
   | TransientError<SignalOrStartTransient> | DeployError<SignalOrStartDeploy> | InvalidCall<SignalOrStartInvalid>;
 
@@ -7177,7 +7197,8 @@ export type TxSignalDeploy =
   | "VALUE_CODEC_REFUSED" | "CALLER_CONNECTION_OTHER_DATABASE" | "RETENTION_CLASS_NOT_REGISTERED";
 export type TxSignalInvalid =
   | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+  | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL"
+  | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
 export type TxSignalCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -7210,7 +7231,8 @@ export type TxSignalOrStartInvalid =
   | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED" | "TIME_ZONE_MISSING"
-  | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL";
+  | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL"
+  | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
 export type TxSignalOrStartCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -7297,7 +7319,8 @@ export type OutboxCallInvalid =
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
   | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID"
   | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY" | "APP_DATABASE_NOT_IN_CONFIG"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL";
+  | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL"
+  | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
 export type OutboxCallCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -8033,7 +8056,8 @@ export type RecordedSendKeyedFaults = InvalidCall<RecordedSendKeyedInvalid>;
 // profile recorded_signal
 export type RecordedSignalInvalid =
   | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL"
+  | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
 export type RecordedSignalFaults = InvalidCall<RecordedSignalInvalid>;
 
 // profile recorded_signal_or_start
@@ -8041,7 +8065,8 @@ export type RecordedSignalOrStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED"
   | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "TEXT_NOT_UTF8" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL";
+  | "TEXT_NOT_UTF8" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL"
+  | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
 export type RecordedSignalOrStartFaults = InvalidCall<RecordedSignalOrStartInvalid>;
 
 // profile recorded_read
@@ -8206,13 +8231,14 @@ export type RunLimitApi = {
 };
 export type defineSignalApi = {
   /** Declares a signal. `reply` absent: the signal takes no reply. `bufferLimit` (1 to 10,000): how many signals of it
- * may wait in the buffer of one run. */
-  <const N extends string, P, R = never>(declaration: {
+ * may wait in the buffer of one run. `matchKey` (absent: `"NOT_TAKEN"`): whether each send and each wait gives a match key. */
+  <const N extends string, P, R = never, const M extends MatchKey = "NOT_TAKEN">(declaration: {
   readonly name: N;
   readonly payload: Schema<P>;
   readonly reply?: Schema<R> | undefined;
   readonly bufferLimit: number;
-}): SignalDefinition<N, P, R>;
+  readonly matchKey?: M | undefined;
+}): SignalDefinition<N, P, R, M>;
 };
 export type PatchApi = {
   (name: string): Patch;

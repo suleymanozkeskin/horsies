@@ -1,11 +1,11 @@
-"""The marks that horsies sets on classes of the author: the code of a declared error and the name and buffer limit
-of a signal. A mark is a class attribute, so a subclass of a marked class reads the mark of its base. One reader
+"""The marks that horsies sets on classes of the author: the code of a declared error, and the name, the buffer limit
+and the match key rule of a signal. A mark is a class attribute, so a subclass of a marked class reads the mark of its base. One reader
 and one writer per mark live here; no other module names the attributes."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol, cast, final
+from typing import Any, Literal, Protocol, cast, final
 
 from horsies._sites import SourceSite
 
@@ -18,9 +18,14 @@ class _ErrorCodeAsSet(Protocol):
     __horsies_error_code__: object
 
 
+type MatchKeyRule = Literal['NOT_TAKEN', 'REQUIRED']
+"""Whether the sends and the waits of a signal give a match key, as the core reads it (`horsies.MatchKey`)."""
+
+
 class _SignalMark(Protocol):
     __horsies_signal_name__: str
     __horsies_signal_buffer_limit__: int
+    __horsies_signal_match_key__: MatchKeyRule
     __horsies_signal_site__: object
 
 
@@ -67,6 +72,13 @@ def signal_buffer_limit_of(cls: type) -> int | None:
     return limit if isinstance(limit, int) else None
 
 
+def signal_match_key_rule_of(cls: type) -> MatchKeyRule:
+    """The declared match key rule of a signal class. `mark_signal` sets it with the name, so each class that has a name
+    has it."""
+    # SAFETY: the caller got the declared name of `cls`, and `mark_signal` sets the two marks together.
+    return cast('type[_SignalMark]', cls).__horsies_signal_match_key__
+
+
 def signal_site_of(cls: type) -> SourceSite | None:
     """The captured definition site of a signal class, or `None` when no site was captured."""
     site: Any = getattr(cls, '__horsies_signal_site__', None)
@@ -82,10 +94,14 @@ def signal_site_of(cls: type) -> SourceSite | None:
     return None
 
 
-def mark_signal(cls: type, name: str, buffer_limit: int, site: SourceSite | None = None) -> None:
-    """Sets the name, the buffer limit and the source site of a signal class. Overwrites a mark of the same class."""
+def mark_signal(
+    cls: type, name: str, buffer_limit: int, match_key: MatchKeyRule, site: SourceSite | None = None
+) -> None:
+    """Sets the name, the buffer limit, the match key rule and the source site of a signal class. Overwrites a mark of the
+    same class."""
     # SAFETY: `_SignalMark` declares the attributes that this function sets on the class.
     marked = cast('type[_SignalMark]', cls)
     marked.__horsies_signal_name__ = name
     marked.__horsies_signal_buffer_limit__ = buffer_limit
+    marked.__horsies_signal_match_key__ = match_key
     marked.__horsies_signal_site__ = site

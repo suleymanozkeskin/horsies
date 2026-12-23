@@ -9,7 +9,9 @@ use horsies::{SignalReceived, WaitMember, WorkflowContext};
 use crate::generated::interpreter::{
     MemberAnswer, Slot, WaitResult, first_of_1, first_of_2, first_of_3, first_of_4,
 };
-use crate::generated::palette_types::{GEN_ASK, GEN_NOTE, GEN_TIGHT, PaletteNodeValue};
+use crate::generated::palette_types::{
+    GEN_ASK, GEN_NOTE, GEN_TIGHT, KEYED_GEN_ASK, KEYED_GEN_NOTE, KEYED_GEN_TIGHT, PaletteNodeValue,
+};
 
 pub fn arrival_member(
     signal: &str,
@@ -17,15 +19,15 @@ pub fn arrival_member(
 ) -> WaitMember<SignalReceived<PaletteNodeValue, Infallible>> {
     match signal {
         "GenNote" => match match_key {
-            Some(key) => GEN_NOTE.arrival_matching(key),
+            Some(key) => KEYED_GEN_NOTE.arrival_matching(key),
             None => GEN_NOTE.arrival(),
         },
         "GenTight" => match match_key {
-            Some(key) => GEN_TIGHT.arrival_matching(key),
+            Some(key) => KEYED_GEN_TIGHT.arrival_matching(key),
             None => GEN_TIGHT.arrival(),
         },
         "GenAsk" => match match_key {
-            Some(key) => GEN_ASK.arrival_matching(key),
+            Some(key) => KEYED_GEN_ASK.arrival_matching(key),
             None => GEN_ASK.arrival(),
         },
         other => panic!("unknown signal {other}"),

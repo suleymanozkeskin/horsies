@@ -63,6 +63,7 @@ export const FrontierSignal = defineSignal({
   name: "cmp05_frontier_signal",
   payload: h.object({ label: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export const CATALOG_ID = "c1";

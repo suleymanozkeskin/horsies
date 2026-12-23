@@ -170,11 +170,12 @@ async fn signal_order(app: &Client, run: &FulfilOrderRef, order_id: &str) {
     let outcome = app
         .signal(
             run,
-            fulfilment::APPROVED
-                .with(Approved {
+            fulfilment::APPROVED.with_match_key(
+                Approved {
                     approver: "ops:approver".to_owned(),
-                })
-                .match_key(order_id),
+                },
+                order_id,
+            ),
         )
         .await;
     match outcome {
@@ -1397,11 +1398,12 @@ async fn obs_01_the_feed_holds_a_refused_version_move() {
     match app
         .signal(
             &run,
-            MOVE_GO
-                .with(MoveGo {
+            MOVE_GO.with_match_key(
+                MoveGo {
                     label: "m1".to_owned(),
-                })
-                .match_key("m1"),
+                },
+                "m1",
+            ),
         )
         .await
     {

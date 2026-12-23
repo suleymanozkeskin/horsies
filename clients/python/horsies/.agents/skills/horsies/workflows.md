@@ -219,13 +219,13 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> TaskResult[str
 
 ### Signals
 
-- Declare a signal class: a frozen dataclass that extends `Signal` (no reply) or `Signal[R]` (reply type `R`), under `@horsies.signal(name, buffer_limit=1..10000)`.
+- Declare a signal class: a frozen dataclass that extends `Signal` (no reply) or `Signal[R]` (reply type `R`), under `@horsies.signal(name, buffer_limit=1..10000, match_key=MatchKey.NOT_TAKEN)`.
   List it in `signals=(...)` of each workflow that waits for it.
-- Send: `await app.signal(run, Approval(by='ann'), match_key=None, dedup_key=None)`. A buffered signal waits until a wait takes it.
+- Send: `await app.signal(run, Approval(by='ann'), dedup_key=None)`. A buffered signal waits until a wait takes it.
   `dedup_key` makes a repeat of the same signal write nothing (`DUPLICATE`). The same key with another payload gives `NotSignaled(SignalDedupKeyConflict)`. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`.
 - `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts it with the signal.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.wait_reply(signaled.sent, max_wait=...)`. A signal with a reply goes only to a durable function.
-- `match_key` routes: `Approval.arrival(match_key='order-1')` takes only a signal sent with that key. With no `match_key`, a wait takes only signals sent with no key.
+- A match key routes a signal to the wait with the same key. Declare it: `@horsies.signal('paid', buffer_limit=5, match_key=horsies.MatchKey.REQUIRED)`. Each send and each wait then gives the key: `app.signal(run, Paid(...), match_key='order-1')`, `Paid.arrival(match_key='order-1')`. A signal with `MatchKey.NOT_TAKEN` (the default) takes none. A send of the other form gives `InvalidCall` (`SIGNAL_MATCH_KEY_MISSING`, `SIGNAL_MATCH_KEY_NOT_TAKEN`). A wait of the other form quarantines the run; in a graph, `horsies check` reports it.
 
 ### Published values
 

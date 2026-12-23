@@ -33,11 +33,11 @@ use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, CancelScope, Client,
     CommandOutcome, Config, Database, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, EndHook, EndRequest, Execution, FirstOf1, FirstOf2, FirstOf8, Graph,
-    GraphBuilder, GraphEnd, GraphSpec, HorsiesError, InvalidConfig, NoError, Reason, RelayWake,
-    Retention, RunLimit, RunStop, Schedule, SchedulePattern, Scheduler, SharedProcessSpec,
-    SharedThreadProcesses, Signal, SignalReceived, StepEndHookInput, StepOutcome,
-    StopRequestAnswer, Task, TaskCall, TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
-    blocking,
+    GraphBuilder, GraphEnd, GraphSpec, HorsiesError, InvalidConfig, MatchKeyRequired, NoError,
+    Reason, RelayWake, Retention, RunLimit, RunStop, Schedule, SchedulePattern, Scheduler,
+    SharedProcessSpec, SharedThreadProcesses, Signal, SignalReceived, StepEndHookInput,
+    StepOutcome, StopRequestAnswer, Task, TaskCall, TaskSpec, WhenFull, Worker, WorkflowContext,
+    WorkflowPolicy, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -63,8 +63,10 @@ pub const OUTBOX_POLL: Duration = Duration::from_millis(100);
 /// How often the scheduler polls due fire times: below the 1 s interval of the shortest schedule.
 const SCHEDULER_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-pub const GO: Signal<Go, Infallible> = Signal::new("sr_go", 4);
-pub const EXTRA: Signal<Go, Infallible> = Signal::new("sr_extra", 4);
+pub const GO: Signal<Go, Infallible, MatchKeyRequired> =
+    Signal::new("sr_go", 4).match_key_required();
+pub const EXTRA: Signal<Go, Infallible, MatchKeyRequired> =
+    Signal::new("sr_extra", 4).match_key_required();
 pub const LIMIT_ONE: RunLimit = RunLimit::new("sr_limit_one", 2, WhenFull::Refuse);
 pub const LIMIT_TWO: RunLimit = RunLimit::new("sr_limit_two", 3, WhenFull::Refuse);
 

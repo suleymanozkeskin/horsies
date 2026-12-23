@@ -294,7 +294,7 @@ pub async fn signals(app: &Client, run: WorkflowRunRef<Order, Receipt, OrderErro
     let sent = match app
         .signal(
             &run,
-            APPROVAL.with(Approval { approved: true }).match_key("a"),
+            APPROVAL_OF_ORDER.with_match_key(Approval { approved: true }, "a"),
         )
         .await
     {

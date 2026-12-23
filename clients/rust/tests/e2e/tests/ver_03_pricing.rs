@@ -227,10 +227,12 @@ async fn scenario() {
         let sent = app
             .signal(
                 run,
-                GO.with(Go {
-                    by: "ops".to_owned(),
-                })
-                .match_key(label),
+                GO.with_match_key(
+                    Go {
+                        by: "ops".to_owned(),
+                    },
+                    label,
+                ),
             )
             .await;
         match sent {
@@ -336,11 +338,12 @@ async fn scenario() {
     let sent = app
         .signal(
             &f_run,
-            BEGIN
-                .with(Begin {
+            BEGIN.with_match_key(
+                Begin {
                     by: "ops".to_owned(),
-                })
-                .match_key("F"),
+                },
+                "F",
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
@@ -386,10 +389,12 @@ async fn scenario() {
     let sent = app
         .signal(
             &child_ref,
-            GO.with(Go {
-                by: "ops".to_owned(),
-            })
-            .match_key("F-child"),
+            GO.with_match_key(
+                Go {
+                    by: "ops".to_owned(),
+                },
+                "F-child",
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
@@ -439,10 +444,12 @@ async fn scenario() {
     let sent = app
         .signal(
             &q_run,
-            GO.with(Go {
-                by: "ops".to_owned(),
-            })
-            .match_key("Q"),
+            GO.with_match_key(
+                Go {
+                    by: "ops".to_owned(),
+                },
+                "Q",
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
@@ -577,10 +584,12 @@ async fn scenario() {
     let sent = app
         .signal(
             &r_run,
-            GO.with(Go {
-                by: "ops".to_owned(),
-            })
-            .match_key("R"),
+            GO.with_match_key(
+                Go {
+                    by: "ops".to_owned(),
+                },
+                "R",
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");

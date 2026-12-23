@@ -91,6 +91,7 @@ export const approved = defineSignal({
   name: "approved",
   payload: h.object({ by: h.string() }),
   bufferLimit: 5,
+  matchKey: "REQUIRED",
 });
 
 export const checkout = defineDurableFunction({

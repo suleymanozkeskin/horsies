@@ -76,6 +76,9 @@ from tests.e2e.generated.palette_types import (
     GenNote,
     GenPublished,
     GenTight,
+    KeyedGenAsk,
+    KeyedGenNote,
+    KeyedGenTight,
     NodeValue,
     RunIn,
     RunSummary,
@@ -347,11 +350,11 @@ def build_workflows(
             case ArrivalMember(signal=signal, match_key=match_key):
                 match signal:
                     case 'GenNote':
-                        return GenNote.arrival(match_key=match_key)
+                        return GenNote.arrival() if match_key is None else KeyedGenNote.arrival(match_key=match_key)
                     case 'GenTight':
-                        return GenTight.arrival(match_key=match_key)
+                        return GenTight.arrival() if match_key is None else KeyedGenTight.arrival(match_key=match_key)
                     case 'GenAsk':
-                        return GenAsk.arrival(match_key=match_key)
+                        return GenAsk.arrival() if match_key is None else KeyedGenAsk.arrival(match_key=match_key)
         raise AssertionError(f'unknown wait member {member!r}')
 
     def wait_first_entry(ctx: horsies.WorkflowContext, state: RunState, stmt: WaitFirst, entry: JsonEntry) -> None:
@@ -542,9 +545,9 @@ def build_workflows(
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.signal:
             case 'GenNote':
-                return g.signal_wait(node.id, GenNote, until=units(node.until), match_key=node.match_key, waits_for=waits_for)
+                return g.signal_wait(node.id, GenNote if node.match_key is None else KeyedGenNote, until=units(node.until), match_key=node.match_key, waits_for=waits_for)
             case 'GenTight':
-                return g.signal_wait(node.id, GenTight, until=units(node.until), match_key=node.match_key, waits_for=waits_for)
+                return g.signal_wait(node.id, GenTight if node.match_key is None else KeyedGenTight, until=units(node.until), match_key=node.match_key, waits_for=waits_for)
             case _:
                 raise AssertionError(f'{node.id}: a graph takes no {node.signal} signal')
 

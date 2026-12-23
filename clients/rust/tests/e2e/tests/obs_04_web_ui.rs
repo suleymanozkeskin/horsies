@@ -481,11 +481,12 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     let sent = app
         .signal(
             &run,
-            obs::GO
-                .with(Go {
+            obs::GO.with_match_key(
+                Go {
                     label: label.to_owned(),
-                })
-                .match_key(label),
+                },
+                label,
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");

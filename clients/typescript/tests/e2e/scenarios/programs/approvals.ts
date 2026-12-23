@@ -41,6 +41,7 @@ export const ManagerApproval = defineSignal({
   name: "sig03_manager_approval",
   payload: h.object({ approver: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export const FinanceApproval = defineSignal({
@@ -53,6 +54,7 @@ export const RaceSignal = defineSignal({
   name: "sig03_race_signal",
   payload: h.object({ label: h.string() }),
   bufferLimit: 1,
+  matchKey: "REQUIRED",
 });
 
 export interface Expense {
