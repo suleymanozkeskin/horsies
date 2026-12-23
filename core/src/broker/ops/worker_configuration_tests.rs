@@ -79,11 +79,11 @@ async fn the_read_gives_back_what_the_registration_wrote() {
         ..configuration()
     };
     for started in [
-        StartedConfiguration::OfProfile(configuration()),
-        StartedConfiguration::OfProfile(no_workflow),
+        StartedConfiguration::OfProfile(Box::new(configuration())),
+        StartedConfiguration::OfProfile(Box::new(no_workflow)),
         StartedConfiguration::NoProfile,
     ] {
-        let worker_id = register(&fx, started).await;
+        let worker_id = register(&fx, started.clone()).await;
         let read = read_worker_start(&fx.core, StatementLog::Off, worker_id)
             .await
             .expect("read the worker");
@@ -106,7 +106,11 @@ async fn the_read_gives_back_what_the_registration_wrote() {
 #[tokio::test]
 async fn the_table_refuses_a_part_of_a_configuration_and_a_value_below_its_bound() {
     let fx = TaskSendFixture::new().await;
-    let whole = register(&fx, StartedConfiguration::OfProfile(configuration())).await;
+    let whole = register(
+        &fx,
+        StartedConfiguration::OfProfile(Box::new(configuration())),
+    )
+    .await;
     let none = register(&fx, StartedConfiguration::NoProfile).await;
     let client = crate::test_support::connect(fx.pool.url()).await;
     for (worker_id, change, constraint) in [

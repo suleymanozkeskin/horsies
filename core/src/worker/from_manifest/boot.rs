@@ -345,7 +345,9 @@ pub(super) fn registration_of(
             death_span: plan.timing.death_span(),
             settle_span: plan.timing.settle_span(),
             claim_lease: plan.claim_lease,
-            configuration: StartedConfiguration::OfProfile(started_configuration_of(plan)),
+            configuration: StartedConfiguration::OfProfile(Box::new(started_configuration_of(
+                plan,
+            ))),
         },
         prefetch_buffer: plan.prefetch_buffer,
         retention_classes: definitions.retention_classes.clone(),

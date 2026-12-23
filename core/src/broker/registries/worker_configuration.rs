@@ -72,9 +72,9 @@ pub struct WorkerConfiguration {
     pub turns: TurnsConfiguration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartedConfiguration {
-    OfProfile(WorkerConfiguration),
+    OfProfile(Box<WorkerConfiguration>),
     /// The owner of the runs of a test runtime: it registers as a worker, and it
     /// has no profile and no child process. The declaration of a live check has
     /// none too, and it registers no worker.

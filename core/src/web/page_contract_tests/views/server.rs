@@ -261,7 +261,7 @@ fn worker_start() -> WorkerStart {
     WorkerStart {
         death_span: Duration::from_secs(185),
         claim_lease: Duration::from_secs(60),
-        configuration: StartedConfiguration::OfProfile(WorkerConfiguration {
+        configuration: StartedConfiguration::OfProfile(Box::new(WorkerConfiguration {
             beat_interval: Duration::from_secs(30),
             self_stop_after: Duration::from_secs(120),
             drain_timeout: Duration::from_secs(300),
@@ -282,7 +282,7 @@ fn worker_start() -> WorkerStart {
                 time_limit: Duration::from_secs(60),
                 crash_limit: 3,
             }),
-        }),
+        })),
         queues: vec![queue("reports", 10), queue("default", 50)],
     }
 }

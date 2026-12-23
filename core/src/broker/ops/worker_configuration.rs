@@ -150,7 +150,7 @@ fn start_of(row: &Row) -> Result<WorkerStart, RowDecodeError> {
         // The CHECK of the table sets the columns of the configuration together.
         configuration: match beat {
             None => StartedConfiguration::NoProfile,
-            Some(_) => StartedConfiguration::OfProfile(configuration_of(row)?),
+            Some(_) => StartedConfiguration::OfProfile(Box::new(configuration_of(row)?)),
         },
         queues: names
             .into_iter()
