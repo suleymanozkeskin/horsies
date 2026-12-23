@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { reasonCounts } from '@/components/views/quarantines-view';
+import { reasonCounts } from '@/components/views/quarantine-reasons';
 import { SchedulesView } from '@/components/views/schedules-view';
 import { valueText } from '@/components/views/task-detail';
 import { livenessChip, WorkersView } from '@/components/views/workers-view';
@@ -69,12 +69,12 @@ describe('the task runs view', () => {
   });
 });
 
-describe('the durable functions view', () => {
+describe('the workflows page', () => {
   it('shows the quarantine of a run in words, with its steps and its key', async () => {
     stubServer({ '/workflows': page([workflowEntry]), [`/workflows/${RUN_ID}`]: workflowDetail });
     renderPage('/workflows');
 
-    fireEvent.click(await screen.findByRole('link', { name: 'onboarding' }));
+    fireEvent.click(await screen.findByRole('link', { name: /onboarding/ }));
 
     expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
     expect(screen.getByText(/Quarantined: journal mismatch/)).toBeTruthy();
@@ -101,50 +101,57 @@ describe('the durable functions view', () => {
       '/tasks/tr_task-run': taskDetail,
     });
     renderPage('/workflows');
-    fireEvent.click(await screen.findByRole('link', { name: 'onboarding' }));
+    fireEvent.click(await screen.findByRole('link', { name: /onboarding/ }));
 
     fireEvent.click(await screen.findByText(/Open child run/));
     expect(await screen.findByRole('heading', { name: 'ship_order' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('link', { name: 'onboarding' }));
+    const trail = screen.getByRole('navigation', { name: 'Opened runs' });
+    fireEvent.click(within(trail).getByText('onboarding'));
     expect(await screen.findByRole('heading', { name: 'onboarding' })).toBeTruthy();
 
     fireEvent.click(await screen.findByText(/Open task run/));
     expect(await screen.findByLabelText('Task run detail')).toBeTruthy();
   });
 
-  it('filters by form through the query of the route', async () => {
-    const server = stubServer({ '/workflows': page([workflowEntry]) });
-    renderPage('/workflows');
-    await screen.findByRole('link', { name: 'onboarding' });
+  it('shows the newest run beside the list before the reader opens one', async () => {
+    stubServer({ '/workflows': page([workflowEntry]), [`/workflows/${RUN_ID}`]: workflowDetail });
+    const { address } = renderPage('/workflows');
 
-    fireEvent.change(screen.getByLabelText('form'), { target: { value: 'GRAPH' } });
-
-    await waitFor(() => expect(calledUrls(server).some(url => url.includes('form=GRAPH'))).toBe(true));
+    expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
+    expect(address()).toBe('/workflows');
   });
-});
 
-describe('the quarantines view', () => {
-  it('counts the loaded runs by reason, most first', () => {
+  it('asks for the runs of a form and of a state that the reader chooses', async () => {
+    const server = stubServer({ '/workflows': page([workflowEntry]), '/names': { names: ['onboarding'], truncated: false } });
+    renderPage('/workflows');
+    const choose = async (filter: string, choice: string): Promise<void> => {
+      fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^${filter}`) }));
+      fireEvent.click(await screen.findByRole('option', { name: choice }));
+    };
+
+    await choose('form', 'graph');
+    await waitFor(() => expect(calledUrls(server).some(url => url.includes('form=GRAPH'))).toBe(true));
+    await choose('state', 'failed');
+    await waitFor(() => expect(calledUrls(server).some(url => url.includes('state=FAILED'))).toBe(true));
+  });
+
+  it('lists the quarantined runs with their reasons, and a bar for each reason', async () => {
+    stubServer({ '/workflows': page([]), '/quarantines': page(quarantines), '/names': { names: [], truncated: false } });
+    renderPage('/workflows');
+    fireEvent.click(await screen.findByRole('button', { name: /^state/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'quarantined' }));
+
+    expect((await screen.findByLabelText('Quarantines by reason')).children).toHaveLength(2);
+    const rows = within(await screen.findByRole('list', { name: 'Workflow runs' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(quarantines.length);
+    expect(rows.some(row => row.textContent?.includes('segment full'))).toBe(true);
+  });
+
+  it('counts the loaded quarantines by reason, most first', () => {
     expect(reasonCounts(quarantines)).toEqual([
       { reason: 'JOURNAL_MISMATCH', count: 2 },
       { reason: 'SEGMENT_FULL', count: 1 },
     ]);
-  });
-
-  it('draws one bar per reason and one row per run', async () => {
-    stubServer({ '/quarantines': page(quarantines) });
-    renderPage('/quarantines');
-
-    expect(await screen.findByLabelText('Quarantines by reason')).toBeTruthy();
-    expect(screen.getAllByRole('row')).toHaveLength(1 + quarantines.length);
-    expect(screen.getByText('the segment holds 500 steps')).toBeTruthy();
-  });
-
-  it('says that nothing is quarantined', async () => {
-    stubServer({ '/quarantines': page([]) });
-    renderPage('/quarantines');
-
-    expect(await screen.findByText('No run is quarantined.')).toBeTruthy();
   });
 });
 

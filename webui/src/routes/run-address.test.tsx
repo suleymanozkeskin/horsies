@@ -1,10 +1,10 @@
 // The address of a run, through the routes of the page: an address opens its
 // run, and a run that a reader opens gets its address.
 
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { runSummary, taskDetail, taskEntry, workflowDetail, workflowEntry } from '@/test/fixtures';
+import { taskDetail, taskEntry, workflowDetail, workflowEntry } from '@/test/fixtures';
 import { recentTasks } from '@/test/server-views';
 import { calledUrls, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
@@ -52,14 +52,14 @@ describe('the address of a run', () => {
     expect(await screen.findByLabelText('Task run detail')).toBeTruthy();
   });
 
-  it('leads from an opened address back to the list of its page', async () => {
-    stubServer({ ...answers, '/runs': page([runSummary]) });
+  it('leads to the page of the kind of the run, and from there back to its list', async () => {
+    stubServer(answers);
     const { address } = renderPage(`/runs/${PARENT}`);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Back to the list' }));
 
-    expect(await screen.findByRole('link', { name: runSummary.name })).toBeTruthy();
-    expect(address()).toBe('/runs');
+    expect(await screen.findByRole('link', { name: /onboarding/ })).toBeTruthy();
+    expect(address()).toBe('/workflows');
   });
 
   it('says why a text is no run id, and asks the server nothing for it', async () => {
@@ -87,25 +87,29 @@ describe('the address of a run', () => {
 });
 
 describe('a run that the reader opens from a list', () => {
+  const listed = async (): Promise<HTMLElement> =>
+    within(await screen.findByRole('list', { name: 'Workflow runs' })).findByRole('link', { name: /onboarding/ });
+
   it('has its address, and the way back in the browser finds the list with its filter', async () => {
     stubServer(answers);
     const { address, history } = renderPage('/workflows');
-    fireEvent.change(await screen.findByLabelText('form'), { target: { value: 'GRAPH' } });
-    fireEvent.click(await screen.findByRole('link', { name: 'onboarding' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^form/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'graph' }));
+    fireEvent.click(await listed());
 
     expect(await screen.findByRole('heading', { name: 'onboarding' })).toBeTruthy();
     expect(address()).toBe(`/workflows/${PARENT}`);
 
     act(() => history.back());
     await waitFor(() => expect(address()).toBe('/workflows'));
-    expect(await screen.findByRole('link', { name: 'onboarding' })).toBeTruthy();
-    expect((screen.getByLabelText('form') as HTMLSelectElement).value).toBe('GRAPH');
+    expect(await listed()).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^form/ }).textContent).toBe('graph');
   });
 
   it('keeps the trail of the opened runs through the way back and forward', async () => {
     stubServer(answers);
     const { address, history } = renderPage('/workflows');
-    fireEvent.click(await screen.findByRole('link', { name: 'onboarding' }));
+    fireEvent.click(await listed());
     fireEvent.click(await screen.findByRole('link', { name: /^Open child run/ }));
     const trail = () => screen.getByRole('navigation', { name: 'Opened runs' }).textContent;
 
@@ -126,7 +130,7 @@ describe('a run that the reader opens from a list', () => {
   it('leaves a click with a held key to the browser, which follows the address of the run', async () => {
     stubServer(answers);
     const { address } = renderPage('/workflows');
-    const link = await screen.findByRole('link', { name: 'onboarding' });
+    const link = await listed();
 
     expect(link.getAttribute('href')).toBe(`/runs/${PARENT}`);
     for (const held of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { button: 1 }]) {

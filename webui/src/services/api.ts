@@ -13,6 +13,7 @@ import type {
   Quarantine,
   RunLimit,
   TaskDetail,
+  NameList,
   RecentTasks,
   TaskEntry,
   WorkerFactsRead,
@@ -29,6 +30,9 @@ export const listTasks = (params: QueryParams): Promise<Page<TaskEntry>> =>
 /** The newest task runs, counted, filtered and sorted. */
 export const getRecentTasks = (params: QueryParams): Promise<RecentTasks> =>
   apiGet<RecentTasks>('/tasks/recent-summary', params);
+
+/** The registered names of one kind, for a filter. */
+export const getNames = (kind: 'TASK' | 'WORKFLOW'): Promise<NameList> => apiGet<NameList>('/names', { kind });
 
 export const getTask = (id: string): Promise<TaskDetail> =>
   apiGet<TaskDetail>(`/tasks/${encodeURIComponent(id)}`);
