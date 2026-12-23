@@ -1013,16 +1013,7 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => return self.replayed_reply(&row),
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let stored_value = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            plain_value,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Reply,
-            },
-            Some(self.stored_value_limit),
-        )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_reply_value(&err)))?;
+        let stored_value = self.stored_reply_value(plain_value)?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -1077,6 +1068,23 @@ impl DurableContext {
         self.finish_recorded_call(tx, write, notices, deadline)
             .await?;
         Ok(RecordedReply::Replied)
+    }
+
+    /// The reply value `plain_value` as the record stores it.
+    ///
+    /// Errors: the call is refused when the value does not encode or is above the
+    /// stored value limit.
+    fn stored_reply_value(&self, plain_value: &[u8]) -> Result<Vec<u8>, DurableBodyError> {
+        encode_stored_bytes(
+            Some(self.codec.as_ref()),
+            plain_value,
+            &CodecContext {
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
+                role: CodecRole::Reply,
+            },
+            Some(self.stored_value_limit),
+        )
+        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_reply_value(&err)))
     }
 
     /// The answer of a replayed reply step. A completed step is the reply:
