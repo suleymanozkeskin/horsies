@@ -230,6 +230,26 @@ first run: COMPLETED
 
 `RunFilter.taskRuns` lists no completed run. Read the completed task runs from the event feed.
 
+A row holds the id of its run and its `form`. Make the ref from both, and act on it: no read for each run is needed.
+
+```ts title="pause_listed.ts"
+import { DurableRunRef, GraphRunRef, Horsies, RunFilter } from "horsies";
+
+export async function pauseListed(app: Horsies, workflow: string): Promise<void> {
+  const listed = await app.ops.listRuns(RunFilter.workflowRuns({ workflow }), { pageSize: 100 });
+  if (listed.kind !== "FOUND") throw new Error(`list not read: ${listed.reason.code}`);
+
+  for (const row of listed.value.items) {
+    if (row.kind !== "WORKFLOW") continue;
+    const run = row.form === "GRAPH" ? GraphRunRef.ofId(row.run) : DurableRunRef.ofId(row.run);
+    const paused = await app.pause(run, { reason: "maintenance" });
+    console.log(row.run.toText(), paused.kind);
+  }
+}
+```
+
+`TaskRunRef.ofId(row.run)` makes the ref of a task row. A ref from `ofId` leaves the values encoded. When you have the definition, `definition.ref(row.run)` gives a typed ref.
+
 ## `app.ops.health()`
 
 The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) or `WORKER_WITHOUT_SNAPSHOT` (registered, not yet reported and no snapshot yet; this covers its first boot until its partition coverage pass returns).

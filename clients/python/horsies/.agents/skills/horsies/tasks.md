@@ -173,7 +173,7 @@ async def sync_account(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[
 - `Retention.days(n)` (1 to 18,250) or `Retention.forever()` sets how long an ended run is kept. `Definitions(default_retention=...)` sets the default.
 - A `RunLimit` bounds the open runs under one name. `when_full=WhenFull.WAIT` queues the run in arrival order (bounded by its deadline).
   `WhenFull.REFUSE` gives `NotSent(RunLimitFull)` and writes nothing. `per_key` limits per key of the input. `per_creating_run` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
-  `place_reuse_delay=` keeps a place taken for at least that time after it was taken. It is not a pause between two runs: for a pause, the body waits at its end.
+  `place_reuse_delay=` is the least time from the start of one run to the start of the next in the same place. It counts from the take of the place, so it is no pause after the end: a run that takes longer than the delay (a batch of variable length) is followed at once. For a gap from end to start, the body sleeps at its end.
 - Change the live bound with `app.limits.set_max_open(...)`. See `monitoring.md`.
 
 ## The attempt

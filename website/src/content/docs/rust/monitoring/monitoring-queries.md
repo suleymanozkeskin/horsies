@@ -89,6 +89,7 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`. A bounded scan can give a short or empty page while `next_page` is set (`RunPage::scan_limit_reached`): keep paging.
 - Completed task runs are not in the list: read them from the event feed. Pass `.before(..)` from `app.ops().database_time().await` to pin a snapshot while you page.
 - `RunSummary` is `RunSummary::Task(..)` or `RunSummary::Workflow(..)`; a `match` on it names both.
+- A workflow row holds the id of its run and its `form`. Act on it with a ref from both, with no read for each run: `DurableRunRef::of_id(row.run)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run)` for `WorkflowForm::Graph`. `TaskRunRef::of_id(row.run)` is the ref of a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 
 ## Event Feed
 
