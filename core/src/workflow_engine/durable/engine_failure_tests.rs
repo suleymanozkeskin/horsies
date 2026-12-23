@@ -161,7 +161,8 @@ impl RefusedCall {
                 RefusedWrite::step("UPDATE", "NEW.step_seq = 1 AND NEW.state = 4")
             }
             Self::StopSteps | Self::Wait => RefusedWrite::step("INSERT", "NEW.step_seq = 2"),
-            Self::Suspend => RefusedWrite::wake_up_end("NEW.ended_how = 1"),
+            // The run waits for a time, so its wake-up ends re-armed.
+            Self::Suspend => RefusedWrite::wake_up_end("NEW.ended_how = 2"),
             Self::Return | Self::DeclaredError => RefusedWrite::wake_up_end("NEW.ended_how = 4"),
             Self::NewSegment => RefusedWrite::wake_up_end("NEW.ended_how = 6"),
         }

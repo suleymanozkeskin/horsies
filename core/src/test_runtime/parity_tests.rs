@@ -159,13 +159,9 @@ const MEANT_DIFFERENCES: [MeantDifference; 6] = [
                  a worker",
     },
     MeantDifference {
-        shown_by: ShownBy::Rows {
-            case: DIES_IN_ITS_BODY,
-            facts: &[Fact::Bodies],
-        },
-        reason:
-            "the crash point of the runtime ends the attempt in place of its body, so the body \
-                 has no effect",
+        shown_by: ShownBy::NoCase("the body of the case makes no effect after its child dies"),
+        reason: "the child of the runtime dies after its body ran to its end, and a child process \
+                 of a worker dies in the middle of its body",
     },
     MeantDifference {
         shown_by: ShownBy::Rows {

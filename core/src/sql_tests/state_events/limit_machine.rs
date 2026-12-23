@@ -18,7 +18,7 @@ use super::limit_table::{
     limit_events, limit_starts, limit_table, Deadline, Holder, LimitAnswer, LimitEvent, LimitStart,
     LimitState, LimitedRun, ParentCancel, Place,
 };
-use super::run_rows::{ending_of, run_state_of};
+use super::run_rows::{ending_of, paused_by, run_state_of};
 use super::run_starts::RunStart;
 use super::run_table::{Does, ParentCommand, RunAnswer, RunEvent};
 use super::run_world::{end_of, LimitOfTheWalk, RunSubject, RunWorld, WalkWorkflow};
@@ -36,7 +36,7 @@ const SETTLE_STEPS: usize = 10;
 
 /// The run, its entry, and who stands where at the run limit.
 const READ_LIMITED_RUN: &str = "\
-SELECT r.state, r.intended_end, r.ending_task_policy, \
+SELECT r.state, r.pause_reason, r.intended_end, r.ending_task_policy, \
        r.deadline <= horsies.horsies_now() AS deadline_has_passed, \
        r.wake_up_generation IS NOT NULL AS had_a_wake_up, \
        EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
@@ -170,9 +170,11 @@ impl LimitMachine {
         let state = run_state_of(row.get("state"))?;
         let standing = match state {
             WorkflowRunState::Active => Standing::Active,
-            WorkflowRunState::Paused => Standing::Paused,
+            WorkflowRunState::Paused => Standing::Paused(paused_by(&row)?),
             WorkflowRunState::Quarantined => Standing::Quarantined,
-            WorkflowRunState::QuarantinedWhilePaused => Standing::QuarantinedWhilePaused,
+            WorkflowRunState::QuarantinedWhilePaused => {
+                Standing::QuarantinedWhilePaused(paused_by(&row)?)
+            }
             WorkflowRunState::Ending => Standing::Ending(ending_of(&row)?),
             WorkflowRunState::QuarantinedWhileEnding => {
                 Standing::QuarantinedWhileEnding(ending_of(&row)?)
@@ -276,9 +278,9 @@ const fn ending_policy(standing: Standing) -> Option<RunningSteps> {
             Some(ending.running_steps)
         }
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => None,
+        | Standing::QuarantinedWhilePaused(_) => None,
     }
 }
 

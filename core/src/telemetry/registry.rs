@@ -59,9 +59,9 @@
 //!
 //! The bound of the closed-label series is the sum, over the counters, of
 //! the product of the sizes of their label sets (`catalog_snapshot.txt`):
-//! 181 series of 25 worker counters, at most 54 for one counter
+//! 183 series of 25 worker counters, at most 54 for one counter
 //! (`horsies.worker.children.replaced`: 3 execution classes × 18 reasons),
-//! and 7 series of the fleet collector counter. A test holds these numbers,
+//! and 8 series of the fleet collector counter. A test holds these numbers,
 //! and that each product is under [`MAX_SERIES_PER_METRIC`], so a zero
 //! series never takes the place of a sampled series.
 //! `horsies.telemetry.series.dropped` has one series per metric of the
