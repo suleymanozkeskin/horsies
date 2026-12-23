@@ -306,8 +306,6 @@ pub enum SpawnRefused {
     AttemptEnded,
     /// The attempt has `bound` pieces of work alive already. Wait for one of them.
     TooMuchWork { bound: usize },
-    /// No run holds the attempt, so nothing waits for its work.
-    NoRun,
 }
 impl std::fmt::Display for SpawnRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

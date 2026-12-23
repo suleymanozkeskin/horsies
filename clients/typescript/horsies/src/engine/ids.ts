@@ -288,6 +288,11 @@ export function makeHeldDeferredCall(
   return makeDeferredCall(call.text, verb, runsOf, targetDef, signalDef);
 }
 
+/** The members that give the text form of an id or a token: `toText()`, and `toJSON()` for `JSON.stringify`. Pure. */
+function textForm(text: string): { readonly toText: () => string; readonly toJSON: () => string } {
+  return { toText: () => text, toJSON: () => text };
+}
+
 /** Build a branded `TaskRunId` from its canonical UUID or text form. */
 export function makeTaskRunIdFromUuid(uuid: string): TaskRunIdType {
   const formatted = unwrapSync("formatTaskRunId", () => getAddon().formatTaskRunId(uuid));
@@ -313,9 +318,7 @@ function makeTaskRunIdRaw(text: string, uuid?: string): TaskRunIdType {
     kind: "TASK_RUN_ID" as const,
     _text: text,
     _uuid: uuid,
-    toText(): string {
-      return text;
-    },
+    ...textForm(text),
   };
 
   return Object.freeze(obj);
@@ -368,9 +371,7 @@ function makeWorkflowRunIdRaw(text: string, uuid?: string): WorkflowRunIdType {
     kind: "WORKFLOW_RUN_ID" as const,
     _text: text,
     _uuid: uuid,
-    toText(): string {
-      return text;
-    },
+    ...textForm(text),
   };
 
   return Object.freeze(obj);
@@ -401,9 +402,7 @@ export function workflowRunIdToUuid(id: WorkflowRunIdType): string {
 export function makeQuarantineId(text: string): QuarantineIdType {
   return Object.freeze({
     [brand]: "QuarantineId" as const,
-    toText(): string {
-      return text;
-    },
+    ...textForm(text),
   });
 }
 
@@ -432,9 +431,7 @@ export function makeWorkerId(workerNumber: number): WorkerIdType {
   return Object.freeze({
     [brand]: "WorkerId" as const,
     _workerNumber: workerNumber,
-    toText(): string {
-      return text;
-    },
+    ...textForm(text),
   });
 }
 
@@ -442,9 +439,7 @@ export function makeWorkerIdFromText(text: string, workerNumber?: number): Worke
   return Object.freeze({
     [brand]: "WorkerId" as const,
     _workerNumber: workerNumber,
-    toText(): string {
-      return text;
-    },
+    ...textForm(text),
   });
 }
 
@@ -468,18 +463,14 @@ export function workerIdToNumber(id: WorkerIdType): number {
 export function makeFeedPosition(text: string): FeedPositionType {
   return Object.freeze({
     [brand]: "FeedPosition" as const,
-    toText(): string {
-      return text;
-    },
+    ...textForm(text),
   });
 }
 
 export function makeChangeToken(text: string): ChangeTokenType {
   return Object.freeze({
     [brand]: "ChangeToken" as const,
-    toText(): string {
-      return text;
-    },
+    ...textForm(text),
   });
 }
 
@@ -529,9 +520,7 @@ function changeTokenOfText(formatted: NativeTextOutcome): ChangeTokenType {
 export function makePageCursor(text: string): PageCursorType {
   return Object.freeze({
     [brand]: "PageCursor" as const,
-    toText(): string {
-      return text;
-    },
+    ...textForm(text),
   });
 }
 
@@ -1074,6 +1063,7 @@ registerRefusalIdMakers({
   quarantineId: makeQuarantineId,
   quarantineIdFromParts: makeQuarantineIdFromParts,
   workflowRunUuid: workflowRunIdToUuid,
+  feedPosition: makeFeedPosition,
 });
 
 registerLostCallParser(parseLostCallText);
