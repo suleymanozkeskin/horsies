@@ -55,6 +55,10 @@ describe('the phases of the attempts', () => {
     ]);
   });
 
+  it('have no wait for a step that runs inside a turn, which was claimed before the step was due', () => {
+    expect(texts([attempt({ claimed_at: at(1), began_at: at(5), ended_at: at(6) })], 99, 5)).toEqual(['0 running 5-6']);
+  });
+
   it('of a live attempt go on until now', () => {
     const live = (facts: Partial<Attempt>): Attempt =>
       attempt({ attempt: 2, status: { kind: 'live', state: 'BEGUN' }, ...facts });

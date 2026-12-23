@@ -4,8 +4,10 @@ import type { ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
 import { markStyle, type KeyItem } from '@/components/views/shared';
+import { useNow } from '@/hooks/use-now';
 import { formatRelative } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
+import { instantMs } from '@/lib/time-text';
 import type { ChildFacts, ChildState, ExecutionMode, WorkerSnapshot } from '@/types/api';
 
 const BUSY: KeyItem = { label: 'seat, busy', color: 'var(--info)', hint: 'The seat holds a running attempt or a running turn.' };
@@ -78,5 +80,23 @@ export function ChildProcesses({ snapshot }: { snapshot: WorkerSnapshot }): Reac
         <ChildBox key={child.pid} child={child} seats={seatsOfChild(snapshot, child)} />
       ))}
     </ul>
+  );
+}
+
+const AGE_TICK_MS = 1_000;
+
+/** How old the seats on the screen are: a worker writes them with its
+ * snapshot. `snapshots`: the times of the snapshots that the seats are from. */
+export function SeatsAge({ snapshots }: { snapshots: readonly string[] }): ReactNode {
+  const nowMs = useNow(AGE_TICK_MS);
+  if (snapshots.length === 0) {
+    return null;
+  }
+  const seconds = Math.max(Math.round((nowMs - Math.min(...snapshots.map(instantMs))) / 1_000), 0);
+  return (
+    <Hint text="Each worker writes its seats in a snapshot from time to time. The queues are read live, so the two can differ.">
+      , {snapshots.length === 1 ? '' : 'up to '}
+      {seconds}s ago
+    </Hint>
   );
 }
