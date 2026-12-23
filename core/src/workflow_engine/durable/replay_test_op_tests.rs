@@ -406,6 +406,52 @@ async fn a_changed_body_gives_a_group_with_the_first_difference() {
     assert_eq!(journal_size(&fx).await, before, "the replay wrote a row");
 }
 
+/// A replay test reports and changes nothing. So the body of a run that does not fit
+/// sees a suspend, at the call that differs and at each later one: a client logs no
+/// failure of the body. The test writes one record for the run.
+#[tokio::test]
+async fn a_run_that_does_not_fit_gives_one_record_and_its_body_sees_a_suspend() {
+    let fx = DurableFixture::new().await;
+    let run = live_run(&fx).await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_by_the_body = Arc::clone(&seen);
+    let body: Arc<dyn DurableBody> =
+        Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let seen = Arc::clone(&seen_by_the_body);
+            Box::pin(async move {
+                assert!(ctx.is_replay_test());
+                for _ in 0..2 {
+                    let request = DurableTaskRequest::new(CHANGED_TASK, b"\"x\"".to_vec());
+                    let suspended = matches!(
+                        ctx.run_step(request).await,
+                        Err(DurableBodyError::Suspend(_))
+                    );
+                    seen.lock().expect("the replies").push(suspended);
+                }
+                Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+            })
+        });
+    let capture = crate::test_support::LogCapture::new();
+    let capturing = capture.set_default();
+
+    let report = replay(&fx, code_with(Some(body)), 10)
+        .await
+        .expect("the replay runs");
+
+    drop(capturing);
+    assert_eq!(report.groups.len(), 1, "{report:?}");
+    assert_eq!(*seen.lock().expect("the replies"), [true, true]);
+    let records = capture.lines_starting(
+        tracing::Level::WARN,
+        "the replay test changed nothing and found: the run does not fit this build",
+    );
+    let [record] = records.as_slice() else {
+        panic!("one record for the run, got {records:?}");
+    };
+    let run = run.to_string();
+    assert_eq!(record.field("workflow_run_id"), Some(run.as_str()));
+}
+
 /// The kind of a step that runs inside its wake-up.
 #[derive(Debug, Clone, Copy)]
 enum StepInWakeUp {

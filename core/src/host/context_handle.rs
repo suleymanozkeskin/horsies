@@ -32,8 +32,8 @@ use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::worker::executor::child_host::WakeUpBodyScope;
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, InvalidDurableCall, RecordSlot,
-    WorkflowRunOrigin,
+    DurableBodyError, DurableBodyResult, DurableContext, DurableSuspendReason,
+    DurableSuspendSignal, InvalidDurableCall, RecordSlot, WorkflowRunOrigin,
 };
 use crate::workflow_engine::quarantine::detail::DetailText;
 use crate::workflow_engine::quarantine::live_call::CodeAtStep;
@@ -165,6 +165,9 @@ struct SealRecord {
     swallowed: Option<QuarantineDetail>,
     /// The first failure of a call that ends the wake-up.
     failed: FailureSlot,
+    /// The suspend that the body of a replay test sees in place of that failure.
+    /// A wake-up has none: its body sees the failure.
+    shown_to_a_replay_test: Option<DurableSuspendSignal>,
 }
 
 impl SealRecord {
@@ -179,9 +182,18 @@ impl SealRecord {
     fn reply_of_a_later_call(&self) -> Option<DurableBodyError> {
         match (self.stopped_at, &self.failed) {
             (Some(step_seq), _) => Some(DurableBodyError::WakeUpTimeLimit { step_seq }),
-            (None, FailureSlot::Kept(failure)) => Some(failure.reply_for_body()),
+            (None, FailureSlot::Kept(failure)) => Some(self.shown(failure)),
             (None, FailureSlot::Settled) => Some(DurableBodyError::LostClaim),
             (None, FailureSlot::Clear) => None,
+        }
+    }
+
+    /// What the body sees of `failure`: the failure itself, or a suspend in a
+    /// replay test. Pure.
+    fn shown(&self, failure: &EndingFailure) -> DurableBodyError {
+        match &self.shown_to_a_replay_test {
+            Some(suspend) => DurableBodyError::Suspend(suspend.clone()),
+            None => failure.reply_for_body(),
         }
     }
 
@@ -305,9 +317,23 @@ impl ContextCell {
     /// wake-up, and arms the flag that the engine reads after a pending poll of
     /// the body. Gives what the body sees: [`EndingFailure::reply_for_body`],
     /// written from a reference before the move.
+    ///
+    /// The body of a replay test sees a suspend. A replay test changes nothing, and
+    /// its report names the failure: a body that got it would raise it, and the
+    /// client would log a defect of a run that goes on.
     fn keep(&self, failure: EndingFailure) -> DurableBodyError {
-        let seen = failure.reply_for_body();
-        self.seal_record().keep_first(failure);
+        let mut record = self.seal_record();
+        if self.services.is_replay_test() && record.shown_to_a_replay_test.is_none() {
+            record.shown_to_a_replay_test = Some(DurableSuspendSignal {
+                step_seq: self.last_step_seq.load(Ordering::Acquire),
+                wake_up_generation: None,
+                reason: DurableSuspendReason::WaitingOnStep,
+                next_due_at: None,
+            });
+        }
+        let seen = record.shown(&failure);
+        record.keep_first(failure);
+        drop(record);
         self.suspend.arm();
         seen
     }
@@ -437,6 +463,12 @@ impl DurableContextHandle {
     /// The id of the workflow run of this wake-up.
     pub fn workflow_run_id(&self) -> Uuid {
         self.inner.workflow_run_id
+    }
+
+    /// Whether the body runs in a replay test: it changes nothing, and the report
+    /// of the test has what it found.
+    pub fn is_replay_test(&self) -> bool {
+        self.inner.services.is_replay_test()
     }
 
     /// The step sequence of the last context call of this wake-up.
