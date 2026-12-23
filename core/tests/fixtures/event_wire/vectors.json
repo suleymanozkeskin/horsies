@@ -803,6 +803,4226 @@
           2
         ]
       ]
+    },
+    {
+      "name": "form_CommandIssuerNotice_TaskRun",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "COMPLETED",
+            [
+              "NoCause"
+            ],
+            [
+              "Command",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+              [
+                "TaskRun",
+                "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+              ]
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_FireRefusalNotice_FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "ScheduleFireRefused",
+          "a text",
+          1700000000123456789,
+          "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
+          1700000000123456789,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "form_FireRefusalNotice_ID_RANGE_CLOSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "ScheduleFireRefused",
+          "a text",
+          1700000000123456789,
+          "ID_RANGE_CLOSED",
+          1700000000123456789,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "form_FireRefusalNotice_LIMIT_KEY_INVALID",
+      "wire": [
+        "FeedNotice",
+        [
+          "ScheduleFireRefused",
+          "a text",
+          1700000000123456789,
+          "LIMIT_KEY_INVALID",
+          1700000000123456789,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "form_FireRefusalNotice_QUEUE_NOT_SERVED_FOR_TASK_MODE",
+      "wire": [
+        "FeedNotice",
+        [
+          "ScheduleFireRefused",
+          "a text",
+          1700000000123456789,
+          "QUEUE_NOT_SERVED_FOR_TASK_MODE",
+          1700000000123456789,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "form_FireRefusalNotice_STORED_INPUT_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "ScheduleFireRefused",
+          "a text",
+          1700000000123456789,
+          "STORED_INPUT_UNREADABLE",
+          1700000000123456789,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "form_FireRefusalNotice_TARGET_IS_NOT_A_QUEUED_TASK",
+      "wire": [
+        "FeedNotice",
+        [
+          "ScheduleFireRefused",
+          "a text",
+          1700000000123456789,
+          "TARGET_IS_NOT_A_QUEUED_TASK",
+          1700000000123456789,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "form_FireRefusalNotice_VALUE_OVER_REGISTERED_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "ScheduleFireRefused",
+          "a text",
+          1700000000123456789,
+          "VALUE_OVER_REGISTERED_LIMIT",
+          1700000000123456789,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "form_HookNotStartedNotice_DEPTH_LIMIT_REACHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "EndHookNotStarted",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            [
+              "Absent"
+            ],
+            1,
+            "DEPTH_LIMIT_REACHED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_HookNotStartedNotice_TARGET_IS_NOT_A_QUEUED_TASK",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "EndHookNotStarted",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            [
+              "Absent"
+            ],
+            1,
+            "TARGET_IS_NOT_A_QUEUED_TASK"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_InboxItemNotice_CHILD_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "DuplicateInboxItemDropped",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "CHILD_ENDED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_InboxItemNotice_COMMAND",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "DuplicateInboxItemDropped",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMMAND"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_InboxItemNotice_OTHER_RUN_CHANGED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "DuplicateInboxItemDropped",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "OTHER_RUN_CHANGED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_InboxItemNotice_SIGNAL_ARRIVED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "DuplicateInboxItemDropped",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "SIGNAL_ARRIVED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_InboxItemNotice_STEP_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "DuplicateInboxItemDropped",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "STEP_ENDED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_OptionalExitKind_Absent",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "SUSPENDED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_SignalDeliveryNotice_DELIVERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "SignalAccepted",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "a text",
+            "DELIVERED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_CHILD_WORKFLOW",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "CHILD_WORKFLOW",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_DATABASE_TASK",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "DATABASE_TASK",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_INLINE_TASK",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "INLINE_TASK",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_JOIN",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "JOIN",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_PUBLISHED_VALUE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "PUBLISHED_VALUE",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_QUEUED_TASK",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_RECORDED_COMMAND",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "RECORDED_COMMAND",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_RECORDED_READ",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "RECORDED_READ",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_RECORDED_VALUE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "RECORDED_VALUE",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_SEND",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "SEND",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_SIGNAL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "SIGNAL",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_SIGNAL_OR_START",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "SIGNAL_OR_START",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_SIGNAL_REPLY",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "SIGNAL_REPLY",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_SIGNAL_WAIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "SIGNAL_WAIT",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_START",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "START",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_STOP_STEPS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "STOP_STEPS",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_WAIT_FOR_ALL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "WAIT_FOR_ALL",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepKindNotice_WAIT_FOR_FIRST",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "WAIT_FOR_FIRST",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepStateNotice_CANCELLED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "CANCELLED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepStateNotice_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "FAILED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepStateNotice_PENDING",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "PENDING"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepStateNotice_READY",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "READY"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepStateNotice_RELEASED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "RELEASED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepStateNotice_SKIPPED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "SKIPPED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_StepStateNotice_STARTED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "STARTED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "form_WorkflowEndCauseNotice_BuiltIn",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ],
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ASYNC_CONTEXT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "ASYNC_CONTEXT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_SEAT_DEFECT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_SEAT_DEFECT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_WITH_WORKER",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_WITH_WORKER"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_CHILD_DEPTH_LIMIT_REACHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "CHILD_DEPTH_LIMIT_REACHED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_CHILD_GRAPH_DEPTH_LIMIT_REACHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "CHILD_GRAPH_DEPTH_LIMIT_REACHED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_CHILD_GRAPH_LOAD_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "CHILD_GRAPH_LOAD_FAILED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_CHILD_RUN_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "CHILD_RUN_FAILED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_DATABASE_ERROR",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "DATABASE_ERROR"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_FAILED_OUTCOME_RETURNED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "FAILED_OUTCOME_RETURNED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_GRAPH_CONTEXT_MISSING_ID",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "GRAPH_CONTEXT_MISSING_ID"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_INVALID_INPUT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "INVALID_INPUT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_NEIGHBOUR_BLOCKED_LOOP",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "NEIGHBOUR_BLOCKED_LOOP"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_NEIGHBOUR_STUCK",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "NEIGHBOUR_STUCK"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_NODE_NOT_FOUND",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "NODE_NOT_FOUND"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_NODE_NOT_IN_CONTEXT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "NODE_NOT_IN_CONTEXT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_NO_TYPE_AVAILABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "NO_TYPE_AVAILABLE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RESULT_DESERIALIZATION_ERROR",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RESULT_DESERIALIZATION_ERROR"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RESULT_NOT_AVAILABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RESULT_NOT_AVAILABLE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RESULT_NOT_READY",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RESULT_NOT_READY"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RESULT_TOO_LARGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RESULT_TOO_LARGE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RETURN_NOT_A_TASK_RESULT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RETURN_NOT_A_TASK_RESULT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RETURN_TYPE_MISMATCH",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RETURN_TYPE_MISMATCH"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_CANCELLED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_CANCELLED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_ENQUEUE_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_ENQUEUE_FAILED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_EXPIRED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_EXPIRED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_FAILED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_LIMIT_FULL",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_LIMIT_FULL"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_NOT_FOUND",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_NOT_FOUND"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_OUTPUT_SKIPPED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_OUTPUT_SKIPPED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_RECOVERY_LIMIT_REACHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_RECOVERY_LIMIT_REACHED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_START_INCOMPLETE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_START_INCOMPLETE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RUN_SUCCESS_CASE_NOT_MET",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "RUN_SUCCESS_CASE_NOT_MET"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_SIGNAL_WAIT_TIMED_OUT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "SIGNAL_WAIT_TIMED_OUT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_START_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "START_REFUSED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_STEP_INPUT_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "STEP_INPUT_REFUSED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_STEP_TRANSACTION_ABORTED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "STEP_TRANSACTION_ABORTED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_STORED_INPUT_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "STORED_INPUT_UNREADABLE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_BLOCKED_EVENT_LOOP",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "TASK_BLOCKED_EVENT_LOOP"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_BLOCKED_LOOP",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "TASK_BLOCKED_LOOP"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_CANCELLED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "TASK_CANCELLED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_EXCEPTION",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "TASK_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_EXPIRED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "TASK_EXPIRED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_NOT_FOUND",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "TASK_NOT_FOUND"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_UNHANDLED_EXCEPTION",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_UNHANDLED_FAILED_OUTCOME",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "UNHANDLED_FAILED_OUTCOME"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_UNHANDLED_MAYBE_OUTCOME",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "UNHANDLED_MAYBE_OUTCOME"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_UNKNOWN_CUSTOM_CODE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "UNKNOWN_CUSTOM_CODE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_VALUE_TOO_LARGE_TO_PUBLISH",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "VALUE_TOO_LARGE_TO_PUBLISH"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_VALUE_TOO_LARGE_TO_RECORD",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "VALUE_TOO_LARGE_TO_RECORD"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_WAIT_INSIDE_TASK",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "WAIT_INSIDE_TASK"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_WAIT_TIMEOUT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "WAIT_TIMEOUT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_WORKER_CRASHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "WORKER_CRASHED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_WORKER_RESOLUTION_ERROR",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "WORKER_RESOLUTION_ERROR"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_WORKER_SERIALIZATION_ERROR",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "BuiltIn",
+              "WORKER_SERIALIZATION_ERROR"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_CANCELLED_BY_PARENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "CANCELLED_BY_PARENT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_CANCELLED_BY_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "CANCELLED_BY_RUN"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_CANCELLED_BY_WORKFLOW_ENDING",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "CANCELLED_BY_WORKFLOW_ENDING"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_END_REQUEST_ACCEPTED_BY_CODE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "END_REQUEST_ACCEPTED_BY_CODE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_END_WINDOW_PASSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "END_WINDOW_PASSED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_END_WINDOW_PASSED_WHILE_QUEUE_PAUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_REFUSED_BY_RUN_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "REFUSED_BY_RUN_LIMIT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_CancelCause_STOPPED_BY_WORKFLOW_CODE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Cancel",
+              "STOPPED_BY_WORKFLOW_CODE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_ChildProcessExitKind_CORE_STOPPED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "SUSPENDED",
+            [
+              "Present",
+              "CORE_STOPPED"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_ChildProcessExitKind_EXIT_CODE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "SUSPENDED",
+            [
+              "Present",
+              "EXIT_CODE"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_ChildProcessExitKind_NOT_SEEN",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "SUSPENDED",
+            [
+              "Present",
+              "NOT_SEEN"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_ChildProcessExitKind_PROTOCOL_VIOLATION",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "SUSPENDED",
+            [
+              "Present",
+              "PROTOCOL_VIOLATION"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_DeadlineCause_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Deadline",
+              "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_DeadlineCause_DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Deadline",
+              "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_DeadlineCause_WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Deadline",
+              "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_DeadlineCause_WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "Deadline",
+              "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_DATABASE_STATEMENT_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "DATABASE_STATEMENT_REFUSED",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_DURABLE_SUSPEND_SWALLOWED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "DURABLE_SUSPEND_SWALLOWED",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_END_HOOK_TARGET_NOT_IN_DEFINITIONS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "END_HOOK_TARGET_NOT_IN_DEFINITIONS",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_GRAPH_BUILD_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "GRAPH_BUILD_REFUSED",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_JOURNAL_MISMATCH",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "JOURNAL_MISMATCH",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_NEW_SEGMENT_CHANGES_RUN_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "NEW_SEGMENT_CHANGES_RUN_LIMIT",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_NEW_SEGMENT_VERSION_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "NEW_SEGMENT_VERSION_NOT_REGISTERED",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_OBSERVED_RUN_NOT_IN_DEFINITIONS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "OBSERVED_RUN_NOT_IN_DEFINITIONS",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RECORD_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RECORD_UNREADABLE",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_SEGMENT_FULL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "SEGMENT_FULL",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_SENT_RUN_NOT_IN_DEFINITIONS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "SENT_RUN_NOT_IN_DEFINITIONS",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_STEP_INPUT_CHANGED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "STEP_INPUT_CHANGED",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_STEP_NOT_IN_DEFINITIONS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "STEP_NOT_IN_DEFINITIONS",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_STEP_START_DEPLOYMENT_PROBLEM",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "STEP_START_DEPLOYMENT_PROBLEM",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_WAKE_UP_CRASH_LIMIT_REACHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "WAKE_UP_CRASH_LIMIT_REACHED",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_WAKE_UP_END_NOT_RECORDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "WAKE_UP_END_NOT_RECORDED",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_BLOCKED_SHARED_EVENT_LOOP",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "BLOCKED_SHARED_EVENT_LOOP",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_BODY_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "BODY_ENDED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_CRASHED_ALONE_IN_FRESH_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_DATABASE_CALL_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "DATABASE_CALL_FAILED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_END_NOT_RECORDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "END_NOT_RECORDED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_LOST_IN_REUSED_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "LOST_IN_REUSED_CHILD_PROCESS",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_LOST_WITH_SHARED_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "LOST_WITH_SHARED_CHILD_PROCESS",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_NEW_SEGMENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "NEW_SEGMENT",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_QUARANTINED_WORKFLOW_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "QUARANTINED_WORKFLOW_RUN",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_RE_ARMED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RE_ARMED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_SEAT_DEFECT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "SEAT_DEFECT",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_SEAT_OCCUPANT_LEASE_EXPIRED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "SEAT_OCCUPANT_LEASE_EXPIRED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_STOPPED_AT_STOP_REQUEST",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "STOPPED_AT_STOP_REQUEST",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_STORED_INPUT_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "STORED_INPUT_UNREADABLE",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_STUCK_CHILD_KILLED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "STUCK_CHILD_KILLED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_TIME_LIMIT_ALONE_IN_OWN_CODE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "TIME_LIMIT_ALONE_IN_OWN_CODE",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_TIME_LIMIT_IN_DATABASE_CALL",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "TIME_LIMIT_IN_DATABASE_CALL",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_TIME_LIMIT_ON_SHARED_SEAT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "TIME_LIMIT_ON_SHARED_SEAT",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_WORKER_LOST",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "WORKER_LOST",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_WORKER_SHUTDOWN_DRAIN_BOUND",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "WORKER_SHUTDOWN_DRAIN_BOUND",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_WORKFLOW_RUN_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "WORKFLOW_RUN_ENDED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_YIELDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "YIELDED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_BLOCKED_SHARED_EVENT_LOOP",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "BLOCKED_SHARED_EVENT_LOOP",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_CRASHED_ALONE_IN_FRESH_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_DATABASE_CALL_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "DATABASE_CALL_FAILED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_END_NOT_RECORDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "END_NOT_RECORDED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_LOST_IN_REUSED_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "LOST_IN_REUSED_CHILD_PROCESS",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_LOST_WITH_SHARED_CHILD_PROCESS",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "LOST_WITH_SHARED_CHILD_PROCESS",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_NEW_SEGMENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "NEW_SEGMENT",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_QUARANTINED_WORKFLOW_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "QUARANTINED_WORKFLOW_RUN",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_RE_ARMED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "RE_ARMED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_SEAT_DEFECT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "SEAT_DEFECT",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_SEAT_OCCUPANT_LEASE_EXPIRED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "SEAT_OCCUPANT_LEASE_EXPIRED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_STUCK_CHILD_KILLED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "STUCK_CHILD_KILLED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_TIME_LIMIT_ALONE_IN_OWN_CODE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "TIME_LIMIT_ALONE_IN_OWN_CODE",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_TIME_LIMIT_IN_DATABASE_CALL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "TIME_LIMIT_IN_DATABASE_CALL",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_TIME_LIMIT_ON_SHARED_SEAT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "TIME_LIMIT_ON_SHARED_SEAT",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_WORKER_LOST",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "WORKER_LOST",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_WORKER_SHUTDOWN_DRAIN_BOUND",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "WORKER_SHUTDOWN_DRAIN_BOUND",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_WORKFLOW_RUN_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "WORKFLOW_RUN_ENDED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_YIELDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "YIELDED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowCommand_CANCEL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "CommandApplied",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "CANCEL",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowCommand_FAIL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "CommandApplied",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "FAIL",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowCommand_MOVE_TO_VERSION",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "CommandApplied",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "MOVE_TO_VERSION",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowCommand_REQUEST_END",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "CommandApplied",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "REQUEST_END",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowCommand_RESUME",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "CommandApplied",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RESUME",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowCommand_UNBLOCK",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "CommandApplied",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "UNBLOCK",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowFailureCause_FAILED_BY_OPERATOR",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "COMPLETED",
+            [
+              "WorkflowFailure",
+              "FAILED_BY_OPERATOR"
+            ],
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowFailureCause_FAILED_BY_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "COMPLETED",
+            [
+              "WorkflowFailure",
+              "FAILED_BY_RUN"
+            ],
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowRunStateCode_ACTIVE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "PAUSED_BY_OPERATOR",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowRunStateCode_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "PAUSED_BY_OPERATOR",
+            "ENDED",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowRunStateCode_QUARANTINED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "PAUSED_BY_OPERATOR",
+            "QUARANTINED",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowRunStateCode_QUARANTINED_WHILE_ENDING",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "PAUSED_BY_OPERATOR",
+            "QUARANTINED_WHILE_ENDING",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowRunStateCode_QUARANTINED_WHILE_PAUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "PAUSED_BY_OPERATOR",
+            "QUARANTINED_WHILE_PAUSED",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDED",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_CODE_AFTER_END_REQUEST",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_CODE_AFTER_END_REQUEST",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_DEADLINE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_DEADLINE",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_DEADLINE_WAITING_FOR_LIMIT_PLACE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_DEADLINE_WAITING_FOR_LIMIT_PLACE",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_DEADLINE_WHILE_QUEUE_PAUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_DEADLINE_WHILE_QUEUE_PAUSED",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_END_WINDOW",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_END_WINDOW",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_END_WINDOW_WHILE_QUEUE_PAUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_END_WINDOW_WHILE_QUEUE_PAUSED",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_OPERATOR_CANCEL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_OPERATOR_CANCEL",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_OPERATOR_FAIL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_OPERATOR_FAIL",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_PARENT_CANCEL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_PARENT_CANCEL",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_RETURN",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_RETURN",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_RUN_CANCEL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_RUN_CANCEL",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_ENDING_BY_RUN_FAIL",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "ENDING_BY_RUN_FAIL",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_PAUSED_BY_PARENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "PAUSED_BY_PARENT",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_PAUSED_BY_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "PAUSED_BY_RUN",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_REFUSED_BY_RUN_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "REFUSED_BY_RUN_LIMIT",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_RESUMED_BY_OPERATOR",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RESUMED_BY_OPERATOR",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_RESUMED_BY_PARENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RESUMED_BY_PARENT",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_RESUMED_BY_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RESUMED_BY_RUN",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_UNBLOCKED_BY_OPERATOR",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "UNBLOCKED_BY_OPERATOR",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WorkflowStateChangeCause_UNBLOCKED_BY_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "UNBLOCKED_BY_RUN",
+            "ACTIVE",
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
     }
   ]
 }
