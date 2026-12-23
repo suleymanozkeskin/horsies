@@ -627,6 +627,29 @@ impl ReplayCursor {
         Ok(ReplayDecision::NewStep { step_seq: seq })
     }
 
+    /// Checks that the segment has room for `later` steps after the ones that the cursor
+    /// passed. Pure.
+    ///
+    /// Errors: `SEGMENT_FULL` at the first step that has no room.
+    pub fn check_room_for(&self, later: usize) -> Result<(), ReplayMismatch> {
+        let used = self.next_seq.saturating_sub(self.segment_first_seq) - 1;
+        let later = i32::try_from(later).unwrap_or(i32::MAX);
+        match used.saturating_add(later) <= self.max_steps_per_segment {
+            true => Ok(()),
+            false => {
+                let step_seq = self.segment_first_seq + self.max_steps_per_segment + 1;
+                Err(ReplayMismatch::of(
+                    step_seq,
+                    QuarantineDetail::SegmentFull {
+                        step_seq,
+                        segment: self.segment,
+                        step_limit: self.max_steps_per_segment,
+                    },
+                ))
+            }
+        }
+    }
+
     /// Records a newly persisted step (and optional outcome) into the in-memory
     /// cursor view so subsequent operations in the same wake-up see it.
     pub fn register_persisted_step(
