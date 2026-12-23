@@ -711,10 +711,11 @@ impl WorkerCoordinator {
     }
 
     /// Pokes the pump of the owed notices of the worker's pools: a drain
-    /// sends every committed owed notice, of any process. The claim loop
-    /// pokes at each turn, so a notice that no other drain sent (a caller's
-    /// transaction that committed after its watch ended, or whose client
-    /// closed) waits at most one claim poll. Never waits.
+    /// sends every committed owed notice, of any process. A write of the worker
+    /// that can owe a notice is followed by this call. The claim loop also calls
+    /// it once in each claim poll interval, for a notice that no other drain sent
+    /// (a caller's transaction that committed after its watch ended, or whose
+    /// client closed). Never waits.
     pub fn poke_owed_notices(&self) {
         NoticePump::poke(&self.notice_pump);
     }
@@ -1458,6 +1459,7 @@ impl WorkerCoordinator {
             stop,
         )
         .await;
+        self.poke_owed_notices();
         self.held_ends.telemetry().reaper_pass(&report);
         report
     }
