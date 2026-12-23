@@ -16,9 +16,13 @@
     clippy::unused_result_ok
 )]
 
-use super::replay::{DurableReplayOp, RecordedStepRow, USER_RECORD_NAME};
+use super::replay::{
+    DurableReplayOp, RecordedStepRow, NEW_ID_NAME, NOW_NAME, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
+};
 use super::{DurableRecordSubtype, DurableStepKind};
 use crate::text_forms::WorkflowRunIdText;
+use crate::workflow_engine::quarantine::detail::DetailText;
+use crate::workflow_engine::quarantine::live_call::{CodeAtStep, LiveCallNames};
 
 /// One durable call, as the words name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +222,41 @@ pub(super) fn returned_at(recorded: &RecordedStepRow) -> String {
     )
 }
 
+/// What the code does with the call `op`, as its record would name it: the facts
+/// of [`Call::live`] for the detail of a quarantine.
+pub(super) fn code_at_step(op: &DurableReplayOp) -> CodeAtStep {
+    let names = match op {
+        DurableReplayOp::TaskStep { task_name, .. }
+        | DurableReplayOp::InlineStep { task_name, .. }
+        | DurableReplayOp::DatabaseStep { task_name, .. } => LiveCallNames::name(task_name),
+        DurableReplayOp::ChildWorkflow {
+            workflow_name,
+            version: Some(version),
+            ..
+        } => LiveCallNames::WorkflowVersion {
+            name: DetailText::cut(workflow_name),
+            version: *version,
+        },
+        DurableReplayOp::ChildWorkflow {
+            workflow_name,
+            version: None,
+            ..
+        } => LiveCallNames::name(workflow_name),
+        DurableReplayOp::Publish { name, .. } => LiveCallNames::name(name),
+        DurableReplayOp::RecordedCall { target, .. } => LiveCallNames::name(target),
+        DurableReplayOp::Record => LiveCallNames::name(USER_RECORD_NAME),
+        DurableReplayOp::Patch { patch_id } => LiveCallNames::name(patch_id),
+        DurableReplayOp::Now => LiveCallNames::name(NOW_NAME),
+        DurableReplayOp::NewId => LiveCallNames::name(NEW_ID_NAME),
+        DurableReplayOp::SegmentRefusal => LiveCallNames::name(SEGMENT_REFUSAL_NAME),
+        DurableReplayOp::StopSteps { member_step_seqs } => LiveCallNames::steps(member_step_seqs),
+        DurableReplayOp::Sleep { .. }
+        | DurableReplayOp::WaitFirst { .. }
+        | DurableReplayOp::WaitAll { .. } => LiveCallNames::Nothing,
+    };
+    CodeAtStep::makes(op.step_kind(), names)
+}
+
 /// The code makes the recorded call with something else in it. The sentence
 /// has its end, so the names of the changed fields can follow it.
 pub(super) fn another_input(op: &DurableReplayOp) -> String {
@@ -320,6 +359,53 @@ mod tests {
             "the record has the child run \"ship_order\" version 1, and the code now has the \
              child run \"ship_order\" version 2"
         );
+    }
+
+    /// The live call has the names that the record of the same call holds.
+    #[test]
+    fn the_code_at_a_step_names_its_call_as_a_record_does() {
+        let makes = |op: &DurableReplayOp, kind, names| {
+            assert_eq!(code_at_step(op), CodeAtStep::makes(kind, names), "{op:?}");
+        };
+        makes(
+            &task("review_claim"),
+            DurableStepKind::QueuedTask,
+            LiveCallNames::name("review_claim"),
+        );
+        let child = |version| DurableReplayOp::ChildWorkflow {
+            workflow_name: "ship_order".to_owned(),
+            version,
+            input_digest: Uuid::nil(),
+        };
+        makes(
+            &child(Some(2)),
+            DurableStepKind::ChildWorkflow,
+            LiveCallNames::WorkflowVersion {
+                name: DetailText::cut("ship_order"),
+                version: 2,
+            },
+        );
+        makes(
+            &child(None),
+            DurableStepKind::ChildWorkflow,
+            LiveCallNames::name("ship_order"),
+        );
+        makes(
+            &DurableReplayOp::Now,
+            DurableStepKind::RecordedValue,
+            LiveCallNames::name(NOW_NAME),
+        );
+        makes(
+            &DurableReplayOp::StopSteps {
+                member_step_seqs: vec![3, 4],
+            },
+            DurableStepKind::StopSteps,
+            LiveCallNames::steps(&[3, 4]),
+        );
+        let sleep = DurableReplayOp::Sleep {
+            input_digest: Uuid::nil(),
+        };
+        makes(&sleep, DurableStepKind::Sleep, LiveCallNames::Nothing);
     }
 
     #[test]

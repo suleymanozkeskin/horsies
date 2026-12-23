@@ -19,10 +19,10 @@ use crate::web::run_history::HistoryEventView;
 use crate::web::started_by::StartedByView;
 use crate::web::step_timing::{AttemptEndView, AttemptTimesView, StepTimesView, StepTimingView};
 use crate::web::view::{
-    quarantined_child_wait, step_kind_text, step_state_text, ChildRunView, FailureView,
-    GraphEdgeView, GraphNodeView, PageView, QuarantineEntryView, SegmentFillWarningView,
-    StepTurnView, StepView, ValueView, WakeUpCountersView, WakeUpTurnView, WakeUpView,
-    WorkflowDetailView, WorkflowEntryView, WorkflowRunView,
+    quarantined_child_wait, step_kind_text, step_state_text, ChildRunView, CodeAtStepView,
+    FailureView, GraphEdgeView, GraphNodeView, PageView, QuarantineEntryView,
+    SegmentFillWarningView, StepTurnView, StepView, ValueView, WakeUpCountersView, WakeUpTurnView,
+    WakeUpView, WorkflowDetailView, WorkflowEntryView, WorkflowRunView,
 };
 
 const MISMATCH_DETAIL: &str = "step 2: the record has the task step \"assess_claim\", and the \
@@ -57,6 +57,7 @@ fn active_durable_run() -> WorkflowRunView {
         quarantine_reason: None,
         quarantine_detail: None,
         quarantine_step_seq: None,
+        quarantine_code_now: None,
         quarantine_id: None,
         quarantined_at: None,
         wait_summary: None,
@@ -101,6 +102,13 @@ fn quarantined_durable_run() -> WorkflowRunView {
         quarantine_reason: Some(QuarantineReason::JournalMismatch),
         quarantine_detail: Some(MISMATCH_DETAIL.to_owned()),
         quarantine_step_seq: Some(2),
+        quarantine_code_now: Some(CodeAtStepView::MakesCall {
+            kind: "QUEUED_TASK".to_owned(),
+            name: Some("review_claim".to_owned()),
+            version: None,
+            stopped_steps: Vec::new(),
+            stopped_step_count: 0,
+        }),
         quarantine_id: Some(11),
         quarantined_at: Some(at_second(120)),
         limit_place_warning: Some("limit place held by a quarantined run".to_owned()),
