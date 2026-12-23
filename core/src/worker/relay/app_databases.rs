@@ -406,7 +406,7 @@ pub struct AppDatabaseRelayReport {
 pub enum AppDatabaseRelayOutcome {
     /// The pass read its pages and relayed their rows: the counts, and the
     /// commands that failed (each stays in the outbox).
-    Relayed(RelayPassReport),
+    Relayed(Box<RelayPassReport>),
     /// A read of an outbox page failed (the database is unreachable, the
     /// outbox table is missing, the pool is closed): every row not answered
     /// stays in the outbox for the next pass.
@@ -429,7 +429,7 @@ async fn relay_pass(
     let outcome = match relayed {
         Ok(report) => {
             log_relay_failures(source, &report);
-            AppDatabaseRelayOutcome::Relayed(report)
+            AppDatabaseRelayOutcome::Relayed(Box::new(report))
         }
         Err(error) => {
             log_batch_read_failure(source, &error);

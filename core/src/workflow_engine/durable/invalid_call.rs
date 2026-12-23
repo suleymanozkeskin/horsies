@@ -159,10 +159,6 @@ impl InvalidDurableCall {
     }
 
     /// The code and the argument of the cause. Pure.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm for each cause: a data table, with no logic to split"
-    )]
     pub fn coded_argument(&self) -> CodedArgument {
         let coded = |code, field| CodedArgument { code, field };
         match self {

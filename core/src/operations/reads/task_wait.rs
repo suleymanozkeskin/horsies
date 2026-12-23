@@ -414,6 +414,21 @@ enum OutputStep {
 /// read has ended and the next attempt is not there yet.
 const OUTPUT_RETRY_PAUSE: Duration = Duration::from_millis(100);
 
+/// The refusal of a wait whose position is in an attempt that the run has not
+/// reached. Pure.
+fn position_ahead_refused(ahead: OutputPositionAhead) -> Failure {
+    Failure::refused(
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::CountOutOfRange,
+            field: CallField::After,
+        },
+        &format!(
+            "the position names attempt {}, and the newest attempt is {}",
+            ahead.position_attempt, ahead.newest_attempt
+        ),
+    )
+}
+
 /// Waits on the stream of the newest attempt, at most `remaining`. Each read
 /// that answered is noted in `good_reads`.
 async fn wait_output_once(
@@ -434,18 +449,7 @@ async fn wait_output_once(
             TaskRunLifecycleState::Live(_) => Err(read_contract_broken()),
         };
     };
-    let (attempt, after_seq) = read_start(op.after, attempt).map_err(|ahead| {
-        Failure::refused(
-            RefusalKind::InvalidCall {
-                code: InvalidCallCode::CountOutOfRange,
-                field: CallField::After,
-            },
-            &format!(
-                "the position names attempt {}, and the newest attempt is {}",
-                ahead.position_attempt, ahead.newest_attempt
-            ),
-        )
-    })?;
+    let (attempt, after_seq) = read_start(op.after, attempt).map_err(position_ahead_refused)?;
     let request = ReadOutputChunksRequest::new(op.run.uuid(), class, attempt, after_seq);
     let options = TaskWaitOptions::default()
         .with_timeout(Some(remaining))

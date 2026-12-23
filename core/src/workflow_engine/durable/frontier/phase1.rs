@@ -555,7 +555,7 @@ async fn store_segment_step_limit_in(
          WHERE id = $1 AND retention_class_id = $2",
         cx.leaves.run_leaf
     );
-    let _updated = execute_unnamed_in(
+    execute_unnamed_in(
         tx,
         cx.log,
         "durable_phase1_store_segment_step_limit",

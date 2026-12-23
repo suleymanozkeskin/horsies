@@ -101,7 +101,7 @@ pub(crate) async fn take_outbox(
         }
     };
     match compare_owner(outbox, owner, own)? {
-        Taken::ByThisInstallation | Taken::CannotBeTaken => return Ok(()),
+        Taken::ByThisInstallation | Taken::NoTableToTakeItIn => return Ok(()),
         Taken::ByNone => {}
     }
     let statement = &outbox.statements().take_owner;
@@ -125,7 +125,7 @@ enum Taken {
     ByThisInstallation,
     ByNone,
     /// There is no owner table to write to.
-    CannotBeTaken,
+    NoTableToTakeItIn,
 }
 
 /// The owner `owner` of `outbox` seen from the installation `own`. Pure.
@@ -144,6 +144,6 @@ fn compare_owner(
             own,
         }),
         OutboxOwner::NotRecorded => Ok(Taken::ByNone),
-        OutboxOwner::NoOwnerTable => Ok(Taken::CannotBeTaken),
+        OutboxOwner::NoOwnerTable => Ok(Taken::NoTableToTakeItIn),
     }
 }

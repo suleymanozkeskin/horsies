@@ -737,14 +737,17 @@ enum PayloadForm {
 const fn payload_form_of(payload: &[u8]) -> PayloadForm {
     use crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION;
     use crate::broker::outbox::COMMAND_PAYLOAD_VERSION;
+    const NEWEST_KNOWN_VERSION: u8 = if OUTBOX_PAYLOAD_VERSION > COMMAND_PAYLOAD_VERSION {
+        OUTBOX_PAYLOAD_VERSION
+    } else {
+        COMMAND_PAYLOAD_VERSION
+    };
     match payload.first() {
         Some(&OUTBOX_PAYLOAD_VERSION) => PayloadForm::Known(KnownPayload::Names),
         Some(&COMMAND_PAYLOAD_VERSION) => PayloadForm::Known(KnownPayload::Prepared),
-        Some(&version) if version > OUTBOX_PAYLOAD_VERSION && version > COMMAND_PAYLOAD_VERSION => {
-            PayloadForm::OfNewerVersion {
-                payload_version: version,
-            }
-        }
+        Some(&version) if version > NEWEST_KNOWN_VERSION => PayloadForm::OfNewerVersion {
+            payload_version: version,
+        },
         Some(_) | None => PayloadForm::Malformed,
     }
 }
