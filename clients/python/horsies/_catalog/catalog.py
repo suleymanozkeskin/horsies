@@ -2080,6 +2080,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'key',
     'key.keep',
     'task',
+    'queue',
     'workflow',
     'input',
     'delay',
