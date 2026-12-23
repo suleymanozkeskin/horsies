@@ -176,7 +176,9 @@ impl DurableFunction for ChildVsSignal {
     type Error = NoError;
 
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).signal(NUDGE)
+        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
+            .signal(NUDGE)
+            .waits_on(Child::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
@@ -205,7 +207,9 @@ impl DurableFunction for StepVsSignal {
     type Error = NoError;
 
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).signal(NUDGE)
+        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
+            .signal(NUDGE)
+            .waits_on(Step::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
@@ -232,7 +236,9 @@ impl DurableFunction for AllVsSignal {
     type Error = NoError;
 
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).signal(NUDGE)
+        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
+            .signal(NUDGE)
+            .waits_on(Step::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {

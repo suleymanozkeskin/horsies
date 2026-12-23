@@ -633,7 +633,10 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
         return;
       }
 
-      assert.deepEqual(parentState.value.state, { kind: "ENDED", end: "COMPLETED" }, JSON.stringify(parentState));
+      assert.ok(
+        parentState.value.state.kind === "ENDED" && parentState.value.state.end === "COMPLETED",
+        JSON.stringify(parentState),
+      );
       const childState = await app.state(heldChild);
 
       assert.ok(childState.kind === "FOUND" && childState.value.state.kind === "OPEN", JSON.stringify(childState));

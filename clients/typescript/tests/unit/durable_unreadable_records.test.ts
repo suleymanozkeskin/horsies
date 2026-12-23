@@ -226,6 +226,7 @@ describe("the codec context of a value of another run", () => {
     call: (ctx: WorkflowContextWithLedger) => Promise<unknown>,
   ): Promise<readonly [string, string]> => {
     const contexts: CodecContext[] = [];
+
     const codec: ValueCodec = {
       encode: (data) => data,
       decode(_data, context) {
@@ -295,6 +296,7 @@ describe("the codec context of a value of another run", () => {
       codec_root: TREE_UUID,
       stored_value: slot(SEALED),
     });
+
     const ofTask: ScriptedAnswer = (slot) => ({
       kind: "task_published",
       publish_count: 1,

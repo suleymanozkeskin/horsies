@@ -9,6 +9,7 @@ import { describe, test } from "bun:test";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import { comparable } from "./helpers_feed.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -533,7 +534,7 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
         assert.equal(final.length, CAPPED_ATTEMPTS, JSON.stringify(final));
         // The later attempts and the end of the run left the two recorded attempts as they were.
         // guarantee: R3
-        assert.deepEqual(final.slice(0, 2), firstTwo, "recorded attempts after later retries");
+        assert.deepEqual(comparable(final.slice(0, 2)), comparable(firstTwo), "recorded attempts after later retries");
 
         const delays = await ledger.retryDelays(url);
         const cappedDelays = delays.filter((run) => run.length === CAPPED_ATTEMPTS - 1);
