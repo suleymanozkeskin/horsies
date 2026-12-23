@@ -178,18 +178,18 @@ function Filters({
     adornment: <span className="size-2 rounded-full" style={{ background: familyColor(family) }} aria-hidden />,
   }));
   return (
-    <div className="flex flex-wrap items-end gap-2" role="group" aria-label="Filters">
-      <SelectCombobox label="task" emptyLabel="every task" options={optionsOf(answer.tasks)} value={filters.task} onChange={task => onFilter({ task })} />
-      <SelectCombobox label="queue" emptyLabel="every queue" options={optionsOf(answer.queues)} value={filters.queue} onChange={queue => onFilter({ queue })} />
-      <SelectCombobox label="worker" emptyLabel="every worker" options={optionsOf(answer.workers, name => `worker ${name}`)} value={filters.worker} onChange={worker => onFilter({ worker })} />
-      <SelectCombobox label="error" emptyLabel="every error" options={errors} value={filters.errorCode} onChange={errorCode => onFilter({ errorCode })} />
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filters">
+      <SelectCombobox look="pill" label="task" emptyLabel="every task" options={optionsOf(answer.tasks)} value={filters.task} onChange={task => onFilter({ task })} />
+      <SelectCombobox look="pill" label="queue" emptyLabel="every queue" options={optionsOf(answer.queues)} value={filters.queue} onChange={queue => onFilter({ queue })} />
+      <SelectCombobox look="pill" label="worker" emptyLabel="every worker" options={optionsOf(answer.workers, name => `worker ${name}`)} value={filters.worker} onChange={worker => onFilter({ worker })} />
+      <SelectCombobox look="pill" label="error" emptyLabel="every error" options={errors} value={filters.errorCode} onChange={errorCode => onFilter({ errorCode })} />
       <Hint text="Only the runs with a second attempt.">
         <button
           type="button"
           aria-pressed={filters.retriedOnly}
           onClick={() => onFilter({ retriedOnly: !filters.retriedOnly })}
           className={cn(
-            'inline-flex h-9 items-center rounded-full border border-hairline-strong px-3 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
+            'inline-flex h-8 items-center rounded-full border border-hairline-strong px-3 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
             filters.retriedOnly ? 'bg-accent-surface ring-2 ring-ring' : 'hover:bg-surface-hover'
           )}
         >
@@ -206,21 +206,21 @@ function SortHead({
   label,
   hint,
   by,
+  width,
   sort,
   onSort,
-  children,
 }: {
   label: string;
   hint: string;
   by: SortKey;
+  width?: string;
   sort: RecentSort;
   onSort: (sort: RecentSort) => void;
-  children?: ReactNode;
 }): ReactNode {
   const on = sort.key === by;
   const Arrow = sort.dir === 'ASC' ? ArrowUp : ArrowDown;
   return (
-    <TableHead aria-sort={on ? (sort.dir === 'ASC' ? 'ascending' : 'descending') : 'none'}>
+    <TableHead className={width} aria-sort={on ? (sort.dir === 'ASC' ? 'ascending' : 'descending') : 'none'}>
       <Hint text={hint}>
         <button
           type="button"
@@ -231,7 +231,6 @@ function SortHead({
           {on && <Arrow className="size-3" aria-hidden />}
         </button>
       </Hint>
-      {children}
     </TableHead>
   );
 }
@@ -306,19 +305,19 @@ function Rows({
   const families = new Map(answer.errors.map(({ code, family }) => [code, family]));
   const head = { sort, onSort };
   return (
-    <Table>
+    <Table className="table-fixed [&_td]:h-8 [&_td]:px-2 [&_td]:py-1 [&_th]:h-9 [&_th]:px-2">
       <TableHeader>
         <TableRow>
-          <SortHead label="state" hint="Sort by the state." by="STATUS" {...head} />
+          <SortHead label="state" hint="Sort by the state." by="STATUS" width="w-28" {...head} />
           <SortHead label="task" hint="Sort by the task." by="TASK" {...head} />
-          <SortHead label="queue" hint="Sort by the queue." by="QUEUE" {...head} />
-          <SortHead label="attempts" hint="Sort by the attempt." by="ATTEMPT" {...head} />
-          <TableHead className="w-1/5">
-            <LogAxis domain={domain} what="How long a run waited and how long its latest attempt ran." />
+          <SortHead label="queue" hint="Sort by the queue." by="QUEUE" width="w-24" {...head} />
+          <SortHead label="attempts" hint="Sort by the attempt." by="ATTEMPT" width="w-20" {...head} />
+          <TableHead className={selected === null ? 'w-1/5' : 'w-44'}>
+            <LogAxis narrow={selected !== null} domain={domain} what="How long a run waited and how long its latest attempt ran." />
           </TableHead>
-          <TableHead>error</TableHead>
-          <SortHead label="worker" hint="Sort by the worker." by="WORKER" {...head} />
-          <SortHead label="sent" hint="Sort by the time of sending." by="SENT_AT" {...head} />
+          <TableHead className={selected === null ? 'w-56' : 'w-48'}>error</TableHead>
+          <SortHead label="worker" hint="Sort by the worker." by="WORKER" width={selected === null ? 'w-20' : 'hidden'} {...head} />
+          <SortHead label="sent" hint="Sort by the time of sending." by="SENT_AT" width="w-20" {...head} />
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -333,17 +332,21 @@ function Rows({
               <StateChip state={entry.end_outcome ?? entry.state} />
             </TableCell>
             <TableCell className="font-mono text-xs">
-              <RunLink
-                run={{ kind: 'TASK_RUN', runId: entry.task_run_id, label: entry.task_name }}
-                onOpen={onOpen}
-              >
-                {entry.task_name}
-              </RunLink>
-              {entry.origin === 'WORKFLOW_STEP' && (
-                <Hint text="A step of a workflow run sent it." className="ml-1.5 inline-block align-middle">
-                  <Layers className="size-3 text-muted-foreground" aria-label="of a workflow" />
-                </Hint>
-              )}
+              <span className="flex min-w-0 items-center gap-1.5">
+                <RunLink
+                  run={{ kind: 'TASK_RUN', runId: entry.task_run_id, label: entry.task_name }}
+                  onOpen={onOpen}
+                  title={entry.task_name}
+                  className="min-w-0 truncate underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {entry.task_name}
+                </RunLink>
+                {entry.origin === 'WORKFLOW_STEP' && (
+                  <Hint text="A step of a workflow run sent it." className="shrink-0">
+                    <Layers className="size-3 text-muted-foreground" aria-label="of a workflow" />
+                  </Hint>
+                )}
+              </span>
             </TableCell>
             <TableCell className="text-muted-foreground">{entry.queue_name}</TableCell>
             <TableCell>
@@ -357,7 +360,7 @@ function Rows({
                 <ErrorCode code={entry.error_code} family={families.get(entry.error_code) ?? 'OTHER'} />
               )}
             </TableCell>
-            <TableCell className="text-muted-foreground tabular-nums">{entry.worker_id}</TableCell>
+            <TableCell className={cn('text-muted-foreground tabular-nums', selected !== null && 'hidden')}>{entry.worker_id}</TableCell>
             <TableCell className="text-muted-foreground tabular-nums" title={formatTime(entry.sent_at)}>
               {formatRelative(entry.sent_at)}
             </TableCell>
@@ -418,7 +421,7 @@ export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void })
   };
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <WindowLine window={answer.window} />
         <Filters answer={answer} filters={filters} onFilter={change} />
       </div>
@@ -430,7 +433,7 @@ export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void })
           <Families errors={answer.errors} />
         </div>
       </div>
-      <div className={cn('grid items-start gap-5', selected !== null && 'xl:grid-cols-[minmax(0,1fr)_minmax(24rem,28rem)]')}>
+      <div className={cn('grid items-start gap-5', selected !== null && 'xl:grid-cols-[minmax(0,1fr)_24rem] 2xl:grid-cols-[minmax(0,1fr)_30rem]')}>
         <div className="flex min-w-0 flex-col gap-2">
           <Key items={[WAITED, RAN, FAILED_ATTEMPT, ATTEMPT_LEFT]} />
           <Rows answer={answer} sort={sort} onSort={setSort} selected={selected} onSelect={setSelected} onOpen={onOpen} />
@@ -446,7 +449,7 @@ export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void })
             )}
           </div>
         </div>
-        {selected !== null && <TaskDetailPanel taskRunId={selected} />}
+        {selected !== null && <TaskDetailPanel taskRunId={selected} layout="side" onOpen={onOpen} />}
       </div>
     </div>
   );

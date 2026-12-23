@@ -94,10 +94,13 @@ function TaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
           value={scope}
           // A click on the chosen item gives an empty value: it stays chosen.
           onValueChange={next => isScope(next) && setScope(next)}
+          variant="segment"
+          size="segment"
+          className="segment-track gap-0.5 rounded-full p-0.75"
           aria-label="Which runs"
         >
           {SCOPES.map(({ scope: value, label, hint }) => (
-            <ToggleGroupItem key={value} value={value} title={hint}>
+            <ToggleGroupItem key={value} value={value} title={hint} className="w-auto px-3">
               {label}
             </ToggleGroupItem>
           ))}

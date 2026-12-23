@@ -7,6 +7,7 @@ import { Hint } from '@/components/ui/hint';
 import type { KeyItem } from '@/components/views/shared';
 import { clockSecondTextFrom } from '@/lib/clock-text';
 import { instantMs } from '@/lib/time-text';
+import { cn } from '@/lib/utils';
 import type { EndsPart } from '@/types/api';
 
 type EndField = 'completed' | 'failed' | 'cancelled' | 'deadline_passed';
@@ -64,7 +65,7 @@ export function EndsChart({ ends }: { ends: EndsPart[] }): ReactNode {
               {STACK.filter(({ field }) => part[field] > 0).map(({ field, item }) => (
                 <span
                   key={field}
-                  className="block min-h-[3px] w-full shrink-0"
+                  className={cn('block min-h-[3px] w-full shrink-0', field === 'completed' && 'opacity-75')}
                   style={{ height: `${(part[field] / tallest) * 82}%`, background: item.color }}
                   aria-hidden
                 />
