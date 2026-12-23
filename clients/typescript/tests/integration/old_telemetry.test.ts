@@ -206,13 +206,13 @@ describe("the trace id of the caller's span", () => {
     await withRuntime("oldtel8", async (runtime) => {
       propagateALongCarrier();
 
-      const { answer } = await inCallerSpan(async () => runtime.app.send(Work, 1 as never));
-      const sent = answer as unknown as { readonly kind: string; readonly run: never };
+      const { answer } = await inCallerSpan(async () => runtime.app.send(Work, 1));
 
-      assert.equal(sent.kind, "SENT");
+      assert.ok(answer.kind === "SENT", JSON.stringify(answer));
 
-      const state = (await runtime.app.state(sent.run)) as unknown as { readonly value: { readonly traceId?: string } };
+      const state = await runtime.app.state(answer.run);
 
+      assert.ok(state.kind === "FOUND", JSON.stringify(state));
       assert.equal(state.value.traceId, undefined);
     });
   });
@@ -221,17 +221,17 @@ describe("the trace id of the caller's span", () => {
     await withRuntime("oldtel9", async (runtime) => {
       propagateALongCarrier();
 
-      const started = (await runtime.app.start(Sender as never, 1 as never)) as unknown as { readonly run: never };
+      const started = await runtime.app.start(Sender, 1);
+
+      assert.ok(started.kind === "STARTED", JSON.stringify(started));
+
       const idle = await runtime.runUntilIdle({ maxSteps: 200 });
 
       assert.equal(idle.kind, "OK");
 
-      const ended = (await runtime.app.wait(started.run, { maxWait: Duration.seconds(5) })) as unknown as {
-        readonly kind: string;
-        readonly value?: string;
-      };
+      const ended = await runtime.app.wait(started.run, { maxWait: Duration.seconds(5) });
 
-      assert.equal(ended.kind, "COMPLETED");
+      assert.ok(ended.kind === "COMPLETED", JSON.stringify(ended));
       assert.equal(ended.value, "SENT");
     });
   });
