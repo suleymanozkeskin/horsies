@@ -62,4 +62,4 @@ async def test_a_body_that_returns_a_stop_with_no_stop_request_fails_with_the_sa
     assert isinstance(ended, horsies.NotCompleted), ended
     assert isinstance(ended.reason, horsies.SystemFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
-    assert ended.reason.detail == 'the body returned StopRequested, and no stop request reached its run'
+    assert ended.reason.detail == "the body of task 'stand_in_stop' returned StopRequested, and no stop request reached its run"
