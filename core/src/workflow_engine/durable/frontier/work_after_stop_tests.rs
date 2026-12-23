@@ -18,15 +18,19 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::broker::registries::WorkflowForm;
+use crate::catalog::EndingTaskPolicy;
+use crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
 use crate::workflow_engine::durable::claim_fence_tests::database_target;
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
 };
+use crate::workflow_engine::durable::pause_new_work_tests::command;
 use crate::workflow_engine::durable::step_attempt_tests::turn;
 use crate::workflow_engine::durable::tests::{flaky_retry_options, DurableFixture};
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions, DurableStepOutcome,
-    DurableTurnOutcome, InlineStepBodyError, InlineStepConfig, StepRetry,
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
+    DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome, InlineStepBodyError,
+    InlineStepConfig, StepRetry,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
@@ -281,5 +285,99 @@ async fn a_run_that_accepted_a_stop_starts_no_next_attempt_of_its_step() {
             "{kind:?}: {stopped:?}"
         );
         assert!(next_wake_up_is_due(fx.db.url(), run).await, "{kind:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The start of a queued step and of a child run
+// ---------------------------------------------------------------------------
+
+/// A call whose own transaction looks for the stop.
+#[derive(Debug, Clone, Copy)]
+enum StartCall {
+    QueuedStep,
+    /// Its input is above the stored value limit: refused before the transaction.
+    QueuedStepTooLarge,
+    ChildRun,
+}
+
+/// How the run accepts a stop while its body runs.
+#[derive(Debug, Clone, Copy)]
+enum Stop {
+    DeadlinePasses,
+    CancelCommand,
+}
+
+async fn start_by(ctx: &mut DurableContext, call: StartCall) -> Result<(), DurableBodyError> {
+    let _handle = match call {
+        StartCall::QueuedStep => {
+            ctx.start_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                .await?
+        }
+        StartCall::QueuedStepTooLarge => {
+            let input =
+                vec![b'1'; usize::try_from(DEFAULT_STORED_VALUE_LIMIT_BYTES).expect("a size") + 1];
+            ctx.start_task(DurableTaskRequest::new("work.echo", input))
+                .await?
+        }
+        StartCall::ChildRun => {
+            ctx.start_child(DurableChildRequest::new("dur.child", b"1".to_vec()))
+                .await?
+        }
+    };
+    Ok(())
+}
+
+/// A stop that comes while the body runs is found by the transaction of the start:
+/// nothing starts, the call suspends the body, and the next wake-up, which applies
+/// the stop, is due. A call that is refused for another cause gives the same answer.
+#[tokio::test]
+async fn a_run_that_accepted_a_stop_starts_no_queued_step_and_no_child_run() {
+    for call in [
+        StartCall::QueuedStep,
+        StartCall::QueuedStepTooLarge,
+        StartCall::ChildRun,
+    ] {
+        for stop in [Stop::DeadlinePasses, Stop::CancelCommand] {
+            let case = format!("{call:?} after {stop:?}");
+            let fx = DurableFixture::new().await;
+            let run = fx.start_parent(b"{}").await;
+            let options = DurableRunOptions::for_test_url(fx.db.url());
+            let (url, pool, class) = (fx.db.url().to_owned(), Arc::clone(&fx.pool), fx.wf_rc_id);
+            let outcome = turn(&fx, &options, move |ctx| {
+                Box::pin(async move {
+                    match stop {
+                        Stop::DeadlinePasses => pass_the_deadline(&url, run).await,
+                        Stop::CancelCommand => {
+                            let running_steps = EndingTaskPolicy::IncludeRunning;
+                            let cancel = WorkflowRunCommandAction::Cancel { running_steps };
+                            command(&pool, run, class, cancel).await;
+                        }
+                    }
+                    start_by(ctx, call).await?;
+                    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+                })
+            })
+            .await
+            .expect("the wake-up runs");
+            assert!(
+                matches!(outcome, DurableTurnOutcome::Suspend { .. }),
+                "{case}: {outcome:?}"
+            );
+            let started: i64 = fx
+                .db
+                .client()
+                .query_one(
+                    "SELECT (SELECT count(*) FROM horsies.horsies_workflow_run_steps) \
+                          + (SELECT count(*) FROM horsies.horsies_attempt_queue) \
+                          + (SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id <> $1)",
+                    &[&run],
+                )
+                .await
+                .expect("count the started work")
+                .get(0);
+            assert_eq!(started, 0, "{case}");
+            assert!(next_wake_up_is_due(fx.db.url(), run).await, "{case}");
+        }
     }
 }
