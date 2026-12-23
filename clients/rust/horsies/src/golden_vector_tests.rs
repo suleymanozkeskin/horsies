@@ -7,6 +7,8 @@
 //! - the class of a stored error code: `failure_cause_from_str`, `cancel_cause_from_str`, `deadline_cause_from_str`;
 //! - a feed event wire value: the core's `decode_event`, then `feed_event_of_notice`.
 //!
+//! The other direction has the same vectors: the client writes the value of a stored value text with that text.
+//!
 //! A vector that the client decodes to another value is a client bug. Each one is named in a `*_WITHOUT_CLIENT_*`
 //! list below. A listed vector must fail; when the client is fixed, the entry is stale and the test fails until it is
 //! removed.
@@ -78,14 +80,14 @@ fn text<'a>(row: &'a Value, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{key} is not a string"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Color {
     Red,
     Green,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
 struct Order {
     id: i64,
     amount: f64,
@@ -249,36 +251,81 @@ fn each_task_input_member_decodes_to_its_value() {
     }
 }
 
-/// The text that the client writes for the number of the text `raw_text`; `None`: the vector type is no number.
-fn written_number(type_name: &str, raw_text: &str) -> Option<Result<String, String>> {
-    let bytes = raw_text.as_bytes();
-    let written = match type_name {
-        "i64" => value_of_json::<i64>(bytes).and_then(|value| json_text_of(&value)),
-        "u64" => value_of_json::<u64>(bytes).and_then(|value| json_text_of(&value)),
-        "i128" => value_of_json::<i128>(bytes).and_then(|value| json_text_of(&value)),
-        "u128" => value_of_json::<u128>(bytes).and_then(|value| json_text_of(&value)),
-        "f64" => value_of_json::<f64>(bytes).and_then(|value| json_text_of(&value)),
-        _ => return None,
-    };
-    Some(written.map(|text| text.get().to_owned()))
+/// The vectors whose value the client writes with another text, and that text: chrono writes a fraction of whole
+/// milliseconds with three digits. Every client reads both texts as one value.
+const WRITTEN_IN_ANOTHER_FORM: [(&str, &str); 4] = [
+    (
+        "datetime_utc_whole_milliseconds",
+        r#""2026-08-12T09:10:12.500Z""#,
+    ),
+    (
+        "datetime_offset_whole_milliseconds",
+        r#""2026-08-12T09:10:12.500+02:00""#,
+    ),
+    (
+        "datetime_naive_whole_milliseconds",
+        r#""2026-08-12T09:10:12.500""#,
+    ),
+    ("time_whole_milliseconds", r#""09:10:12.500""#),
+];
+
+/// The text that the client writes for the value `V` of the text `raw_text`.
+fn written_again<V: serde::Serialize + serde::de::DeserializeOwned>(
+    raw_text: &str,
+) -> Result<String, String> {
+    let value = value_of_json::<V>(raw_text.as_bytes())?;
+    json_text_of(&value).map(|text| text.get().to_owned())
+}
+
+/// The text that the client writes for the value of the text `raw_text`, a value of the vector type `type_name`.
+fn written_text(type_name: &str, raw_text: &str) -> Result<String, String> {
+    match type_name {
+        "none" => written_again::<()>(raw_text),
+        "bool" => written_again::<bool>(raw_text),
+        "i64" => written_again::<i64>(raw_text),
+        "u64" => written_again::<u64>(raw_text),
+        "i128" => written_again::<i128>(raw_text),
+        "u128" => written_again::<u128>(raw_text),
+        "f64" => written_again::<f64>(raw_text),
+        "str" => written_again::<String>(raw_text),
+        "datetime_utc" => written_again::<DateTime<Utc>>(raw_text),
+        "datetime_offset" => written_again::<DateTime<FixedOffset>>(raw_text),
+        "datetime_naive" => written_again::<NaiveDateTime>(raw_text),
+        "date" => written_again::<NaiveDate>(raw_text),
+        "time" => written_again::<NaiveTime>(raw_text),
+        "str_enum" => written_again::<Color>(raw_text),
+        "optional_i64" => written_again::<Option<i64>>(raw_text),
+        "list_i64" => written_again::<Vec<i64>>(raw_text),
+        "map_str_i64" => written_again::<BTreeMap<String, i64>>(raw_text),
+        "json" => written_again::<Value>(raw_text),
+        "record_order" => written_again::<Order>(raw_text),
+        other => Err(format!("no Rust type for the vector type {other}")),
+    }
 }
 
 #[test]
-fn each_number_of_a_task_input_is_written_with_the_text_of_its_vector() {
+fn each_value_of_a_task_input_is_written_with_the_text_of_its_vector() {
     let form = fixture("stored_forms/task_input.json");
-    let mut numbers = 0_usize;
+    let mut others = Vec::new();
     for vector in rows(&form, "vectors") {
         let name = text(vector, "name");
         let members = member_texts(text(vector, "text"));
         for parameter in rows(vector, "parameters") {
+            if drift_of(name, parameter).is_some() {
+                continue;
+            }
             let member = &members[text(parameter, "name")];
-            if let Some(written) = written_number(text(parameter, "type"), member.get()) {
-                assert_eq!(written.as_deref(), Ok(member.get()), "{name}");
-                numbers += 1;
+            let expected = WRITTEN_IN_ANOTHER_FORM
+                .iter()
+                .find(|(other, _)| *other == name)
+                .map_or(member.get(), |(_, written)| *written);
+            let written = written_text(text(parameter, "type"), member.get());
+            if written.as_deref() != Ok(expected) {
+                others.push(format!("{name}: {written:?} is not {expected}"));
             }
         }
     }
-    assert!(numbers > 0, "the fixture holds number vectors");
+    assert!(others.is_empty(), "{}", others.join("\n"));
 }
 
 #[test]
