@@ -1,4 +1,4 @@
-"""The runtime of a shared child whose bodies run on the event loop has two threads, whatever its number of seats."""
+"""The runtime of a shared child whose bodies run on the event loop does not get one thread for each seat."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from tests.e2e.statement_costs import programs, wide_child_app
 __all__ = ['scenario']
 
 RUNTIME_THREAD_NAME: Final = 'horsies-child-r'
-"""`horsies-child-runtime`, as Linux cuts the name of a thread to 15 bytes."""
-RUNTIME_THREADS: Final = 2
+"""`horsies-child-runtime`, as Linux cuts the name of a thread to 15 bytes. The two threads that run the tasks of the
+runtime have it, and the threads of its blocking pool, which live for a short time (a lookup of a host name)."""
 
 
 def _runtime_threads(pid: int) -> int:
@@ -38,4 +38,4 @@ async def test_the_runtime_of_a_shared_child_does_not_grow_with_its_seats(scenar
         assert isinstance(sent, horsies.Sent), sent
         assert isinstance(await app.wait(sent.run, max_wait=timedelta(seconds=30)), horsies.Completed)
         (child,) = direct_child_pids(worker.pid)
-        assert _runtime_threads(child) == RUNTIME_THREADS
+        assert 0 < _runtime_threads(child) < wide_child_app.SEATS
