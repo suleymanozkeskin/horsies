@@ -70,7 +70,8 @@ pub async fn describe(app: &Client, run: &TaskRunRef<Job, i64, JobError>) -> Str
 | `app.input(&run)` | `Ok(input)`, typed from the ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended` (`end`, `ended_how`, exit facts). |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
-| `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. Gives the step facts and its outcome. |
+| `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. Gives the step facts and its outcome. A step of another definition, or of none (a recorded value, a sleep), gives `StepOfAnotherDefinition`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
+| `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or the failure `SignalWaitTimedOut`. |
 | `app.history(&run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. A task run has no history call: read its attempts. Task run events come from the feed. |
 | `app.end_hooks(&workflow_run)` | `EndHooksAnswer::Found(runs)` (the runs that the end hooks started) or `SubjectNotEnded`. |
 | `app.published(&run, VALUE)` | `PublishedAnswer::Published(value)` or `NotPublishedYet`. |

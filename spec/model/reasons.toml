@@ -274,7 +274,7 @@ meaning = "No feed reader has this name."
 [reason.FeedPositionAheadOfReader]
 code = "FEED_POSITION_AHEAD_OF_READER"
 retry = "AFTER_CALL_CHANGE"
-meaning = "feed.read: after is ahead of the highest acknowledged position of the reader."
+meaning = "feed.read: after is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore)."
 
 [reason.WorkerNotFound]
 code = "WORKER_NOT_FOUND"

@@ -89,10 +89,25 @@ pub enum ListenerPlanError {
     Environment(EnvironmentError),
     #[error("the session URL is refused: {0}")]
     Url(UrlError),
+    /// A libpq variable is set that libpq would apply to the session, and the
+    /// core does not apply it. The cause names the variable and what to do.
+    #[error("{0}")]
+    LibpqVariable(UrlError),
     #[error("the connection plan of the session URL could not be loaded: {0}")]
     Plan(ConnectPlanError),
     #[error("the runtime shut down while the connection plan of the session URL loaded")]
     LoadCancelled,
+}
+
+impl ListenerPlanError {
+    /// The refusal `cause` of the parse of the session URL: of a set libpq
+    /// variable, or of the text of the URL. Pure.
+    fn of_url(cause: UrlError) -> ListenerPlanError {
+        match cause.names_a_variable() {
+            true => ListenerPlanError::LibpqVariable(cause),
+            false => ListenerPlanError::Url(cause),
+        }
+    }
 }
 
 /// A subscription on the broker's listener was refused. Nothing is
@@ -566,8 +581,8 @@ async fn load_plan(key: ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
 /// name when the URL names no user.
 fn read_plan(key: &ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
     let environment = ConnectionEnvironment::capture().map_err(ListenerPlanError::Environment)?;
-    let settings =
-        parse_connection_url(&key.session_url.0, &environment).map_err(ListenerPlanError::Url)?;
+    let settings = parse_connection_url(&key.session_url.0, &environment)
+        .map_err(ListenerPlanError::of_url)?;
     ConnectPlan::load(&settings, &environment, &key.socket, key.purpose)
         .map_err(ListenerPlanError::Plan)
 }
@@ -692,6 +707,21 @@ mod tests {
             panic!("a listener without a session URL must refuse a payload subscription");
         };
         assert!(matches!(refused, ListenError::NoSessionUrl));
+    }
+
+    /// A set libpq variable and a refused text of the URL are two causes of a
+    /// refused plan, and only the first names what the environment holds.
+    #[test]
+    fn a_set_libpq_variable_is_a_plan_error_apart_from_the_text_of_the_url() {
+        let variable =
+            ListenerPlanError::of_url(UrlError::EnvironmentNotSupported { name: "PGSERVICE" });
+        assert!(
+            matches!(variable, ListenerPlanError::LibpqVariable(_)),
+            "{variable}"
+        );
+        assert!(variable.to_string().contains("PGSERVICE"), "{variable}");
+        let text = ListenerPlanError::of_url(UrlError::NotAUrl);
+        assert!(matches!(text, ListenerPlanError::Url(_)), "{text}");
     }
 
     /// A URL that the core's parser refuses fails the subscription, is not

@@ -16,7 +16,8 @@ use horsies_core::operations::sends::keyed::AppliedCommandOutcome;
 use uuid::Uuid;
 
 use crate::code_sets::{
-    HeldNewRunReason, HeldRerunReason, HeldSignalOrStartReason, HeldSignalReason,
+    HeldKeyedRerunReason, HeldNewRunReason, HeldRerunReason, HeldSignalOrStartReason,
+    HeldSignalReason,
 };
 use crate::outcomes::EncodedWorkflowRunRef;
 use crate::outcomes::*;
@@ -610,7 +611,7 @@ impl<R: HeldRun> Decode<'_, R> {
     pub(crate) async fn rerun_keyed(
         &self,
         applied: AppliedOrRefused,
-    ) -> KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable> {
+    ) -> KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable> {
         match applied {
             AppliedOrRefused::Applied(applied) => {
                 let (id, already_rerun, form) = Self::rerun_of(&applied, true);
@@ -619,7 +620,8 @@ impl<R: HeldRun> Decode<'_, R> {
                     already_rerun,
                 })
             }
-            AppliedOrRefused::Refused(refusal) => match failure_of::<HeldRerunReason>(refusal) {
+            AppliedOrRefused::Refused(refusal) => match failure_of::<HeldKeyedRerunReason>(refusal)
+            {
                 Failure::Reason(reason) => KeyedRerunOutcome::NotRerun(reason),
                 Failure::KeyConflict(existing) => KeyedRerunOutcome::KeyConflict(KeyConflict {
                     run: self.run(existing).await,
@@ -1025,21 +1027,17 @@ mod tests {
         }
     }
 
-    /// Expected failure: the relay of an app outbox stores this code, and the reasons of a held rerun do not list it.
     #[tokio::test]
-    #[should_panic(expected = "the core answered RUN_NOT_FOUND_MAY_STILL_COMMIT")]
-    async fn a_held_rerun_of_a_run_that_may_still_commit_is_not_rerun() {
-        let refusal = AnyRefusal::RunNotFoundMayStillCommit(crate::RunNotFoundMayStillCommit {
+    async fn a_held_rerun_of_a_run_that_is_not_found_is_not_rerun() {
+        let refusal = AnyRefusal::RunNotFound(crate::RunNotFound {
             subject: subject(),
-            detail: "the source run is not there yet".to_owned(),
+            detail: "no run has the id of the source".to_owned(),
         });
         let answer = answered_with(refusal, "rerun").await;
         assert!(answer.starts_with("NotRerun("), "{answer}");
     }
 
-    /// Expected failure: the relay of an app outbox stores this code, and the reasons of a held send do not list it.
     #[tokio::test]
-    #[should_panic(expected = "the core answered VALUE_ERASED")]
     async fn a_held_send_whose_input_was_erased_is_not_sent() {
         let refusal = AnyRefusal::ValueErased(crate::ValueErased {
             subject: subject(),

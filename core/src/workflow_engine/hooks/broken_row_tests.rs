@@ -189,7 +189,7 @@ async fn refused_hook_input(h: &GraphTestHarness, run: Uuid) -> String {
     .encode();
     let stored = StoredHookInput {
         hook_run: HookRun::Task(Uuid::from_u128(1)),
-        reference: &reference,
+        stored: &reference,
     };
     let refused = resolve_end_hook_input_text(&h.pool, StatementLog::Off, stored, None)
         .await

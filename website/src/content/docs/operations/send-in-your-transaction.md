@@ -47,6 +47,8 @@ A call in a caller transaction gives one of these:
 | `NotSent(CallerTransactionFailed)` | A statement failed on your connection, or your transaction was already aborted. The transaction can only roll back. `reason.cause` names why. |
 | `NotSent(InvalidCall)` or `NotSent(DeployError)` | The call is wrong, or the deployment refuses it. Nothing was written. |
 
+A rerun reads its source at the call, with a key too. A source that completed, that is open, that does not exist or that is a run of another definition gives `NotRerun` with this reason before your commit.
+
 A failed call leaves your transaction able only to roll back. The commit of your code decides, so a call in a caller transaction has no `Maybe...` outcome.
 
 A call that is cancelled (a timeout, a cancelled `asyncio` task) has no outcome: roll the transaction back. horsies runs no statement on your connection after the cancel.

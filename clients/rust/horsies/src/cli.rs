@@ -1,20 +1,23 @@
 //! The command line of a Rust app: `worker` and `check [--live]`, with the output and the exit codes of the Python
 //! command `horsies`.
 //!
-//! A Rust program is its own binary. Its `main` builds the blocking client and hands it to [`run`]:
+//! A Rust program is its own binary. Its `main` gives the definitions and the config to [`create_and_run`]:
 //!
 //! ```ignore
 //! fn main() -> std::process::ExitCode {
-//!     let client = horsies::blocking::Client::create(definitions(), config()).expect("a valid config");
-//!     horsies::cli::run(client)
+//!     horsies::cli::create_and_run(definitions(), config())
 //! }
 //! ```
+//!
+//! A program that needs the client before the command, for example to register a notice handler, creates the blocking
+//! client itself and hands it to [`run`]. Its `main` then decides what a refused `Client::create` prints and its exit.
 //!
 //! A worker starts each child process as the same binary with child arguments (`--horsies-child <fd> <pid>`).
 //! `Client::create` records that the process is a child, and `run` hands such a client to the child host before it
 //! reads the command line: the child host ends the process. In any other process `run` reads the process arguments.
 
 use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 
 use horsies_core::check::{
@@ -25,8 +28,8 @@ use horsies_core::check::{
 
 use crate::blocking::Client;
 use crate::{
-    CheckPassed, ConfigProblem, InvalidConfig, LiveCheckAnswer, OpsReadReason, ServeReason,
-    Timestamp, WorkerExitCode, WorkerStopCause, WorkerStopped,
+    CheckPassed, Config, ConfigProblem, Definitions, InvalidConfig, LiveCheckAnswer, OpsReadReason,
+    ServeReason, Timestamp, WorkerExitCode, WorkerStopCause, WorkerStopped,
 };
 
 /// What a command line asks for.
@@ -208,9 +211,7 @@ fn report_static(
     streams: &mut Streams<'_>,
 ) -> CheckExitCode {
     match answer {
-        Err(invalid) => streams.report(&render_static_check_refused(&core_problems_of(
-            &invalid.problems,
-        ))),
+        Err(invalid) => report_refused(invalid, streams),
         Ok(passed) => {
             let core_findings = core_problems_of(&passed.findings);
             let mut report = render_static_check_passed(&CoreCheckPassed {
@@ -322,9 +323,26 @@ fn report_serve(
     }
 }
 
-/// The `check` command: the static check, and with the database scope the live check when the static check found no
-/// problem. The static answer of a live check is not printed when it passed.
+/// The `check` command. A panic that goes through the check ends it as crashed: its exit code is no code of a check that
+/// came to its end. A build whose panics abort ends the process with the signal instead.
 fn run_check(app: &dyn CliApp, scope: CheckScope, streams: &mut Streams<'_>) -> CheckExitCode {
+    match catch_unwind(AssertUnwindSafe(|| check_to_its_end(app, scope, streams))) {
+        Ok(code) => code,
+        Err(payload) => {
+            let cause = crate::panics::payload_text(payload.as_ref());
+            streams.complain(&format!("CHECK_CRASHED: {cause}\n"));
+            CheckExitCode::CheckCrashed
+        }
+    }
+}
+
+/// The static check, and with the database scope the live check when the static check found no problem. The static answer
+/// of a live check is not printed when it passed.
+fn check_to_its_end(
+    app: &dyn CliApp,
+    scope: CheckScope,
+    streams: &mut Streams<'_>,
+) -> CheckExitCode {
     let static_answer = app.check_definitions();
     match (scope, &static_answer) {
         (CheckScope::Definitions, _) | (CheckScope::DefinitionsAndDatabase, Err(_)) => {
@@ -346,8 +364,27 @@ fn usage_text(program: &str) -> String {
     )
 }
 
+/// What a command line runs on.
+enum AppOfCommand<'a> {
+    Created(&'a dyn CliApp),
+    /// `Client::create` refused the definitions or the config.
+    Refused(&'a InvalidConfig),
+}
+
+/// The problems of a refused app, as the static check prints them.
+fn report_refused(invalid: &InvalidConfig, streams: &mut Streams<'_>) -> CheckExitCode {
+    streams.report(&render_static_check_refused(&core_problems_of(
+        &invalid.problems,
+    )))
+}
+
 /// Runs one command line on `app` and gives the exit status of the process.
-fn execute(app: &dyn CliApp, program: &str, arguments: &[String], streams: &mut Streams<'_>) -> u8 {
+fn execute(
+    app: &AppOfCommand<'_>,
+    program: &str,
+    arguments: &[String],
+    streams: &mut Streams<'_>,
+) -> u8 {
     match parse_command(arguments) {
         Err(refused) => {
             streams.complain(&usage_text(program));
@@ -362,23 +399,34 @@ fn execute(app: &dyn CliApp, program: &str, arguments: &[String], streams: &mut 
             streams.say(&format!("horsies {}\n", env!("CARGO_PKG_VERSION")));
             CheckExitCode::Passed.number()
         }
-        Ok(Command::Check(scope)) => run_check(app, scope, streams).number(),
-        Ok(Command::Worker) => report_serve(&app.serve(), streams).number(),
+        Ok(Command::Check(scope)) => match app {
+            AppOfCommand::Created(app) => run_check(*app, scope, streams).number(),
+            AppOfCommand::Refused(invalid) => report_refused(invalid, streams).number(),
+        },
+        Ok(Command::Worker) => match app {
+            AppOfCommand::Created(app) => report_serve(&app.serve(), streams).number(),
+            AppOfCommand::Refused(invalid) => {
+                let _check_exit = report_refused(invalid, streams);
+                WorkerExitCode::ConfigInvalid.number()
+            }
+        },
     }
 }
 
 /// Runs the command that the process arguments name on `client`, and gives the exit status of the process.
 ///
-/// - `worker`: serves until a stop signal or a drain request. Exit 0 when the worker stopped; the `WorkerExitCode`
-///   number for a refused serve (2 worker config missing, 3 deployment problem, which includes a stored schema that
-///   serves only newer builds at start or while the worker runs, 4 database unreachable). A liveness self-stop ends
-///   the process with 5 from inside the worker. `Client::create` refuses an invalid config before `run` starts.
+/// - `worker`: serves until a stop signal or a drain request. Exit 0 when the worker stopped; 2 when the worker config
+///   is missing; 3 for a deployment problem, which includes a stored schema that serves only newer builds, at start or
+///   while the worker runs; 4 when the database is unreachable (`WorkerExitCode::of_serve_reason`). A liveness
+///   self-stop ends the process with 5 from inside the worker. `Client::create` refuses an invalid config before
+///   `run` starts; [`create_and_run`] reports it.
 /// - `check`: checks the definitions with no database. Exit 0 for no finding, 1 for findings only, 2 for a problem.
 ///   It prints `check passed: <definitions> definitions, <builders> builders` and each default that a definition uses
 ///   (`[DEFAULT] <option> (<subject>): <value>`) on standard output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 1 or 2 as
 ///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it. The warnings of the core
 ///   go to standard error, unless the process has a `tracing` subscriber of its own.
+/// - A panic that goes through a check ends it with 70 and the line `CHECK_CRASHED: <cause>` on standard error.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
 ///
 /// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the
@@ -388,6 +436,37 @@ fn execute(app: &dyn CliApp, program: &str, arguments: &[String], streams: &mut 
 /// client does not run on a runtime thread.
 pub fn run(client: Client) -> ExitCode {
     crate::calls::serve_pending_child(&client.inner);
+    let status = execute_process_arguments(&AppOfCommand::Created(&client));
+    client.close();
+    status
+}
+
+/// Creates the blocking client of `definitions` and `config`, and runs the command that the process arguments name on
+/// it, as [`run`] does.
+///
+/// A refused `Client::create` is an answer of the command: `check` prints each problem on standard error and exits 2,
+/// and `worker` prints them and exits 1. `--help`, `--version` and a wrong command line answer as they always do. A
+/// child process of a worker whose client is refused prints the problems and exits 1, and its worker names them.
+///
+/// Call it from a plain `fn main`, not from an async runtime.
+pub fn create_and_run(definitions: Definitions, config: Config) -> ExitCode {
+    match Client::create(definitions, config) {
+        Ok(client) => run(client),
+        Err(invalid) => match horsies_core::host::child_mode(std::env::args_os()) {
+            horsies_core::host::ChildMode::Worker => {
+                execute_process_arguments(&AppOfCommand::Refused(&invalid))
+            }
+            horsies_core::host::ChildMode::Child(_)
+            | horsies_core::host::ChildMode::BadArguments(_) => {
+                eprintln!("the program of the child: {invalid}");
+                ExitCode::from(WorkerExitCode::ConfigInvalid.number())
+            }
+        },
+    }
+}
+
+/// Runs the command that the process arguments name on `app`, with the standard output and the standard error.
+fn execute_process_arguments(app: &AppOfCommand<'_>) -> ExitCode {
     // An argument that is not UTF-8 is no word of a command: it is read with replacement characters and refused.
     let mut arguments: Vec<String> = std::env::args_os()
         .map(|argument| argument.to_string_lossy().into_owned())
@@ -399,7 +478,7 @@ pub fn run(client: Client) -> ExitCode {
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
     let status = execute(
-        &client,
+        app,
         &program,
         &arguments,
         &mut Streams {
@@ -407,7 +486,6 @@ pub fn run(client: Client) -> ExitCode {
             stderr: &mut stderr,
         },
     );
-    client.close();
     let _ = stdout.flush();
     let _ = stderr.flush();
     ExitCode::from(status)
@@ -513,7 +591,7 @@ mod tests {
         let mut stdout: Vec<u8> = Vec::new();
         let mut stderr: Vec<u8> = Vec::new();
         let status = execute(
-            app,
+            &AppOfCommand::Created(app),
             "prog",
             &words(line),
             &mut Streams {
@@ -578,6 +656,52 @@ mod tests {
         assert!(stderr.starts_with("usage: prog"), "{stderr}");
         assert!(stderr.contains("prog: error: unknown command \"serve\""));
         assert!(app.calls.borrow().is_empty());
+    }
+
+    /// The exit status, standard output and standard error of `line` on an app that `Client::create` refused.
+    fn ran_refused(line: &str) -> (u8, String, String) {
+        let refused = invalid(vec![problem(
+            CheckSeverity::Problem,
+            CheckProblemCode::ValueOutOfBound,
+        )]);
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let status = execute(
+            &AppOfCommand::Refused(&refused),
+            "prog",
+            &words(line),
+            &mut Streams {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+            },
+        );
+        (
+            status,
+            String::from_utf8(stdout).expect("UTF-8 output"),
+            String::from_utf8(stderr).expect("UTF-8 output"),
+        )
+    }
+
+    #[test]
+    fn each_command_on_a_refused_app_prints_its_problems_with_the_exit_of_the_command() {
+        for (line, exit) in [("check", 2), ("check --live", 2), ("worker", 1)] {
+            let (status, stdout, stderr) = ran_refused(line);
+            assert_eq!(status, exit, "{line}");
+            assert_eq!(stdout, "", "{line}");
+            assert!(
+                stderr.starts_with("[PROBLEM] VALUE_OUT_OF_BOUND (task charge): the detail\n"),
+                "{line}: {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_line_that_runs_nothing_answers_the_same_on_a_refused_app() {
+        assert_eq!(ran_refused("--help").0, 0);
+        assert_eq!(ran_refused("--version").0, 0);
+        let (status, _, stderr) = ran_refused("serve");
+        assert_eq!(status, 64);
+        assert!(!stderr.contains("VALUE_OUT_OF_BOUND"), "{stderr}");
     }
 
     #[test]
@@ -870,6 +994,39 @@ mod tests {
             assert!(stderr.contains("prog: error:"), "{line}: {stderr}");
         }
         assert!(app.calls.borrow().is_empty());
+    }
+
+    /// An app whose check panics.
+    struct PanickingApp;
+
+    impl CliApp for PanickingApp {
+        fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig> {
+            panic!("the check broke")
+        }
+        fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
+            panic!("the live check broke")
+        }
+        fn serve(&self) -> Result<WorkerStopped, ServeReason> {
+            stopped()
+        }
+    }
+
+    #[test]
+    fn a_check_that_panics_exits_70_and_names_the_cause() {
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let status = execute(
+            &AppOfCommand::Created(&PanickingApp),
+            "prog",
+            &words("check"),
+            &mut Streams {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+            },
+        );
+        let stderr = String::from_utf8(stderr).expect("UTF-8 output");
+        assert_eq!((status, stdout.is_empty()), (70, true), "{stderr}");
+        assert_eq!(stderr, "CHECK_CRASHED: the check broke\n");
     }
 
     #[test]

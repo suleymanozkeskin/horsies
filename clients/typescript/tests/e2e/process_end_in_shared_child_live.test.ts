@@ -74,7 +74,6 @@ const WORKER_SOURCE = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Definitions, Duration, Horsies, Retention, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
 import { getAddon } from ${engineModule("bridge.ts")};
-import { checkChildMode, serveChildProcess } from ${engineModule("child_host.ts")};
 
 const WHERE = h.object({ directory: h.string() });
 const parts = { input: WHERE, output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(100), retention: Retention.days(1) };
@@ -116,10 +115,6 @@ const definitions = Definitions({
   ],
 });
 
-const childMode = checkChildMode();
-if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {
-  process.exit(await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions }));
-}
 const created = Horsies.create(definitions, {
   database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },
   worker: {

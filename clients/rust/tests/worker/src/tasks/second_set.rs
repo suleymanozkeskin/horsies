@@ -1,13 +1,14 @@
 //! Tasks of the second-set live tests: quick tasks of each seat kind, and tasks that leave work after their body
 //! returns.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use horsies::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, Retention, Task,
     TaskSpec, blocking,
 };
-use horsies_core::host::{current_run, spawn_in_run};
+use horsies_core::host::current_run;
 use serde::{Deserialize, Serialize};
 
 use crate::instance::DEFAULT_QUEUE;
@@ -86,33 +87,47 @@ impl BlockingTask for QuickThread {
     }
 }
 
-async fn ends_within_grace(input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+async fn ends_within_grace(
+    attempt: Attempt,
+    input: LeftInput,
+) -> Result<String, AttemptStop<NoError>> {
     let work_label = input.label;
-    let _work = spawn_in_run("later", async move {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        note_left(&work_label, "left_done");
-    })
-    .expect("the body starts work in its run");
-    Ok("returned".to_owned())
-}
-
-async fn starts_more_in_grace(input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-    let outer_label = input.label;
-    let _work = spawn_in_run("outer", async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let inner_label = outer_label.clone();
-        let _inner = spawn_in_run("inner", async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            note_left(&inner_label, "inner_done");
+    let _work = attempt
+        .spawn("later", async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            note_left(&work_label, "left_done");
         })
-        .expect("work of the run starts more work");
-        note_left(&outer_label, "outer_done");
-    })
-    .expect("the body starts work in its run");
+        .expect("the body starts work in its run");
     Ok("returned".to_owned())
 }
 
-async fn alive_after_grace(input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+async fn starts_more_in_grace(
+    attempt: Attempt,
+    input: LeftInput,
+) -> Result<String, AttemptStop<NoError>> {
+    let outer_label = input.label;
+    let attempt = Arc::new(attempt);
+    let of_the_work = Arc::clone(&attempt);
+    let _work = attempt
+        .spawn("outer", async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let inner_label = outer_label.clone();
+            let _inner = of_the_work
+                .spawn("inner", async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    note_left(&inner_label, "inner_done");
+                })
+                .expect("work of the run starts more work");
+            note_left(&outer_label, "outer_done");
+        })
+        .expect("the body starts work in its run");
+    Ok("returned".to_owned())
+}
+
+async fn alive_after_grace(
+    attempt: Attempt,
+    input: LeftInput,
+) -> Result<String, AttemptStop<NoError>> {
     struct NoteDrop(String);
     impl Drop for NoteDrop {
         fn drop(&mut self) {
@@ -120,11 +135,12 @@ async fn alive_after_grace(input: LeftInput) -> Result<String, AttemptStop<NoErr
         }
     }
     let work_label = input.label.clone();
-    let _work = spawn_in_run("forever", async move {
-        let _guard = NoteDrop(work_label);
-        tokio::time::sleep(Duration::from_secs(60)).await;
-    })
-    .expect("the body starts work in its run");
+    let _work = attempt
+        .spawn("forever", async move {
+            let _guard = NoteDrop(work_label);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        })
+        .expect("the body starts work in its run");
     note_left(&input.label, &format!("returned:{}", unix_seconds()));
     Ok("returned".to_owned())
 }
@@ -145,13 +161,17 @@ async fn swallows_every_cancel(input: LeftInput) -> Result<String, AttemptStop<N
     Ok("returned".to_owned())
 }
 
-async fn past_the_deadline(input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+async fn past_the_deadline(
+    attempt: Attempt,
+    input: LeftInput,
+) -> Result<String, AttemptStop<NoError>> {
     let work_label = input.label;
-    let _work = spawn_in_run("later", async move {
-        tokio::time::sleep(Duration::from_millis(1_600)).await;
-        note_left(&work_label, "left_done");
-    })
-    .expect("the body starts work in its run");
+    let _work = attempt
+        .spawn("later", async move {
+            tokio::time::sleep(Duration::from_millis(1_600)).await;
+            note_left(&work_label, "left_done");
+        })
+        .expect("the body starts work in its run");
     tokio::time::sleep(Duration::from_millis(200)).await;
     Ok("returned".to_owned())
 }
@@ -169,8 +189,8 @@ impl Task for LeftEndsWithinGraceShared {
             .cancel_grace(Duration::from_secs(2))
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-        ends_within_grace(input).await
+    async fn run(attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+        ends_within_grace(attempt, input).await
     }
 }
 
@@ -187,8 +207,8 @@ impl Task for LeftEndsWithinGraceIsolated {
             .cancel_grace(Duration::from_secs(2))
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-        ends_within_grace(input).await
+    async fn run(attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+        ends_within_grace(attempt, input).await
     }
 }
 
@@ -205,8 +225,8 @@ impl Task for LeftStartsMoreInGraceShared {
             .cancel_grace(Duration::from_secs(3))
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-        starts_more_in_grace(input).await
+    async fn run(attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+        starts_more_in_grace(attempt, input).await
     }
 }
 
@@ -223,8 +243,8 @@ impl Task for LeftStartsMoreInGraceIsolated {
             .cancel_grace(Duration::from_secs(3))
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-        starts_more_in_grace(input).await
+    async fn run(attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+        starts_more_in_grace(attempt, input).await
     }
 }
 
@@ -241,8 +261,8 @@ impl Task for LeftAliveAfterGraceShared {
             .cancel_grace(Duration::from_secs(1))
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-        alive_after_grace(input).await
+    async fn run(attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+        alive_after_grace(attempt, input).await
     }
 }
 
@@ -259,8 +279,8 @@ impl Task for LeftAliveAfterGraceIsolated {
             .cancel_grace(Duration::from_secs(1))
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-        alive_after_grace(input).await
+    async fn run(attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+        alive_after_grace(attempt, input).await
     }
 }
 
@@ -313,8 +333,8 @@ impl Task for LeftPastTheDeadlineShared {
             .cancel_grace(Duration::from_secs(3))
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-        past_the_deadline(input).await
+    async fn run(attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+        past_the_deadline(attempt, input).await
     }
 }
 
@@ -331,7 +351,7 @@ impl Task for LeftPastTheDeadlineIsolated {
             .cancel_grace(Duration::from_secs(3))
             .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
-        past_the_deadline(input).await
+    async fn run(attempt: Attempt, input: LeftInput) -> Result<String, AttemptStop<NoError>> {
+        past_the_deadline(attempt, input).await
     }
 }

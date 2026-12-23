@@ -32,7 +32,7 @@ const DEFINITIONS = Definitions({ tasks: [pingBody], defaultRetention: Retention
 ```
 
 - `tasks`, `workflows`, `schedules` each hold up to 10,000 items (`DEFINITION_LIST_ABOVE_MAXIMUM`). Queues, run limits, signals and published values come from the definitions that name them.
-- A definition that a graph node, a schedule or an end hook uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`). List the tasks that a durable body runs as steps too.
+- A definition that another definition uses must be listed. The refusals by case: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `waitsOn`.
 - Two versions of one workflow are two entries with the same name and different `version`.
 
 ## Create the app
@@ -63,10 +63,10 @@ function buildApp(): Ok<Horsies> | Err<InvalidConfig> {
 }
 ```
 
-- `create` does no I/O. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`), each with its place in the code.
+- `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`), each with its place in the code.
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
-- `database`: `{ url, poolSize: 5, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required. The pool opens at most `poolSize` + 10 connections.
+- `database`: `{ url, poolSize: 15, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
   `logStatements: true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The worker process and a process that only sends do not write INFO records to stderr (see `monitoring.md`, `Telemetry`).
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
@@ -194,6 +194,7 @@ The CLI has no installation reset.
 | 3 | A live check that a transient fault stopped. Run it again. |
 | 5 | The module raised on import, or exports no app and no `definitions`. |
 | 64 | The command line is wrong. |
+| 70 | An error stopped the check. The stack is on stderr. |
 
 Each problem and finding is three lines on stderr: the code with its subject and detail, the place in the code, and a suggested fix:
 
@@ -217,6 +218,7 @@ A problem with no place in the code prints `--> no source:` and its cause, for e
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
+| 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. |
 
 `horsies worker ./setup.ts` and `app.serve()` in a program both start child processes that run the same command again.
 `serve()` refuses an entry that no child can run again (`WORKER_ENTRY_NOT_RERUNNABLE`).
@@ -281,7 +283,7 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `await 
 | `runtime.crashAt(point)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.loseWorker()` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `runtime.loseNextReply(callName)` | Commit the next call of that name and lose one reply. The library repairs it inside the call. |
-| `runtime.loseReplyUntilGiveUp(callName)` | Commit the next call of that name and lose every reply until `giveUpAfter` passes. The app then sees the `MAYBE_...` outcome. |
+| `runtime.loseReplyUntilGiveUp(callName)` | Commit the next call of that name and lose every reply until `giveUpAfter` passes. The app then sees the `MAYBE_...` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `runtime.withBody(task, standIn)` | Replace a task body in this runtime with a stand-in function. |
 
 A crash point is a place where the engine can die: after a send commit, after a claim, in the body (`CHILD_PROCESS_DIES_IN_BODY`),

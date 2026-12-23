@@ -30,7 +30,6 @@ import type { RefusedDeclaration } from "../support/declared_numbers.ts";
 import { oneCauseCases } from "../support/one_cause_cases.ts";
 
 const PROGRAM_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/call_kind_program.ts")).href;
-const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts")).href;
 const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1";
 const WAIT = Duration.seconds(20);
 const LIVE_WAIT_MS = 30_000;
@@ -49,17 +48,7 @@ function spawnWorker(dbUrl: string, scratch: string): LiveWorker {
 
   writeFileSync(
     script,
-    `import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
-import { DEFINITIONS, buildApp } from ${JSON.stringify(PROGRAM_URL)};
-const rawArgs = process.argv.slice(2);
-if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
-  const code = await serveChildProcess({
-    socketFd: Number.parseInt(rawArgs[0], 10),
-    workerPid: Number.parseInt(rawArgs[1], 10),
-    definitions: DEFINITIONS,
-  });
-  process.exit(code);
-}
+    `import { DEFINITIONS, buildApp } from ${JSON.stringify(PROGRAM_URL)};
 const app = buildApp();
 const stopped = await app.serve();
 await app.close();

@@ -35,9 +35,6 @@ const HORSIES_INDEX_URL = pathToFileURL(
   path.resolve(import.meta.dirname, "../../horsies/src/index.ts"),
 ).href;
 
-const CHILD_HOST_URL = pathToFileURL(
-  path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts"),
-).href;
 
 const WRITE_RETRY_LIMIT = 40;
 const WRITE_RETRY_PAUSE_MS = 250;
@@ -308,7 +305,6 @@ import {
   implement,
   ok,
 } from ${JSON.stringify(HORSIES_INDEX_URL)};
-import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
 
 const workQueue = Queue("e2e_async_work", { priority: 50 });
 const wfQueue = Queue("e2e_async_wf", { priority: 20 });
@@ -406,18 +402,6 @@ const defs = Definitions({
 const emitNotice = (event: { readonly kind: string }): void => {
   process.stdout.write("NOTICE:" + JSON.stringify({ kind: event.kind }) + "\\n");
 };
-
-const childFlagAt = process.argv.indexOf("--horsies-child");
-const rawArgs = childFlagAt === -1 ? [] : process.argv.slice(childFlagAt + 1);
-if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
-  const code = await serveChildProcess({
-    socketFd: Number.parseInt(rawArgs[0]!, 10),
-    workerPid: Number.parseInt(rawArgs[1]!, 10),
-    definitions: defs,
-    noticeHandlers: new Map([["notice_handler_1", emitNotice]]),
-  });
-  process.exit(code);
-}
 
 const dbUrl = process.env["HORSIES_E2E_DB_URL"] ?? "";
 const created = Horsies.create(defs, {
@@ -685,7 +669,6 @@ import {
   implement,
   ok,
 } from ${JSON.stringify(HORSIES_INDEX_URL)};
-import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
 
 
 const isoWorkQ = Queue("e2e_iso_work", { priority: 50 });
@@ -721,17 +704,6 @@ const isoDefs = Definitions({
     }),
   ],
 });
-
-const childFlagAt = process.argv.indexOf("--horsies-child");
-const rawArgs = childFlagAt === -1 ? [] : process.argv.slice(childFlagAt + 1);
-if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
-  const code = await serveChildProcess({
-    socketFd: Number.parseInt(rawArgs[0]!, 10),
-    workerPid: Number.parseInt(rawArgs[1]!, 10),
-    definitions: isoDefs,
-  });
-  process.exit(code);
-}
 
 const dbUrl = process.env["HORSIES_E2E_ISO_DB_URL"] ?? "";
 const created = Horsies.create(isoDefs, {

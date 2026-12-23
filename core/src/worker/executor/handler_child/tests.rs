@@ -64,6 +64,7 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
         sends_and_starts: crate::client::SendsAndStarts::Allowed,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: crate::worker::served_app::ServedApp::NoClient,
     }
 }
 

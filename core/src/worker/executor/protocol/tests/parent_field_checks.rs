@@ -87,6 +87,7 @@ fn init_meta(child_kind: &Value) -> Value {
         "sends_and_starts": "allowed",
         "notice_forwarding": "not_forwarded",
         "ended_spans": {"kind": "no_spans"},
+        "served_app": {"kind": "no_client"},
     })
 }
 
@@ -918,4 +919,94 @@ fn the_codec_root_of_a_run_frame_follows_the_owner_of_its_origin() {
 #[should_panic(expected = "a run frame has the origin 9, outside 1 to 8")]
 fn the_codec_root_of_an_origin_outside_the_stored_codes_is_a_defect() {
     let _root = super::super::parent_frames::codec_root_of_origin(9, Uuid::from_u128(11));
+}
+
+/// The metadata of an init frame whose worker serves the one definition
+/// `definition`.
+fn init_that_serves(definition: &Value) -> Value {
+    with_field(
+        &init_meta(&shared_thread_kind_json()),
+        "served_app",
+        Some(json!({"kind": "of_client", "definitions": [definition]})),
+    )
+}
+
+#[test]
+fn a_served_definition_of_each_kind_reads_and_writes_the_same_frame() {
+    let fields = json!({"timeout": "0123456789abcdef", "wait targets": "ffffffffffffffff"});
+    for definition in [
+        json!({"kind": "task", "name": "app.echo", "fields": fields}),
+        json!({"kind": "workflow", "name": "order", "fields": fields}),
+        json!({"kind": "workflow_version", "name": "order", "version": 2, "fields": fields}),
+        json!({"kind": "schedule", "name": "nightly", "fields": {}}),
+    ] {
+        let init = decoded_init(&init_that_serves(&definition));
+        let bytes = encode_parent_frame(&ParentFrame::Init(init.clone()))
+            .expect("the frame encodes")
+            .to_bytes();
+        assert_eq!(decode_parent_bytes(&bytes), Ok(ParentFrame::Init(init)));
+        let sent: Value = serde_json::from_slice(&split(&bytes).0).expect("the metadata is JSON");
+        assert_eq!(sent["served_app"]["definitions"], json!([definition]));
+    }
+}
+
+#[test]
+fn each_part_of_a_served_definition_is_checked() {
+    let task = json!({"kind": "task", "name": "app.echo", "fields": {}});
+    let version = json!({"kind": "workflow_version", "name": "order", "version": 1, "fields": {}});
+    let broken = |field: &str, rule: &'static str| MalformedFrame::BrokenRule {
+        field: field.to_owned(),
+        rule,
+    };
+    let path = |member: &str| format!("served_app.definitions[0].{member}");
+    let cases = [
+        (with_field(&task, "name", None), missing(&path("name"))),
+        (with_field(&task, "fields", None), missing(&path("fields"))),
+        (
+            with_field(&task, "version", Some(json!(1))),
+            MalformedFrame::UnknownField {
+                field: path("version"),
+            },
+        ),
+        (
+            with_field(&version, "version", Some(json!(32_768))),
+            out_of_bounds(&path("version")),
+        ),
+        (
+            with_field(
+                &task,
+                "fields",
+                Some(json!({"worker_name": "0123456789abcdef"})),
+            ),
+            broken(&path("fields.worker_name"), "is no field of a definition"),
+        ),
+        (
+            with_field(&task, "fields", Some(json!({"timeout": "0123"}))),
+            broken(&path("fields.timeout"), "is not 16 hexadecimal digits"),
+        ),
+    ];
+    for (definition, expected) in cases {
+        assert_eq!(
+            malformed_parent_meta(&init_that_serves(&definition), b""),
+            expected,
+            "{definition}"
+        );
+    }
+}
+
+#[test]
+fn a_definition_that_the_frame_names_twice_is_refused() {
+    let task = json!({"kind": "task", "name": "app.echo", "fields": {}});
+    let meta = with_field(
+        &init_meta(&shared_thread_kind_json()),
+        "served_app",
+        Some(json!({"kind": "of_client", "definitions": [task, task]})),
+    );
+    assert_eq!(
+        malformed_parent_meta(&meta, b""),
+        MalformedFrame::BrokenRule {
+            field: "served_app.definitions[1].name".to_owned(),
+            rule: "names a definition twice",
+        }
+    );
 }

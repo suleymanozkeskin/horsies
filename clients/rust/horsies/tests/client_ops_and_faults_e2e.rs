@@ -120,6 +120,42 @@ fn batch_started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     }
 }
 
+/// The core stores this expression as JSON text of 282 bytes, above the bound of an expression.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cron_expression_whose_stored_form_is_longer_than_255_bytes_fires() {
+    let database = TestDatabase::create().await;
+    let schedule = Schedule::new(
+        "days_and_weekdays",
+        DoubleTask::call(10),
+        SchedulePattern::cron("0 9 1,15 * 1-5"),
+        Tz::UTC,
+        1,
+    );
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs().schedule(schedule),
+        TestSettings::new(database.url().to_owned()),
+        async |rt| {
+            // Seven days hold a weekday, so the schedule is due at least one time.
+            let _now = rt
+                .clock()
+                .advance(Duration::from_secs(7 * 24 * 3600))
+                .await
+                .expect("the time moves");
+            let _steps = rt.run_until_idle(100).await.expect("the engine is idle");
+            let fires = rt
+                .app()
+                .schedules()
+                .fires("days_and_weekdays", None, None, PageRequest::first(10))
+                .await
+                .expect("read fires");
+            assert!(!fires.items.is_empty());
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("the test runtime opens and closes");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
     let database = TestDatabase::create().await;
@@ -322,6 +358,72 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
     )
     .await;
     scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fault_that_never_happened_is_a_defect_after_a_body_that_worked() {
+    let database = TestDatabase::create().await;
+    let url = database.url().to_owned();
+    // The defect is a panic of the thread that runs the test runtime.
+    let ended = tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        std::thread::spawn(move || {
+            let _scope: Result<(), TestRuntimeReason> = runtime.block_on(TestRuntime::run(
+                defs(),
+                TestSettings::new(url),
+                async |rt| {
+                    rt.crash_at(CrashPoint::AfterQuarantineCommit);
+                    rt.lose_next_reply(CallName::Signal);
+                    rt.run_until_idle(100).await.expect("run_until_idle");
+                    Ok(())
+                },
+            ));
+        })
+        .join()
+    })
+    .await
+    .expect("the waiting task ends");
+    let payload = ended.expect_err("an armed fault that never happened is a defect");
+    let defect = payload
+        .downcast::<HorsiesDefect>()
+        .expect("the panic is a defect of horsies");
+    assert_eq!(defect.subject, "TestRuntime::run");
+    assert!(
+        defect
+            .cause
+            .contains("the crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply"),
+        "{}",
+        defect.cause
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_that_failed_keeps_its_failure_when_a_fault_never_happened() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), String> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url().to_owned()),
+        async |rt| {
+            rt.crash_at(CrashPoint::AfterQuarantineCommit);
+            Err(BodyFailure("planned".to_owned()))
+        },
+    )
+    .await
+    .map_err(|BodyFailure(text)| text);
+    assert_eq!(scope, Err("planned".to_owned()));
+}
+
+/// The failure of a test body, in words.
+struct BodyFailure(String);
+
+impl From<TestRuntimeReason> for BodyFailure {
+    fn from(reason: TestRuntimeReason) -> BodyFailure {
+        BodyFailure(format!("{reason:?}"))
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

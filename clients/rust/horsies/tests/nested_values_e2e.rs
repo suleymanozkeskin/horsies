@@ -22,8 +22,9 @@ const SECOND: Duration = Duration::from_secs(1);
 
 /// The most levels of lists and objects of a value that user code builds.
 const MOST: usize = 200;
-/// The most levels of the one field of a declared error: its stored data has two objects around the field.
-const MOST_IN_AN_ERROR: usize = MOST - 2;
+/// The most levels of the one field of a declared error: its stored data has two objects around the field, and the
+/// error that a worker child reports is one more object around the data.
+const MOST_IN_AN_ERROR: usize = MOST - 3;
 
 const PAGE: PublishedValue<Nested> = PublishedValue::new("nested_page");
 const TURN: Signal<Nested, Nested> = Signal::new("nested_turn", 4);
@@ -521,7 +522,10 @@ async fn a_graph_node_and_an_end_hook_read_values_of_the_most_levels() {
             idle(runtime).await;
             let collected = match app.wait(&graph, SECOND).await {
                 Ok(WaitAnswer::Completed(levels)) => levels,
-                other => panic!("the graph completes: {other:?}"),
+                other => {
+                    let node = app.step(&graph, "measured", Measures::definition()).await;
+                    panic!("the graph completes: {other:?}; its last node: {node:?}")
+                }
             };
             let hook = match app.end_hooks(&subject).await.expect("the hooks") {
                 EndHooksAnswer::Found(runs) => match runs.as_slice() {

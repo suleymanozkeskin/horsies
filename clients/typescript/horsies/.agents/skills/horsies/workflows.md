@@ -110,7 +110,7 @@ Rules of a graph:
   For `value()`, the join must also need that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). For `outcome()`, use `node.ended()`, or a failure skips the reader.
 - Joins: `AllOf([...members])`, `AnyOf([...members])`, `QuorumOf(minCompleted, [...members])`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
 - `h.nodeOutcome(definition)` is the schema of a node outcome. A value of it has `kind` `"COMPLETED"` (with `value`), the code of a declared error, `"NOT_COMPLETED"` (with `reason`: `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`; a child-graph node adds `END_JOIN_NOT_MET`) or `"NODE_NOT_ENDED"`.
-- `g.end({ output: node, completesWhen: join })`: every sink node must be in `completesWhen`. If the join cannot hold, horsies asks the running attempts to stop, skips the nodes that did not start, and the run ends `NOT_COMPLETED` with the reason `END_JOIN_NOT_MET`.
+- `g.end({ output: node, completesWhen: join })`: every sink node must be in `completesWhen`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NOT_COMPLETED` with the reason `END_JOIN_NOT_MET`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
 ## Durable functions
@@ -366,8 +366,8 @@ const wrappedOrderBody = implement(wrappedOrder, {
 A row of a run list names the form of a child run and its id. `definition.ref(id)` makes the typed ref of that definition (a signal or a command takes it).
 A child outcome adds `END_JOIN_NOT_MET` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
-The check names the target of a step or child call from the variable at the call site. Name that variable after the definition: `checkStock` for `"check_stock"` (case and `_` are ignored).
-Another variable name, a helper, an unreadable body, or a `ctx` passed on needs `waitsOn: [...]` that lists every possible target. `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waitsOn`.
+The check names the target of a step or child call by the variable, or the member of an object, that holds the definition: it reads the source line of the `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction` or `defineGraph` call. The definition can have any name.
+An import with another name (`import { sendEmail as mail }`), a definition that a function of the program makes, a variable of the body, a helper, an unreadable body, or a `ctx` passed on needs `waitsOn: [...]` that lists every possible target. When a source file cannot be read, the check compares the name of the definition: `checkStock` names `"check_stock"`. `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waitsOn`.
 
 ## Start, command and wait
 

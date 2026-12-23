@@ -7,16 +7,15 @@
 
 use std::collections::BTreeMap;
 
-use horsies_core::operations::wire::context::request_members::TraceWire as ContextTraceWire;
+use horsies_core::operations::wire::context::request_members::{
+    CallerTrace, TraceWire as ContextTraceWire,
+};
 use horsies_core::operations::wire::families::sends::values::TraceWire as SendTraceWire;
-use horsies_core::operations::wire::scalars::Text;
 use opentelemetry::Context;
 use opentelemetry::global;
 use opentelemetry::propagation::Injector;
 use opentelemetry::trace::TraceContextExt;
 use uuid::Uuid;
-
-use crate::reasons::{CallName, InvalidCall};
 
 /// A carrier map that a propagator writes into, each key as written.
 struct CarrierInjector<'a>(&'a mut BTreeMap<String, String>);
@@ -59,47 +58,21 @@ fn active_trace() -> Option<ActiveTrace> {
     })
 }
 
-fn too_long(call: CallName, field: &str, refused: &impl std::fmt::Display) -> InvalidCall {
-    crate::wire::invalid_call(
-        call,
-        crate::reasons::InvalidCallCode::TextSizeOutOfRange,
-        field,
-        refused.to_string(),
-    )
-}
-
 /// The trace of a task send, workflow start or rerun, or `None` when the
-/// caller has no active span.
-pub(crate) fn send_trace(
-    call: CallName,
-    field: &str,
-) -> Result<Option<SendTraceWire>, InvalidCall> {
-    let Some(active) = active_trace() else {
-        return Ok(None);
-    };
-    match SendTraceWire::new(active.trace_id, active.carrier) {
-        Ok(trace) => Ok(Some(trace)),
-        Err(refused) => Err(too_long(call, field, &refused)),
-    }
+/// caller has no active span or when its carrier is too long for a row: a
+/// trace never refuses a call.
+pub(crate) fn send_trace() -> Option<SendTraceWire> {
+    let active = active_trace()?;
+    SendTraceWire::storable(active.trace_id, active.carrier)
 }
 
-/// The trace of a recorded send or start of a workflow context, or `None`
-/// when the caller has no active span.
-pub(crate) fn context_trace(
-    call: CallName,
-    field: &str,
-) -> Result<Option<ContextTraceWire>, InvalidCall> {
-    let Some(active) = active_trace() else {
-        return Ok(None);
-    };
-    let trace_carrier = match Text::new(active.carrier) {
-        Ok(text) => text,
-        Err(refused) => return Err(too_long(call, field, &refused)),
-    };
-    Ok(Some(ContextTraceWire {
-        trace_id: active.trace_id,
-        trace_carrier,
-    }))
+/// The trace of a recorded send or start of a workflow context, as
+/// [`send_trace`].
+pub(crate) fn context_trace() -> CallerTrace {
+    CallerTrace(
+        active_trace()
+            .and_then(|active| ContextTraceWire::storable(active.trace_id, active.carrier)),
+    )
 }
 
 #[cfg(test)]
@@ -183,49 +156,26 @@ mod tests {
         let _reset = PropagatorReset;
         global::set_text_map_propagator(TestPropagator);
         let _current = context.clone().attach();
-        let trace = send_trace(CallName::Send, "input")
-            .expect("the trace is in bounds")
-            .expect("the current span gives a trace");
+        let trace = send_trace().expect("the current span gives a trace");
         assert_eq!(trace.trace_id(), Uuid::from_u128(TRACE_ID));
         assert_eq!(
             trace.carrier(),
             r#"{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}"#
         );
-        let recorded = context_trace(CallName::Send, "input")
-            .expect("the trace is in bounds")
-            .expect("the current span gives a trace");
+        let recorded = context_trace().0.expect("the current span gives a trace");
         assert_eq!(recorded.trace_id, Uuid::from_u128(TRACE_ID));
         assert_eq!(
             recorded.trace_carrier.as_str(),
             r#"{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}"#
         );
         drop(_current);
-        assert!(
-            send_trace(CallName::Send, "input")
-                .expect("no bound")
-                .is_none()
-        );
-        assert!(
-            context_trace(CallName::Send, "input")
-                .expect("no bound")
-                .is_none()
-        );
+        assert_eq!(send_trace(), None);
+        assert_eq!(context_trace(), CallerTrace(None));
         global::set_text_map_propagator(HugePropagator);
         let _huge_current = context.attach();
-        assert!(matches!(
-            send_trace(CallName::Send, "input"),
-            Err(InvalidCall {
-                code: crate::reasons::InvalidCallCode::TextSizeOutOfRange,
-                ..
-            })
-        ));
-        assert!(matches!(
-            context_trace(CallName::Send, "input"),
-            Err(InvalidCall {
-                code: crate::reasons::InvalidCallCode::TextSizeOutOfRange,
-                ..
-            })
-        ));
+        // The carrier has more than 5,000 bytes: the call goes on with no trace.
+        assert_eq!(send_trace(), None);
+        assert_eq!(context_trace(), CallerTrace(None));
         drop(_huge_current);
     }
 }

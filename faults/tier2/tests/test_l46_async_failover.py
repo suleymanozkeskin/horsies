@@ -638,7 +638,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
         fault='Asynchronous standby failover negative control with replication cut',
         invariant='Lost async/sync commits and effects match the documented async-failover table',
         clients='Python',
-        precondition='Linux Docker host; PostgreSQL 16 primary with asynchronous standby and Toxiproxy replication cut',
+        precondition='Linux Docker host; PostgreSQL primary with asynchronous standby and Toxiproxy replication cut',
         verdict=dec.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=f'{dec.verdict.value} ({dec.reason}): {dec.fault_proof or setup_error or post_fault_error or ""}',

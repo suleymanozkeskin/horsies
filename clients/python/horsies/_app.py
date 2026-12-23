@@ -3,12 +3,11 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final
+from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final, overload
 from uuid import UUID
 
 import horsies._core as _core
@@ -71,7 +70,7 @@ _MAX_NOTICE_HANDLERS: Final[int] = 32
 
 @final
 class Database:
-    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
     30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `horsies.sql`
     logger.
@@ -544,6 +543,13 @@ class CodecRole(Enum):
     MATCH_KEY_TEXT = 'MATCH_KEY_TEXT'
 
 
+SCHEDULE_ROOT_PREFIX: Final[str] = 'sc_'
+"""The text of a codec root of a schedule begins with this, as `CodecRoot::to_text` of the core writes it."""
+
+HELD_CALL_ROOT_PREFIX: Final[str] = 'hc_'
+"""The text of a codec root of a held call begins with this, as `CodecRoot::to_text` of the core writes it."""
+
+
 @final
 @dataclass(frozen=True)
 class CodecScheduleRoot:
@@ -552,7 +558,7 @@ class CodecScheduleRoot:
     id: UUID
 
     def to_text(self) -> str:
-        return f'sch_{self.id}'
+        return f'{SCHEDULE_ROOT_PREFIX}{self.id}'
 
 
 @final
@@ -564,7 +570,7 @@ class CodecHeldCallRoot:
     id: UUID
 
     def to_text(self) -> str:
-        return f'call_{self.id}'
+        return f'{HELD_CALL_ROOT_PREFIX}{self.id}'
 
 
 """The root of the tree whose key protects a value."""
@@ -960,6 +966,25 @@ class RunFilter:
         )
         return RunFilter(wo.ListRunsReqFilterTaskRuns(target=_task_target(task), scope=scope, before=before))
 
+    @overload
+    @staticmethod
+    def workflow_runs(
+        *,
+        workflow: AnyWorkflow | str | None = None,
+        state: WorkflowRunStateCode | None = None,
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other.
+        """
+    @overload
+    @staticmethod
+    def workflow_runs(
+        *,
+        workflow: AnyWorkflow | str | None = None,
+        end: RunEndKind | None = None,
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs that ended with `end`, or every one."""
     @staticmethod
     def workflow_runs(
         *,
@@ -968,6 +993,12 @@ class RunFilter:
         end: RunEndKind | None = None,
         before: datetime | None = None,
     ) -> RunFilter:
+        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other.
+
+        The workflow runs that ended with `end`, or every one.
+        """
+        if state is not None and end is not None:
+            raise HorsiesDefect('RunFilter.workflow_runs', 'the arguments state and end exclude each other: give one of the two')
         scope: wo.ListRunsReqFilterWorkflowRunsScope
         if end is not None:
             # SAFETY: the value of a `RunEndKind` is the text of the wire literal of the same name.
@@ -1163,26 +1194,6 @@ class WorkerStopCause(Enum):
 class WorkerStopped:
     cause: WorkerStopCause
     stopped_at: datetime
-
-
-async def end_of_serve[Answer](ended: asyncio.Future[Answer], stop_signal: _core.CoreStopSignal) -> Answer:
-    """The answer of the running worker `ended`. A cancel of this wait is a stop request: the worker drains first, in the
-    bounds of its stop, and the cancel goes on after it.
-
-    Raises:
-        asyncio.CancelledError: the caller was cancelled, and the worker ended.
-    """
-    cancelled: asyncio.CancelledError | None = None
-    while not ended.done():
-        try:
-            await asyncio.wait({ended})
-        except asyncio.CancelledError as error:
-            stop_signal.trigger()
-            cancelled = error
-    answer = ended.result()
-    if cancelled is not None:
-        raise cancelled
-    return answer
 
 
 # SAFETY: `raw` is the answer dict of the native serve call; the function reads only the keys the core sets for `ok`.

@@ -28,7 +28,7 @@ use crate::operations::wire::shape::{
     Presence, ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM,
 };
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{RegisteredName, RunId, TaskRunId, WorkflowRunId};
+use crate::refusal::{RegisteredName, RunId, TaskRunId, TextHasNul, WorkflowRunId};
 use crate::values::STORED_VALUE_MAXIMUM;
 use crate::values::{StrictJsonError, UserValueRefused};
 
@@ -61,6 +61,27 @@ impl TextAboveBound {
     /// The `InvalidCall` code of the refusal.
     pub const fn invalid_call(&self) -> InvalidCallCode {
         InvalidCallCode::TextSizeOutOfRange
+    }
+}
+
+/// Why a text is not a [`Text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TextRefused {
+    /// The text is above the bound of its type: `TEXT_SIZE_OUT_OF_RANGE`.
+    #[error(transparent)]
+    AboveBound(TextAboveBound),
+    /// The text has a NUL character: `TEXT_HAS_NUL`.
+    #[error(transparent)]
+    HasNul(TextHasNul),
+}
+
+impl TextRefused {
+    /// The `InvalidCall` code of the refusal. Pure.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::AboveBound(refused) => refused.invalid_call(),
+            Self::HasNul(refused) => refused.invalid_call(),
+        }
     }
 }
 
@@ -164,7 +185,7 @@ fn bound_refusal(
     from.refuse(code, refused.to_string())
 }
 
-/// A text of at most `MAX` UTF-8 bytes. Only [`Text::new`] and the reader of
+/// A text of at most `MAX` UTF-8 bytes with no NUL character. Only [`Text::new`] and the reader of
 /// the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text<const MAX: usize>(pub(crate) String);
@@ -172,14 +193,18 @@ pub struct Text<const MAX: usize>(pub(crate) String);
 impl<const MAX: usize> Text<MAX> {
     /// The text `text`.
     ///
-    /// Errors: [`TextAboveBound`] for a text above `MAX` bytes.
-    pub fn new(text: String) -> Result<Self, TextAboveBound> {
-        match text.len() > MAX {
-            true => Err(TextAboveBound {
+    /// Errors: [`TextRefused`] for a text above `MAX` bytes, or a text with a
+    /// NUL character.
+    pub fn new(text: String) -> Result<Self, TextRefused> {
+        if text.len() > MAX {
+            return Err(TextRefused::AboveBound(TextAboveBound {
                 bytes: text.len(),
                 maximum: MAX,
-            }),
-            false => Ok(Self(text)),
+            }));
+        }
+        match TextHasNul::check(&text) {
+            Ok(()) => Ok(Self(text)),
+            Err(refused) => Err(TextRefused::HasNul(refused)),
         }
     }
 
@@ -638,7 +663,7 @@ impl WireShape for UserJson {
 
 impl ReadWire for UserJson {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
+        let bytes = from.value_slot(STORED_VALUE_MAXIMUM)?;
         let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         Self::new(text.to_owned())
             .map_err(|refused| bound_refusal(from, refused.invalid_call(), &refused))
@@ -687,7 +712,7 @@ impl WireShape for KeyTextWire {
 
 impl ReadWire for KeyTextWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
+        let bytes = from.value_slot(STORED_VALUE_MAXIMUM)?;
         let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         Self::new(text.as_bytes()).map_err(|refused| {
             from.refuse(
@@ -891,7 +916,7 @@ impl WireShape for RegisteredName {
 impl ReadWire for RegisteredName {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         RegisteredName::new(from.text()?.to_owned())
-            .map_err(|error| from.refuse(InvalidCallCode::NameInvalid, error.to_string()))
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 

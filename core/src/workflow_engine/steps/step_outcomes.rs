@@ -4,6 +4,9 @@
 //! only the outcomes that it uses: those of the steps that a starting node binds,
 //! that of the output node, and that of the failed step that the reason of a failed
 //! run names. A slice reads each outcome once.
+//!
+//! For each step whose start the slice refused, it also holds the input that the end
+//! hooks of the step get: no row holds that input.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,12 +17,13 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::root_dispatch::RootStartContext;
 use super::{load_outcomes_in, StepOutcomeRow};
 use crate::broker::error::BrokerError;
 use crate::db::Transaction;
+use crate::workflow_engine::hooks::refused_step::{RefusedStart, RefusedStepInput};
 
 /// The outcome of a step that the slice read or recorded.
 #[derive(Debug, Clone)]
@@ -33,6 +37,8 @@ enum HeldOutcome {
 #[derive(Debug, Default)]
 pub(super) struct StepOutcomes {
     held: HashMap<i32, HeldOutcome>,
+    /// The inputs of the steps with an end hook whose start this slice refused.
+    refused_inputs: BTreeMap<i32, RefusedStepInput>,
 }
 
 impl StepOutcomes {
@@ -42,12 +48,42 @@ impl StepOutcomes {
     pub(super) fn that_found_no_row_of(step_seq: i32) -> Self {
         Self {
             held: HashMap::from([(step_seq, HeldOutcome::NoRow)]),
+            refused_inputs: BTreeMap::new(),
         }
     }
 
     /// Holds the outcome of the step `step_seq`, which this slice recorded.
     pub(super) fn insert(&mut self, step_seq: i32, outcome: StepOutcomeRow) {
         let _no_row_before = self.held.insert(step_seq, HeldOutcome::Stored(outcome));
+    }
+
+    /// Holds the input of the step `step_seq`, whose start this slice refuses, for
+    /// the end hooks of the step.
+    pub(super) fn hold_refused_input(&mut self, step_seq: i32, input: RefusedStepInput) {
+        let _none_before = self.refused_inputs.insert(step_seq, input);
+    }
+
+    /// The refused starts of this slice whose steps have an end hook, by step. Pure.
+    ///
+    /// Panics: a refused start whose outcome this slice did not record
+    /// ([`Self::insert`]), or recorded with no error.
+    pub(super) fn refused_starts(&self) -> BTreeMap<i32, RefusedStart<'_>> {
+        self.refused_inputs
+            .iter()
+            .map(|(step_seq, input)| {
+                let error = self
+                    .of_step(*step_seq)
+                    .and_then(|outcome| outcome.envelope.as_deref())
+                    .unwrap_or_else(|| {
+                        panic!("graph engine: refused step {step_seq} has no error")
+                    });
+                let start = RefusedStart {
+                    input: input.as_slice(),
+                    error,
+                };
+                (*step_seq, start)
+            })
+            .collect()
     }
 
     /// The outcome of step `step_seq`; `None` when the step has none.
@@ -117,6 +153,25 @@ mod tests {
         outcomes.insert(2, outcome);
         let held = outcomes.of_step(2).and_then(|held| held.envelope.clone());
         assert_eq!(held, envelope);
+    }
+
+    #[test]
+    fn a_refused_start_has_the_input_that_it_had_and_the_error_of_its_outcome() {
+        let mut outcomes = StepOutcomes::default();
+        outcomes.hold_refused_input(2, RefusedStepInput::Stored(b"\x001".to_vec()));
+        outcomes.insert(
+            2,
+            StepOutcomeRow {
+                signal_seq: None,
+                envelope: Some(b"error".to_vec()),
+            },
+        );
+        let refused = outcomes.refused_starts();
+        let start = RefusedStart {
+            input: RefusedStepInput::Stored(b"\x001"),
+            error: b"error",
+        };
+        assert_eq!(refused, BTreeMap::from([(2, start)]));
     }
 
     #[test]

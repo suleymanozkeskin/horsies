@@ -323,10 +323,8 @@ def settle(operation: str, sample: AnswerSample) -> bool:
     return all(_error_data_fits(part, sample.values) for part in objects_in(sample.answer))
 
 
-def _form_that_reads(call: str) -> str | None:
-    """The form of the runs that `call` reads: the core refuses a run of another definition. `None`: a run by its id."""
-    if call == 'app.workflow_run':
-        return None
+def _form_that_reads(call: str) -> str:
+    """The form of the runs that `call` reads: the core refuses a run of another definition."""
     return 'GRAPH' if call.endswith(('.graph', '(graph)')) else 'DURABLE_FUNCTION'
 
 
@@ -334,7 +332,7 @@ def can_read(operation: str, call: str, answer: Json) -> bool:
     """Whether the core gives `answer` to `call`: another call of the same operation can have other variants."""
     if operation in _WORKFLOW_READS:
         form = _form_that_reads(call)
-        return form is None or all(object_of(detail['run'])['form'] == form for detail in _workflow_details(answer))
+        return all(object_of(detail['run'])['form'] == form for detail in _workflow_details(answer))
     if operation not in _IN_CALLER:
         return True
     members = object_of(answer)

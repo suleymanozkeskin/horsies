@@ -15,9 +15,11 @@ import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "
 import { scanBody } from "../check/body_scan.ts";
 import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
-import { durableStepTargets, identifierForm, inlineStepTasks, namedStepTargets, unresolvedTargetReason } from "./wait_targets.ts";
-import type { SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
+import type { ReadSource } from "../check/declared_names.ts";
+import { dedupe, durableStepTargets, inlineStepTasks, namedStepTargets, targetCandidates, unresolvedTargets } from "./wait_targets.ts";
+import type { SeenCallSites, WaitTargetDto } from "./wait_targets.ts";
 import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
+import { codeMemberDetail, declaresCodeMember, errorDataSchemaOf } from "../check/error_data.ts";
 import { collectRecordUnions } from "../check/record_unions.ts";
 import type { RecordUnionWire } from "../check/record_unions.ts";
 import type { BodyCheckProblem, CheckSubject } from "../check/host_problems.ts";
@@ -26,7 +28,7 @@ import { asSchemaInternal, encodeSchemaBytes, fromWireJsonValue, schemaOk } from
 import type { SchemaResult } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { HorsiesDefect } from "../defect.ts";
-import { readThrown } from "../native/call/thrown-facts.ts";
+import { readThrown } from "../thrown-facts.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
@@ -522,6 +524,9 @@ export function serializeDefinitions(
     readonly valueCodec?: ValueCodec | undefined;
     /** Parses body source for the scan of durable bodies and graph builders; absent: no body is scanned. */
     readonly parseProgram?: ParseProgram | undefined;
+    /** Reads the source files that declare the definitions, for the names that a scanned durable body writes at its step
+     * and child calls; absent: the scan compares the names of the definitions. */
+    readonly readSource?: ReadSource | undefined;
   },
 ): SerializedDefinitions {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -557,6 +562,8 @@ export function serializeDefinitions(
   const bodyScansDto: unknown[] = [];
   const recordUnionsDto: RecordUnionWire[] = [];
   const hostProblemsDto: unknown[] = [];
+  /** The declared errors whose data schema was looked at. */
+  const errorsWithReadData = new Set<AnyErrorDefinition>();
   const codeSchedulesDto: unknown[] = [];
 
   const registeredTaskNames: string[] = [];
@@ -607,8 +614,9 @@ export function serializeDefinitions(
 
   /** Lists the code of each declared error of a definition, one time for the app. Two different errors of one definition
    * with one code are two entries: a reader cannot tell them apart, so the check refuses the code
-   * (`ERROR_CODE_REPEATED`). */
-  const addErrorCodes = (errors: readonly AnyErrorDefinition[]): void => {
+   * (`ERROR_CODE_REPEATED`). An error whose data has the member that holds its code is a problem of the first definition
+   * that lists it (`ERROR_DATA_MEMBER_RESERVED`). */
+  const addErrorCodes = (subject: CheckSubject, errors: readonly AnyErrorDefinition[]): void => {
     const errorOfCode = new Map<string, AnyErrorDefinition>();
 
     for (const error of errors) {
@@ -622,6 +630,16 @@ export function serializeDefinitions(
 
       if (!errorCodes.has(error.code)) {
         errorCodes.set(error.code, errorSiteOf(error));
+      }
+
+      if (!errorsWithReadData.has(error)) {
+        errorsWithReadData.add(error);
+
+        const data = errorDataSchemaOf(error);
+
+        if (data !== undefined && declaresCodeMember(asSchemaInternal(data))) {
+          hostProblemsDto.push({ code: "ERROR_DATA_MEMBER_RESERVED", subject, detail: codeMemberDetail(error.code), site: errorSiteOf(error) });
+        }
       }
     }
   };
@@ -653,10 +671,12 @@ export function serializeDefinitions(
     }
   };
 
-  const candidates: TargetCandidates = {
-    tasks: defs._tasks.map((t) => ({ name: t._definition.name, identifierForm: identifierForm(t._definition.name) })),
-    workflows: defs._workflows.map((w) => ({ name: w._definition.name, identifierForm: identifierForm(w._definition.name) })),
-  };
+  const scansBodies = options?.parseProgram !== undefined && defs._workflows.some((w) => w._kind === "DURABLE_FUNCTION");
+
+  const candidates = targetCandidates(
+    { tasks: defs._tasks.map((t) => t._definition), workflows: defs._workflows.map((w) => w._definition) },
+    scansBodies ? options?.readSource : undefined,
+  );
 
   for (const impl of defs._tasks) {
     processTaskImpl(impl);
@@ -693,7 +713,7 @@ export function serializeDefinitions(
       const declaredErrors = errorDefs.map((e) => e.code);
       const declaredErrorSites = errorDefs.map(errorSiteOf);
 
-      addErrorCodes(errorDefs);
+      addErrorCodes({ kind: "TASK", name: def.name }, errorDefs);
       checkLimitKey({ kind: "TASK", name: def.name }, def._runLimit, def._signature.input, def._site);
 
       const cancelGraceMicros = def._execution._graceIsSet ? cancelGraceOf(def._execution) : null;
@@ -741,7 +761,7 @@ export function serializeDefinitions(
     const errorDefs = def._signature.errors ?? [];
     const declaredErrors = errorDefs.map((e) => e.code);
 
-    addErrorCodes(errorDefs);
+    addErrorCodes({ kind: "TASK", name: def.name }, errorDefs);
 
     tasksDto.push({
       name: def.name,
@@ -826,7 +846,7 @@ export function serializeDefinitions(
         recordUnionsDto,
       );
 
-      addErrorCodes(durDef._signature.errors ?? []);
+      addErrorCodes({ kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }, durDef._signature.errors ?? []);
 
       registeredDurableKeys.push(`${durDef.name}@${durDef.version}`);
       durableManifestEntries.push({
@@ -867,27 +887,39 @@ export function serializeDefinitions(
             }
           : { kind: "NOT_SCANNED" };
 
-      const unresolvedReason = bodyScan !== undefined ? unresolvedTargetReason(sites, candidates) : undefined;
-
-      if (unresolvedReason !== undefined && explicitWaits.length === 0) {
-        hostProblemsDto.push(
-          ...toHostProblemDtos([
-            {
-              code: "WAIT_TARGETS_NOT_DECLARED",
-              subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
-              detail: unresolvedReason,
-              site: impl._site,
-            },
-          ]),
-        );
-      }
-
       const stepDefs = durableStepTargets({
         declared: explicitWaits,
         sites,
         candidates,
         self: durDef.name,
       });
+
+      // `waitsOn` answers for a target that the scan cannot resolve. The core refuses a call in the scan whose target is
+      // not a step definition of the version (`STEP_CALL_NOT_IN_DEFINITIONS`), so a name that no listed definition has
+      // goes to the core as a call.
+      const unresolved = bodyScan !== undefined && explicitWaits.length === 0 ? unresolvedTargets(sites, candidates) : [];
+
+      const isStepDefinition = (target: WaitTargetDto): boolean =>
+        stepDefs.some((listed) => listed.kind === target.kind && listed.name === target.name);
+
+      const unlistedCalls = dedupe(
+        unresolved.flatMap((entry) => (entry.kind === "NOT_LISTED" && !isStepDefinition(entry.target) ? [entry.target] : [])),
+      );
+
+      const unnamed = unresolved.find((entry) => entry.kind === "NOT_NAMED" || isStepDefinition(entry.target));
+
+      if (unnamed !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos([
+            {
+              code: "WAIT_TARGETS_NOT_DECLARED",
+              subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
+              detail: unnamed.reason,
+              site: impl._site,
+            },
+          ]),
+        );
+      }
 
       workflowVersionsDto.push({
         workflow_name: durDef.name,
@@ -910,7 +942,7 @@ export function serializeDefinitions(
         site: siteDto(durDef._site),
       });
 
-      const stepCalls = namedStepTargets(sites, candidates);
+      const stepCalls = [...namedStepTargets(sites, candidates), ...unlistedCalls];
       const inlineTasks = inlineStepTasks(sites, candidates);
 
       bodyScansDto.push({
@@ -1007,12 +1039,18 @@ export function serializeDefinitions(
               };
 
               for (const node of parsedBp.nodes ?? []) {
-                if (typeof node.body?.TASK?.task_name === "string") {
-                  graphStepTargets.push({ kind: "TASK", name: node.body.TASK.task_name });
+                // A node whose target is not listed is no step target: the core refuses it at the place of the node
+                // (`NODE_DEFINITION_NOT_IN_DEFINITIONS`).
+                const taskName = node.body?.TASK?.task_name;
+
+                if (taskName !== undefined && candidates.tasks.some((listed) => listed.name === taskName)) {
+                  graphStepTargets.push({ kind: "TASK", name: taskName });
                 }
 
-                if (typeof node.body?.CHILD_WORKFLOW?.workflow_name === "string") {
-                  graphStepTargets.push({ kind: "WORKFLOW", name: node.body.CHILD_WORKFLOW.workflow_name });
+                const workflowName = node.body?.CHILD_WORKFLOW?.workflow_name;
+
+                if (workflowName !== undefined && candidates.workflows.some((listed) => listed.name === workflowName)) {
+                  graphStepTargets.push({ kind: "WORKFLOW", name: workflowName });
                 }
               }
             } catch {
@@ -1059,7 +1097,7 @@ export function serializeDefinitions(
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
         retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
         run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
-        body: { kind: "GRAPH" },
+        body: { kind: "GRAPH", check_input_count: impl._graphBody?.checkInputs.length ?? 0 },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
         signals: graphDef._signals.map((s) => s.name),

@@ -74,44 +74,6 @@ fn push_scientific(text: &mut String, digits: &str, exponent: i32) {
     text.push_str(&format!("e{sign}{:02}", exponent.unsigned_abs()));
 }
 
-/// Why the encoder refused a value. The refusal is the outcome of the run:
-/// the caller reports it with the position and runs no other path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WalkRefusal {
-    /// A list or a record or a dict is nested deeper than the bound.
-    TooDeep,
-    /// A float is NaN or infinite.
-    NonFiniteFloat,
-    /// A string or a dict key holds a lone surrogate.
-    LoneSurrogate,
-    /// A dict key is in the reserved namespace of the engine.
-    ReservedKey,
-    /// An integer has more digits than the interpreter writes.
-    IntegerDigits,
-    /// A position that holds a `JsonValue` got a value that is not JSON.
-    NotJsonNative,
-    /// A declared field of a record is missing.
-    MissingField,
-    /// A list changed its length while the encoder walked it.
-    ChangedWhileWalked,
-}
-
-impl WalkRefusal {
-    /// The name that Python reads in `WalkRefused.reason`.
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::TooDeep => "TOO_DEEP",
-            Self::NonFiniteFloat => "NON_FINITE_FLOAT",
-            Self::LoneSurrogate => "LONE_SURROGATE",
-            Self::ReservedKey => "RESERVED_KEY",
-            Self::IntegerDigits => "INTEGER_DIGITS",
-            Self::NotJsonNative => "NOT_JSON_NATIVE",
-            Self::MissingField => "MISSING_FIELD",
-            Self::ChangedWhileWalked => "CHANGED_WHILE_WALKED",
-        }
-    }
-}
-
 /// A byte that JSON escapes in a string, and its escape.
 fn escape_of(byte: u8) -> Option<[u8; 6]> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -293,7 +255,7 @@ mod tests {
                 push_float(&mut out, value),
                 Err(FloatStop::NotFinite(NotFinite))
             );
-            assert_eq!(out.len(), 0);
+            assert!(out.into_bytes().is_empty());
         }
     }
 }

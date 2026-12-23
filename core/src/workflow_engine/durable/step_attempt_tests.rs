@@ -109,18 +109,18 @@ where
 }
 
 /// The body of a wake-up that must run no code of its function.
-fn runs_no_code(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+pub(super) fn runs_no_code(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move { panic!("a run in its ending runs no code of its function") })
 }
 
 /// The end of the task run of the only step of a run.
 #[derive(Debug, PartialEq, Eq)]
-struct StepRunEnd {
-    outcome: i16,
-    ended_by: i16,
-    final_attempt: Option<i16>,
-    seat_end: Option<i16>,
-    error_code: Option<String>,
+pub(super) struct StepRunEnd {
+    pub(super) outcome: i16,
+    pub(super) ended_by: i16,
+    pub(super) final_attempt: Option<i16>,
+    pub(super) seat_end: Option<i16>,
+    pub(super) error_code: Option<String>,
 }
 
 impl StepRunEnd {
@@ -138,7 +138,7 @@ impl StepRunEnd {
 
 /// The end of the task run of the only step of `run`; `None` while it has
 /// none.
-async fn step_run_end(fx: &DurableFixture, run: Uuid) -> Option<StepRunEnd> {
+pub(super) async fn step_run_end(fx: &DurableFixture, run: Uuid) -> Option<StepRunEnd> {
     fx.db
         .client()
         .query_opt(
@@ -981,7 +981,7 @@ fn retries_in_a_minute(retries: u32) -> StepRetry {
 }
 
 /// The end hook of a step that runs the queued task `task_name`.
-fn step_end_hook(task_name: &str) -> [HookTargetSpec; 1] {
+pub(super) fn step_end_hook(task_name: &str) -> [HookTargetSpec; 1] {
     [HookTargetSpec::Task {
         task_name: task_name.to_owned(),
         deadline: EndHookDeadline::AfterEnd(Duration::from_secs(3_600)),
@@ -1085,7 +1085,10 @@ async fn step_of_deploy(
 
 /// The state of `run`, the states of its steps, and the count of the hook
 /// runs that its steps started.
-async fn states_after_the_ending(fx: &DurableFixture, run: Uuid) -> (i16, Vec<i16>, i64) {
+pub(super) async fn states_after_the_ending(
+    fx: &DurableFixture,
+    run: Uuid,
+) -> (i16, Vec<i16>, i64) {
     let row = fx
         .db
         .client()

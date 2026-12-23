@@ -1,4 +1,4 @@
-"""The command line of a worker child process and of the Linux preload parent: `[--app LOCATOR] FD WORKER_PID`."""
+"""The command line of a worker child process: `[--app LOCATOR] FD WORKER_PID`."""
 
 from __future__ import annotations
 

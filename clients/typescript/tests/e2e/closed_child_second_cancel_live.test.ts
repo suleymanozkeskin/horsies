@@ -19,14 +19,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TIMEOUT_MS = 120_000;
 const POLL_MS = 20;
 
@@ -75,7 +73,6 @@ const CLIENT_DEFINITIONS = Definitions({
 const WORKER_SOURCE = `
 import { appendFileSync, writeFileSync } from "node:fs";
 import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
-import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const options = { execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(1), timeout: Duration.seconds(600), retry: Retry.none(), retention: Retention.days(1) };
@@ -93,11 +90,6 @@ const definitions = Definitions({
     implement(next, async (_attempt, input) => ok(input)),
   ],
 });
-const childMode = checkChildMode();
-if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {
-  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });
-  process.exit(code);
-}
 const created = Horsies.create(definitions, {
   database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },
   worker: { name: "second-cancel-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(60) },

@@ -470,9 +470,11 @@ async fn chunk_after_a_dropped_write() -> Result<(), String> {
     let markers = Markers::create(&database);
     let client = client_of(&database);
     let _worker = WorkerProcess::start(database.url());
-    // The schema is there when a send is taken, so the lock below finds its table.
+    // A body runs only when the boot of the worker is over. The boot makes partitions of the table that the lock below
+    // takes, so an earlier lock would hold the boot.
     let started = markers.path("neighbour");
     let _neighbour = sent(&client, || Neighbour::call(started.clone())).await?;
+    let _text = marker_text(&started, "").await?;
 
     let mut session = database.connect().await;
     let lock = session.transaction().await.expect("begin");

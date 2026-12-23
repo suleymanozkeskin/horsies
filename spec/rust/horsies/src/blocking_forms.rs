@@ -468,9 +468,9 @@ impl Client {
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }
-    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O). A worker of the client that still drains has connections of its own: the calls of its running
-    /// attempts go on.
+    /// Closes the connections of the client. A call after it, or in flight, is a defect. There is no close on drop (a
+    /// drop cannot wait for I/O).
+    /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
     pub fn close(self) {
         unimplemented!("API design crate")
     }
@@ -709,13 +709,14 @@ impl Client {
     ) -> Result<Page<StepFacts>, W::StepsReadReason> {
         unimplemented!("API design crate")
     }
-    /// One step read with the definition that it ran.
-    pub fn step<W: WorkflowRef, R: RunRef>(
+    /// One step read with the definition that it runs, or one signal wait node of a graph read with the signal that it
+    /// waits for. A step of another definition: `InvalidCall` (`StepOfAnotherDefinition`).
+    pub fn step<W: WorkflowRef, D: StepReadDefinition<W>>(
         &self,
         run: &W,
         step: impl Into<W::Step>,
-        definition: DefinitionRef<R>,
-    ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
+        definition: D,
+    ) -> Result<StepState<D::Outcome>, W::StepReadReason> {
         unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.
@@ -802,7 +803,8 @@ impl Client {
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
     /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
-    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
+    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`. Keep the future until it ends: a drop of it
+    /// gives the worker no drain. To stop the worker, send the process a stop signal or drain the worker.
     pub fn serve(&self) -> Result<WorkerStopped, ServeReason> {
         unimplemented!("API design crate")
     }

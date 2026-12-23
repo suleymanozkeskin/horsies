@@ -47,10 +47,15 @@ use crate::host::call_name::ContextCallName;
 use crate::operations::sends::signals::SignalWorkflowError;
 use crate::operations::CallName;
 use crate::refusal::RefusalCode;
+use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
+use crate::workflow_engine::durable::expected_run::{
+    DefinitionFit, ExpectedWorkflowRun, RefDefinition,
+};
 use crate::workflow_engine::durable::frontier::DurableContext;
+use crate::workflow_engine::durable::observed_definitions::{watched_workflow_in, WatchedWorkflow};
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
 };
@@ -140,6 +145,49 @@ impl TaskRunTarget {
 impl From<TaskRunLocation> for TaskRunTarget {
     fn from(loc: TaskRunLocation) -> Self {
         Self::Known(loc)
+    }
+}
+
+/// The workflow run that the ref of a command names: its place and what the
+/// ref says of its definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunOfRef {
+    pub run: WorkflowRunTarget,
+    pub expected: ExpectedWorkflowRun,
+}
+
+impl From<WorkflowRunLocation> for WorkflowRunOfRef {
+    /// A command that names its run by the place only.
+    fn from(at: WorkflowRunLocation) -> Self {
+        Self {
+            run: at.into(),
+            expected: ExpectedWorkflowRun::any(),
+        }
+    }
+}
+
+/// The task run that the ref of a cancel names: its place and what the ref says
+/// of its definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRunOfRef {
+    pub run: TaskRunTarget,
+    pub expected: RefDefinition,
+}
+
+impl From<TaskRunLocation> for TaskRunOfRef {
+    /// A cancel that names its run by the place only.
+    fn from(at: TaskRunLocation) -> Self {
+        TaskRunTarget::from(at).into()
+    }
+}
+
+impl From<TaskRunTarget> for TaskRunOfRef {
+    /// A cancel that names its run by the place only.
+    fn from(run: TaskRunTarget) -> Self {
+        Self {
+            run,
+            expected: RefDefinition::NotKnown,
+        }
     }
 }
 
@@ -242,17 +290,6 @@ pub enum RecordedSignal {
 pub enum RecordedSignalRefusal {
     Signal(SignalRefusal),
     Absent(WorkflowAbsenceReason),
-}
-
-/// The recorded answer of a reply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RecordedReply {
-    Replied,
-    /// The journal holds a failed step for a second reply to the signal. A new
-    /// second reply writes no step: [`DurableContext::reply`] refuses it.
-    AlreadyReplied {
-        replied_at_micros: i64,
-    },
 }
 
 /// The recorded answer of an end request command from this run.
@@ -637,6 +674,7 @@ impl DurableContext {
         .await
         .map_err(BrokerError::from)?;
         tx.commit(deadline).await.map_err(BrokerError::from)?;
+        crash_site(CrashPoint::AfterRecordedCallCommit);
         self.next_ended_rank = rank + 1;
         self.failed_steps = failed_steps;
         match notices {
@@ -1002,7 +1040,7 @@ impl DurableContext {
         &mut self,
         received: &ReceivedSignal,
         plain_value: &[u8],
-    ) -> Result<RecordedReply, DurableBodyError> {
+    ) -> Result<(), DurableBodyError> {
         let target_text = received.dedup_digest.to_string();
         let digest =
             compute_durable_input_digest(DurableStepKind::SignalReply, &target_text, plain_value);
@@ -1067,7 +1105,7 @@ impl DurableContext {
         };
         self.finish_recorded_call(tx, write, notices, deadline)
             .await?;
-        Ok(RecordedReply::Replied)
+        Ok(())
     }
 
     /// The reply value `plain_value` of the step `step_seq` as the record stores it.
@@ -1091,15 +1129,14 @@ impl DurableContext {
         .map_err(|err| reply_value_not_encoded(step_seq, &err))
     }
 
-    /// The answer of a replayed reply step. A completed step is the reply:
-    /// its outcome holds the reply value, not a record. A failed step holds
-    /// the record of the earlier reply. A reply step is written ended, so any
-    /// other state is an unreadable record.
-    fn replayed_reply(&self, row: &RecordedStepRow) -> Result<RecordedReply, DurableBodyError> {
+    /// Checks a replayed reply step. A reply step is written completed: its
+    /// outcome holds the reply value, not a record. Any other state is an
+    /// unreadable record.
+    fn replayed_reply(&self, row: &RecordedStepRow) -> Result<(), DurableBodyError> {
         match row.state {
-            DurableStepState::Succeeded => Ok(RecordedReply::Replied),
-            DurableStepState::Failed => decode_record(row.step_seq, &self.replayed_record(row)?),
-            other @ (DurableStepState::Pending
+            DurableStepState::Succeeded => Ok(()),
+            other @ (DurableStepState::Failed
+            | DurableStepState::Pending
             | DurableStepState::Ready
             | DurableStepState::Started
             | DurableStepState::Skipped
@@ -1317,23 +1354,25 @@ impl DurableContext {
     }
 
     /// Requests the end of a workflow run whose retention class may be `not_known`.
-    /// Checks replay before locating the target.
+    /// Checks replay before locating the target. A run of another definition
+    /// than the ref names is a recorded refusal, and that run is not changed.
     ///
     /// Errors: [`InvalidDurableCall::EndRequestRefused`] for a window or a
     /// reason outside its bounds; the call takes no step number then, so each
     /// replay gives the same answer.
     pub async fn request_end_at_target(
         &mut self,
-        target: WorkflowRunTarget,
+        target: WorkflowRunOfRef,
         window: Duration,
         reason: &str,
     ) -> Result<RecordedEndRequest, DurableBodyError> {
         check_end_request_arguments(window, reason).map_err(|err| {
             DurableBodyError::InvalidCall(InvalidDurableCall::EndRequestRefused(err))
         })?;
-        let target_id = target.workflow_run_id();
+        let target_id = target.run.workflow_run_id();
         let target_text = target_id.to_string();
-        let mut digest_input = window.as_micros().to_be_bytes().to_vec();
+        let mut digest_input = encode_record(&target.expected)?;
+        digest_input.extend_from_slice(&window.as_micros().to_be_bytes());
         digest_input.extend_from_slice(reason.as_bytes());
         let digest = compute_durable_input_digest(
             DurableStepKind::RecordedCommand,
@@ -1378,12 +1417,13 @@ impl DurableContext {
     async fn apply_end_request_target_in_tx(
         &self,
         tx: &mut Transaction<'_>,
-        target: WorkflowRunTarget,
+        target: WorkflowRunOfRef,
         (step_seq, window, reason): (i32, Duration, &str),
         deadline: WorkDeadline,
     ) -> Result<(DateTime<Utc>, RecordedEndRequest), DurableBodyError> {
-        let located = locate_workflow_target_in(tx, self.log, target, deadline).await?;
-        self.lock_for_recorded_command(tx, located, deadline)
+        let located = locate_workflow_target_in(tx, self.log, target.run, deadline).await?;
+        let fit = self
+            .lock_for_recorded_command(tx, located, &target.expected, deadline)
             .await?;
         let (db_now, _) =
             crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
@@ -1393,6 +1433,10 @@ impl DurableContext {
         let recorded = match located {
             LocatedWorkflowTarget::NotFoundAnywhere(reason) => RecordedEndRequest::Absent(reason),
             LocatedWorkflowTarget::Located(loc) => {
+                if let DefinitionFit::AnotherDefinition { found } = fit {
+                    let refusal = EndRequestRefusal::RunOfAnotherDefinition { found };
+                    return Ok((db_now, RecordedEndRequest::Refused(refusal)));
+                }
                 let command = EndRequestCommand {
                     target: loc,
                     window,
@@ -1435,27 +1479,28 @@ impl DurableContext {
     /// X of both in ascending key, with this run's fence. A frontier holds the
     /// row of its run while it waits for a run lock of another run, so a
     /// command holds both rows before it takes a run lock. A command that
-    /// names this run itself locks its row once.
+    /// names this run itself locks its row once. The answer is the definition
+    /// of the target.
     async fn lock_runs_of_command(
         &self,
         tx: &mut Transaction<'_>,
         target: WorkflowRunLocation,
         deadline: WorkDeadline,
-    ) -> Result<(), DurableBodyError> {
+    ) -> Result<WatchedWorkflow, DurableBodyError> {
         let own = self.wake_up.workflow_run_id();
-        match own.cmp(&target.workflow_run_id) {
+        let definition = match own.cmp(&target.workflow_run_id) {
             Ordering::Less => {
                 self.lock_own_run_row(tx, deadline).await?;
-                self.lock_target_run_row(tx, target, deadline).await?;
+                self.lock_target_run_row(tx, target, deadline).await?
             }
             Ordering::Greater => self.lock_target_run_row(tx, target, deadline).await?,
-            Ordering::Equal => {}
-        }
+            Ordering::Equal => watched_workflow_in(tx, self.log, target, deadline).await?,
+        };
         let of_target = [(target.workflow_run_id, RunLockMode::Exclusive)];
         let _run = self
             .fence_resolving_with_run_locks(tx, &of_target, deadline)
             .await?;
-        Ok(())
+        Ok(definition)
     }
 
     /// Locks the row of this run; the fence reads it later.
@@ -1485,18 +1530,19 @@ impl DurableContext {
         Ok(())
     }
 
-    /// Locks the row of a command's target, when it has one; the command's
-    /// body reads it later and answers its absence.
+    /// Locks the row of a command's target, when it has one, and reads its
+    /// definition; the command's body reads the row again and answers its
+    /// absence.
     async fn lock_target_run_row(
         &self,
         tx: &mut Transaction<'_>,
         target: WorkflowRunLocation,
         deadline: WorkDeadline,
-    ) -> Result<(), DurableBodyError> {
+    ) -> Result<WatchedWorkflow, DurableBodyError> {
         let Some(leaves) = workflow_run_leaves_in(tx, self.log, target, deadline).await? else {
-            return Ok(());
+            return Ok(WatchedWorkflow::NoRow);
         };
-        let _facts = read_target_run_facts_in(
+        let facts = read_target_run_facts_in(
             tx,
             self.log,
             &leaves,
@@ -1505,7 +1551,13 @@ impl DurableContext {
             deadline,
         )
         .await?;
-        Ok(())
+        Ok(match facts {
+            Some(facts) => WatchedWorkflow::Found {
+                name: facts.workflow_name,
+                form: facts.form,
+            },
+            None => WatchedWorkflow::NoRow,
+        })
     }
 }
 

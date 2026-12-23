@@ -15,7 +15,15 @@ import { AggregationTemporality, MeterProvider, MetricReader, type ResourceMetri
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineGraph, defineTask, implement, Retention, AllOf } from "../../horsies/src/index.ts";
+import {
+  Definitions,
+  defineDurableFunction,
+  defineGraph,
+  defineTask,
+  implement,
+  Retention,
+  AllOf,
+} from "../../horsies/src/index.ts";
 import { err, ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
@@ -93,12 +101,28 @@ const FLOW_BODY = implement(Flow, {
   },
 });
 
+const Sender = defineDurableFunction({
+  name: "old_tel_sender",
+  version: 1,
+  input: h.int(),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+  retention: Retention.days(1),
+});
+
+const SENDER_BODY = implement(Sender, async (ctx, input) => {
+  const { answer } = await inCallerSpan(async () => ctx.send(Work, input));
+
+  return ok(answer.kind);
+});
+
 async function withRuntime<T>(label: string, fn: (runtime: TestRuntime) => Promise<T>): Promise<T> {
   return withTempDatabase(label, async (url) => {
     const created = await TestRuntime.create(
       Definitions({
         tasks: [implement(Work, async (_a, i) => ok(i)), implement(Fails, async () => err({ kind: "X" }) as never)],
-        workflows: [FLOW_BODY],
+        workflows: [FLOW_BODY, SENDER_BODY],
       }),
       { url },
     );
@@ -114,6 +138,22 @@ async function withRuntime<T>(label: string, fn: (runtime: TestRuntime) => Promi
     } finally {
       await created.value.close();
     }
+  });
+}
+
+/** Sets a propagator that writes 5,000 bytes: a row stores 4,096. */
+function propagateALongCarrier(): void {
+  otel.propagation.disable();
+  otel.propagation.setGlobalPropagator({
+    inject(_context, carrier, setter) {
+      setter.set(carrier, "traceparent", "x".repeat(5_000));
+    },
+    extract(context) {
+      return context;
+    },
+    fields() {
+      return [];
+    },
   });
 }
 
@@ -162,25 +202,37 @@ describe("the trace id of the caller's span", () => {
     });
   });
 
-  test("a carrier over the bound is refused as an invalid call", async () => {
+  test("a send inside a span whose carrier is over the bound goes on with no trace id", async () => {
     await withRuntime("oldtel8", async (runtime) => {
-      otel.propagation.disable();
-      otel.propagation.setGlobalPropagator({
-        inject(_context, carrier, setter) {
-          setter.set(carrier, "traceparent", "x".repeat(5_000));
-        },
-        extract(context) {
-          return context;
-        },
-        fields() {
-          return [];
-        },
-      });
-      const { answer } = await inCallerSpan(async () => runtime.app.send(Work, 1 as never));
-      const refused = answer as unknown as { readonly kind: string; readonly reason?: { readonly code?: string } };
+      propagateALongCarrier();
 
-      assert.equal(refused.kind, "NOT_SENT");
-      assert.equal(refused.reason?.code, "TEXT_SIZE_OUT_OF_RANGE");
+      const { answer } = await inCallerSpan(async () => runtime.app.send(Work, 1));
+
+      assert.ok(answer.kind === "SENT", JSON.stringify(answer));
+
+      const state = await runtime.app.state(answer.run);
+
+      assert.ok(state.kind === "FOUND", JSON.stringify(state));
+      assert.equal(state.value.traceId, undefined);
+    });
+  });
+
+  test("a recorded send inside a span whose carrier is over the bound goes on", async () => {
+    await withRuntime("oldtel9", async (runtime) => {
+      propagateALongCarrier();
+
+      const started = await runtime.app.start(Sender, 1);
+
+      assert.ok(started.kind === "STARTED", JSON.stringify(started));
+
+      const idle = await runtime.runUntilIdle({ maxSteps: 200 });
+
+      assert.equal(idle.kind, "OK");
+
+      const ended = await runtime.app.wait(started.run, { maxWait: Duration.seconds(5) });
+
+      assert.ok(ended.kind === "COMPLETED", JSON.stringify(ended));
+      assert.equal(ended.value, "SENT");
     });
   });
 

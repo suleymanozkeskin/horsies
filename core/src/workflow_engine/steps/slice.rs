@@ -63,7 +63,7 @@ use super::step_outcomes::StepOutcomes;
 use super::{
     evaluate_end_join, graph_step_hook_lists, initial_steps, limit_keys, load_all_steps_in,
     load_inbox_in, load_open_waits_in, load_ready_steps_in, load_registry_lookup_in,
-    load_run_row_in, owe_run_change_in, steps_ended_since, steps_that_can_end_with_work,
+    load_run_row_in, owe_run_change_in, steps_ended_since, steps_that_can_end,
     validate_registry_targets, GraphWakeUpOptions, PostSliceAction, RegistryLookup, RunRowProbe,
     StepRow, WorkflowRunLeafRow, WorkflowVersionMeta, DELETE_INBOX_ITEMS,
     EMIT_PUBLISH_CHANGE_NOTICES, LOCK_WORKFLOW_RUN_EXCL,
@@ -83,7 +83,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, ShapePersistOutcome,
 };
 use crate::workflow_engine::hooks::model::HookOwnerRun;
-use crate::workflow_engine::hooks::steps::StepHookPlan;
+use crate::workflow_engine::hooks::steps::{EndedSteps, StepHookPlan};
 use crate::workflow_engine::join_tree::JoinEval;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
@@ -153,7 +153,8 @@ pub(super) struct SliceState {
     pub(super) cascades: ChildCascades,
     /// The roots that the pass of starts prepared and has not written.
     pub(super) starts: PendingRootStarts,
-    /// The end hooks of the steps that had not ended before the slice.
+    /// The end hooks of the steps that had not ended before the slice. The limit
+    /// keys of their targets join the locks of the slice.
     pub(super) hooks: StepHookPlan,
     /// The limit keys whose locks the slice holds.
     pub(super) locked_keys: LockedLimitKeys,
@@ -322,7 +323,7 @@ pub(super) async fn execute_slice_in(
     let read = load_all_steps_in(tx, log, input.leaves.steps, run_id, class, deadline);
     let rows = Box::pin(read).await?;
     let steps = RunSteps::new(run, rows, ready.into_iter().collect());
-    let not_ended = steps_that_can_end_with_work(&steps.rows);
+    let not_ended = steps_that_can_end(&steps.rows);
     let read_hooks = read_step_hooks_in(tx, &ctx, input.version, &steps, &not_ended);
     let hooks = Box::pin(read_hooks).await?;
     let mut state = SliceState::new(steps, open_waits, hooks);
@@ -421,7 +422,7 @@ pub(super) async fn build_in(
     let ctx = facts.context(input, &run);
     let mut steps = RunSteps::new(run, rows, BTreeSet::new());
     steps.make_roots_ready();
-    let not_ended = steps_that_can_end_with_work(&steps.rows);
+    let not_ended = steps_that_can_end(&steps.rows);
     let read_hooks = read_step_hooks_in(tx, &ctx, input.version, &steps, &not_ended);
     let hooks = Box::pin(read_hooks).await?;
     let mut state = SliceState::new(steps, BTreeMap::new(), hooks);
@@ -539,9 +540,14 @@ async fn write_slice_in(
     ))
     .await?;
     let ended = steps_ended_since(not_ended, &state.steps.rows);
+    let refused = state.outcomes.refused_starts();
+    let ends = EndedSteps {
+        ended: &ended,
+        refused: &refused,
+    };
     let start_hooks = state
         .hooks
-        .start_for_ended_in(tx, log, &ended, db_now, deadline);
+        .start_for_ended_and_refused_in(tx, log, ends, db_now, deadline);
     let _hook_reports = Box::pin(start_hooks).await?;
     let steps_recorded = state.steps.recorded;
     Ok(match decision {

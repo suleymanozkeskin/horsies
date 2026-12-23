@@ -1434,9 +1434,9 @@ class AsyncOps:
 
     async def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None=None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
-        meta, values = build_list_runs_call(filter, page_size=page_size, after=after)
-        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-        return decode_list_runs_reply(answered, ans_meta, ans_values)
+        return await _run(
+            self._core, build_list_runs_call(filter, page_size=page_size, after=after), NotRead, decode_list_runs_reply
+        )
 
     async def health(self) -> HealthOutcome:
         meta, values = wo.encode_read_health(wo.ReadHealthReq())
@@ -1567,8 +1567,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         refuse_sends_and_starts: bool = False,
         give_up_after: timedelta | None = None,
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
-        the bodies (the settings are parsed).
+        """Checks the configuration and the definitions. It reads the source files that declare the
+        definitions, and no database (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy.
@@ -1934,10 +1934,16 @@ class AsyncHorsies(AsyncNoWaitApp):
     @overload
     async def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
+    @overload
+    async def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+        """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
+
     async def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
         """One step of a durable-function run by its 1-based number (at most 2,147,483,647).
 
         One node of a graph run by its node id.
+
+        One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload.
         """
         meta, values = build_step_call(run, step, definition)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -2099,11 +2105,12 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
                 `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
                 interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancel of this
-                call is a stop request: the worker drains, and the cancel goes on after it."""
-        from horsies._app import decode_serve_outcome, end_of_serve
+                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancelled `serve` stops the
+                worker as a stop signal does, waits for its end, and then raises the cancel."""
+        from horsies._app import decode_serve_outcome
         from horsies._outcomes import Err as _Err
         from horsies.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
+        from horsies.core.worker.serve_end import end_of_the_worker
 
         with the_one_serve_of_this_process():
             refused = await enter_serve_async(self, has_worker=self._worker is not None)
@@ -2120,7 +2127,7 @@ class AsyncHorsies(AsyncNoWaitApp):
                 except (NotImplementedError, ValueError, RuntimeError):
                     pass
             try:
-                raw = await end_of_serve(self._core.serve_async(stop_signal), stop_signal)
+                raw = await end_of_the_worker(self._core.serve_async(stop_signal), stop_signal)
             finally:
                 for sig in installed:
                     try:

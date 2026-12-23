@@ -905,7 +905,11 @@ async fn a_recorded_task_run_cancel_ends_the_task_run_once_with_the_run_cause_an
             seen[1],
             RecordedTaskRunCancel::AlreadyEnded { .. }
         ));
-        assert_eq!(seen[2], RecordedTaskRunCancel::Absent);
+        assert!(
+            matches!(seen[2], RecordedTaskRunCancel::Absent(_)),
+            "{:?}",
+            seen[2]
+        );
     }
 
     send(&h, request(&h, boss, "dur.boss", "ask", b"1"))

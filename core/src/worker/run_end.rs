@@ -100,8 +100,6 @@ pub enum WorkerBootCause {
     BootAttemptsExhausted,
     /// A `child_process_start` hook failed in a child.
     ChildHookFailed,
-    /// The preload parent refused or failed to start.
-    PreloadRefused,
     /// A child's memory baseline is at or above its memory limit.
     BaselineOverLimit,
     /// CPU placement could not be planned or applied.
@@ -128,7 +126,6 @@ impl WorkerBootCause {
             Self::RegistrationRefused => "REGISTRATION_REFUSED",
             Self::BootAttemptsExhausted => "BOOT_ATTEMPTS_EXHAUSTED",
             Self::ChildHookFailed => "CHILD_HOOK_FAILED",
-            Self::PreloadRefused => "PRELOAD_REFUSED",
             Self::BaselineOverLimit => "BASELINE_OVER_LIMIT",
             Self::PlacementRefused => "PLACEMENT_REFUSED",
             Self::SpawnerStartFailed => "SPAWNER_START_FAILED",
@@ -150,7 +147,6 @@ impl WorkerBootCause {
             | Self::RegistrationRefused
             | Self::BootAttemptsExhausted
             | Self::ChildHookFailed
-            | Self::PreloadRefused
             | Self::BaselineOverLimit
             | Self::PlacementRefused
             | Self::SpawnerStartFailed
@@ -285,7 +281,6 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
         WorkerError::SpawnerStart(_) | WorkerError::LivenessThreadStart(_) => {
             WorkerBootCause::SpawnerStartFailed
         }
-        WorkerError::PreloadRefused { .. } => WorkerBootCause::PreloadRefused,
         WorkerError::ChildHookFailed => WorkerBootCause::ChildHookFailed,
         WorkerError::ChildrenStartFailed(_) => WorkerBootCause::BootAttemptsExhausted,
         WorkerError::BaselineOverLimit(_) => WorkerBootCause::BaselineOverLimit,
@@ -450,7 +445,6 @@ mod tests {
             WorkerBootCause::RegistrationRefused,
             WorkerBootCause::BootAttemptsExhausted,
             WorkerBootCause::ChildHookFailed,
-            WorkerBootCause::PreloadRefused,
             WorkerBootCause::BaselineOverLimit,
             WorkerBootCause::PlacementRefused,
             WorkerBootCause::SpawnerStartFailed,

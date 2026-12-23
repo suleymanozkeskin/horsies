@@ -278,6 +278,7 @@ mod tests {
     use crate::worker::executor::supervisor::ChildCommand;
     use crate::worker::from_manifest::boot::plan_of;
     use crate::worker::from_manifest::tests::{definitions, parsed, start_of, worker_document_on};
+    use crate::worker::served_app::ServedApp;
 
     #[test]
     fn a_handler_and_an_endpoint_share_one_telemetry_registry() {
@@ -293,7 +294,7 @@ mod tests {
         ]});
         let manifest = parsed(&document);
         let defs = definitions();
-        let plan = plan_of(&manifest, &defs).expect("valid boot plan");
+        let plan = plan_of(&manifest, &defs, &ServedApp::NoClient).expect("valid boot plan");
         let stopped = Arc::new(AtomicBool::new(false));
         let start = start_of(manifest, &stopped);
 

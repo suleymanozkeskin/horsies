@@ -23,19 +23,20 @@ use crate::catalog::{
     CancelCause, DeadlineCause, EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState,
 };
 use crate::core::defaults::{
-    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
-    MATCH_KEY_PLAIN_MAXIMUM, OPERATOR_REASON_MAXIMUM,
+    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, MATCH_KEY_PLAIN_MAXIMUM,
+    OPERATOR_REASON_MAXIMUM,
 };
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
-use crate::operations::wire::context::scalars::{Int32, SignedMicros};
+use crate::operations::wire::context::scalars::{Int32, MessageText, SignedMicros};
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
-use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome};
+use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome, TokenMismatch};
 use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
 use crate::workflow_engine::durable::waits::ReceivedSignal;
 use crate::workflow_engine::durable::{
-    DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason, HeldRunNotActive,
+    ChildStart, DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason,
+    HeldRunNotActive, StartedChild,
 };
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::lifecycle::StoredAnswer;
@@ -51,8 +52,6 @@ pub fn name_text_of(name: &crate::refusal::RegisteredName) -> NameText {
 }
 /// An error code of a step or a body.
 pub type ErrorCodeText = Text<DECLARED_ERROR_CODE_MAX_BYTES>;
-/// An error message.
-pub type MessageText = Text<ERROR_MESSAGE_MAXIMUM>;
 /// The match key of a signal.
 pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
 /// The reason of an end request that a run took: the call that sent it checked it.
@@ -202,12 +201,54 @@ context_choice! {
 }
 
 context_choice! {
-    /// Why the target of an other-run wait member refused it.
-    pub enum ChangeRefusalWire mirrors ChangeMemberRefusal {
-        RunNotFound = "RUN_NOT_FOUND",
-        RunNotFoundMayStillCommit = "RUN_NOT_FOUND_MAY_STILL_COMMIT",
-        RunDroppedByRetention = "RUN_DROPPED_BY_RETENTION",
-        WaitTargetRunsInsideWakeUp = "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
+    /// Why the token of a wait member does not belong to the member.
+    pub enum TokenMismatchWire mirrors TokenMismatch {
+        AnotherRun = "ANOTHER_RUN",
+        OfPublishedValue = "OF_PUBLISHED_VALUE",
+        OfState = "OF_STATE",
+        AnotherValue = "ANOTHER_VALUE",
+        NotReadable = "NOT_READABLE",
+    }
+}
+
+context_union! {
+    /// Why an other-run wait member was refused. A run of another definition
+    /// names the definition that it has.
+    pub enum ChangeRefusalWire, tag "kind" {
+        RunNotFound = "run_not_found" {},
+        RunNotFoundMayStillCommit = "run_not_found_may_still_commit" {},
+        RunDroppedByRetention = "run_dropped_by_retention" {},
+        WaitTargetRunsInsideWakeUp = "wait_target_runs_inside_wake_up" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
+        PublishedValueNotDeclared = "published_value_not_declared" {
+            value_name: NameText,
+            definition: NameText,
+        },
+        TokenOfAnotherRun = "token_of_another_run" { cause: TokenMismatchWire },
+    }
+}
+
+impl From<ChangeMemberRefusal> for ChangeRefusalWire {
+    fn from(refusal: ChangeMemberRefusal) -> Self {
+        match refusal {
+            ChangeMemberRefusal::RunNotFound => Self::RunNotFound {},
+            ChangeMemberRefusal::RunNotFoundMayStillCommit => Self::RunNotFoundMayStillCommit {},
+            ChangeMemberRefusal::RunDroppedByRetention => Self::RunDroppedByRetention {},
+            ChangeMemberRefusal::WaitTargetRunsInsideWakeUp => Self::WaitTargetRunsInsideWakeUp {},
+            ChangeMemberRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
+                found: name_text_of(&found),
+            },
+            ChangeMemberRefusal::PublishedValueNotDeclared {
+                value_name,
+                definition,
+            } => Self::PublishedValueNotDeclared {
+                value_name: Text(value_name),
+                definition: Text(definition),
+            },
+            ChangeMemberRefusal::TokenOfAnotherRun { cause } => Self::TokenOfAnotherRun {
+                cause: cause.into(),
+            },
+        }
     }
 }
 
@@ -285,6 +326,47 @@ context_record! {
     }
 }
 
+context_record! {
+    /// The failure of a child that was refused at its start.
+    pub struct ChildRefusalWire {
+        error_code: ErrorCodeText,
+        error_message: Option<MessageText>,
+        ended_at: Option<DateTime<Utc>>,
+    }
+}
+
+context_record! {
+    /// The handle of a started child. `refused` holds the failure of a child
+    /// that began no run; `null`: its run began.
+    pub struct StartedChildWire {
+        step_seq: Int32,
+        kind: StepKindWire,
+        task_run_id: Option<Uuid>,
+        child_workflow_run_id: Option<Uuid>,
+        refused: Option<ChildRefusalWire>,
+    }
+}
+
+impl From<StartedChild> for StartedChildWire {
+    fn from(started: StartedChild) -> Self {
+        let handle = HandleWire::from(started.handle);
+        Self {
+            step_seq: handle.step_seq,
+            kind: handle.kind,
+            task_run_id: handle.task_run_id,
+            child_workflow_run_id: handle.child_workflow_run_id,
+            refused: match started.start {
+                ChildStart::Began => None,
+                ChildStart::Refused(refusal) => Some(ChildRefusalWire {
+                    error_code: Text(refusal.error_code),
+                    error_message: refusal.error_message.map(MessageText),
+                    ended_at: refusal.ended_at,
+                }),
+            },
+        }
+    }
+}
+
 impl From<DurableHandle> for HandleWire {
     fn from(handle: DurableHandle) -> Self {
         Self {
@@ -342,7 +424,7 @@ impl From<DurableStepOutcome> for StepOutcomeWire {
                 deadline_cause,
             } => Self::Failed {
                 error_code: Text(error_code),
-                error_message: error_message.map(Text),
+                error_message: error_message.map(MessageText),
                 error_data: error_data.map(UserJson),
                 ended_at,
                 deadline_cause: deadline_cause.map(Code),

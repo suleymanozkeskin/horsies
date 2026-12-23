@@ -54,6 +54,7 @@ use crate::workflow_engine::hooks::model::{
     HookSubject,
 };
 use crate::workflow_engine::hooks::reference::EndHookReference;
+use crate::workflow_engine::hooks::refused_step::{RefusedStart, RefusedStepEnd};
 use crate::workflow_engine::hooks::targets::{
     HookTarget, HookTargets, TaskHookTarget, WorkflowHookTarget,
 };
@@ -364,6 +365,18 @@ static INSERT_HOOK_WAKE_UP_ENTRIES: TypedStatement = TypedStatement::new(
 pub(crate) struct EndedSubject<'a> {
     pub subject: HookSubject,
     pub list: &'a EndHookList,
+    pub end: SubjectEnd<'a>,
+}
+
+/// Where the hook runs of an end find it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SubjectEnd<'a> {
+    /// In the rows of the subject and of its work: each hook run stores a
+    /// reference to them.
+    InItsRows,
+    /// In no row, because the start of the step was refused: each hook run stores
+    /// the end.
+    OfRefusedStart(RefusedStart<'a>),
 }
 
 /// The ends whose hooks start: their owner run, each end with its hook list,
@@ -397,6 +410,7 @@ pub(crate) async fn start_end_hooks_in(
     let ends = [EndedSubject {
         subject: input.subject,
         list: input.list,
+        end: SubjectEnd::InItsRows,
     }];
     let batch = HookStartBatch {
         owner: input.owner,
@@ -423,7 +437,12 @@ pub(crate) async fn start_hooks_of_ends_in(
     deadline: WorkDeadline,
 ) -> Result<Vec<HookStartReport>, BrokerError> {
     let mut results = HookResults::default();
-    let hooks = hooks_to_start(&batch, &mut results);
+    let inputs: Vec<Vec<u8>> = batch
+        .ends
+        .iter()
+        .map(|ended| stored_input_of(&batch, ended))
+        .collect();
+    let hooks = hooks_to_start(&batch, &inputs, &mut results);
     let hooks = Box::pin(hooks_with_no_run_in(
         tx,
         log,
@@ -512,6 +531,8 @@ struct HookToStart<'a> {
     /// The engine-made id of the hook run.
     id: Uuid,
     run: RunToStart<'a>,
+    /// The stored input of the hook run: the end of the subject.
+    input: &'a [u8],
 }
 
 impl HookToStart<'_> {
@@ -559,22 +580,44 @@ impl HookToStart<'_> {
             RunToStart::Workflow(target) => (target.wake_up_route_id, target.wake_up_priority),
         }
     }
+}
 
-    /// The stored input: the reference to the end.
-    fn reference(&self, owner: &HookOwnerRun) -> Vec<u8> {
-        EndHookReference {
-            owner: owner.run,
-            subject: self.subject,
+/// The input that each hook run of `ended` stores. Pure.
+///
+/// Panics (a defect): the end of a run as a refused start.
+fn stored_input_of(batch: &HookStartBatch<'_>, ended: &EndedSubject<'_>) -> Vec<u8> {
+    let owner = batch.owner;
+    match (ended.end, ended.subject) {
+        (SubjectEnd::OfRefusedStart(refused), HookSubject::StepEnd { step_seq }) => {
+            RefusedStepEnd {
+                run: owner.run,
+                root_workflow_run_id: owner.root_workflow_run_id,
+                step_seq,
+                ended_at: batch.now,
+                error: refused.error,
+                input: refused.input,
+            }
+            .encode()
         }
-        .encode()
+        (SubjectEnd::OfRefusedStart(_), HookSubject::RunEnd) => panic!(
+            "end hooks of workflow run {}: only the start of a step can be refused",
+            owner.run.workflow_run_id
+        ),
+        (SubjectEnd::InItsRows, subject) => EndHookReference {
+            owner: owner.run,
+            subject,
+        }
+        .encode(),
     }
 }
 
 /// The hooks of `batch` whose targets can start a run, in the order of the ends
 /// and the hook indexes. A target that starts nothing is noted in `results`
-/// with its cause. Pure but for `results`.
+/// with its cause. `inputs` holds the stored input of each end, in the order of the
+/// ends. Pure but for `results`.
 fn hooks_to_start<'a>(
     batch: &HookStartBatch<'a>,
+    inputs: &'a [Vec<u8>],
     results: &mut HookResults,
 ) -> Vec<HookToStart<'a>> {
     let past_depth_bound = usize::try_from(batch.owner.depth.saturating_add(1))
@@ -582,7 +625,7 @@ fn hooks_to_start<'a>(
             depth > usize::from(WORKFLOW_TREE_DEPTH_MAXIMUM)
         });
     let mut hooks = Vec::new();
-    for (end, ended) in batch.ends.iter().enumerate() {
+    for (end, (ended, input)) in batch.ends.iter().zip(inputs).enumerate() {
         let subject = ended.subject;
         for (index, target_id) in ended.list.indexed() {
             let not_started = |cause| HookStart::NotStarted { index, cause };
@@ -612,6 +655,7 @@ fn hooks_to_start<'a>(
                 index,
                 id,
                 run,
+                input,
             });
         }
     }
@@ -1018,7 +1062,7 @@ async fn insert_task_runs_in(
         .collect();
     let origins: Vec<i16> = hooks.iter().map(|(h, _)| h.hook.origin()).collect();
     let indexes: Vec<i16> = hooks.iter().map(|(h, _)| h.hook.index.get()).collect();
-    let inputs: Vec<Vec<u8>> = hooks.iter().map(|(h, _)| h.hook.reference(owner)).collect();
+    let inputs: Vec<Vec<u8>> = hooks.iter().map(|(h, _)| h.hook.input.to_vec()).collect();
     let bound = INSERT_HOOK_TASK_RUNS
         .bind()
         .value(&owner.run.workflow_run_id)
@@ -1121,7 +1165,7 @@ async fn insert_workflow_runs_in(
     let (owner, now) = (batch.owner, batch.now);
     let depth = owner.depth.saturating_add(1);
     let ids: Vec<Uuid> = hooks.iter().map(|(h, _)| h.hook.id).collect();
-    let inputs: Vec<Vec<u8>> = hooks.iter().map(|(h, _)| h.hook.reference(owner)).collect();
+    let inputs: Vec<Vec<u8>> = hooks.iter().map(|(h, _)| h.hook.input.to_vec()).collect();
     let requests: Vec<Uuid> = hooks
         .iter()
         .zip(&inputs)

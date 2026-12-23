@@ -27,7 +27,7 @@ use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::database::{database_failure, driver_error_failure};
 use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
+    BoundedText, CallField, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
     Refusal, RefusalCode, RefusalKind, RefusalOf, RefusalSubject, SubjectTarget,
 };
 use crate::test_runtime::{
@@ -72,6 +72,13 @@ fn runtime_defect(cause: DefectCause) -> Failure {
     })
 }
 
+/// The defect of a test runtime that cannot go on: `detail` names the cause.
+fn step_defect(detail: &str) -> Failure {
+    runtime_defect(DefectCause::TestRuntimeStepFailed {
+        message: BoundedText::new(detail),
+    })
+}
+
 /// The refusal of `failure` for the call of a test runtime operation. A
 /// defect is raised.
 fn refusal_of(failure: Failure, allowed: &[RefusalCode]) -> Refusal {
@@ -112,9 +119,7 @@ impl RefusalOf for TestRuntimeError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            TestRuntimeError::InvalidConfig(_) => runtime_defect(DefectCause::ContractBroken {
-                what: ContractDefect::TestRuntimeStepFailed,
-            }),
+            TestRuntimeError::InvalidConfig(_) => step_defect(&detail),
             TestRuntimeError::DatabaseIsProduction(_) => {
                 invalid_url(InvalidCallCode::TestDatabaseIsProduction, &detail)
             }
@@ -130,11 +135,7 @@ impl RefusalOf for TestRuntimeError {
             TestRuntimeError::Server { error, .. } => driver_error_failure(&error, site, &detail),
             TestRuntimeError::Pools(error) => error.failure(site),
             TestRuntimeError::Boot(refused) => boot_failure(refused, site),
-            TestRuntimeError::WorkflowBodyMissing { .. } => {
-                runtime_defect(DefectCause::ContractBroken {
-                    what: ContractDefect::TestRuntimeStepFailed,
-                })
-            }
+            TestRuntimeError::WorkflowBodyMissing { .. } => step_defect(&detail),
             TestRuntimeError::WakeUpCrashLimitOutOfRange { .. } => Failure::refused(
                 RefusalKind::InvalidCall {
                     code: InvalidCallCode::CountOutOfRange,
@@ -163,6 +164,10 @@ fn connection_failure(refused: &crate::test_runtime::ConnectionRefused, detail: 
             RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
             detail,
         ),
+        ConnectionRefused::VariableRefused { .. } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::DatabaseConnectionVariableRefused),
+            detail,
+        ),
         ConnectionRefused::ConnectFailed { .. } => Failure::refused(
             RefusalKind::Transient(TransientCode::DatabaseUnreachable),
             detail,
@@ -178,9 +183,7 @@ fn boot_failure(refused: crate::test_runtime::WorkerBootRefused, site: &CallSite
         WorkerBootRefused::Connection(error) => connection_failure(&error, &detail),
         WorkerBootRefused::Registration(error) => error.failure(site),
         WorkerBootRefused::Coverage(error) => error.failure(site),
-        WorkerBootRefused::WakeUpPolicy(_) => runtime_defect(DefectCause::ContractBroken {
-            what: ContractDefect::TestRuntimeStepFailed,
-        }),
+        WorkerBootRefused::WakeUpPolicy(_) => step_defect(&detail),
     }
 }
 
@@ -232,9 +235,7 @@ impl RefusalOf for StepError {
             }
             | StepError::NoWorkflowCode { .. }
             | StepError::WakeUpOverranTimeLimit { .. }
-            | StepError::CodeOutlivesItsRun { .. } => runtime_defect(DefectCause::ContractBroken {
-                what: ContractDefect::TestRuntimeStepFailed,
-            }),
+            | StepError::CodeOutlivesItsRun { .. } => step_defect(&detail),
         }
     }
 }
@@ -272,11 +273,71 @@ pub fn run_until_idle_refusal(error: RunUntilIdleError) -> Refusal {
             Failure::refused(RefusalKind::StepLimitReached { steps: max_steps }, &detail)
         }
         RunUntilIdleError::Step { cause, .. } => cause.failure(&site()),
-        RunUntilIdleError::MaxStepsOutOfRange { .. } => {
-            runtime_defect(DefectCause::ContractBroken {
-                what: ContractDefect::TestRuntimeStepFailed,
-            })
-        }
+        RunUntilIdleError::MaxStepsOutOfRange { .. } => step_defect(&detail),
     };
     refusal_of(failure, RUN_UNTIL_IDLE_REFUSALS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    fn text_of_the_defect(error: StepError) -> String {
+        match error.failure(&site()) {
+            Failure::Defect(defect) => defect.to_string(),
+            Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
+        }
+    }
+
+    #[test]
+    fn a_step_that_cannot_go_on_is_a_defect_that_names_its_cause() {
+        let run = Uuid::from_u128(1);
+        let head = "horsies defect at test runtime: the test runtime cannot go on: ";
+        for (error, cause) in [
+            (
+                StepError::Engine {
+                    stage: "claim",
+                    cause: "a row does not read".to_owned(),
+                    retryable: false,
+                },
+                "the claim of the in-process worker failed: a row does not read",
+            ),
+            (
+                StepError::NoWorkflowCode {
+                    name: "order".to_owned(),
+                    version: 2,
+                },
+                "the durable function `order` version 2 has no body",
+            ),
+            (
+                StepError::WakeUpOverranTimeLimit {
+                    workflow_run_id: run,
+                    limit: Duration::from_secs(60),
+                },
+                "reached the time limit of 60s",
+            ),
+        ] {
+            let text = text_of_the_defect(error);
+            assert!(text.starts_with(head), "{text}");
+            assert!(text.contains(cause), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_step_whose_condition_may_clear_is_a_transient_refusal() {
+        let error = StepError::Engine {
+            stage: "claim",
+            cause: "the connection closed".to_owned(),
+            retryable: true,
+        };
+        assert!(matches!(
+            error.failure(&site()),
+            Failure::Refused {
+                kind: RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
+                ..
+            }
+        ));
+    }
 }

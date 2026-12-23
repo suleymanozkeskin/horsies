@@ -12,7 +12,7 @@ name: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier1}
 
 services:
   postgres:
-    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    image: docker.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     environment:
       POSTGRES_USER: horsies
       POSTGRES_PASSWORD: horsies

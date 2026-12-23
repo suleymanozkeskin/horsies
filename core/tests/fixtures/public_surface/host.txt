@@ -89,7 +89,6 @@ use DurableChildRequest
 use DurableCode
 use DurableContextHandle
 use DurableHandle
-use DurablePublishOutcome
 use DurableSignalOrStartRequest
 use DurableSleepRequest
 use DurableStepKind
@@ -159,6 +158,7 @@ use HostCoreState
 use HostCoreStop
 use HostCoreWatch
 use HostLoop
+use HostLoopProgram
 use HostStopState
 use HostWork
 use HostWorkRefused
@@ -201,7 +201,6 @@ use RecordedRead
 use RecordedReadRefusal
 use RecordedReadTarget
 use RecordedReadWhat
-use RecordedReply
 use RecordedRunRefusal
 use RecordedSend
 use RecordedSignal
@@ -231,6 +230,8 @@ use RunWorkflow
 use STEP_STATEMENT_ROWS_MAXIMUM
 use SeenToken
 use SentCall
+use ServedApp
+use ServedDefinitions
 use SignalArrival
 use SignalDedup
 use SignalDelivery
@@ -280,6 +281,7 @@ use TaskSendItem
 use TaskSendTrace
 use TestRunPlace
 use TextGraphBuilder
+use TokenMismatch
 use TypeMismatch
 use UnhandledFailedOutcome
 use UnhandledFailedOutcomeName

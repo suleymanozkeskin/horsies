@@ -424,6 +424,38 @@ describe("an argument that the wire cannot carry", () => {
     });
   });
 
+  test("refuses a time that is no valid Date, or that is past the times of the wire, in a list and in a fire", async () => {
+    await withRuntime(async ({ app }) => {
+      const pageSize = 10;
+      const last = new Date(8_640_000_000_000_000);
+
+      for (const time of [NO_TIME, last]) {
+        const over = "DUE_TIME_OVER_MAXIMUM";
+
+        await assertRefused({
+          "schedules.fire": [() => app.schedules.fire("any", { fireTime: time, reason: "r" }), "NOT_FIRED", over, "fireTime"],
+          "schedules.fires, from": [() => app.schedules.fires("any", { pageSize, from: time }), "NOT_READ", over, "from"],
+          "schedules.fires, to": [() => app.schedules.fires("any", { pageSize, to: time }), "NOT_READ", over, "to"],
+          "ops.listRuns": [() => app.ops.listRuns(RunFilter.taskRuns({ before: time }), { pageSize }), "NOT_READ", over, "filter"],
+        });
+      }
+    });
+  });
+
+  test("refuses a text with a NUL character: a key, a name, a reason and a queue name", async () => {
+    await withRuntime(async ({ app }) => {
+      const run = assertKind(await app.start(flow, { tag: "a" }), "STARTED").run;
+      const nul = "a\0b";
+
+      await assertRefused({
+        "send, key": [() => app.sendKeyed(work, { label: "a" }, { key: Once.forever(nul) }), "NOT_SENT", "TEXT_HAS_NUL", "key"],
+        "send, queue": [() => app.send(work, { label: "a" }, { queue: Queue(nul, { priority: 1 }) }), "NOT_SENT", "TEXT_HAS_NUL", "queue"],
+        pause: [() => app.pause(run, { reason: nul }), "NOT_APPLIED", "TEXT_HAS_NUL", "reason"],
+        "queues.state": [() => app.queues.state(nul), "NOT_READ", "TEXT_HAS_NUL", "name"],
+      });
+    });
+  });
+
   test("refuses the fire times of a pattern: the window and the limit", () => {
     const pattern = SchedulePattern.interval(Duration.minutes(1));
     const window = { timezone: "UTC", start: new Date(0), end: new Date(600_000), limit: 10 };

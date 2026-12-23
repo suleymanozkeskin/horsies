@@ -975,6 +975,34 @@ export function parseStoredJson(bytes: Uint8Array): JsonParse {
   return parseJsonText(text);
 }
 
+/** The bytes that each input of an end hook was read from. horsies writes that form itself, and a new segment of a run
+ * carries it on. */
+const bytesOfHookInputs = new WeakMap<object, Uint8Array>();
+
+/** Whether `schema` is the schema of the input of an end hook. Pure. */
+function isHookInputSchema<T>(schema: Schema<T>): boolean {
+  // SAFETY: every schema is made by the builders of this file, which give it the internal kind.
+  const { tag } = (schema as SchemaInternal<T>)._kind;
+
+  return tag === "runEndHookInput" || tag === "stepEndHookInput";
+}
+
+/**
+ * The plain bytes of the input `value` of the next segment of a run, or why it does not fit `schema`. A run that an end hook
+ * started carries the input of the hook on as it was stored; a value that the program built itself is no such input. Pure.
+ */
+export function encodeSegmentInput<T>(schema: Schema<T>, value: T): SchemaResult<Uint8Array> {
+  const stored = typeof value === "object" && value !== null ? bytesOfHookInputs.get(value) : undefined;
+
+  if (stored === undefined) {
+    return encodeSchemaBytes(schema, value);
+  }
+
+  const read = decodeSchemaBytes(schema, stored);
+
+  return read.ok ? schemaOk(stored) : read;
+}
+
 /** Decode plain UTF-8 JSON bytes into a typed value validated against `schema`, or name why the bytes do not fit. */
 export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): SchemaResult<T> {
   const parsed = parseStoredJson(bytes);
@@ -983,7 +1011,13 @@ export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): Sche
     return schemaFailed({ kind: "BYTES_NOT_JSON", message: parsed.message });
   }
 
-  return fromWireJsonValue(schema, parsed.value);
+  const decoded = fromWireJsonValue(schema, parsed.value);
+
+  if (decoded.ok && isHookInputSchema(schema) && typeof decoded.value === "object" && decoded.value !== null) {
+    bytesOfHookInputs.set(decoded.value, bytes.slice());
+  }
+
+  return decoded;
 }
 
 /** Decode the bytes of an untyped stored value (`EncodedValue`), or name why the bytes are not UTF-8 text. */
@@ -1933,6 +1967,11 @@ function reviveStepEndHookInput(
   }
 
   const run = makeWorkflowRunIdFromWire(runText.value);
+
+  if (!("input" in obj)) {
+    return hookMalformed("end hook input: no member input: the start of the step was refused, and no row could hold its input");
+  }
+
   const input = fromWireJsonValue(inputSchema, obj["input"]);
 
   if (!input.ok) {

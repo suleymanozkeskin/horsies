@@ -211,7 +211,7 @@ async fn beat_while_the_serving_worker_observes(scene: &Scene) -> Instant {
 }
 
 /// The ticks of the recovery loop that the bound allows after the death
-/// span: the death watch wakes at each beat interval, and a declaration waits
+/// span: a recovery turn runs at each beat interval, and a declaration waits
 /// for the first wake after the death span.
 const TICKS_AFTER_THE_DEATH_SPAN: u32 = 3;
 
@@ -269,7 +269,7 @@ async fn the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_
 
 /// A worker that keeps beating is never declared dead: its row stays live and
 /// its attempt stays begun for twice the death span, whatever the wake
-/// interval of the death watch.
+/// interval of the recovery turns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval() {
     let scene = scene_with_a_begun_attempt_of_a_beating_worker().await;

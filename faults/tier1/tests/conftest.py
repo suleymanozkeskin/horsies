@@ -52,6 +52,7 @@ from faults.tier1.harness.public_api import wait_worker_state_published
 from faults.tier1.harness.report import (
     PROOF_REQUIRED_VERDICTS,
     BaselineReporter,
+    FailedRowTest,
     RowRecord,
     Verdict,
 )
@@ -745,6 +746,8 @@ class FaultEnv:
 
 
 _ACTIVE_ENV: FaultEnv | None = None
+_SESSION_REPORTER: BaselineReporter | None = None
+"""The reporter of this session. It outlives `_ACTIVE_ENV`: the clean-up of the session can fail after that."""
 
 
 def record_pytest_outcome(
@@ -823,23 +826,26 @@ def _extract_report_reason(rep: pytest.TestReport) -> str:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
-    """Record NOT_EXERCISED on skip, SETUP_FAILED pre-injection, and RED post-injection."""
+    """Record NOT_EXERCISED on skip, SETUP_FAILED pre-injection, and RED post-injection; name each failed phase."""
     outcome = yield
     rep = outcome.get_result()
+    row_ids = [str(marker.args[0]) for marker in item.iter_markers('fault_row') if marker.args]
+    if rep.failed and _SESSION_REPORTER is not None:
+        for row_id in row_ids:
+            _SESSION_REPORTER.record_failed_test(
+                FailedRowTest(row=row_id, phase=rep.when, reason=_extract_report_reason(rep)[:HOOK_REASON_MAX_CHARS]),
+            )
     if rep.when not in ('setup', 'call') or not (rep.failed or rep.skipped):
         return
     env = _ACTIVE_ENV
     if env is None:
         return
-    markers = [m for m in item.iter_markers('fault_row') if m.args]
-    if not markers:
-        return
     reason = _extract_report_reason(rep)
     duration_s = float(getattr(rep, 'duration', 0.0))
-    for marker in markers:
+    for row_id in row_ids:
         record_pytest_outcome(
             env,
-            row_id=str(marker.args[0]),
+            row_id=row_id,
             item_name=item.name,
             when=rep.when,
             failed=bool(rep.failed),
@@ -868,6 +874,8 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         profile=timing.name,
         liveness_bounds_note=timing.liveness_bounds_note(),
     )
+    global _ACTIVE_ENV, _SESSION_REPORTER
+    _SESSION_REPORTER = reporter
 
     _ensure_postgres_unpaused(docker, phase='session_setup')
     wait_postgres(direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
@@ -883,7 +891,6 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     assert isinstance(check_report, horsies.Ok), f'App failed static check: {check_report}'
     ensure_external_tables(direct_db_url)
 
-    global _ACTIVE_ENV
     env = FaultEnv(
         docker=docker,
         toxiproxy=toxiproxy,

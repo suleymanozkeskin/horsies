@@ -13,6 +13,7 @@ import { Client } from "pg";
 import * as H from "../../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 
+import { neutral } from "../../support/neutral_outcomes.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 import * as helpers from "./helpers.ts";
 import { comparable } from "./helpers_feed.ts";
@@ -287,7 +288,8 @@ test("surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unblock_returns
       const state = await app.state(run);
 
       mustBe(state, "FOUND");
-      assert.deepEqual(comparable(state.value.state), comparable(held));
+      // The neutral form has the text of the quarantine id; two ids of one quarantine are two objects.
+      assert.deepEqual(neutral(state.value.state), neutral(held));
       assert.deepEqual(
         [...state.value.allowedCommands].sort(),
         ["CANCEL", "FAIL", "MOVE_TO_VERSION", "RESUME", "UNBLOCK"],
@@ -1318,8 +1320,9 @@ async function withTracing<T>(
   });
 
   otel.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-  otel.propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   otel.trace.setGlobalTracerProvider(provider);
+  // A program with no propagator sends no trace: the carrier that the propagator writes goes with the trace id.
+  otel.propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   const tracer = otel.trace.getTracer("surface-reasons-test");
 
   try {
@@ -1335,8 +1338,8 @@ async function withTracing<T>(
       }
     });
   } finally {
-    otel.trace.disable();
     otel.propagation.disable();
+    otel.trace.disable();
     otel.context.disable();
   }
 }

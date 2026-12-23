@@ -1619,7 +1619,7 @@ pub(crate) fn serve_pending_child(client: &Client) {
     };
     let _installed = install_worker_logs(client);
     let handlers = client.shared.host.take_notice_handlers();
-    crate::child::serve_child(pending, handlers);
+    crate::child::serve_child(pending, handlers, client.shared.link.core().served_app());
 }
 
 /// Whether a `serve` of this process runs.

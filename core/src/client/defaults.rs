@@ -16,6 +16,7 @@
 
 use std::time::Duration;
 
+use crate::core::config::broker::BROKER_POOL_SIZE_DEFAULT;
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
 
 /// One day, in seconds.
@@ -103,7 +104,7 @@ pub const CLIENT_DEFAULTS: ClientDefaults = ClientDefaults {
         give_up_after: Duration::from_secs(5),
     },
     database: DatabaseDefaults {
-        pool_size: 5,
+        pool_size: BROKER_POOL_SIZE_DEFAULT,
         acquire_timeout: Duration::from_secs(30),
         recycle_after: Duration::from_secs(30 * 60),
         tcp_user_timeout: Duration::from_secs(30),

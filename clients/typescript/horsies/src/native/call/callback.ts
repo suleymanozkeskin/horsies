@@ -18,7 +18,7 @@ import { reportDefect } from "./defect.ts";
 import { thrownError } from "./envelope.ts";
 import type { NativeEnvelope } from "./envelope.ts";
 import { unreachable } from "./never.ts";
-import { thrownFacts } from "./thrown-facts.ts";
+import { thrownFacts } from "../../thrown-facts.ts";
 
 /** How a settle call ended: `unknownCall` when the core no longer waits for the call. */
 export type SettleOutcome = "settled" | "unknownCall";

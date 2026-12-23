@@ -371,7 +371,7 @@ class SchedulePattern:
         """Monthly on `day` (1 to 31; a shorter month has no run on it) at `hour` (0 to 23) and `minute` (0 to 59)."""
     @staticmethod
     def cron(expression: str) -> SchedulePattern:
-        """Five-field cron (at most 255 bytes as stored)."""
+        """Five-field cron (at most 255 bytes)."""
     def fire_times(
         self, timezone: ZoneInfo, start: datetime, end: datetime, limit: int
     ) -> Ok[list[datetime]] | Err[InvalidCall[FireTimesInvalid]]:

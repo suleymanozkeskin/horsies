@@ -72,7 +72,11 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
             Code(C::GraphJoinMemberRepeated)
         }
         P::OutputNodeHasNoValue { .. } => Code(C::OutputNodeHasNoValue),
-        P::InvalidPriority { .. } | P::InvalidDeadline { .. } => Code(C::ValueOutOfBound),
+        P::InvalidPriority { .. } => Code(C::ValueOutOfBound),
+        P::InvalidDeadline { duration, .. } => Code(match duration.is_zero() {
+            true => C::DurationNotAboveZero,
+            false => C::ValueOutOfBound,
+        }),
         P::JoinTreeTooDeep { .. } => Code(C::GraphJoinTreeTooDeep),
         P::JoinTreeTooLarge { .. } => Code(C::GraphJoinTreeTooLarge),
         P::TimerDurationNotPositive { .. } => Code(C::DurationNotAboveZero),
@@ -491,7 +495,7 @@ fn step_listed(
         found.add(
             CheckProblemCode::NodeDefinitionNotInDefinitions,
             owner,
-            &format!("`{name}` is not in the step definitions of the version"),
+            &format!("the node runs `{name}`, and the definitions do not list it"),
             location,
         );
     }

@@ -737,8 +737,8 @@ def test_decide_l24_regain_and_owner_gone_fast_and_red_paths() -> None:
         {'reaper_unheld_owners_baseline_zero': False},
         {'reaper_unheld_owners_baseline_clients_zero': False},
         {'reaper_probe_window_s': None},
-        {'reaper_probe_window_s': 20.0},
         {'reaper_unheld_owners_calls_delta': 0},
+        {'reaper_unheld_owners_calls_delta': 1},
     ):
         res = decide_l24_owner_gone_verdict(
             replace(clean, held_tasks_owner_gone_count=1, **overrides),

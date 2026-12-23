@@ -15,6 +15,7 @@ serde = { path = "../stubs/serde" }
 chrono = { path = "../stubs/chrono" }
 chrono-tz = { path = "../stubs/chrono-tz" }
 uuid = { path = "../stubs/uuid" }
+tokio = { path = "../stubs/tokio" }
 tokio-postgres = { path = "../stubs/tokio-postgres", optional = true }
 
 [lints]

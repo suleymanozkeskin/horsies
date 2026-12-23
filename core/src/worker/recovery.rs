@@ -1371,35 +1371,6 @@ pub async fn run_reaper_pass(
     report
 }
 
-/// Executes only the first two steps of a reaper pass: the death declaration
-/// of stalled workers and the reap of the entries that dead workers hold.
-///
-/// The steps and their options are those of [`run_reaper_pass`]; the pass
-/// reads and writes the same `memory`, so a worker that this pass observed is
-/// observed by the next full pass too. It runs more often than a full pass,
-/// so a dead worker is declared and reaped within its death span plus one
-/// tick of the caller, not within a multiple of the full pass interval.
-/// A declaration still needs two reads of an unchanged beat count that are the
-/// death span of that worker apart on the local monotonic clock, whatever the
-/// tick.
-pub async fn run_death_watch_pass(
-    context: ReaperPassContext<'_>,
-    memory: &mut ReaperPassMemory,
-    now: Instant,
-    options: &ReaperPassOptions,
-) -> ReaperPassReport {
-    let mut run = PassRun {
-        stop: context.stop,
-        report: ReaperPassReport::default(),
-    };
-    run_worker_steps(&context, memory, now, options, &mut run).await;
-    let report = run.report;
-    let (failures, succeeded) = report.step_summaries();
-    let lines = memory.failure_streaks.record_pass(&failures, &succeeded);
-    log_failure_lines(&lines);
-    report
-}
-
 /// Executes only the purge step of a reaper pass ([`run_purge_pass`]), on the
 /// session pool, with the memory of the purge loop. The caller keeps the time
 /// between two turns.

@@ -72,6 +72,20 @@ async function stepEnd<I, O, E>(
   return read.value.outcome as { readonly kind: string; readonly reason?: unknown };
 }
 
+/** Checks that `app.step` refuses the step because it runs no task and no workflow, and names `code` as its failure. */
+async function checkFailedWithNoDefinition<I, O, E>(
+  app: H.Horsies,
+  run: H.DurableRunRef<unknown, unknown, unknown>,
+  step: number,
+  definition: H.TaskDefinition<I, O, E>,
+  code: H.BuiltInCode,
+): Promise<void> {
+  const read = await app.step(run, step, definition);
+
+  assert.equal(reasonOf(read), "NOT_READ INVALID_CALL STEP_OF_ANOTHER_DEFINITION", JSON.stringify(read));
+  assert.ok(JSON.stringify(read).includes(code), `reason of step ${String(step)}: ${JSON.stringify(read)}`);
+}
+
 async function stepsOfKind(
   app: H.Horsies,
   run: invariants.AnyWorkflowRunRef,
@@ -124,9 +138,7 @@ test("surface_codes_step_refusals_and_oversized_values", async () => {
       const sendSteps = await stepsOfKind(app, sendRun, "SEND");
 
       assert.equal(sendSteps.length, 1, JSON.stringify(sendSteps));
-      const refused = await stepEnd(app, sendRun, sendSteps[0]?.number ?? 0, prog.echo);
-
-      assert.equal(reasonOf(refused), "NOT_COMPLETED SYSTEM_FAILURE STEP_INPUT_REFUSED", JSON.stringify(refused));
+      await checkFailedWithNoDefinition(app, sendRun, sendSteps[0]?.number ?? 0, prog.echo, "STEP_INPUT_REFUSED");
 
       const recordRun = await started(() => app.start(prog.recordBig, { label: "record" }));
       const recordEnd = await helpers.waitForEnd(app, recordRun, { bound: STEP_BOUND });
@@ -135,28 +147,16 @@ test("surface_codes_step_refusals_and_oversized_values", async () => {
       const recordSteps = await stepsOfKind(app, recordRun, "RECORDED_VALUE");
 
       assert.equal(recordSteps.length, 1, JSON.stringify(recordSteps));
-      const bigRecord = await stepEnd(app, recordRun, recordSteps[0]?.number ?? 0, prog.echo);
-
-      assert.equal(
-        reasonOf(bigRecord),
-        "NOT_COMPLETED SYSTEM_FAILURE VALUE_TOO_LARGE_TO_RECORD",
-        `reason of the oversized record: ${JSON.stringify(bigRecord)}`,
-      );
+      await checkFailedWithNoDefinition(app, recordRun, recordSteps[0]?.number ?? 0, prog.echo, "VALUE_TOO_LARGE_TO_RECORD");
 
       const publishRun = await started(() => app.start(prog.publishBig, { label: "publish" }));
       const held = await helpersH.waitQuarantined(app, publishRun, { what: "the oversize publish quarantined its run" });
 
       assert.equal(held.reason, "WORKFLOW_CODE_RAISED", JSON.stringify(held));
+      assert.match(held.detail, /VALUE_TOO_LARGE_TO_PUBLISH/);
       const publishedSteps = await stepsOfKind(app, publishRun, "PUBLISHED_VALUE");
 
-      assert.equal(publishedSteps.length, 1, JSON.stringify(publishedSteps));
-      const bigPublish = await stepEnd(app, publishRun, publishedSteps[0]?.number ?? 0, prog.echo);
-
-      assert.equal(
-        reasonOf(bigPublish),
-        "NOT_COMPLETED SYSTEM_FAILURE VALUE_TOO_LARGE_TO_PUBLISH",
-        JSON.stringify(bigPublish),
-      );
+      assert.deepEqual(publishedSteps, []);
       await cancelRun(app, publishRun);
       await invariants.checkNoStuckRun(app);
     });
@@ -252,7 +252,13 @@ test("surface_codes_deploy_refusals_read_codes_and_schedule_store", async () => 
         const appCodec = created.value;
 
         try {
-          deployRefusal(await appCodec.send(prog.echo, { label: "REFUSE_ME" }), "VALUE_CODEC_REFUSED");
+          const refused = await appCodec.send(prog.echo, { label: "REFUSE_ME" });
+
+          deployRefusal(refused, "VALUE_CODEC_REFUSED");
+          // The message of the error can hold a part of the value: it is in the log, and the refusal names the type.
+          assert.ok(refused.kind === "NOT_SENT" && refused.reason.kind === "DEPLOY_ERROR", refused.kind);
+          assert.match(refused.reason.detail, /value codec raised Error during encode/u);
+          assert.doesNotMatch(refused.reason.detail, /the test codec refuses/u);
 
           const codecSchedule = await appCodec.schedules.create({
             name: "surface_codes_codec_schedule",

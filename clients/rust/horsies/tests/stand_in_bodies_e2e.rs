@@ -56,6 +56,26 @@ impl BlockingTask for BlockingCharge {
     }
 }
 
+/// Doubles its input in work of its attempt.
+struct Doubled;
+
+#[horsies::task]
+impl Task for Doubled {
+    const NAME: &'static str = "stand_in_doubled";
+    type Input = i64;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(Retry::none())
+    }
+    async fn run(attempt: Attempt, input: i64) -> Result<i64, AttemptStop<NoError>> {
+        let work = attempt
+            .spawn("double", async move { input * 2 })
+            .expect("a running attempt takes work");
+        Ok(work.await.expect("the work ends"))
+    }
+}
+
 /// Runs [`Charge`] as an inline step.
 struct InlineCharge;
 
@@ -162,6 +182,7 @@ fn definitions() -> Definitions {
     Definitions::new()
         .task::<Charge>()
         .blocking_task::<BlockingCharge>()
+        .task::<Doubled>()
         .task::<Print>()
         .blocking_task::<BlockingPrint>()
         .blocking_task::<Hold>()
@@ -209,6 +230,40 @@ async fn a_stand_in_that_panics_ends_its_attempt_as_an_unhandled_exception() {
                 assert!(end.contains("UnhandledException"), "{end}");
                 assert!(end.contains("the card reader is offline"), "{end}");
             }
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("the test runtime opens and closes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_and_the_stand_in_of_a_queued_task_start_work_of_their_attempt() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            runtime.with_body::<Charge, _, _>(|attempt, input| async move {
+                let work = attempt
+                    .spawn("charge", async move { input })
+                    .expect("a stand-in runs where its registered body runs");
+                Ok(work.await.expect("the work ends"))
+            });
+            let doubled = sent(runtime.app().send(Doubled::call(21)).await);
+            let charged = sent(runtime.app().send(Charge::call(7)).await);
+            let _steps = runtime
+                .run_until_idle(50)
+                .await
+                .expect("the engine is idle");
+            assert!(matches!(
+                runtime.app().wait(&doubled, Duration::ZERO).await,
+                Ok(WaitAnswer::Completed(42))
+            ));
+            assert!(matches!(
+                runtime.app().wait(&charged, Duration::ZERO).await,
+                Ok(WaitAnswer::Completed(7))
+            ));
             Ok(())
         },
     )

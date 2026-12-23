@@ -39,7 +39,6 @@ pub const TARGETS: &[Target] = &[
     targets::password_file::TARGET,
     targets::child_frame::TARGET,
     targets::parent_frame::TARGET,
-    targets::preload_frame::TARGET,
     targets::frame_stream::TARGET,
     targets::value_codec::TARGET,
     targets::cron::TARGET,

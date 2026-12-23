@@ -275,14 +275,14 @@ WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(5::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
 SELECT a_check('before a reply the caller''s wait answers NotRepliedWithinBound', a55_wait_for_reply(:'yr', :'yd1') = 'NotRepliedWithinBound');
 SELECT a55_reply(:'yr', :'yd1', 20) AS ry2 \gset
-SELECT a_check('a reply writes the reply row and the reply step (kind 23, completed) in one frontier',
+SELECT a_check('a reply writes the reply row and the reply step (kind 10, completed) in one frontier',
     :'ry2' = 'SignalReplied'
     AND (SELECT kind = 10 AND state = 4 FROM horsies_workflow_run_steps WHERE workflow_run_id = :'yr' AND step_seq = 20));
 -- the reply step is kind 10
 SELECT a55_reply(:'yr', :'yd1', 21) AS ry3 \gset
-SELECT a_check('a second reply to the same signal is a recorded refusal (SIGNAL_ALREADY_REPLIED, a failed step); the first reply stays',
-    :'ry3' = 'refused (recorded): SIGNAL_ALREADY_REPLIED'
-    AND (SELECT state = 5 FROM horsies_workflow_run_steps WHERE workflow_run_id = :'yr' AND step_seq = 21)
+SELECT a_check('a second reply to the same signal is refused and writes no step (SIGNAL_ALREADY_REPLIED); the first reply stays',
+    :'ry3' = 'refused, nothing written: SIGNAL_ALREADY_REPLIED'
+    AND NOT EXISTS (SELECT 1 FROM horsies_workflow_run_steps WHERE workflow_run_id = :'yr' AND step_seq = 21)
     AND (SELECT step_seq = 20 FROM horsies_workflow_run_signal_replies WHERE workflow_run_id = :'yr' AND dedup_digest = :'yd1'));
 SELECT a_check('the caller''s wait reads the reply; a repeat of the read after a lost reply gives the same answer; a duplicate send (same dedup key) reads the same one reply',
     a55_wait_for_reply(:'yr', :'yd1') = 'SignalReplied step 20' AND a55_wait_for_reply(:'yr', :'yd1') = 'SignalReplied step 20');

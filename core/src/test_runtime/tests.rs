@@ -26,6 +26,7 @@ use crate::broker::registries::{
     WaitTarget, WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody,
     WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
+use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::WorkflowRunState;
 use crate::check::{DeclaredCancelGrace, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement};
 use crate::core::registry::task::TaskRegistry;
@@ -43,6 +44,7 @@ use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
@@ -68,6 +70,7 @@ pub(super) const SLEEP_FLOW: &str = "wf.sleep";
 pub(super) const WRITE_FLOW: &str = "wf.write";
 pub(super) const INLINE_FLOW: &str = "wf.inline";
 pub(super) const FOREIGN_WRITE_FLOW: &str = "wf.foreign_write";
+pub(super) const RECORDED_CALL_FLOW: &str = "wf.recorded_call";
 pub(super) const STOP_FLOW: &str = "wf.stop";
 pub(super) const PANIC_FLOW: &str = "wf.panic";
 /// Starts a task step and breaks before it waits for it.
@@ -136,7 +139,7 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 14] = [
+const DURABLE_FLOWS: [&str; 15] = [
     PARENT_FLOW,
     FAIL_FLOW,
     SEGMENT_FLOW,
@@ -145,6 +148,7 @@ const DURABLE_FLOWS: [&str; 14] = [
     WRITE_FLOW,
     INLINE_FLOW,
     FOREIGN_WRITE_FLOW,
+    RECORDED_CALL_FLOW,
     STOP_FLOW,
     PANIC_FLOW,
     PANIC_BESIDE_A_STEP_FLOW,
@@ -369,6 +373,23 @@ fn segment_flow() -> Arc<dyn DurableBody> {
                     _,
                 ) => panic!("the echo step did not succeed: {other:?}"),
             }
+        })
+    })
+}
+
+/// A durable function that cancels a task run that does not exist: the refusal
+/// is the recorded answer of the call. Then it completes.
+fn recorded_call_flow() -> Arc<dyn DurableBody> {
+    durable(|ctx| {
+        Box::pin(async move {
+            let absent = TaskRunLocation {
+                task_run_id: Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001),
+                retention_class_id: 1,
+            };
+            let _recorded = ctx
+                .cancel_task_run(absent, CancelScope::StopIfRunning, "the test cancels it")
+                .await?;
+            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
         })
     })
 }
@@ -606,6 +627,7 @@ pub(super) fn code_with_hooks(
     register(&mut code, WRITE_FLOW, write_flow());
     register(&mut code, INLINE_FLOW, inline_flow());
     register(&mut code, FOREIGN_WRITE_FLOW, foreign_write_flow());
+    register(&mut code, RECORDED_CALL_FLOW, recorded_call_flow());
     register(&mut code, STOP_FLOW, stop_flow());
     register(&mut code, PANIC_FLOW, panic_flow());
     register(

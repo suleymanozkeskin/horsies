@@ -329,6 +329,7 @@ fn test_app() -> ChildApp {
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: host_core(),
+            served_app: crate::worker::served_app::ServedApp::NoClient,
         },
     }
 }

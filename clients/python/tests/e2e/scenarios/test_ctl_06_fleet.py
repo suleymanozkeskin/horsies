@@ -18,7 +18,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until
 from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, check_fresh_app_reads, live_worker_id, wait_for_end
-from tests.e2e.scenarios.helpers_f import STEP_BOUND, child_ref, start_workflow, wait_body_started, wait_state
+from tests.e2e.scenarios.helpers_f import STEP_BOUND, sent_ref, start_workflow, wait_body_started, wait_state
 from tests.e2e.scenarios.lost_sessions import end_waiting_session, held_writes
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.fleet import MEMBER_STEP_NUMBERS, Supervised, Wake, locator_name, program
@@ -103,9 +103,9 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         url = scenario.url
         root = await start_workflow(app, prog.supervisor, Label(label=LABEL))
         # The supervisor stands in its inline step, after its pause and its signal; the listener holds its step.
-        sweeper = await child_ref(app, root, MEMBER_STEP_NUMBERS['sweeper'], prog.sweeper)
-        listener = await child_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
-        idler = await child_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
+        sweeper = await sent_ref(app, root, MEMBER_STEP_NUMBERS['sweeper'], prog.sweeper)
+        listener = await sent_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
+        idler = await sent_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
         if not supervisor_signals:
             sent = await app.signal(listener, Wake(note='caller'))
             assert isinstance(sent, horsies.Signaled), sent
@@ -288,8 +288,8 @@ async def test_ctl_06_bug_the_history_of_a_run_that_another_run_commanded_is_rea
         await wait_for_workers(app, 1)
         url = scenario.url
         root = await start_workflow(app, prog.supervisor, Label(label=LABEL))
-        listener = await child_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
-        idler = await child_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
+        listener = await sent_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
+        idler = await sent_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
         sent = await app.signal(listener, Wake(note='caller'))
         assert isinstance(sent, horsies.Signaled), sent
         await wait_for_checkpoint(app, url, root)
@@ -322,8 +322,8 @@ async def test_ctl_06_a_connection_that_breaks_while_an_end_request_is_written_c
         await wait_for_workers(app, 1)
         url = scenario.url
         root = await start_workflow(app, prog.supervisor, Label(label=LABEL))
-        listener = await child_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
-        idler = await child_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
+        listener = await sent_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
+        idler = await sent_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
         sent = await app.signal(listener, Wake(note='caller'))
         assert isinstance(sent, horsies.Signaled), sent
         await wait_for_checkpoint(app, url, root)

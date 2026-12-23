@@ -4,9 +4,10 @@
 //! Runs synchronously via `Python::try_attach` inside
 //! `horsies_core::host::with_host_callback_mark` so that any client call made
 //! inside a codec callback raises `ClientCallInsideHostCallback`. A Python
-//! exception panics at the codec boundary, which core catches as
-//! `ValueCodecError::CodecPanicked` and surfaces as
-//! `DeployError(VALUE_CODEC_REFUSED)`.
+//! exception unwinds from the codec boundary with the name of its type
+//! (`CodecRaised`), which core catches as `ValueCodecError::CodecPanicked` and
+//! surfaces as `DeployError(VALUE_CODEC_REFUSED)`. The Python side has written
+//! the exception to its log before.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,7 +21,7 @@
 use std::sync::Arc;
 
 use horsies_core::host::with_host_callback_mark;
-use horsies_core::values::{CodecContext, ValueCodec};
+use horsies_core::values::{CodecContext, CodecRaised, ValueCodec};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -40,23 +41,19 @@ impl PyValueCodec {
 impl ValueCodec for PyValueCodec {
     fn encode(&self, plain: &[u8], ctx: &CodecContext) -> Vec<u8> {
         with_host_callback_mark(|| {
-            let outcome = Python::try_attach(|py| -> Result<Vec<u8>, String> {
-                let context_dict =
-                    build_context_dict(py, ctx).map_err(|e| format_py_err(py, &e))?;
+            let outcome = Python::try_attach(|py| -> PyResult<Vec<u8>> {
+                let context_dict = build_context_dict(py, ctx)?;
                 let bytes_arg = PyBytes::new(py, plain);
                 let result = self
                     .codec
                     .bind(py)
-                    .call_method1("encode", (bytes_arg, context_dict))
-                    .map_err(|e| format_py_err(py, &e))?;
-                let out = result
-                    .cast::<PyBytes>()
-                    .map_err(|_| "ValueCodec.encode must return bytes".to_owned())?;
+                    .call_method1("encode", (bytes_arg, context_dict))?;
+                let out = result.cast::<PyBytes>()?;
                 Ok(out.as_bytes().to_vec())
             });
             match outcome {
                 Some(Ok(bytes)) => bytes,
-                Some(Err(message)) => panic!("{message}"),
+                Some(Err(error)) => raised(&error),
                 None => panic!("Python interpreter is shutting down during ValueCodec.encode"),
             }
         })
@@ -64,26 +61,22 @@ impl ValueCodec for PyValueCodec {
 
     fn decode(&self, stored: &[u8], ctx: &CodecContext) -> Option<Vec<u8>> {
         with_host_callback_mark(|| {
-            let outcome = Python::try_attach(|py| -> Result<Option<Vec<u8>>, String> {
-                let context_dict =
-                    build_context_dict(py, ctx).map_err(|e| format_py_err(py, &e))?;
+            let outcome = Python::try_attach(|py| -> PyResult<Option<Vec<u8>>> {
+                let context_dict = build_context_dict(py, ctx)?;
                 let bytes_arg = PyBytes::new(py, stored);
                 let result = self
                     .codec
                     .bind(py)
-                    .call_method1("decode", (bytes_arg, context_dict))
-                    .map_err(|e| format_py_err(py, &e))?;
+                    .call_method1("decode", (bytes_arg, context_dict))?;
                 if result.is_none() || is_value_erased(&result) {
                     return Ok(None);
                 }
-                let out = result
-                    .cast::<PyBytes>()
-                    .map_err(|_| "ValueCodec.decode must return bytes or None".to_owned())?;
+                let out = result.cast::<PyBytes>()?;
                 Ok(Some(out.as_bytes().to_vec()))
             });
             match outcome {
                 Some(Ok(maybe_bytes)) => maybe_bytes,
-                Some(Err(message)) => panic!("{message}"),
+                Some(Err(error)) => raised(&error),
                 None => panic!("Python interpreter is shutting down during ValueCodec.decode"),
             }
         })
@@ -113,13 +106,18 @@ fn build_context_dict<'py>(py: Python<'py>, ctx: &CodecContext) -> PyResult<Boun
     Ok(dict)
 }
 
-fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
-    let msg = match err.value(py).str() {
-        Ok(message) => message.to_string_lossy().into_owned(),
-        Err(read_error) => read_error.to_string(),
+/// Unwinds to the codec boundary of the core with the type of the exception.
+/// No panic hook runs: the Python side has logged the exception.
+fn raised(error: &PyErr) -> ! {
+    let error_type = Python::try_attach(|py| {
+        error
+            .get_type(py)
+            .name()
+            .map(|name| name.to_string_lossy().into_owned())
+    });
+    let error_type = match error_type {
+        Some(Ok(name)) => name,
+        Some(Err(_)) | None => "an exception with no readable type".to_owned(),
     };
-    match err.get_type(py).name() {
-        Ok(name) => format!("{}: {msg}", name.to_string_lossy()),
-        Err(read_error) => format!("{msg} ({read_error})"),
-    }
+    std::panic::resume_unwind(Box::new(CodecRaised { error_type }))
 }
