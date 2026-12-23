@@ -1882,11 +1882,6 @@ def _condition(job: Mapping[str, Any]) -> str:
     return ' '.join(text.split())
 
 
-def _deferred_jobs(jobs: Mapping[str, Mapping[str, Any]]) -> set[str]:
-    """The jobs whose condition is a literal false: they are deferred and always skip."""
-    return {name for name, job in jobs.items() if _condition(job) == 'false'}
-
-
 def _with_implied_success(condition: str) -> str:
     """GitHub runs a job `if` that calls no status function as `success() && (if)`."""
     if any(function in condition for function in ('success()', *STATUS_FUNCTIONS)):
@@ -2057,34 +2052,41 @@ PLAN_OUTPUTS: dict[str, dict[str, str]] = {
 }
 
 
-def test_a_plain_dispatch_runs_every_active_suite_job_and_no_fault_job() -> None:
-    jobs = _workflow_jobs()
-    deferred = _deferred_jobs(jobs)
+def test_a_plain_dispatch_runs_every_suite_job_and_no_fault_job() -> None:
     results = _simulate(
         {'ref': 'integration/group-6', 'fault_rows': '', 'fault_profile': 'fast', 'only_faults': False},
         PLAN_OUTPUTS,
     )
     skipped = {name for name, result in results.items() if result == 'skipped'}
-    assert skipped == deferred
-    assert {name for name, result in results.items() if result == 'success'} == {
-        'resolve',
-        'static-checks',
-        'rust-core',
-        'summary',
+    assert skipped == {
+        'fault-plan',
+        'rust-fault-worker',
+        'fault',
+        'revert-2',
+        'revert-3',
+        'revert-4',
     }
-    required = set(group_verify.required_jobs(PLAIN_DISPATCH, ['retry-count-fence']))
-    assert {job for job in required if job not in deferred} <= {
+    assert set(group_verify.required_jobs(PLAIN_DISPATCH, ['retry-count-fence'])) <= {
         name for name, result in results.items() if result == 'success'
     }
 
 
-def test_a_faults_only_dispatch_skips_the_suite_and_every_deferred_job() -> None:
+def test_a_faults_only_dispatch_runs_the_fault_jobs_and_no_suite() -> None:
     results = _simulate(
         {'ref': 'r', 'fault_rows': 'all', 'fault_profile': 'both', 'only_faults': True},
         {**PLAN_OUTPUTS, 'resolve': _resolve_outputs(FAULTS_ONLY_JOBS)},
     )
     ran = {name for name, result in results.items() if result == 'success'}
-    assert ran == {'resolve', 'summary'}
+    assert ran == {
+        'resolve',
+        'fault-plan',
+        'python-wheel',
+        'typescript-addon',
+        'rust-fault-worker',
+        'fault-unit',
+        'fault',
+        'summary',
+    }
 
 
 def test_a_changed_scope_skips_the_jobs_that_read_no_changed_path() -> None:
@@ -2092,39 +2094,26 @@ def test_a_changed_scope_skips_the_jobs_that_read_no_changed_path() -> None:
         group_verify.ChangedSince('b', ('faults/tier1/tests/test_l1_outage.py',))
     )
     run_jobs = group_verify.jobs_of_run(selected, only_faults=False, has_fault_rows=False)
-    jobs = _workflow_jobs()
-    deferred = _deferred_jobs(jobs)
     results = _simulate(
         {'ref': 'r', 'fault_rows': '', 'fault_profile': 'fast', 'only_faults': False},
         {**PLAN_OUTPUTS, 'resolve': _resolve_outputs(run_jobs)},
     )
     ran = {name for name, result in results.items() if result == 'success'}
-    assert ran == {'resolve', 'summary'}
-    for job in group_verify.SCOPED_JOBS:
-        if job not in deferred:
-            expected = 'success' if job in run_jobs else 'skipped'
-            assert results[job] == expected, f'{job} with the jobs {run_jobs}'
+    assert ran == {'resolve', 'python-wheel', 'fault-unit', 'revert-plan', 'revert-1', 'summary'}
     scope = RunScope(group_verify.SuiteScope.ALL_SUITES, group_verify.NoFaultRows(), run_jobs)
     required = group_verify.required_jobs(scope, ['retry-count-fence'])
-    assert {job for job in required if job not in deferred} <= ran
-    assert group_verify.out_of_scope_jobs(scope, required) == frozenset(
-        group_verify.SCOPED_JOBS
-    ) - frozenset(run_jobs)
+    assert set(required) <= ran
+    assert group_verify.out_of_scope_jobs(scope, required) == set(group_verify.SCOPED_JOBS) - ran
 
 
 def test_every_scoped_job_of_the_workflow_follows_its_run_output() -> None:
-    deferred = _deferred_jobs(_workflow_jobs())
     for job in group_verify.SCOPED_JOBS:
         for selected_jobs in (group_verify.SCOPED_JOBS, ()):
             results = _simulate(
                 {'ref': 'r', 'fault_rows': '', 'fault_profile': 'fast', 'only_faults': False},
                 {**PLAN_OUTPUTS, 'resolve': _resolve_outputs(selected_jobs)},
             )
-            expected = (
-                'success'
-                if job not in deferred and job in selected_jobs
-                else 'skipped'
-            )
+            expected = 'success' if job in selected_jobs else 'skipped'
             assert results[job] == expected, f'{job} with the jobs {selected_jobs}'
 
 
@@ -2167,19 +2156,23 @@ def test_the_scope_inputs_default_to_changed_and_empty() -> None:
     assert inputs['since']['default'] == ''
 
 
-def test_a_full_dispatch_with_fault_rows_runs_every_active_job_and_skips_deferred_ones() -> None:
-    deferred = _deferred_jobs(_workflow_jobs())
+def test_a_full_dispatch_with_fault_rows_runs_every_job() -> None:
     results = _simulate(
         {'ref': 'r', 'fault_rows': 'l1', 'fault_profile': 'fast', 'only_faults': False},
         PLAN_OUTPUTS,
     )
-    assert {name for name, result in results.items() if result == 'skipped'} == deferred
-    assert {name for name, result in results.items() if result == 'success'} == {
-        'resolve',
-        'static-checks',
-        'rust-core',
-        'summary',
+    assert {name for name, result in results.items() if result == 'skipped'} == {
+        'revert-2',
+        'revert-3',
+        'revert-4',
     }
+
+
+def test_no_job_and_no_step_of_the_workflow_is_switched_off() -> None:
+    for name, job in _workflow_jobs().items():
+        assert _condition(job) != 'false', name
+        for step in job.get('steps', []):
+            assert _condition(step) != 'false', f"{name}: {step.get('name')}"
 
 
 def test_condition_reads_boolean_false_and_true_literals() -> None:
@@ -2188,13 +2181,6 @@ def test_condition_reads_boolean_false_and_true_literals() -> None:
     assert _condition({'if': '${{ false }}'}) == 'false'
     assert _Expression(_with_implied_success(_condition({'if': False})), {}, {'success': True}).value() is False
     assert _Expression(_with_implied_success(_condition({'if': True})), {}, {'success': True}).value() is True
-    results = _simulate(
-        {'ref': 'r', 'fault_rows': '', 'fault_profile': 'fast', 'only_faults': False},
-        PLAN_OUTPUTS,
-    )
-    assert {name for name, result in results.items() if _condition(_workflow_jobs()[name]) == 'false'} == {
-        name for name, result in results.items() if result == 'skipped'
-    }
 
 
 def test_a_job_below_a_conditional_job_states_its_own_status_check() -> None:
