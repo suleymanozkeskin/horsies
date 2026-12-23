@@ -321,7 +321,7 @@ def test_a_reason_with_no_label_fails_loudly_and_does_not_get_the_invalid_call_l
 
 
 def test_a_driver_result_with_no_rows_no_list_and_no_row_count_is_a_defect() -> None:
-    connection = SimpleNamespace(execute=lambda _sql, *_params: object())  # pyright: ignore[reportUnknownLambdaType]  # SAFETY: the stand-in `execute` takes any arguments and returns a bare object: a driver result without rows, a list or a row count
+    connection = SimpleNamespace(execute=lambda _sql, _params: object())  # pyright: ignore[reportUnknownLambdaType]  # SAFETY: the stand-in `execute` takes any arguments and returns a bare object: a driver result without rows, a list or a row count
     with pytest.raises(HorsiesDefect) as raised:
         # SAFETY: the stand-in connection has the `execute` member that `_exec_generic_sync` reads
         _exec_generic_sync(cast('Any', connection), _Statement(sql='select 1', named_sql='select 1', params=[], shape='ROWS'))

@@ -519,6 +519,8 @@ core/src/core/workflow/definition.rs	MAX_WAKE_UP_PRIORITY	i16	100	no
 core/src/core/workflow/definition.rs	MAX_WORKFLOW_VERSION	i16	i16::MAX	yes
 core/src/core/workflow/definition.rs	MIN_WAKE_UP_PRIORITY	i16	1	no
 core/src/core/workflow/definition.rs	MIN_WORKFLOW_VERSION	i16	1	no
+core/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOCKED_SQLSTATE	&str	"22H04"	no
+core/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOST_SQLSTATE	&str	"22H03"	no
 core/src/db/connect.rs	DEFAULT_KEEPALIVES_IDLE	Duration	Duration::from_secs(30)	no
 core/src/db/connect.rs	DEFAULT_KEEPALIVES_INTERVAL	Duration	Duration::from_secs(10)	no
 core/src/db/connect.rs	DEFAULT_KEEPALIVES_PROBES	u32	3	no
@@ -892,6 +894,7 @@ core/src/worker/from_manifest/test_child.rs	FLOW_SLEEP	Duration	Duration::from_s
 core/src/worker/from_manifest/test_child.rs	HELD_BOOT_BOUND	Duration	Duration::from_secs(120)	no
 core/src/worker/from_manifest/test_child.rs	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	DELAY_MICROS	i64	3_600_000_000	no
+core/src/worker/from_manifest/test_child/late_call_bodies.rs	LOOK_AGAIN	Duration	Duration::from_millis(20)	no
 core/src/worker/from_manifest/test_child/lingering_wait_bodies.rs	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
 core/src/worker/from_manifest/test_child/loss_bodies.rs	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
 core/src/worker/from_manifest/test_child/parity_app.rs	HOLD	Duration	Duration::from_secs(30)	no
@@ -1002,6 +1005,7 @@ core/src/workflow_engine/quarantine/detail.rs	QUARANTINE_PROBLEM_CODE_MAXIMUM	us
 core/src/workflow_engine/quarantine/detail.rs	QUARANTINE_PROBLEM_TEXT_MAXIMUM	usize	512	no
 core/src/workflow_engine/quarantine/list.rs	QUARANTINED_LIST_CURSOR_LIST_TAG	u8	5	no
 core/src/workflow_engine/quarantine/list.rs	QUARANTINED_LIST_CURSOR_VERSION	u8	1	no
+core/src/workflow_engine/quarantine/live_call.rs	STEP_NUMBER_JSON_BYTES	usize	12	no
 core/src/workflow_engine/signals/apply.rs	NEW_SIGNAL_SEQ	i64	i64::MAX	no
 core/src/workflow_engine/signals/end_request.rs	END_REQUEST_COMMAND_KIND	i16	11	no
 core/src/workflow_engine/signals/end_request.rs	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no

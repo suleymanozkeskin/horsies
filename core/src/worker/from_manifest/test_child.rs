@@ -50,6 +50,7 @@ use crate::workflow_engine::graph_runtime::{
 use std::collections::BTreeMap;
 
 pub(super) mod app_relay_bodies;
+pub(super) mod late_call_bodies;
 pub(super) mod left_call_bodies;
 pub(super) mod lingering_wait_bodies;
 pub(super) mod loss_bodies;
@@ -297,6 +298,7 @@ fn test_app() -> ChildApp {
     loss_bodies::register(&mut registry, &mut workflows);
     app_relay_bodies::register(&mut registry, &mut workflows);
     relay_bodies::register(&mut registry);
+    late_call_bodies::register(&mut registry);
     left_call_bodies::register(&mut registry);
     timer_bodies::register(&mut registry, &mut workflows);
     segment_bodies::register(&mut registry, &mut workflows);

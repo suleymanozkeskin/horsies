@@ -914,12 +914,12 @@ fn encode_max_open_detail(old_max: i32, new_max: i32) -> Vec<u8> {
 /// call stays unknown; no live value stands in for it.
 ///
 /// Errors: [`RowDecodeError::Shape`] for an absent detail or one that is not
-/// 8 bytes.
-fn decode_max_open_detail(bytes: Option<&[u8]>) -> Result<(i32, i32), RowDecodeError> {
-    let shape = |reason: String| RowDecodeError::Shape {
-        statement: PROBE_SET_MAX_OPEN_COMMAND.name(),
-        reason,
-    };
+/// 8 bytes, with the name `statement` of the read that gave it.
+pub(crate) fn decode_max_open_detail(
+    statement: &'static str,
+    bytes: Option<&[u8]>,
+) -> Result<(i32, i32), RowDecodeError> {
+    let shape = |reason: String| RowDecodeError::Shape { statement, reason };
     let raw = bytes.ok_or_else(|| shape("the applied command has no answer detail".to_owned()))?;
     let [o0, o1, o2, o3, n0, n1, n2, n3] = *raw else {
         return Err(shape(format!(
@@ -1021,7 +1021,8 @@ pub async fn set_max_open(
             column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "answer_detail")
                 .map_err(BrokerError::from)?;
         let (recorded_old, recorded_new) =
-            decode_max_open_detail(answer_detail.as_deref()).map_err(BrokerError::RowDecode)?;
+            decode_max_open_detail(PROBE_SET_MAX_OPEN_COMMAND.name(), answer_detail.as_deref())
+                .map_err(BrokerError::RowDecode)?;
 
         let _ = query_in(
             &mut tx,
@@ -1685,13 +1686,13 @@ mod detail_tests {
         let mut detail = 1_i32.to_be_bytes().to_vec();
         detail.extend(2_i32.to_be_bytes());
         assert_eq!(
-            decode_max_open_detail(Some(&detail)).expect("8 bytes"),
+            decode_max_open_detail("a_read", Some(&detail)).expect("8 bytes"),
             (1, 2)
         );
         for bad in [None, Some([].as_slice()), Some(&detail[..7])] {
             assert!(
                 matches!(
-                    decode_max_open_detail(bad),
+                    decode_max_open_detail("a_read", bad),
                     Err(RowDecodeError::Shape { .. })
                 ),
                 "{bad:?}"

@@ -26,7 +26,7 @@ use super::time_text::utc;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::limit_load::{
     read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
-    SpanStanding,
+    SpanRun, SpanStanding,
 };
 
 /// The chart draws the time of the runs that the Tasks page counts, and reads as
@@ -76,12 +76,15 @@ pub(crate) struct LimitLoadView {
     pub name: String,
     /// The task runs of the limit whose time is drawn.
     pub runs: usize,
+    /// The workflow runs of the limit that were open in the drawn time, among the
+    /// newest ones and the holders.
+    pub workflow_runs: usize,
     pub wait: WaitView,
     pub points: Vec<LoadPointView>,
 }
 
-/// The load of each limit that the drawn time has a task run of. An ended
-/// workflow run is not in it; a live one is.
+/// The load of each limit that a run waited for, held or cooled down in the drawn
+/// time, task runs and workflow runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum LoadView {
@@ -232,15 +235,27 @@ impl LoadCount {
         }
     }
 
-    /// The points, each with the places of the keys in use at its instant.
-    fn finish(mut self, max_open: i32) -> Vec<LoadPointView> {
+    /// The points, each with the places that the keys in use at its instant could
+    /// give: `max_open` is the bound of a key at an instant.
+    fn finish(mut self, max_open: impl Fn(DateTime<Utc>) -> i32) -> Vec<LoadPointView> {
+        let bounds: Vec<i32> = self.points.iter().map(|point| max_open(point.at)).collect();
         for key in self.in_use.values() {
-            for (point, in_use) in self.points.iter_mut().zip(key) {
-                point.ceiling += i64::from(max_open) * i64::from(*in_use);
+            for ((point, bound), in_use) in self.points.iter_mut().zip(&bounds).zip(key) {
+                point.ceiling += i64::from(*bound) * i64::from(*in_use);
             }
         }
         self.points
     }
+}
+
+/// The bound of a key of `limit` at `at`: what the next change after it replaced,
+/// or the bound of now.
+fn max_open_at(limit: &LimitSpans, at: DateTime<Utc>) -> i32 {
+    limit
+        .changes
+        .iter()
+        .find(|change| change.changed_at > at)
+        .map_or(limit.max_open, |change| change.previous_max_open)
 }
 
 /// The load of `limit` at `instants`, whose last one is `as_of`.
@@ -264,7 +279,7 @@ fn points_of(
             false => SpanAt::Nothing,
         });
     }
-    load.finish(limit.max_open)
+    load.finish(|at| max_open_at(limit, at))
 }
 
 /// The value at `percent` of the sorted `waits`: the smallest value that at
@@ -277,7 +292,7 @@ fn percentile(waits: &[i64], percent: usize) -> Option<i64> {
 fn wait_of(spans: &[LimitedSpan]) -> WaitView {
     let mut waits: Vec<i64> = spans
         .iter()
-        .filter(|span| span.is_drawn)
+        .filter(|span| span.run == SpanRun::DrawnTask)
         .filter_map(|span| {
             span.claimed_at
                 .map(|at| (at - span.due_at).num_milliseconds())
@@ -305,13 +320,16 @@ pub(crate) fn load_view(read: &LimitLoadRead) -> LoadView {
         .limits
         .iter()
         .filter_map(|limit| {
-            let runs = limit.spans.iter().filter(|span| span.is_drawn).count();
-            // A limit with no drawn run has no load over the drawn time.
-            (runs > 0).then(|| LimitLoadView {
+            let count = |run: SpanRun| limit.spans.iter().filter(|span| span.run == run).count();
+            let runs = count(SpanRun::DrawnTask);
+            let points = points_of(limit, &instants, read.as_of);
+            let is_loaded = |point: &LoadPointView| point.held + point.cooling + point.waiting > 0;
+            (runs > 0 || points.iter().any(is_loaded)).then(|| LimitLoadView {
                 name: limit.limit_name.clone(),
                 runs,
+                workflow_runs: count(SpanRun::Workflow),
                 wait: wait_of(&limit.spans),
-                points: points_of(limit, &instants, read.as_of),
+                points,
             })
         })
         .collect();

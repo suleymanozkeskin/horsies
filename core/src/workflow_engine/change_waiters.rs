@@ -29,7 +29,7 @@
 pub(crate) mod confirm;
 pub(crate) mod leaves;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -380,7 +380,8 @@ pub(crate) enum MemberFactRead {
 
 /// Reads the fact of one target and compares it with the token. The caller
 /// holds S(target) for a workflow run, and every advisory lock of its
-/// transaction (a task run's entry is locked `FOR SHARE` here).
+/// transaction (a task run's entry is locked here, see [`EntryHold`]). With several
+/// task runs it called [`hold_watched_task_runs_in`] first.
 pub(crate) async fn read_change_fact_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -846,12 +847,101 @@ fn state_wait_changed(state_change_seq: i32, token: SeenToken) -> bool {
     }
 }
 
+/// How a change wait holds the attempt entry of a task run, up to the end of its
+/// transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryHold {
+    /// The run does not end: only an end deletes the entry. A claim, a begin and a
+    /// stop request change the entry, and this hold is no obstacle for them.
+    AgainstTheEnd,
+    /// The run does not end and publishes no value: a publish locks the entry too.
+    /// A begin waits for this hold.
+    AgainstTheEndAndAPublish,
+}
+
+impl EntryHold {
+    /// The hold that a wait for `fact` needs. Pure.
+    const fn of(fact: TaskRunFact) -> Self {
+        match fact {
+            TaskRunFact::End => Self::AgainstTheEnd,
+            TaskRunFact::PublishedValue { .. } => Self::AgainstTheEndAndAPublish,
+        }
+    }
+
+    const fn sql(self) -> &'static str {
+        match self {
+            Self::AgainstTheEnd => "FOR KEY SHARE",
+            Self::AgainstTheEndAndAPublish => "FOR SHARE",
+        }
+    }
+
+    const fn statement_of_several(self) -> &'static TypedStatement {
+        match self {
+            Self::AgainstTheEnd => &HOLD_ENTRIES_AGAINST_THE_END,
+            Self::AgainstTheEndAndAPublish => &HOLD_ENTRIES_AGAINST_THE_END_AND_A_PUBLISH,
+        }
+    }
+}
+
+static HOLD_ENTRIES_AGAINST_THE_END: TypedStatement = TypedStatement::new(
+    "change_waiters_hold_entries_against_the_end",
+    "SELECT q.task_run_id FROM horsies.horsies_attempt_queue q \
+     WHERE q.task_run_id = ANY($1::uuid[]) ORDER BY q.task_run_id FOR KEY SHARE OF q",
+    &[ParameterType::UuidArray],
+);
+
+static HOLD_ENTRIES_AGAINST_THE_END_AND_A_PUBLISH: TypedStatement = TypedStatement::new(
+    "change_waiters_hold_entries_against_the_end_and_a_publish",
+    "SELECT q.task_run_id FROM horsies.horsies_attempt_queue q \
+     WHERE q.task_run_id = ANY($1::uuid[]) ORDER BY q.task_run_id FOR SHARE OF q",
+    &[ParameterType::UuidArray],
+);
+
+/// Holds the attempt entries of the task runs of `watched` up to the end of the
+/// transaction, in the ascending id order in which every writer of several entries
+/// locks them. So a wait that reads its runs one by one after it, in the order of its
+/// members, never waits for one entry while it holds another one against that order.
+///
+/// All entries get one kind of hold, the strongest that a fact needs: two kinds would
+/// be two passes over the ids. One run needs no statement: its own read holds it. An
+/// entry that is not there is passed over: its run ended.
+///
+/// Errors: a failed statement.
+pub(crate) async fn hold_watched_task_runs_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    watched: impl Iterator<Item = WatchedFact>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let mut ids: BTreeSet<Uuid> = BTreeSet::new();
+    let mut hold = EntryHold::AgainstTheEnd;
+    for fact in watched {
+        let WatchedFact::TaskRun { run, fact } = fact else {
+            continue;
+        };
+        let _first = ids.insert(run.task_run_id);
+        hold = match (hold, EntryHold::of(fact)) {
+            (EntryHold::AgainstTheEnd, EntryHold::AgainstTheEnd) => EntryHold::AgainstTheEnd,
+            (EntryHold::AgainstTheEndAndAPublish, _) | (_, EntryHold::AgainstTheEndAndAPublish) => {
+                EntryHold::AgainstTheEndAndAPublish
+            }
+        };
+    }
+    if ids.len() < 2 {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    let statement = hold.statement_of_several().bind().value(&ids).finish();
+    let _held = query_in(tx, log, &statement, deadline).await?;
+    Ok(())
+}
+
 const TASK_FACT: &str = "change_waiters_read_task_fact";
 
 /// One task run as a change wait reads it: its row, its attempt entry, its end
 /// and its published value `$3`.
 ///
-/// `held`: the statement holds the entry `FOR SHARE`. `seen`: an entry was
+/// `held`: the statement holds the entry as `hold` says. `seen`: an entry was
 /// there at the start of the statement; with no `held`, the end of that attempt
 /// deleted it while the statement waited for its lock.
 ///
@@ -859,10 +949,10 @@ const TASK_FACT: &str = "change_waiters_read_task_fact";
 /// the purge deletes them in one transaction. That snapshot is older than the
 /// hold, so with `held` a publish can have committed after it. The stored
 /// result is read for the end only (`$3` = 0): a value wait does not use it.
-fn task_fact_sql(leaves: &TaskRunLeaves) -> String {
+fn task_fact_sql(leaves: &TaskRunLeaves, hold: EntryHold) -> String {
     format!(
         "WITH entry AS ( \
-             SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE \
+             SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 {hold} \
          ) \
          SELECT r.invocation, r.workflow_run_id, r.rerun_root_task_run_id, r.step_seq, \
                 EXISTS (SELECT 1 FROM entry) AS held, \
@@ -879,6 +969,7 @@ fn task_fact_sql(leaves: &TaskRunLeaves) -> String {
          LEFT JOIN horsies.{published} pv \
            ON pv.task_run_id = r.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
          WHERE r.id = $1 AND r.retention_class_id = $2",
+        hold = hold.sql(),
         runs = leaves.runs,
         ends = leaves.ends,
         published = leaves.published,
@@ -893,8 +984,8 @@ enum TaskTarget {
     /// An inline or a database step: it has no entry, and runs inside a
     /// wake-up.
     RunsInsideWakeUp,
-    /// The run has not ended, and its entry is held `FOR SHARE`: up to the end
-    /// of the transaction it does not end and publishes no value.
+    /// The run has not ended, and its entry is held ([`EntryHold`]) up to the end of
+    /// the transaction.
     LiveAndHeld(TaskRunTreeFacts),
     /// The run ended: its row of [`task_fact_sql`], with its end and its
     /// published value.
@@ -910,9 +1001,8 @@ fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, RowDecodeError> {
     })
 }
 
-/// Reads the task run of `location` with its end and the published value
-/// `value_name_id` ([`task_fact_sql`]), and holds its entry `FOR SHARE` when it
-/// has one.
+/// Reads the task run of `location` with its end and the published value of `fact`
+/// ([`task_fact_sql`]), and holds its entry as `fact` needs when it has one.
 ///
 /// The end of an attempt deletes its entry, and a retry inserts the entry of
 /// the next attempt in the same transaction. A statement that waited for that
@@ -927,10 +1017,15 @@ async fn find_task_target_in(
     log: StatementLog,
     leaves: &TaskRunLeaves,
     location: TaskRunLocation,
-    value_name_id: i32,
+    fact: TaskRunFact,
     deadline: WorkDeadline,
 ) -> Result<TaskTarget, BrokerError> {
-    let sql = task_fact_sql(leaves);
+    let sql = task_fact_sql(leaves, EntryHold::of(fact));
+    let value_name_id = WatchedFact::TaskRun {
+        run: location,
+        fact,
+    }
+    .value_name_id();
     for _round in 0..MAX_TASK_ATTEMPTS {
         let rows = query_unnamed_in(
             tx,
@@ -1037,12 +1132,7 @@ async fn read_task_fact(
     let Some(leaves) = task_run_leaves_in(tx, log, location, deadline).await? else {
         return absent_member(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     };
-    let value_name_id = WatchedFact::TaskRun {
-        run: location,
-        fact,
-    }
-    .value_name_id();
-    let target = find_task_target_in(tx, log, &leaves, location, value_name_id, deadline).await?;
+    let target = find_task_target_in(tx, log, &leaves, location, fact, deadline).await?;
     match (target, fact) {
         (TaskTarget::NoRow, TaskRunFact::End | TaskRunFact::PublishedValue { .. }) => {
             absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await

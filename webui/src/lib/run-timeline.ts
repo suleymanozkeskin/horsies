@@ -95,11 +95,16 @@ function span(phase: TimelinePhase, from: string | null, to: string | null, nowM
   return toMs > fromMs ? [{ phase, fromMs, toMs, isOpen: to === null }] : [];
 }
 
+const later = (a: string, b: string): string => (instantMs(a) >= instantMs(b) ? a : b);
+
 function attemptSpans(attempt: AttemptTimes, next: AttemptTimes | undefined, nowMs: number): Span[] {
   const ended = endOf(attempt);
+  // A step that runs inside a turn has the claim of the turn, which is before
+  // the step is due. No attempt waits for a seat before it is due.
+  const seatFrom = attempt.claimed_at === null ? null : later(attempt.claimed_at, attempt.due_at);
   return [
     ...span('queue wait', attempt.due_at, attempt.claimed_at ?? ended, nowMs),
-    ...span('seat wait', attempt.claimed_at, attempt.began_at ?? ended, nowMs),
+    ...span('seat wait', seatFrom, attempt.began_at ?? ended, nowMs),
     ...span('running', attempt.began_at, ended, nowMs),
     ...(next === undefined ? [] : span('retry wait', ended, next.due_at, nowMs)),
   ];
@@ -350,11 +355,12 @@ const sleepText = (step: Step): string =>
     ? ''
     : formatMilliseconds(Math.max(instantMs(step.due_at) - instantMs(step.started_at), 0));
 
-/** What a step is about: its task, the workflow of its run, the steps or the
- * signals that it waits for. Empty: the record names nothing. */
+/** What a step is about: its task, the workflow of its run, the value that it
+ * published, the steps or the signals that it waits for. Empty: the record names nothing. */
 export function stepSubject(step: Step, taken: Map<number, Signal>, waitsFor: Map<number, string[]>): string {
-  if (step.name !== null) {
-    return step.name;
+  const name = step.name ?? step.published_name;
+  if (name !== null) {
+    return name;
   }
   if (step.kind === 'SLEEP') {
     return sleepText(step);

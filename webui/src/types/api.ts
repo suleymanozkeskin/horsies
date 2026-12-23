@@ -430,6 +430,9 @@ export interface WorkflowRun {
   quarantine_detail: string | null;
   /** The step that the quarantine names, when its reason is about one. */
   quarantine_step_seq: number | null;
+  /** What the code does now at that step, for `JOURNAL_MISMATCH` and
+   * `STEP_INPUT_CHANGED`. `steps` has what the record holds there. */
+  quarantine_code_now: CodeAtStep | null;
   /** The id of the current quarantine, which an unblock names. */
   quarantine_id: number | null;
   quarantined_at: Instant | null;
@@ -459,6 +462,24 @@ export interface WorkflowRun {
   result: ValueView | null;
   failure: { code: string; message: string | null; data: ValueView | null } | null;
 }
+
+/** What the code of a run does now at the step where its record differs. */
+export type CodeAtStep =
+  | {
+      does: 'MAKES_CALL';
+      kind: StepKind;
+      /** As `Step.name`: the task, the workflow, the value or the patch. */
+      name: string | null;
+      /** The version of a child run that the code asks for. */
+      version: number | null;
+      /** The first steps that a stop names, and how many it names. */
+      stopped_steps: number[];
+      stopped_step_count: number;
+    }
+  /** The code returned before the step. */
+  | { does: 'RETURNED' }
+  /** The context call `call` took the step and left no record. */
+  | { does: 'LEFT_NO_RECORD'; call: string };
 
 /** The turn of the run that recorded a step. */
 export type StepTurn =
@@ -680,15 +701,17 @@ export interface LimitLoadPoint {
 
 export interface LimitLoad {
   name: string;
+  /** Its task runs whose time is drawn. */
   runs: number;
+  /** Its workflow runs that were open in the drawn time. */
+  workflow_runs: number;
   /** From the due time of a run to its latest claim. */
   wait: { kind: 'NO_CLAIM' } | { kind: 'MEASURED'; p50_ms: number; p99_ms: number };
   points: LimitLoadPoint[];
 }
 
 /** The load of every limit over the time of the newest task runs, with the runs
- *  that waited before it. An ended workflow run is not in it: it keeps no time
- *  of its place. */
+ *  that waited before it. Task runs and workflow runs are both in it. */
 export type LimitLoadAnswer =
   | { kind: 'EMPTY' }
   | { kind: 'NEWEST'; runs: number; oldest_sent_at: Instant; as_of: Instant; limits: LimitLoad[] };

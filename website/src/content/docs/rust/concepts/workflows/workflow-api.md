@@ -279,6 +279,7 @@ impl DatabaseStepTask for RecordPayment {
 - `tx` is a [caller transaction](/horsies/rust/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
 - `Ok(value)` commits your writes and the record of the step. A returned error, a panic, or a `timeout` that passes rolls your writes back, and the step ends with that error. When the policy of `.retry(..)` lists the code, the body runs again in a new transaction.
 - A lost connection, a deadlock, a serialization failure (SQLSTATE class 40), or the time limit of the wake-up records nothing and uses no attempt of the policy. The next wake-up runs the body again. So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
+- When the run is told to stop while the body runs (a cancel or a fail that includes the running steps, or the deadline of the run), horsies cancels the statement that runs and rolls your writes back. This attempt is not recorded, and the run ends. An end hook of the step runs only when an earlier attempt of the step is recorded.
 - PostgreSQL refuses each statement after a failed one, and nothing of the transaction can commit. Return an error after a failed statement: an `Ok` after it ends the step with `STEP_TRANSACTION_ABORTED`.
 - A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused.
 - The tables are in the horsies database, and the database role of the worker has the rights to write them.
@@ -306,7 +307,8 @@ A replay that finds a different step than the record quarantines the run with `J
 input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `check --live` reports a changed outcome type of
 a task, a step or a workflow version as `STORED_OUTCOME_TYPE_CHANGED`. A rerun runs the version of its source. `app.move_to_version(&run, version, reason)` moves
-an open durable-function run to another version; a graph run has no version move.
+an open durable-function run to another version; a graph run has no version move. The next wake-up replays on that
+version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(&run, &quarantine_id, reason)`.
 
 ### End Hooks
 

@@ -36,6 +36,7 @@ mod harness;
 mod held_keyed_calls;
 mod inline_begin;
 mod keyed_node_start;
+mod late_calls;
 mod limit_places;
 mod limited_runs;
 mod lock_order;

@@ -27,6 +27,7 @@ from horsies._outcomes import (
     Started,
 )
 from horsies._reasons import (
+    AttemptLostClaim,
     BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
@@ -39,20 +40,20 @@ from horsies.core.logging import HORSIES_LOGGER_NAME
 
 if TYPE_CHECKING:
     from horsies._outcomes import (
-        BatchSendOutcome,
-        BatchStartOutcome,
-        KeyedBatchSendOutcome,
-        KeyedBatchStartOutcome,
-        KeyedSendOutcome,
-        KeyedStartOutcome,
-        SendOutcome,
-        StartOutcome,
+        NoWaitBatchSendOutcome,
+        NoWaitBatchStartOutcome,
+        NoWaitKeyedBatchSendOutcome,
+        NoWaitKeyedBatchStartOutcome,
+        NoWaitKeyedSendOutcome,
+        NoWaitKeyedStartOutcome,
+        NoWaitSendOutcome,
+        NoWaitStartOutcome,
     )
 
-type _CountedSend = SendOutcome[Any] | KeyedSendOutcome[Any] | BatchSendOutcome[Any] | KeyedBatchSendOutcome[Any]
+type _CountedSend = NoWaitSendOutcome[Any] | NoWaitKeyedSendOutcome[Any] | NoWaitBatchSendOutcome[Any] | NoWaitKeyedBatchSendOutcome[Any]
 """The outcomes of the sends that the producer metrics count."""
 
-type _CountedStart = StartOutcome[Any] | KeyedStartOutcome[Any] | BatchStartOutcome[Any] | KeyedBatchStartOutcome[Any]
+type _CountedStart = NoWaitStartOutcome[Any] | NoWaitKeyedStartOutcome[Any] | NoWaitBatchStartOutcome[Any] | NoWaitKeyedBatchStartOutcome[Any]
 """The outcomes of the starts that the producer metrics count."""
 
 type _NotSentReason = (
@@ -60,6 +61,7 @@ type _NotSentReason = (
     | RunLimitFull
     | DeployError
     | TransientError
+    | AttemptLostClaim
     | BatchItemRefused
     | BatchItemRunLimitFull
     | BatchItemKeyConflict
@@ -181,6 +183,8 @@ def _reason_label(reason: _NotSentReason) -> str:
             return 'DEPLOY_ERROR'
         case TransientError():
             return 'TRANSIENT_ERROR'
+        case AttemptLostClaim():
+            return 'ATTEMPT_LOST_CLAIM'
         case InvalidCall() | BatchItemRefused():
             return 'INVALID_CALL'
         case BatchItemKeyConflict():

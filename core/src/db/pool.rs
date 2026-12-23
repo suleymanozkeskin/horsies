@@ -121,11 +121,20 @@ pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// - `plan_cache_mode = force_generic_plan`: every core statement is shaped for
 ///   a stable generic plan (verified by the generic-plan SQL suite), avoiding
 ///   five-execution custom-plan churn and parameter-skew plan flips.
-/// - `enable_seqscan = off`: the one plan of a statement can be made while its
-///   table holds a few rows, and it stays until the next `ANALYZE` of the table.
-///   Such a plan reads the whole table, also when the table has grown: 107 to
-///   111 ms for one claim over 40 routes with 20,000 due attempts, and 1.2 ms
-///   with this setting. A statement with no index to use still reads its table.
+/// - `enable_seqscan = off`: no statement of the core may read a growing table
+///   whole; a new statement needs an index for its rows. The one plan of a
+///   statement can be made while its table holds a few rows, and it stays until
+///   the next `ANALYZE` of the table. Without this setting, such a plan can be a
+///   whole-table read that goes on after the table has grown. A table without a
+///   useful index is still read whole, so such a table must stay small.
+///   Two statements do not keep the rule yet, with or without the setting: the
+///   timer scan of paused queues and the count of claimed entries for a new permit
+///   pool have no index condition on the wake-up queue. They walk its primary key
+///   with this setting: 22 and 14 ms at 100,000 entries, 15 and 3 ms without it.
+///   Measured: one claim over 40 routes, plan made on a queue of one row, then
+///   20,000 due attempts and no `ANALYZE`, PostgreSQL 18.7, median of 9 claims:
+///   107 to 111 ms without the setting, 1.1 to 1.3 ms with it. After an `ANALYZE`:
+///   1.4 to 1.5 ms without it, 1.0 to 1.7 ms with it.
 ///
 /// A PgBouncer transaction-mode connection does not run it: its server
 /// sessions are shared, so a session `SET` would reach other clients.
@@ -873,6 +882,25 @@ impl CorePool {
         CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime)
     }
 
+    /// A pool of one connection beside this one: the same server, settings and
+    /// bounds. Does no I/O. Its connection opens at the first checkout, on the
+    /// runtime of that checkout, and closes when the pool drops. For work that
+    /// must not wait for a connection of this pool.
+    pub(crate) fn one_connection_beside(&self) -> CorePool {
+        let plan = PoolPlan {
+            sizing: PoolSizing {
+                size: NonZeroU32::MIN,
+                reserve: Reserve::NoReserve,
+                kept_open: KeptOpen::NoConnections,
+            },
+            ..self.plan
+        };
+        CorePool::on_checkout_runtime(plan, Arc::clone(&self.connect))
+            .with_loop_work(self.deadlines.loop_work)
+            .with_unit_bound(self.deadlines.caller_unit)
+            .counting_evictions_in(Arc::clone(&self.evictions))
+    }
+
     /// [`CorePool::new`] with the connections on `home`.
     fn with_home(plan: PoolPlan, connect: Arc<ConnectPlan>, home: ConnectionHome) -> CorePool {
         let manager = CoreManager {
@@ -1099,6 +1127,7 @@ impl CorePool {
             plan: self.plan,
             feed_tap: self.feed_tap.get().cloned(),
             commit_bell: self.commit_bell.get().cloned(),
+            claim_of_call: super::claim_of_call::claim_of_running_call(),
             #[cfg(test)]
             statements_sent: Arc::clone(&self.statements_sent),
             #[cfg(test)]
@@ -1311,6 +1340,10 @@ pub struct PooledConnection {
     pub(super) feed_tap: Option<Arc<FeedTap>>,
     /// The commit bell of the pool at the checkout of this connection.
     pub(super) commit_bell: Option<Arc<tokio::sync::Notify>>,
+    /// The claim that each commit on this connection holds
+    /// ([`super::claim_of_call`]): the one of the call that checked it out;
+    /// `None` for work that is no call of an attempt.
+    pub(super) claim_of_call: Option<super::claim_of_call::ClaimOfCall>,
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
     /// The server process id that the step gate of this checkout read

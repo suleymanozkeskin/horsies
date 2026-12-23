@@ -36,7 +36,7 @@ use super::{
     VersionMeta, LOAD_VERSION_META,
 };
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
-use crate::broker::core_rows::{checkout_batch, column, query_in, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, query_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -201,9 +201,11 @@ async fn load_context(
     };
     let leaves = leaves_of(run, meta)?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let loaded = read_journal(&mut tx, inputs, &leaves).await;
-    drop(tx);
-    let Some((row, version_meta, steps, outcomes, cancelled_causes, stored_value_limit)) = loaded?
+    let loaded = read_journal(&mut tx, inputs, &leaves).await?;
+    // The transaction ends here and is not only dropped: a dropped one closes its
+    // connection, and the origin of the root is read on the same one.
+    roll_back(tx, deadline).await?;
+    let Some((row, version_meta, steps, outcomes, cancelled_causes, stored_value_limit)) = loaded
     else {
         return Ok(Err(NotReplayable::gone(
             "the run or its version has no record",

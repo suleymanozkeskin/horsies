@@ -310,10 +310,19 @@ async fn replay_one(
                 NotReplayableKind::RecordUnreadable => ReplayCouldNotTestReason::RecordUnreadable,
             },
         },
-        Err(_) => RunFinding::CouldNotTest {
-            step: ReplayReachedStep::NoStepReached,
-            reason: ReplayCouldNotTestReason::ReadFailed,
-        },
+        Err(error) => {
+            tracing::warn!(
+                workflow_run_id = %run.run.workflow_run_id,
+                workflow = %run.name,
+                version = run.version,
+                %error,
+                "the replay test could not read the run: {error}"
+            );
+            RunFinding::CouldNotTest {
+                step: ReplayReachedStep::NoStepReached,
+                reason: ReplayCouldNotTestReason::ReadFailed,
+            }
+        }
     }
 }
 

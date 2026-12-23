@@ -2,8 +2,8 @@
 
 use chrono::Utc;
 use horsies::{
-    Client, Graph, HorsiesError, RunRef, SendOutcome, StartCall, StartOutcome, Task, TaskCall,
-    TaskRunRef, Value, WaitAnswer,
+    Client, DurableFunction, Graph, HorsiesError, RunRef, SendOutcome, StartCall, StartOutcome,
+    Task, TaskCall, TaskRunRef, Value, WaitAnswer,
 };
 
 use crate::app::build_app_for_url;
@@ -11,10 +11,12 @@ use crate::domain::{CatalogEntry, Order, OrderLine, Product, StockLevel};
 use crate::settings::{resolve_database_settings, DatabaseSettings};
 use crate::store::{ensure_database, Store};
 use crate::workflows::order_fulfillment::OrderFulfillment;
+use crate::workflows::returns_review::{ReturnsParams, ReturnsReview};
 use crate::{simulate, tuning};
 
 pub mod bulk_import;
 pub mod chaos;
+pub mod decide_returns;
 pub mod flash_sale;
 pub mod maintenance;
 pub mod problem_child;
@@ -22,12 +24,19 @@ pub mod rush;
 pub mod seed;
 pub mod steady;
 
+/// The address of the web UI that the printed links name. Set `ACME_WEB_URL`
+/// for another one.
 pub const WEB_BASE_URL: &str = "http://127.0.0.1:8600";
 
 pub type ScenarioResult<T> = Result<T, String>;
 
 pub fn web_base_url() -> String {
     std::env::var("ACME_WEB_URL").unwrap_or_else(|_unset| WEB_BASE_URL.to_owned())
+}
+
+/// The page of one run in the web UI.
+pub fn run_url(run_id: &str) -> String {
+    format!("{}/runs/{run_id}", web_base_url())
 }
 
 pub fn say(text: impl AsRef<str>) {
@@ -219,6 +228,44 @@ pub async fn start_workflow<S: StartCall>(app: &Client, call: S) -> ScenarioResu
 
 pub async fn start_order(app: &Client, order: Order) -> ScenarioResult<String> {
     start_workflow(app, OrderFulfillment::call(order)).await
+}
+
+/// A return and the run that settles it.
+pub struct StartedReturn {
+    pub return_id: String,
+    pub run_id: String,
+}
+
+/// Takes a return id and starts a `returns_review` run for one order line.
+pub async fn start_return(
+    app: &Client,
+    store: &Store,
+    order_id: String,
+    sku: String,
+    quantity: i32,
+) -> ScenarioResult<StartedReturn> {
+    let number = store
+        .next_return_number()
+        .await
+        .map_err(|error| error.to_string())?;
+    let return_id = format!("RET-{number:05}");
+    let run_id = start_workflow(
+        app,
+        ReturnsReview::call(ReturnsParams {
+            return_id: return_id.clone(),
+            order_id,
+            sku,
+            quantity,
+        }),
+    )
+    .await?;
+    Ok(StartedReturn { return_id, run_id })
+}
+
+/// Whether the inspection of this return finds damage. The draw is a stable
+/// hash of the return id, so it is known before the run.
+pub fn is_damaged(return_id: &str) -> bool {
+    simulate::draw(tuning::RETURN_DAMAGE_RATE, &[return_id, "damage"])
 }
 
 pub async fn send_standalone(app: &Client, order: &Order) -> ScenarioResult<()> {

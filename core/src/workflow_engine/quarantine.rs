@@ -55,6 +55,7 @@ use crate::workflow_engine::wake_up::StepsRecorded;
 mod commit;
 pub mod detail;
 pub mod list;
+pub mod live_call;
 
 pub(crate) use commit::{commit_quarantine, LastWriteQuarantine};
 pub use detail::{

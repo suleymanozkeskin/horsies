@@ -2,7 +2,8 @@
 //! store that the task bodies use.
 //!
 //! Every process of the showcase builds the same app: the producer scenarios,
-//! the worker, each worker child and the scheduler. Building it does no I/O.
+//! the worker, which runs the schedules, and each worker child. Building it
+//! does no I/O.
 
 use std::time::Duration;
 
@@ -112,7 +113,7 @@ pub fn worker() -> Worker {
         .workflows(WorkflowPolicy::new(3))
 }
 
-/// The app's definitions: 36 tasks, 12 graphs and 29 schedules.
+/// The app's definitions: 36 tasks, 10 graphs, 2 durable functions and 29 schedules.
 pub fn definitions() -> Definitions {
     let definitions = Definitions::new()
         .task::<SalesRollupTask>()
@@ -153,12 +154,12 @@ pub fn definitions() -> Definitions {
         .task::<TrackingSeedTask>()
         .graph::<OrderFulfillment>()
         .graph::<Shipping>()
-        .graph::<ReturnsReview>()
+        .durable_function::<ReturnsReview>()
         .graph::<CatalogImport>()
         .graph::<CustomerWinback>()
         .graph::<DailyReport>()
         .graph::<FlashSale>()
-        .graph::<FraudReview>()
+        .durable_function::<FraudReview>()
         .graph::<PriceSync>()
         .graph::<Restock>()
         .graph::<SeasonalMarkdown>()
@@ -384,7 +385,7 @@ mod tests {
 
     use super::*;
     use crate::tasks::ALL_TASK_NAMES;
-    use crate::workflows::ALL_WORKFLOW_NAMES;
+    use crate::workflows::{ALL_WORKFLOW_NAMES, DURABLE_FUNCTION_NAMES};
 
     #[test]
     fn every_task_registers_and_check_passes() {
@@ -402,7 +403,7 @@ mod tests {
         let passed = horsies::check(&definitions()).expect("the app check");
         assert_eq!(
             passed.builders_run,
-            u32::try_from(ALL_WORKFLOW_NAMES.len()).unwrap_or(0)
+            u32::try_from(ALL_WORKFLOW_NAMES.len() - DURABLE_FUNCTION_NAMES.len()).unwrap_or(0)
         );
     }
 

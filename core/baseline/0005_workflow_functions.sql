@@ -17,6 +17,7 @@
 --   4. Single authoritative workflow-run terminalizer (`horsies_end_workflow_run`).
 --   5. State-7 delayed/transactional run-limit arrival helper for wake-up entries
 --      (`horsies_run_limit_arrive_wake_up_locked`).
+--   6. The claim of a call that an inline step makes (`horsies_hold_claim_of_inline_step`).
 --
 -- Rules enforced throughout:
 --   - Every clock read goes through `horsies_now()` or `horsies_clock_timestamp()`.
@@ -473,10 +474,12 @@ BEGIN
             RETURN 'ARMED';
         END IF;
 
+        -- FOR NO KEY UPDATE, the lock of the updates below: an arm ends no claim, so it passes beside a call of an
+        -- inline step of the run, which holds the claimed entry FOR KEY SHARE.
         SELECT * INTO v_entry
         FROM horsies_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
-        FOR UPDATE;
+        FOR NO KEY UPDATE;
 
         IF FOUND THEN
             IF v_entry.state = 1 THEN
@@ -2577,6 +2580,11 @@ BEGIN
              wake_up_began_at = NULL,
              wake_up_worker_id = NULL,
              wake_up_span_id = NULL,
+             -- The place still names its holder: it moves on further down in this transaction.
+             limit_place_taken_at = CASE WHEN run_limit_id IS NOT NULL THEN (
+                 SELECT p.taken_from FROM horsies_run_limit_places p
+                 WHERE p.holder_id = $1 AND p.taken_from <= $4
+             ) END,
              result_or_error = $8
          WHERE id = $1 AND retention_class_id = $2',
         v_run_leaf
@@ -3545,5 +3553,102 @@ BEGIN
         PERFORM set_config('horsies.run_change_owed', v_owed || p_run_id::text || ',', true);
     END IF;
     PERFORM horsies_owe_notice('run_change', p_run_id::text);
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- The claim of a call of an inline step
+------------------------------------------------------------------------------------------------------------------------
+
+-- Holds the claim of the attempt of an inline step up to the end of the transaction: the last statement before the
+-- COMMIT of a call that the step makes. An inline step has no queue entry. Its claim is two rows:
+--   - the wake-up entry in state 2, FOR KEY SHARE: every release, suspend and end of a wake-up locks it FOR UPDATE;
+--   - the step row with the claim generation of the attempt in flight, FOR SHARE: each end, release and recovery of the
+--     attempt clears that column.
+--
+-- p_waits and the two SQLSTATEs are those of horsies_hold_claim_of_attempt.
+CREATE FUNCTION horsies_hold_claim_of_inline_step(
+    p_workflow_run_id uuid,
+    p_worker_id integer,
+    p_claim_generation bigint,
+    p_step_task_run_id uuid,
+    p_waits boolean
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_retention_class_id smallint;
+    v_steps_leaf text;
+    v_read_step text;
+    v_is_held boolean;
+    v_is_there boolean;
+BEGIN
+    SELECT q.retention_class_id INTO v_retention_class_id
+    FROM horsies_wake_up_queue q
+    WHERE q.workflow_run_id = p_workflow_run_id
+      AND q.worker_id = p_worker_id
+      AND q.claim_generation = p_claim_generation
+      AND q.state = 2;
+
+    v_steps_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_run_steps', v_retention_class_id, p_workflow_run_id
+    );
+    IF v_steps_leaf IS NOT NULL AND to_regclass(format('%I', v_steps_leaf)) IS NOT NULL THEN
+        v_read_step := format(
+            'SELECT true FROM %I
+             WHERE workflow_run_id = $1 AND retention_class_id = $2 AND task_run_id = $3
+               AND state = 3 AND inline_attempt_claim_generation = $4',
+            v_steps_leaf
+        );
+
+        IF p_waits THEN
+            PERFORM 1
+            FROM horsies_wake_up_queue q
+            WHERE q.workflow_run_id = p_workflow_run_id
+              AND q.worker_id = p_worker_id
+              AND q.claim_generation = p_claim_generation
+              AND q.state = 2
+            FOR KEY SHARE;
+        ELSE
+            PERFORM 1
+            FROM horsies_wake_up_queue q
+            WHERE q.workflow_run_id = p_workflow_run_id
+              AND q.worker_id = p_worker_id
+              AND q.claim_generation = p_claim_generation
+              AND q.state = 2
+            FOR KEY SHARE SKIP LOCKED;
+        END IF;
+        v_is_held := FOUND;
+
+        IF v_is_held THEN
+            EXECUTE v_read_step || CASE WHEN p_waits THEN ' FOR SHARE' ELSE ' FOR SHARE SKIP LOCKED' END
+            INTO v_is_held
+            USING p_workflow_run_id, v_retention_class_id, p_step_task_run_id, p_claim_generation;
+        END IF;
+        IF v_is_held THEN
+            RETURN;
+        END IF;
+
+        IF NOT p_waits THEN
+            EXECUTE v_read_step
+            INTO v_is_there
+            USING p_workflow_run_id, v_retention_class_id, p_step_task_run_id, p_claim_generation;
+            IF v_is_there AND EXISTS (
+                SELECT 1
+                FROM horsies_wake_up_queue q
+                WHERE q.workflow_run_id = p_workflow_run_id
+                  AND q.worker_id = p_worker_id
+                  AND q.claim_generation = p_claim_generation
+                  AND q.state = 2
+            ) THEN
+                RAISE EXCEPTION 'the claim of the inline step % of workflow run % is held by another transaction',
+                    p_step_task_run_id, p_workflow_run_id
+                    USING ERRCODE = '22H04';
+            END IF;
+        END IF;
+    END IF;
+    RAISE EXCEPTION 'the inline step % of workflow run % no longer holds its claim', p_step_task_run_id, p_workflow_run_id
+        USING ERRCODE = '22H03';
 END;
 $horsies$;

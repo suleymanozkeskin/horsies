@@ -27,6 +27,7 @@ mod claim_lease;
 mod command_lock_order;
 mod end_reap;
 mod key_sweep;
+mod late_call;
 mod parent_cancel_cascade;
 mod raise_in_batch;
 mod release_reap;

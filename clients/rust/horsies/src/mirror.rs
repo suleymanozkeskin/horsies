@@ -2564,6 +2564,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
             Some(horsies_core::refusal::RefusalCode::TaskRunIsStepOfWorkflowRun)
         }
         ReasonCode::CommandOnOwnRun => Some(horsies_core::refusal::RefusalCode::CommandOnOwnRun),
+        ReasonCode::AttemptLostClaim => Some(horsies_core::refusal::RefusalCode::AttemptLostClaim),
         ReasonCode::NotQuarantined => Some(horsies_core::refusal::RefusalCode::NotQuarantined),
         ReasonCode::QuarantineNotCurrent => {
             Some(horsies_core::refusal::RefusalCode::QuarantineNotCurrent)
@@ -3597,7 +3598,7 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::SignalRefusedWorkflowRunEnding => {
             Some(ReasonCode::SignalRefusedWorkflowRunEnding)
         }
-        horsies_core::refusal::RefusalCode::AttemptLostClaim => None,
+        horsies_core::refusal::RefusalCode::AttemptLostClaim => Some(ReasonCode::AttemptLostClaim),
         horsies_core::refusal::RefusalCode::OutputAfterLimit => None,
         horsies_core::refusal::RefusalCode::InlineStepHasNoOutput => None,
         horsies_core::refusal::RefusalCode::SignalAlreadyReplied => None,

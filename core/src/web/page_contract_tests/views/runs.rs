@@ -395,6 +395,7 @@ fn limit_load() -> LoadView {
     let load = |name: &str, wait| LimitLoadView {
         name: name.to_owned(),
         runs: 40,
+        workflow_runs: 3,
         wait,
         points: vec![LoadPointView {
             at: at_second(0),

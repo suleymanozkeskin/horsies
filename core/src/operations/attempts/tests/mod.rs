@@ -13,6 +13,7 @@
 mod app_entry;
 mod conversions;
 mod facts;
+mod late_calls;
 mod output;
 mod publish;
 mod read_published;

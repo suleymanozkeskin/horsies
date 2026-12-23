@@ -133,6 +133,13 @@ before you upgrade a 0.8 deployment.
   put `#[deny(unused_must_use)]` on the body, so a body that drops an outcome
   does not compile. An impl without the attribute does not compile either.
   Migration: match every outcome, or write `let _ = ...`.
+- **A task body sends and starts through its attempt.** The calls are on
+  `attempt.app` (Rust: `attempt.app()`), and none of them waits for another
+  run. A call that writes commits only while the attempt holds its claim. After
+  that it writes nothing and gives `ATTEMPT_LOST_CLAIM`. In 0.8.2 a body could
+  call `.send()` of another task, and that send had no tie to the attempt. In
+  0.9.0 a call of the app inside a worker child process is a defect.
+  Migration: use `attempt.app` in each body, or `ctx` in a durable function.
 - **`exception_mapper` and `default_unhandled_error_code` are removed.** An
   exception that leaves a body ends the attempt with `UNHANDLED_EXCEPTION`.
   Migration: catch the exception in the body and return a declared error.
@@ -320,8 +327,12 @@ before you upgrade a 0.8 deployment.
 - **Monitoring reads.** `app.state`, `app.attempts`, `app.steps`,
   `app.history`, `app.ops.list_runs` and `app.ops.health` replace the reads
   of the broker and of `horsies.monitoring`. The first step of a workflow run
-  has the number 1; the node index of 0.8.2 started at 0. Migration: use the
-  new reads; SQL on the 0.8 tables has no 0.9.0 form.
+  has the number 1; the node index of 0.8.2 started at 0. A worker reports
+  its memory in bytes (`memory_bytes`, `children_memory_bytes`) and its CPU
+  use in thousandths of a core (`cpu_millicores`). The CPU use of its child
+  processes is new (`children_cpu_millicores`), and `memory_percent` is gone.
+  In 0.8.2 the units were megabytes and percent. Migration: use the new
+  reads; SQL on the 0.8 tables has no 0.9.0 form.
 - **Logs.** `Telemetry(logs=LogFormat.JSON)` replaces `log_format` and
   `logFormat`. The three clients write the same keys. `task_run_id`,
   `workflow_run_id` and `worker_id` hold the text form of the ids (`tr_...`,

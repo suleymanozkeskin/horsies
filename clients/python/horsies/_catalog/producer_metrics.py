@@ -89,5 +89,5 @@ RESULT_ATTRIBUTE: Final = 'horsies.result'
 SEND_OK_RESULT: Final = 'ok'
 """The result label value of a send or start that succeeded."""
 
-CALL_RESULT_VALUES: Final = ('ok', 'KEY_CONFLICT', 'RUN_LIMIT_FULL', 'OUTCOME_UNKNOWN', 'INVALID_CALL', 'DEPLOY_ERROR', 'TRANSIENT_ERROR',)
+CALL_RESULT_VALUES: Final = ('ok', 'KEY_CONFLICT', 'RUN_LIMIT_FULL', 'OUTCOME_UNKNOWN', 'INVALID_CALL', 'DEPLOY_ERROR', 'TRANSIENT_ERROR', 'ATTEMPT_LOST_CLAIM',)
 """The closed set of values for the call result label."""

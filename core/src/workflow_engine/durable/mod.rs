@@ -136,6 +136,7 @@ use crate::broker::core_rows::{
     StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::{QuarantineReason, WorkflowEventKind, WorkflowRunState};
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
@@ -201,7 +202,8 @@ pub const ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH: &str = "VALUE_TOO_LARGE_TO_PUBL
 // ---------------------------------------------------------------------------
 
 /// Step kind codes matching `horsies_workflow_run_steps.kind` (`1..=19`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[repr(i16)]
 pub enum DurableStepKind {
     QueuedTask = 1,
@@ -228,6 +230,31 @@ pub enum DurableStepKind {
 impl DurableStepKind {
     pub const fn to_db_code(self) -> i16 {
         self as i16
+    }
+
+    /// The same kind, as the reads of a run name it. Pure.
+    pub const fn as_read(self) -> WorkflowStepKind {
+        match self {
+            Self::QueuedTask => WorkflowStepKind::QueuedTask,
+            Self::InlineTask => WorkflowStepKind::InlineTask,
+            Self::DatabaseTask => WorkflowStepKind::DatabaseTask,
+            Self::ChildWorkflow => WorkflowStepKind::ChildWorkflow,
+            Self::Sleep => WorkflowStepKind::Sleep,
+            Self::SignalWait => WorkflowStepKind::SignalWait,
+            Self::RecordedCommand => WorkflowStepKind::RecordedCommand,
+            Self::PublishedValue => WorkflowStepKind::PublishedValue,
+            Self::RecordedValue => WorkflowStepKind::RecordedValue,
+            Self::SignalReply => WorkflowStepKind::SignalReply,
+            Self::RecordedRead => WorkflowStepKind::RecordedRead,
+            Self::SignalOrStart => WorkflowStepKind::SignalOrStart,
+            Self::WaitFirst => WorkflowStepKind::WaitForFirst,
+            Self::WaitAll => WorkflowStepKind::WaitForAll,
+            Self::StopSteps => WorkflowStepKind::StopSteps,
+            Self::Signal => WorkflowStepKind::Signal,
+            Self::JoinNode => WorkflowStepKind::Join,
+            Self::Send => WorkflowStepKind::Send,
+            Self::Start => WorkflowStepKind::Start,
+        }
     }
 
     /// Whether a step of this kind succeeds with no outcome row: a sleep and

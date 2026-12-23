@@ -6,7 +6,7 @@ import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 
 import { Hint } from '@/components/ui/hint';
 import { Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { clockSecondTextFrom } from '@/lib/clock-text';
-import { formatAxisTick } from '@/lib/format-duration';
+import { formatAxisTick, formatMilliseconds } from '@/lib/format-duration';
 import { nearestPlace, type LoadLines } from '@/lib/limit-load';
 import { areaPath, linePath, type ChartPoint } from '@/lib/load-chart';
 import { timeTicks } from '@/lib/run-timeline';
@@ -23,7 +23,7 @@ const CEILING: KeyItem = {
   label: 'ceiling of the keys in use',
   color: 'var(--muted-foreground)',
   style: 'dashed line',
-  hint: 'The most places that the keys in use at that time can give.',
+  hint: 'The most places that the keys in use at that time could give. After an operator lowers the bound, the held places can stand above it: a run keeps its place.',
 };
 export const IN_LINE: KeyItem = { label: 'in line', color: 'var(--warning)', hint: 'Runs that wait for a place.' };
 
@@ -58,6 +58,8 @@ function PlacesPanel({ lines }: { lines: LoadLines }): ReactNode {
     <div className="relative">
       <Panel top={placesTop} className="h-32" label="Places over time">
         <path d={areaPath(held, placesTop)} fill={HELD.color} />
+        {/* A light line under the dashes keeps them visible on the held places. */}
+        <path d={linePath(ceiling, placesTop)} fill="none" stroke="var(--background)" strokeWidth="3.5" vectorEffect="non-scaling-stroke" />
         <path d={linePath(ceiling, placesTop)} fill="none" stroke={CEILING.color} strokeWidth="1.5" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
       </Panel>
       <span className="absolute inset-y-0 right-0 left-12" style={{ ...markStyle(COOLING), clipPath: bandShape(taken, held, placesTop) }} aria-hidden />
@@ -125,10 +127,10 @@ export function LimitLoadChart({ lines, windowRuns }: { lines: LoadLines; window
         <h3 className="text-sm font-semibold">Places</h3>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
           <Hint
-            text="The chart draws the time of these runs. The runs that waited before it and still wait are in the line for the whole time. An ended workflow run is not counted: it keeps no time of its place."
+text={`The time since the oldest of the newest ${windowRuns.toLocaleString('en-US')} task runs was sent. The runs that waited before it and still wait are in the line for the whole time. Workflow runs count too.`}
             className="font-semibold"
           >
-            time of the newest {windowRuns.toLocaleString('en-US')} task runs
+            last {formatMilliseconds(lines.endMs - lines.startMs)}
           </Hint>
           <Key items={[HELD, COOLING, CEILING, IN_LINE]} />
         </div>

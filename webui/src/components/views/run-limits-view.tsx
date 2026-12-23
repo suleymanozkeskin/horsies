@@ -94,6 +94,15 @@ function Numbers({ limit, keys, load }: { limit: RunLimit; keys: BusiestKeys | u
 
 // ---- the selected limit ----
 
+/** `4,027 task runs, 12 workflow runs`: the kinds that the limit has. */
+function runCounts({ runs, workflow_runs }: LimitLoad): string {
+  const counts = [
+    { count: runs, noun: 'task run' },
+    { count: workflow_runs, noun: 'workflow run' },
+  ].filter(({ count }) => count > 0);
+  return counts.length === 0 ? 'no run' : counts.map(({ count, noun }) => `${count.toLocaleString('en-US')} ${noun}${count === 1 ? '' : 's'}`).join(', ');
+}
+
 function Keys({ limit, onKey }: { limit: RunLimit; onKey: (opened: OpenedKey) => void }): ReactNode {
   const query = useBusiestKeys(limit);
   const open = ({ key }: BusyKey): void => {
@@ -134,7 +143,7 @@ function LimitDetail({ limit, answer, onOpen }: { limit: RunLimit; answer: Limit
         </Button>
         {load !== undefined && window !== null && (
           <Hint text="How many of the newest task runs have this limit. The chart draws their time, and p50 and p99 are their waits." className="ml-auto text-xs text-muted-foreground">
-            {load.runs.toLocaleString('en-US')} task runs since {formatTime(window.oldest_sent_at)}
+            {runCounts(load)} since {formatTime(window.oldest_sent_at)}
           </Hint>
         )}
       </header>
@@ -142,8 +151,8 @@ function LimitDetail({ limit, answer, onOpen }: { limit: RunLimit; answer: Limit
       {lines !== null && window !== null && <LimitLoadChart lines={lines} windowRuns={window.runs} />}
       {window !== null && load === undefined && (
         <p className="text-xs text-muted-foreground">
-          <Hint text="The chart draws the time of task runs. An ended workflow run keeps no time of its place.">
-            no task run of this limit among the newest {window.runs.toLocaleString('en-US')}
+          <Hint text="The chart draws the time of the newest task runs of the database.">
+            no run of this limit in the time of the newest {window.runs.toLocaleString('en-US')} task runs
           </Hint>
         </p>
       )}

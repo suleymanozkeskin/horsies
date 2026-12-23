@@ -70,6 +70,7 @@ export const CALL_RESULT_VALUES = [
   "INVALID_CALL",
   "DEPLOY_ERROR",
   "TRANSIENT_ERROR",
+  "ATTEMPT_LOST_CLAIM",
 ] as const;
 
 export type CallResultValue = (typeof CALL_RESULT_VALUES)[number];

@@ -1228,7 +1228,7 @@ Partitioned fact tables of workflow runs and of everything that a run owns.
 
 One workflow run, graph or durable function. The row holds the run state, its deadline, its wake-up fields and its quarantine facts.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 34.
+Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1251,6 +1251,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 | `ending_started_at` | `timestamp with time zone` | yes | set when the run entered ending; kept after the end |
 | `deadline` | `timestamp with time zone` | yes | the workflow run deadline; applies in states 1, 2, 3 and 6 |
 | `end_window_ends_at` | `timestamp with time zone` | yes | with an end request: the end of its end window (never shortened); a timer in states 1, 2, 3 and 6; kept after the end. durable function runs only; the request itself is the signal row of the reserved name (who, when, why in its payload) and its operator command row (kind 11, with the reason) |
+| `limit_place_taken_at` | `timestamp with time zone` | yes | an ended run that held a place of its run limit: the time from which it held it. While the run is open, `horsies_run_limit_places.taken_from` has the time. NULL for an ended run that got no place, or whose place was not usable yet at its end |
 | `pause_event_seq` | `bigint` | yes | states 2 and 6: the seq of the event that paused the run (an operator pause or the parent's pause), so the read of the pause facts is one primary-key probe |
 | `quarantine_event_seq` | `bigint` | yes | states 3, 5 and 6: the seq of the typed "quarantined" event of the current quarantine (horsies_workflow_run_event_seq never repeats a value): the identity that a compare-and-swap unblock names. No index predicate names it |
 | `quarantined_at` | `timestamp with time zone` | yes | states 3, 5 and 6: the run-locked time of the current quarantine: the order of the quarantine list |
@@ -1737,11 +1738,11 @@ A transaction takes locks in this order:
 2. All advisory locks, in ascending namespace order and ascending second key within a namespace.
 3. Live rows, in table order and key order.
 
-A tried lock never waits, so it stays outside this order.
+A tried lock never waits, so it stays outside this order. One of them is the claim of an attempt: a call through `attempt.app` holds it as the last lock before its commit.
 
 ## Functions
 
-The schema has 61 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 65 functions. A function that a client calls is part of the install, not an API. The names are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1762,6 +1763,8 @@ The schema has 61 functions. A function that a client calls is part of the insta
 - `horsies_feed_sequence`
 - `horsies_feed_workflow_event_data`
 - `horsies_give_back_unbegun_wake_up`
+- `horsies_hold_claim_of_attempt`
+- `horsies_hold_claim_of_inline_step`
 - `horsies_hold_leaf`
 - `horsies_id_range_admit`
 - `horsies_insert_version_move_refused_at_ending`

@@ -2,8 +2,8 @@
 # A command gives its happened fact (Applied for most), AlreadyInTargetState, NotApplied(reason) or
 # MaybeApplied(LostReplyCallingAgain, retry ONLY_AS_REPEAT). app.repeat does not take MaybeApplied: a command sets a state, so the same
 # command again is safe, and `called_again` states what it answers.
-# The no-wait app (attempt.app) adds CommandOnOwnRun. A durable body's commands are recorded: the replay handles
-# transient and deployment faults, so they list neither, and they have no Maybe.
+# The no-wait app (attempt.app) adds CommandOnOwnRun and AttemptLostClaim. A durable body's commands are recorded: the
+# replay handles transient and deployment faults, so they list neither, and they have no Maybe.
 # request_end and move_to_version take a DurableRunRef only: a GraphRunRef there is a type error. A DurableRunRef made
 # from an id alone can name a graph run: the two calls answer RunOfAnotherDefinition, and `found` names the graph.
 
@@ -41,7 +41,7 @@ inputs = [{ name = "run", type = "TaskRunRef" }, { name = "scope", type = "Cance
 outcomes = [
   "Applied",
   "AlreadyInTargetState",
-  { name = "NotApplied", reasons = ["CommandIdReused", "CancelRefusedTaskRunning", "TaskRunIsStepOfWorkflowRun", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotApplied", reasons = ["CommandIdReused", "CancelRefusedTaskRunning", "TaskRunIsStepOfWorkflowRun", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -95,7 +95,7 @@ inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "run
 outcomes = [
   "Applied",
   "AlreadyInTargetState",
-  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -149,7 +149,7 @@ inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "rea
 outcomes = [
   "Applied",
   "AlreadyInTargetState",
-  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -203,7 +203,7 @@ inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "rea
 outcomes = [
   "Applied",
   "AlreadyInTargetState",
-  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -257,7 +257,7 @@ inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "qua
 outcomes = [
   "Applied",
   "AlreadyInTargetState",
-  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "NotQuarantined", "QuarantineNotCurrent", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "NotQuarantined", "QuarantineNotCurrent", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -311,7 +311,7 @@ inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "run
 outcomes = [
   "Applied",
   "AlreadyInTargetState",
-  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -365,7 +365,7 @@ inputs = [{ name = "run", type = "DurableRunRef" }, { name = "window", type = "d
 outcomes = [
   "EndRequestRecorded",
   "EarlierEndRequestKept",
-  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -417,7 +417,7 @@ blocking = true
 inputs = [{ name = "run", type = "DurableRunRef" }, { name = "version", type = "version number", bound = "1..32,767" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
 outcomes = [
   "VersionMoveRecorded",
-  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotApplied", reasons = ["CommandIdReused", "CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"

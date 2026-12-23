@@ -587,6 +587,7 @@ export const limitLoad = {
     {
       "name": "per_customer",
       "runs": 40,
+      "workflow_runs": 3,
       "wait": {
         "kind": "MEASURED",
         "p50_ms": 86,
@@ -605,6 +606,7 @@ export const limitLoad = {
     {
       "name": "burst",
       "runs": 40,
+      "workflow_runs": 3,
       "wait": {
         "kind": "NO_CLAIM"
       },
@@ -901,6 +903,14 @@ export const quarantinedDurableRun = {
     "quarantine_reason": "JOURNAL_MISMATCH",
     "quarantine_detail": "step 2: the record has the task step \"assess_claim\", and the code now has the task step \"review_claim\"",
     "quarantine_step_seq": 2,
+    "quarantine_code_now": {
+      "does": "MAKES_CALL",
+      "kind": "QUEUED_TASK",
+      "name": "review_claim",
+      "version": null,
+      "stopped_steps": [],
+      "stopped_step_count": 0
+    },
     "quarantine_id": 11,
     "quarantined_at": "2026-12-23T04:28:40Z",
     "wait_summary": null,
@@ -1224,6 +1234,7 @@ export const waitingGraphRun = {
     "quarantine_reason": null,
     "quarantine_detail": null,
     "quarantine_step_seq": null,
+    "quarantine_code_now": null,
     "quarantine_id": null,
     "quarantined_at": null,
     "wait_summary": "waiting on a quarantined child run wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
@@ -1485,6 +1496,7 @@ export const failedRun = {
     "quarantine_reason": null,
     "quarantine_detail": null,
     "quarantine_step_seq": null,
+    "quarantine_code_now": null,
     "quarantine_id": null,
     "quarantined_at": null,
     "wait_summary": null,

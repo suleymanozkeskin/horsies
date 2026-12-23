@@ -8,7 +8,6 @@ import type { DomainRefusalRecord, RefusalRecord, WireJson, WireJsonObject } fro
 import { makeErr, makeOk } from "../api/outcomes.ts";
 import { runEndKindOf } from "./end_kind.ts";
 import type { SchemaFailure } from "./schema.ts";
-import { brand } from "./types.ts";
 import type {
   RetryableBuiltInCode,
   CallerTransactionCode,
@@ -321,6 +320,7 @@ export interface RefusalIdMakers {
   quarantineId(text: string): QuarantineId;
   quarantineIdFromParts(eventSeq: bigint, workflowRunUuid?: string): QuarantineId;
   workflowRunUuid(id: WorkflowRunId): string;
+  feedPosition(text: string): FeedPosition;
 }
 
 let idMakers: RefusalIdMakers | null = null;
@@ -335,15 +335,6 @@ function reqIdMakers(): RefusalIdMakers {
   }
 
   return idMakers;
-}
-
-function makeFeedPositionInline(text: string): FeedPosition {
-  return Object.freeze({
-    [brand]: "FeedPosition" as const,
-    toText(): string {
-      return text;
-    },
-  });
 }
 
 function isWireObj(val: WireJson | undefined): val is WireJsonObject {
@@ -744,7 +735,13 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
         detail,
       };
     case "ATTEMPT_LOST_CLAIM":
-      return { kind: "DEFECT", wireCode: "ATTEMPT_LOST_CLAIM", subject, detail };
+      return {
+        kind: "ATTEMPT_LOST_CLAIM",
+        code: "ATTEMPT_LOST_CLAIM",
+        retry: "NEVER",
+        subject,
+        detail,
+      };
     case "OUTPUT_AFTER_LIMIT":
       return { kind: "DEFECT", wireCode: "OUTPUT_AFTER_LIMIT", subject, detail };
     case "INLINE_STEP_HAS_NO_OUTPUT":
@@ -831,7 +828,7 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
         retry: "NEVER",
         subject,
         detail,
-        lowestPosition: makeFeedPositionInline(recordText(recordObject(p, "lowest_position"), "text")),
+        lowestPosition: reqIdMakers().feedPosition(recordText(recordObject(p, "lowest_position"), "text")),
       };
 
     case "ID_RANGE_CLOSED":
