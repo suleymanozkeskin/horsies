@@ -56,6 +56,13 @@ fn short_timing_recovery() -> RecoveryConfig {
     }
 }
 
+/// The settle span that a worker of [`short_timing_recovery`] registers.
+fn short_settle_span() -> Duration {
+    WorkerLivenessTiming::from_recovery_config(&short_timing_recovery())
+        .expect("a valid timing")
+        .settle_span()
+}
+
 /// The manifest of a worker of [`short_timing_recovery`] whose child idles.
 fn short_timing_manifest(
     database: &TestDatabase,
@@ -111,6 +118,7 @@ async fn scene_with_a_begun_attempt_of_a_beating_worker() -> Scene {
         Duration::from_micros(short_timing_recovery().death_span_micros()),
     )
     .await;
+    crate::test_support::set_settle_spans(database.url(), short_settle_span()).await;
     begin_the_run_on(&database, &pool, lost_worker_id, run).await;
     let serving = RunningWorker::start(
         short_timing_manifest(&database, Path::new(&directory.file("serving.pid"))),
@@ -232,9 +240,7 @@ async fn the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_
     let recovery = short_timing_recovery();
     let death_span = Duration::from_micros(recovery.death_span_micros());
     assert_eq!(death_span, Duration::from_secs(10));
-    let settle_span = WorkerLivenessTiming::from_recovery_config(&recovery)
-        .expect("a valid timing")
-        .settle_span();
+    let settle_span = short_settle_span();
     assert_eq!(settle_span, Duration::from_secs(6));
     let both_spans = death_span + settle_span;
     let dead_since = beat_while_the_serving_worker_observes(&scene).await;
