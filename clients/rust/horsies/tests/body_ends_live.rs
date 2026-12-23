@@ -689,6 +689,7 @@ fn second_attempt() -> Retry<NoError> {
             BuiltInCode::TaskStuck,
             BuiltInCode::TaskBlockedEventLoop,
             BuiltInCode::AttemptCrashedItsChildProcess,
+            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
         ])
 }
 
