@@ -2863,6 +2863,65 @@ mod tests {
         fx.db.drop().await;
     }
 
+    /// Ends `run` as completed and gives the time from which it held a place of
+    /// its run limit, as the ended run keeps it.
+    async fn place_time_after_the_end(fx: &WakeUpFixture, run: Uuid) -> Option<DateTime<Utc>> {
+        let client = fx.db.client();
+        let ended: String = client
+            .query_one(
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&run, &fx.period_class_id],
+            )
+            .await
+            .expect("end the run")
+            .get(0);
+        assert_eq!(ended, "ENDED");
+        client
+            .query_one(
+                "SELECT limit_place_taken_at FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the ended run")
+            .get(0)
+    }
+
+    /// An ended run keeps the time from which it held its place, so the load of
+    /// a limit over time counts it. A run that got its place from the end of
+    /// another run has a later time; a run that ended in the line has none, and
+    /// neither has a run with no limit.
+    #[tokio::test]
+    async fn an_ended_run_keeps_the_time_from_which_it_held_a_place_of_its_run_limit() {
+        let fx = setup_wake_up_fixture().await;
+        let limited = || Some(DeclaredRunLimitBinding::whole("wu.wait_one"));
+        let form = WorkflowForm::DurableFunction;
+        let holder = start_run(&fx, "wu.limited", form, None, None, limited()).await;
+        let next = start_run(&fx, "wu.limited", form, None, None, limited()).await;
+        let in_line = start_run(&fx, "wu.limited", form, None, None, limited()).await;
+        let unlimited = start_run(&fx, "wu.unlimited", form, None, None, None).await;
+        let held_since: DateTime<Utc> = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT taken_from FROM horsies.horsies_run_limit_places WHERE holder_id = $1",
+                &[&holder],
+            )
+            .await
+            .expect("read the place of the holder")
+            .get(0);
+
+        assert_eq!(place_time_after_the_end(&fx, in_line).await, None);
+        assert_eq!(place_time_after_the_end(&fx, unlimited).await, None);
+        assert_eq!(
+            place_time_after_the_end(&fx, holder).await,
+            Some(held_since)
+        );
+        let next_held_since = place_time_after_the_end(&fx, next)
+            .await
+            .expect("the next run held the place");
+        assert!(next_held_since > held_since, "{next_held_since}");
+    }
+
     #[tokio::test]
     async fn blamed_crashes_quarantine_at_crash_limit_while_transient_db_errors_never_count() {
         // Verify transient SQLSTATE classification first.

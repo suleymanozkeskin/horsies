@@ -35,6 +35,8 @@ use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, InvalidDurableCall, RecordSlot,
     WorkflowRunOrigin,
 };
+use crate::workflow_engine::quarantine::detail::DetailText;
+use crate::workflow_engine::quarantine::live_call::CodeAtStep;
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, UnreadableRecord};
 
 /// A context call began while another call of the same body runs.
@@ -328,7 +330,13 @@ impl ContextCell {
                     call.text()
                 );
                 Err(self.keep(EndingFailure::Quarantine(
-                    QuarantineDetail::journal_mismatch(step_seq, &text),
+                    QuarantineDetail::journal_mismatch(
+                        step_seq,
+                        &text,
+                        CodeAtStep::LeftNoRecord {
+                            call: DetailText::cut(call.text()),
+                        },
+                    ),
                 )))
             }
             Some(_) | None => seen,

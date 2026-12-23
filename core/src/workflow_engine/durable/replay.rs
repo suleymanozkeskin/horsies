@@ -34,12 +34,15 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
-use crate::workflow_engine::durable::replay_words::{another_call, another_input, returned_at};
+use crate::workflow_engine::durable::replay_words::{
+    another_call, another_input, code_at_step, returned_at,
+};
 use crate::workflow_engine::durable::{
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
     DurableStepState, DurableSuspendSignal,
 };
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+use crate::workflow_engine::quarantine::live_call::CodeAtStep;
 use crate::workflow_engine::quarantine::{
     render_quarantine_detail, NextCall, QuarantineDetail, UnreadableRecord,
 };
@@ -104,6 +107,12 @@ pub fn compute_sleep_input_digest(target: &GraphTimerTarget) -> Uuid {
 /// The identity of a recorded value of `record`: the call has no name, so every
 /// one has this target name in its metadata.
 pub const USER_RECORD_NAME: &str = "record";
+
+/// The identity of a recorded time of `now`.
+pub const NOW_NAME: &str = "now";
+
+/// The identity of a recorded id of `new_id`.
+pub const NEW_ID_NAME: &str = "new_id";
 
 /// The plain payload of a recorded patch marker: the patch applies to the
 /// run that recorded it.
@@ -697,7 +706,11 @@ impl ReplayCursor {
         if let Some((&unconsumed_seq, step)) = self.recorded_steps.range(self.next_seq..).next() {
             return Err(ReplayMismatch::of(
                 unconsumed_seq,
-                QuarantineDetail::journal_mismatch(unconsumed_seq, &returned_at(step)),
+                QuarantineDetail::journal_mismatch(
+                    unconsumed_seq,
+                    &returned_at(step),
+                    CodeAtStep::Returned,
+                ),
             ));
         }
         Ok(())
@@ -923,13 +936,13 @@ fn verify_replay_match(
     if !is_recorded_call(seq, op, recorded)? {
         return Err(ReplayMismatch::of(
             seq,
-            QuarantineDetail::journal_mismatch(seq, &another_call(recorded, op)),
+            QuarantineDetail::journal_mismatch(seq, &another_call(recorded, op), code_at_step(op)),
         ));
     }
     match op.input_digest() {
         Some(live) if recorded.input_digest != Some(live) => Err(ReplayMismatch::of(
             seq,
-            QuarantineDetail::step_input_changed(seq, &another_input(op)),
+            QuarantineDetail::step_input_changed(seq, &another_input(op), code_at_step(op)),
         )),
         Some(_) | None => Ok(()),
     }
@@ -977,9 +990,9 @@ fn is_recorded_call(
         DurableReplayOp::Patch { patch_id } => {
             is_record_of(seq, DurableRecordSubtype::Patch, patch_id, recorded)
         }
-        DurableReplayOp::Now => is_record_of(seq, DurableRecordSubtype::Now, "now", recorded),
+        DurableReplayOp::Now => is_record_of(seq, DurableRecordSubtype::Now, NOW_NAME, recorded),
         DurableReplayOp::NewId => {
-            is_record_of(seq, DurableRecordSubtype::NewId, "new_id", recorded)
+            is_record_of(seq, DurableRecordSubtype::NewId, NEW_ID_NAME, recorded)
         }
         DurableReplayOp::SegmentRefusal => is_record_of(
             seq,
