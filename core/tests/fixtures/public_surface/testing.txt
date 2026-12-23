@@ -9,6 +9,8 @@ use CrashPoint
 use CreateTestRuntime
 use DEFAULT_WAKE_UP_CRASH_LIMIT
 use DatabaseStepStandIn
+use FaultNotMet
+use FaultsNotMet
 use GuardRefusal
 use RUN_UNTIL_IDLE_STEPS_MAXIMUM
 use RUN_UNTIL_IDLE_STEPS_MINIMUM
