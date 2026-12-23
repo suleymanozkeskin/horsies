@@ -815,6 +815,8 @@ pub(crate) struct StepView {
     /// The task of its task run, or the workflow of the run that it started
     /// or signalled.
     pub name: Option<String>,
+    /// The name of the value that a publish step published.
+    pub published_name: Option<String>,
     /// The segment of a durable function that recorded it.
     pub segment: Option<i32>,
     pub turn: StepTurnView,
@@ -850,6 +852,7 @@ impl StepView {
             kind: step_kind_text(step.kind),
             state: step_state_text(step.state),
             name: step.name.clone(),
+            published_name: step.published_name.clone(),
             segment: step.segment,
             turn: StepTurnView::of(step, turns),
             wait_members: step.wait_members.clone(),
