@@ -926,7 +926,7 @@ impl NoWaitApp {
         unimplemented!("API design crate")
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
-    pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::NoWaitOutcome {
+    pub fn repeat<M: NoWaitRepeatable>(&self, maybe: M) -> M::NoWaitOutcome {
         unimplemented!("API design crate")
     }
     pub fn cancel<R: RunRef>(

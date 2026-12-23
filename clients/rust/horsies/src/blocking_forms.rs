@@ -1316,7 +1316,7 @@ impl NoWaitApp {
             .run("NoWaitApp::published", self.inner.published(run, value))
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
-    pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::NoWaitOutcome {
+    pub fn repeat<M: NoWaitRepeatable>(&self, maybe: M) -> M::NoWaitOutcome {
         self.runtime
             .run("NoWaitApp::repeat", self.inner.repeat(maybe))
     }
