@@ -109,7 +109,9 @@
 --   then in-flight rows in table and key order. Newly inserted rows with fresh
 --   ids and shared id-range locks (never waited on by writers) do not contend.
 --   A tried lock never waits (the close's id range lock, the feed sequencer
---   lock, the app outbox relay lock), so it stays outside this order.
+--   lock, the app outbox relay lock, and the claim of an attempt that a call
+--   of the attempt holds as its last lock before COMMIT), so it stays outside
+--   this order.
 ------------------------------------------------------------------------------------------------------------------------
 -- Trace hierarchy identity helpers
 ------------------------------------------------------------------------------------------------------------------------

@@ -1726,6 +1726,7 @@ pub mod signal_or_start_reason_misses_key_kept_forever {
             N::RunLimitFull(_) => "limit",
             N::SignalBufferFull(_) => "buffer",
             N::SignalDedupKeyConflict(_) => "dedup",
+            N::AttemptLostClaim(_) => "late",
             N::InvalidCall(_) => "invalid",
             N::DeployError(_) => "deploy",
             N::TransientError(_) => "transient",

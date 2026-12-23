@@ -34,21 +34,26 @@ from ._outcomes import (
     InputReadOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome,
     KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome, LimitRunsOutcome, LimitStateOutcome, ListRunsOutcome,
     LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted,
-    MoveToVersionOutcome, NoStopRequest, NoWaitMoveToVersionOutcome, NoWaitRequestEndOutcome,
-    NoWaitTaskCancelOutcome, NoWaitUnblockOutcome, NoWaitWorkflowCommandOutcome, NodeEndHooksReadOutcome,
-    NodeReadOutcome, Ok, OutboxInstallOutcome, OutboxRerunKeyedOutcome, OutboxRerunOutcome,
-    OutboxSendBatchKeyedOutcome, OutboxSendBatchOutcome, OutboxSendKeyedOutcome, OutboxSendOutcome,
-    OutboxSignalOrStartOutcome, OutboxSignalOutcome, OutboxStartBatchKeyedOutcome, OutboxStartBatchOutcome,
-    OutboxStartKeyedOutcome, OutboxStartOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome,
-    QueueCommandOutcome, QueueStateOutcome, RecordedKeyedSendOutcome, RecordedKeyedStartOutcome,
-    RecordedMoveToVersionOutcome, RecordedPublishedOutcome, RecordedRequestEndOutcome, RecordedSendOutcome,
-    RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome, RecordedStateOutcome,
-    RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome,
-    RepeatBatchSendOutcome, RepeatBatchStartOutcome, RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome,
-    RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome,
-    RerunHeldAnswer, RerunKeyedHeldAnswer, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome,
-    ScheduleFireOutcome, ScheduleFiresOutcome, SchedulePauseOutcome, ScheduleRemoveOutcome, ScheduleStateOutcome,
-    Second, SendBatchHeldAnswer, SendBatchKeyedHeldAnswer, SendHeldAnswer, SendKeyedHeldAnswer, SendOutcome,
+    MoveToVersionOutcome, NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome,
+    NoWaitDedupSignalOrStartOutcome, NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome,
+    NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome, NoWaitKeyedStartOutcome, NoWaitMoveToVersionOutcome,
+    NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
+    NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome, NoWaitSendOutcome,
+    NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome, NoWaitTaskCancelOutcome,
+    NoWaitUnblockOutcome, NoWaitWorkflowCommandOutcome, NodeEndHooksReadOutcome, NodeReadOutcome, Ok,
+    OutboxInstallOutcome, OutboxRerunKeyedOutcome, OutboxRerunOutcome, OutboxSendBatchKeyedOutcome,
+    OutboxSendBatchOutcome, OutboxSendKeyedOutcome, OutboxSendOutcome, OutboxSignalOrStartOutcome,
+    OutboxSignalOutcome, OutboxStartBatchKeyedOutcome, OutboxStartBatchOutcome, OutboxStartKeyedOutcome,
+    OutboxStartOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome,
+    QueueStateOutcome, RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedMoveToVersionOutcome,
+    RecordedPublishedOutcome, RecordedRequestEndOutcome, RecordedSendOutcome, RecordedSignalOrStartOutcome,
+    RecordedSignalOutcome, RecordedStartOutcome, RecordedStateOutcome, RecordedTaskCancelOutcome,
+    RecordedUnblockOutcome, RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome,
+    RepeatBatchStartOutcome, RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome,
+    RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RerunHeldAnswer,
+    RerunKeyedHeldAnswer, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome,
+    ScheduleFiresOutcome, SchedulePauseOutcome, ScheduleRemoveOutcome, ScheduleStateOutcome, Second,
+    SendBatchHeldAnswer, SendBatchKeyedHeldAnswer, SendHeldAnswer, SendKeyedHeldAnswer, SendOutcome,
     SetMaxOpenOutcome, Seventh, SignalHeldAnswer, SignalOrStartHeldAnswer, SignalOrStartOutcome, SignalOutcome,
     Sixth, StartBatchHeldAnswer, StartBatchKeyedHeldAnswer, StartHeldAnswer, StartKeyedHeldAnswer, StartOutcome,
     StateReadOutcome, StepEndHooksReadOutcome, StepOutcome, StepReadOutcome, StepsReadOutcome, StopRequested,
@@ -408,135 +413,136 @@ class Ops:
 class NoWaitApp:
     """The calls that do not wait for another run: `attempt.app` is this app (a body must not hold a seat to wait).
     `Horsies` has every one of them and adds waits, reruns, transactions and the sub-surfaces. The
-    bound of a lost write is the `give_up_after` of the app."""
+    bound of a lost write is the `give_up_after` of the app. A call of an attempt commits only
+    while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written."""
     def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
-    ) -> SendOutcome[TaskRunRef[In, T, E]]:
+    ) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
     def send_keyed[In, T, E](
         self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
-    ) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
+    ) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `SAME_CALL_AGAIN`: the same call again is safe."""
     def send_batch[In, T, E](
         self, task: Task[In, T, E], items: Sequence[SendItem[In]]
-    ) -> BatchSendOutcome[TaskRunRef[In, T, E]]:
+    ) -> NoWaitBatchSendOutcome[TaskRunRef[In, T, E]]:
         """Sends 1 to 1,000 unkeyed items in one transaction."""
     def send_batch_keyed[In, T, E](
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
-    ) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
+    ) -> NoWaitKeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
         """Sends 1 to 1,000 keyed items in one transaction."""
     @overload
     def start[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> StartOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> NoWaitStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start[In, T](
         self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> StartOutcome[GraphRunRef[In, T]]: ...
+    ) -> NoWaitStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> NoWaitKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T](
         self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
+    ) -> NoWaitKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_batch[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]],
-    ) -> BatchStartOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> NoWaitBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_batch[In, T](
         self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
-    ) -> BatchStartOutcome[GraphRunRef[In, T]]: ...
+    ) -> NoWaitBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_batch_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]],
-    ) -> KeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> NoWaitKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_batch_keyed[In, T](
         self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]
-    ) -> KeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
+    ) -> NoWaitKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None, dedup_key: None = None,
-    ) -> SignalOutcome[SignalSent]:
+    ) -> NoWaitSignalOutcome[SignalSent]:
         """With no dedup key, a lost reply gives `MaybeSignaled` with `retry` `ONLY_AS_REPEAT`."""
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None, dedup_key: str,
-    ) -> DedupSignalOutcome[SignalSent]:
+    ) -> NoWaitDedupSignalOutcome[SignalSent]:
         """With a dedup key, a lost reply gives `MaybeSignaled` with `retry` `SAME_CALL_AGAIN`."""
     @overload
     def signal[R](
         self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None = None, dedup_key: None = None,
-    ) -> SignalOutcome[SignalAwaitingReply[R]]:
+    ) -> NoWaitSignalOutcome[SignalAwaitingReply[R]]:
         """A signal with a reply type goes only to a durable-function run."""
     @overload
     def signal[R](
         self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None = None, dedup_key: str,
-    ) -> DedupSignalOutcome[SignalAwaitingReply[R]]: ...
+    ) -> NoWaitDedupSignalOutcome[SignalAwaitingReply[R]]: ...
     @overload
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: None = None,
-    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+    ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
         dedup_key: None = None,
-    ) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    ) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
     @overload
     def signal_or_start[In, T, E, R](
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
         match_key: str | None = None, dedup_key: None = None,
-    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str,
-    ) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    ) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
         dedup_key: str,
-    ) -> DedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    ) -> NoWaitDedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
     @overload
     def signal_or_start[In, T, E, R](
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
         match_key: str | None = None, dedup_key: str,
-    ) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    ) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def repeat[R](
         self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]
-    ) -> RepeatSendOutcome[R]:
+    ) -> NoWaitRepeatSendOutcome[R]:
         """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
         request now. A lost write with a key is repaired by the same call again."""
     @overload
     def repeat[R](
         self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]
-    ) -> RepeatBatchSendOutcome[R]: ...
+    ) -> NoWaitRepeatBatchSendOutcome[R]: ...
     @overload
     def repeat[R](
         self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat]
-    ) -> RepeatStartOutcome[R]: ...
+    ) -> NoWaitRepeatStartOutcome[R]: ...
     @overload
     def repeat[R](
         self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat]
-    ) -> RepeatBatchStartOutcome[R]: ...
+    ) -> NoWaitRepeatBatchStartOutcome[R]: ...
     @overload
     def repeat[S](
         self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]
-    ) -> RepeatSignalOutcome[S]: ...
+    ) -> NoWaitRepeatSignalOutcome[S]: ...
     @overload
     def state(self, run: AnyTaskRunRef) -> StateReadOutcome[TaskRunState]: ...
     @overload
@@ -607,6 +613,104 @@ class Horsies(NoWaitApp):
     def feed(self) -> Feed: ...
     @property
     def ops(self) -> Ops: ...
+    def send[In, T, E](
+        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+        queue: Queue | None = None,
+    ) -> SendOutcome[TaskRunRef[In, T, E]]: ...
+    def send_keyed[In, T, E](
+        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+        queue: Queue | None = None,
+    ) -> KeyedSendOutcome[TaskRunRef[In, T, E]]: ...
+    def send_batch[In, T, E](
+        self, task: Task[In, T, E], items: Sequence[SendItem[In]]
+    ) -> BatchSendOutcome[TaskRunRef[In, T, E]]: ...
+    def send_batch_keyed[In, T, E](
+        self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
+    ) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    def start[In, T, E](
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> StartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    def start[In, T](
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> StartOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    def start_keyed[In, T, E](
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    def start_keyed[In, T](
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    def start_batch[In, T, E](
+        self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]],
+    ) -> BatchStartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    def start_batch[In, T](
+        self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
+    ) -> BatchStartOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    def start_batch_keyed[In, T, E](
+        self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]],
+    ) -> KeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    def start_batch_keyed[In, T](
+        self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]
+    ) -> KeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    def signal(  # pyright: ignore[reportOverlappingOverload]
+        self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None, dedup_key: None = None,
+    ) -> SignalOutcome[SignalSent]: ...
+    @overload
+    def signal(  # pyright: ignore[reportOverlappingOverload]
+        self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None, dedup_key: str,
+    ) -> DedupSignalOutcome[SignalSent]: ...
+    @overload
+    def signal[R](
+        self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None = None, dedup_key: None = None,
+    ) -> SignalOutcome[SignalAwaitingReply[R]]: ...
+    @overload
+    def signal[R](
+        self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None = None, dedup_key: str,
+    ) -> DedupSignalOutcome[SignalAwaitingReply[R]]: ...
+    @overload
+    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
+        match_key: str | None = None, dedup_key: None = None,
+    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    @overload
+    def signal_or_start[In, T](
+        self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
+        dedup_key: None = None,
+    ) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    @overload
+    def signal_or_start[In, T, E, R](
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
+        match_key: str | None = None, dedup_key: None = None,
+    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    @overload
+    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
+        match_key: str | None = None, dedup_key: str,
+    ) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    @overload
+    def signal_or_start[In, T](
+        self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
+        dedup_key: str,
+    ) -> DedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    @overload
+    def signal_or_start[In, T, E, R](
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
+        match_key: str | None = None, dedup_key: str,
+    ) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def rerun[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str

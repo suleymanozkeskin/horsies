@@ -124,6 +124,11 @@ code = "COMMAND_ON_OWN_RUN"
 retry = "AFTER_CALL_CHANGE"
 meaning = "A run cannot command itself; return or end from its body."
 
+[reason.AttemptLostClaim]
+code = "ATTEMPT_LOST_CLAIM"
+retry = "NEVER"
+meaning = "Only from attempt.app: the attempt that made the call ended or lost its claim before the call committed. Nothing was written."
+
 [reason.NotQuarantined]
 code = "NOT_QUARANTINED"
 retry = "NEVER"
@@ -350,7 +355,6 @@ ScheduleNameTaken = "an outcome (the other fact of schedules.create; the name ac
 SignalRefusedWorkflowRunEnded = "RunAlreadyEnded is the one name for an ended run"
 GraphRunRefusesEndRequest = "request_end takes a DurableRunRef: a GraphRunRef there is a type error, and a DurableRunRef made from the id of a graph run answers RunOfAnotherDefinition"
 VersionMoveOfGraphRun = "move_to_version takes a DurableRunRef: the same rule as GraphRunRefusesEndRequest"
-AttemptLostClaim = "publish and output.write give no outcome; horsies records the failure and the worker stops a lost attempt"
 OutputAfterLimit = "output.write gives no outcome; horsies records the failure"
 InlineStepHasNoOutput = "output.write gives no outcome; horsies records the failure"
 SignalAlreadyReplied = "ctx.reply returns nothing; a second reply to one signal is a defect that stops the run"

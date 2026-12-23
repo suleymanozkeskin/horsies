@@ -213,7 +213,8 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
 
     /// Runs the operation as the attempt of `handle`, in this process. An
     /// operation that answers other refusals to an attempt than to the app
-    /// (a command on a run: `COMMAND_ON_OWN_RUN`) runs as its attempt form.
+    /// (a command on a run: `COMMAND_ON_OWN_RUN`) runs as its attempt form. An
+    /// operation that writes commits nothing after the attempt lost its claim.
     ///
     /// Errors: the refusal of the call. A defect panics with a
     /// [`HorsiesDefect`] payload.
@@ -221,7 +222,12 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(self))
+        Box::pin(async move {
+            match Self::KIND {
+                WireCallKind::Write => handle.run_writing_call(self).await,
+                WireCallKind::Read => handle.run_here(self).await,
+            }
+        })
     }
 }
 
