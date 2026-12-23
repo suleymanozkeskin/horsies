@@ -127,10 +127,9 @@ pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 ///   the next `ANALYZE` of the table. Without this setting, such a plan can be a
 ///   whole-table read that goes on after the table has grown. A table without a
 ///   useful index is still read whole, so such a table must stay small.
-///   Two statements do not keep the rule yet, with or without the setting: the
-///   timer scan of paused queues and the count of claimed entries for a new permit
-///   pool have no index condition on the wake-up queue. They walk its primary key
-///   with this setting: 22 and 14 ms at 100,000 entries, 15 and 3 ms without it.
+///   One known statement does not keep the rule, with or without the setting: the
+///   fleet read of the claimed and parked attempts, 3.6 ms at 100,000 waiting
+///   attempts.
 ///   Measured: one claim over 40 routes, plan made on a queue of one row, then
 ///   20,000 due attempts and no `ANALYZE`, PostgreSQL 18.7, median of 9 claims:
 ///   107 to 111 ms without the setting, 1.1 to 1.3 ms with it. After an `ANALYZE`:
@@ -880,6 +879,25 @@ impl CorePool {
     /// pool is built.
     pub(crate) fn on_checkout_runtime(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
         CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime)
+    }
+
+    /// A pool of one connection beside this one: the same server, settings and
+    /// bounds. Does no I/O. Its connection opens at the first checkout, on the
+    /// runtime of that checkout, and closes when the pool drops. For work that
+    /// must not wait for a connection of this pool.
+    pub(crate) fn one_connection_beside(&self) -> CorePool {
+        let plan = PoolPlan {
+            sizing: PoolSizing {
+                size: NonZeroU32::MIN,
+                reserve: Reserve::NoReserve,
+                kept_open: KeptOpen::NoConnections,
+            },
+            ..self.plan
+        };
+        CorePool::on_checkout_runtime(plan, Arc::clone(&self.connect))
+            .with_loop_work(self.deadlines.loop_work)
+            .with_unit_bound(self.deadlines.caller_unit)
+            .counting_evictions_in(Arc::clone(&self.evictions))
     }
 
     /// [`CorePool::new`] with the connections on `home`.
