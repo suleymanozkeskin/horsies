@@ -1,14 +1,13 @@
 # clients/python/examples/acme/scenarios/seed.py
 """Create the demo database, the `acme_*` tables, and the catalog.
 
-Run once before anything else:
+Run it once before the worker:
 
     uv run python -m examples.acme.scenarios seed
 
-The catalog is deterministic: the same SKUs, names, prices, and stock every
-time. The last few SKUs are seeded with zero stock — those are the
-discontinued lines the shortfall draw routes orders to, which is how an
-`INSUFFICIENT_STOCK` failure comes from the database rather than from a script.
+The catalog is the same each time: SKUs, names, prices, and stock. The last few
+SKUs have zero stock. The shortfall draw sends orders to them, so an
+`INSUFFICIENT_STOCK` failure comes from the database.
 """
 
 from __future__ import annotations
@@ -54,12 +53,12 @@ def _catalog() -> tuple[list[Product], list[StockLevel]]:
 
 def run() -> int:
     """Prepare the database. Returns a process exit code."""
-    heading('Acme Clothing — seed')
+    heading('Acme Clothing: seed')
     say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
 
     match store.ensure_database():
         case Err(error):
-            say(f'cannot reach PostgreSQL: {error.operation} — {error.message}')
+            say(f'cannot reach PostgreSQL: {error.operation}: {error.message}')
             return 1
         case Ok(created):
             say(
@@ -87,11 +86,10 @@ def run() -> int:
                 f'(zero stock), {tuning.CATALOG_STOCK_PER_SKU} units each'
             )
 
-    heading('next')
-    bullet('start the four processes from the repository root:')
-    bullet('  uv run horsies worker examples.acme.app:app --profile default')
-    bullet('  uv run horsies scheduler examples.acme.app:app')
-    bullet('  uv run horsies web examples.acme.app:app --enable-actions')
-    bullet('  uv run python -m examples.acme.scenarios steady')
+    heading('next, from clients/python')
+    bullet('uv run horsies worker examples.acme.app:app')
+    bullet('uv run --extra web uvicorn examples.acme.web:site --host 127.0.0.1 --port 8600')
+    bullet('uv run python -m examples.acme.scenarios pause-disabled')
+    bullet('uv run python -m examples.acme.scenarios steady')
     bullet(f'then open {WEB_BASE_URL}')
     return 0

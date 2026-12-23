@@ -3,75 +3,53 @@
 
     allocate_warehouse -> release_stock
 
-Short on purpose. It exists because stock movement that is not an order needs
-somewhere to live, and because `allocate_warehouse` is a real decision — which
-site to draw from — that the order path makes implicitly when it reserves.
-
-The release is the second half of a transfer: units held at the source site are
-handed back to available stock once the destination has been chosen.
+Pick the warehouse to draw from, then hand the units back to available stock.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from dataclasses import dataclass
+from typing import Final
 
-from horsies import (
-    Horsies,
-    OnError,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
-)
+import horsies
+from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 
-from ..app import app
 from ..domain import StockRelease
-from ..tasks.inventory import release_stock
-from ..tasks.orders import allocate_warehouse
+from ..tasks.inventory import ReleaseStockInput, release_stock
+from ..tasks.orders import AllocateWarehouseInput, allocate_warehouse
+from . import WORKFLOW_DEADLINE
 
 
-class WarehouseTransfer(WorkflowDefinition[StockRelease]):
-    """Allocate a destination, then free the source's hold."""
-
-    name = 'warehouse_transfer'
-    definition_key = 'acme.warehouse_transfer.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        sku: str,
-        quantity: int,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[StockRelease]:
-        """Build a fresh spec for one transfer."""
-        allocate = TaskNode(
-            function=allocate_warehouse,
-            kwargs={'sku': sku, 'quantity': quantity},
-            node_id='allocate_warehouse',
-        )
-        release = TaskNode(
-            function=release_stock,
-            kwargs={'sku': sku, 'quantity': quantity},
-            waits_for=[allocate],
-            node_id='release_stock',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[allocate, release],
-            on_error=OnError.FAIL,
-            output=release,
-        )
+@dataclass(frozen=True)
+class TransferParams:
+    sku: str
+    quantity: int
 
 
-_CHECK_SKU: Final[str] = 'ACME-SKU-0001'
+_CHECK_PARAMS: Final[TransferParams] = TransferParams(sku='ACME-SKU-0001', quantity=5)
 
 
-@app.check_workflow_builder(cases=[{'sku': _CHECK_SKU, 'quantity': 5}])
-def build_warehouse_transfer(
-    *,
-    sku: str,
-    quantity: int,
-) -> WorkflowSpec[StockRelease]:
-    """Build the transfer DAG."""
-    return WarehouseTransfer.build_with(app, sku=sku, quantity=quantity)
+@horsies.graph(
+    'warehouse_transfer',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=WORKFLOW_DEADLINE,
+    check_inputs=(_CHECK_PARAMS,),
+)
+def warehouse_transfer(
+    g: GraphBuilder,
+    params: TransferParams,
+) -> GraphEnd[StockRelease]:
+    """Transfer units of one SKU."""
+    allocate = g.task(
+        'allocate_warehouse',
+        allocate_warehouse,
+        AllocateWarehouseInput(sku=params.sku, quantity=params.quantity),
+    )
+    release = g.task(
+        'release_stock',
+        release_stock,
+        ReleaseStockInput(sku=params.sku, quantity=params.quantity),
+        waits_for=AllOf(allocate),
+    )
+    return g.end(output=release, completes_when=AllOf(release))

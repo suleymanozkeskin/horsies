@@ -1,135 +1,130 @@
 # clients/python/examples/acme/tasks/returns.py
-"""The returns desk: receive, inspect, and either restock or write off.
+"""The returns desk: receive, inspect, and then restock or write off.
 
-`inspect_item` is where the pause story starts. When it finds damage it
-returns a `DAMAGED_ITEM` error, and because `returns_review` is declared with
-`OnError.PAUSE`, the whole workflow stops there and waits for a person — no new
-nodes start, and the run sits PAUSED with the reason readable in the node.
-
-`restock_or_writeoff` sets `allow_failed_dependencies=True`, so once the run is resumed
-it executes on either branch: it reads the inspection's `TaskOutcome` and writes
-the item off when it is damaged, or returns it to stock when it is not.
+`inspect_item` returns `DamagedItem` when it finds damage.
+`restock_or_writeoff` does what its input says.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
+import horsies
 from horsies import (
+    Attempt,
     Err,
-    Failed,
+    Execution,
     Ok,
-    OperationalCode,
-    Result,
-    RetryPolicy,
-    Succeeded,
-    TaskError,
-    TaskOutcome,
+    TaskResult,
 )
 
 from .. import simulate, store, tuning
-from ..app import QUEUE_FULFILLMENT, app
 from ..domain import (
-    DAMAGED_ITEM,
-    RETURN_NOT_FOUND,
+    DamagedItem,
     Inspection,
+    InspectionError,
     RestockDecision,
     ReturnCase,
+    ReturnNotFound,
     ReturnReceipt,
+    SettleAction,
+    StoreUnavailable,
 )
-from . import store_failure
+from ..queues import QUEUE_FULFILLMENT
+from . import CRASH_RETRY, ISOLATED_TASK_TIMEOUT, store_failure
 
 
-@app.task(
+@dataclass(frozen=True)
+class ReceiveReturnInput:
+    return_id: str
+    order_id: str
+    sku: str
+    quantity: int
+
+
+@horsies.task(
     'receive_return',
+    execution=Execution.ISOLATED,
+    timeout=ISOLATED_TASK_TIMEOUT,
     queue=QUEUE_FULFILLMENT,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def receive_return(
-    *,
-    return_id: str,
-    order_id: str,
-    sku: str,
-    quantity: int,
-) -> Result[ReturnReceipt, TaskError]:
-    """Book a returned item in. Idempotent — a replay finds its own row."""
-    simulate.perform(tuning.RECEIVE_RETURN_WORK, return_id, 'receive')
+    attempt: Attempt,
+    input: ReceiveReturnInput,
+) -> TaskResult[ReturnReceipt, StoreUnavailable]:
+    """Book a returned item in. A second run finds its own row."""
+    simulate.perform(tuning.RECEIVE_RETURN_WORK, input.return_id, 'receive')
 
-    case = ReturnCase(
-        return_id=return_id,
-        order_id=order_id,
-        sku=sku,
-        quantity=quantity,
+    case_row = ReturnCase(
+        return_id=input.return_id,
+        order_id=input.order_id,
+        sku=input.sku,
+        quantity=input.quantity,
         status='received',
         condition=None,
         created_at=datetime.now(timezone.utc),
     )
-    match store.open_return(case):
+    match store.open_return(case_row):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(_):
             return Ok(
                 ReturnReceipt(
-                    return_id=return_id,
-                    order_id=order_id,
-                    sku=sku,
-                    quantity=quantity,
+                    return_id=input.return_id,
+                    order_id=input.order_id,
+                    sku=input.sku,
+                    quantity=input.quantity,
                 ),
             )
 
 
-@app.task(
+@dataclass(frozen=True)
+class InspectItemInput:
+    return_id: str
+
+
+@horsies.task(
     'inspect_item',
+    execution=Execution.ISOLATED,
+    timeout=ISOLATED_TASK_TIMEOUT,
     queue=QUEUE_FULFILLMENT,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
-def inspect_item(*, return_id: str) -> Result[Inspection, TaskError]:
+def inspect_item(
+    attempt: Attempt,
+    input: InspectItemInput,
+) -> TaskResult[Inspection, InspectionError]:
     """Inspect the returned item.
 
-    Damage is recorded either way — the inspector saw what they saw — but a
-    damaged item is reported as an error, which is what pauses the workflow.
-    `DAMAGED_ITEM` is deliberately absent from `retry_for`: re-inspecting
-    would find the same damage.
+    The condition is recorded in both cases. A damaged item is an error, and
+    it is not retried: a second inspection finds the same damage.
     """
+    return_id = input.return_id
     simulate.perform(tuning.INSPECT_ITEM_WORK, return_id, 'inspect')
 
     match store.get_return(return_id):
         case Err(error):
-            return Err(store_failure(error))
-        case Ok(case):
-            if case is None:
-                return Err(
-                    TaskError(
-                        code=RETURN_NOT_FOUND,
-                        message=f'no return {return_id} to inspect',
-                        data={'return_id': return_id},
-                    ),
-                )
-            inspected = case
+            return store_failure(error)
+        case Ok(found):
+            if found is None:
+                return Err(ReturnNotFound(return_id=return_id))
+            inspected = found
 
     damaged = simulate.draw(tuning.RETURN_DAMAGE_RATE, return_id, 'damage')
     match store.record_inspection(return_id, 'damaged' if damaged else 'resellable'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(_):
             pass
 
     if damaged:
         return Err(
-            TaskError(
-                code=DAMAGED_ITEM,
-                message=f'{inspected.sku} came back damaged and cannot be resold',
-                data={
-                    'return_id': return_id,
-                    'sku': inspected.sku,
-                    'quantity': inspected.quantity,
-                },
+            DamagedItem(
+                return_id=return_id,
+                sku=inspected.sku,
+                quantity=inspected.quantity,
             ),
         )
     return Ok(
@@ -142,82 +137,75 @@ def inspect_item(*, return_id: str) -> Result[Inspection, TaskError]:
     )
 
 
-@app.task(
+@dataclass(frozen=True)
+class RestockOrWriteoffInput:
+    return_id: str
+    action: SettleAction
+
+
+@horsies.task(
     'restock_or_writeoff',
+    execution=Execution.ISOLATED,
+    timeout=ISOLATED_TASK_TIMEOUT,
     queue=QUEUE_FULFILLMENT,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def restock_or_writeoff(
-    *,
-    return_id: str,
-    inspection: TaskOutcome[Inspection, TaskError],
-) -> Result[RestockDecision, TaskError]:
-    """Handle both inspection outcomes.
-
-    Reached on the damaged branch only because its node sets
-    `allow_failed_dependencies=True` — without it the node would be SKIPPED and the
-    damaged item would sit in the returns desk forever.
-    """
-    match store.get_return(return_id):
+    attempt: Attempt,
+    input: RestockOrWriteoffInput,
+) -> TaskResult[RestockDecision, ReturnNotFound | StoreUnavailable]:
+    """Restock a returned item, or write it off."""
+    match store.get_return(input.return_id):
         case Err(error):
-            return Err(store_failure(error))
-        case Ok(case):
-            if case is None:
-                return Err(
-                    TaskError(
-                        code=RETURN_NOT_FOUND,
-                        message=f'no return {return_id} to settle',
-                        data={'return_id': return_id},
-                    ),
-                )
-            settling = case
+            return store_failure(error)
+        case Ok(found):
+            if found is None:
+                return Err(ReturnNotFound(return_id=input.return_id))
+            settling = found
 
-    simulate.perform(tuning.RESTOCK_OR_WRITEOFF_WORK, return_id, 'settle')
+    simulate.perform(tuning.RESTOCK_OR_WRITEOFF_WORK, input.return_id, 'settle')
 
-    match inspection:
-        case Failed(_):
-            return _write_off(settling)
-        case Succeeded(_):
+    match input.action:
+        case SettleAction.RESTOCK:
             return _restock(settling)
+        case SettleAction.WRITE_OFF:
+            return _write_off(settling)
 
 
-def _write_off(case: ReturnCase) -> Result[RestockDecision, TaskError]:
+def _write_off(case_row: ReturnCase) -> TaskResult[RestockDecision, StoreUnavailable]:
     """Take a damaged item out of circulation."""
-    match store.close_return(case.return_id, 'written_off'):
+    match store.close_return(case_row.return_id, 'written_off'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(_):
             return Ok(
                 RestockDecision(
-                    return_id=case.return_id,
-                    sku=case.sku,
-                    quantity=case.quantity,
+                    return_id=case_row.return_id,
+                    sku=case_row.sku,
+                    quantity=case_row.quantity,
                     outcome='written_off',
                     available_after=None,
                 ),
             )
 
 
-def _restock(case: ReturnCase) -> Result[RestockDecision, TaskError]:
+def _restock(case_row: ReturnCase) -> TaskResult[RestockDecision, StoreUnavailable]:
     """Put a resellable item back on the shelf."""
-    match store.adjust_stock(case.sku, case.quantity):
+    match store.adjust_stock(case_row.sku, case_row.quantity):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(_):
             pass
 
-    match store.close_return(case.return_id, 'restocked'):
+    match store.close_return(case_row.return_id, 'restocked'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(_):
             return Ok(
                 RestockDecision(
-                    return_id=case.return_id,
-                    sku=case.sku,
-                    quantity=case.quantity,
+                    return_id=case_row.return_id,
+                    sku=case_row.sku,
+                    quantity=case_row.quantity,
                     outcome='restocked',
                     available_after=None,
                 ),
