@@ -47,25 +47,31 @@ fn every_call(run: &str) -> Vec<(&'static str, Value)> {
         ),
         (
             "cancel_workflow_run",
-            json!({"run": run, "running_steps": "STOP_RUNNING_STEPS", "reason": REASON}),
+            json!({"form": "ANY", "run": run, "running_steps": "STOP_RUNNING_STEPS", "reason": REASON}),
         ),
-        ("pause_workflow_run", json!({"run": run, "reason": REASON})),
-        ("resume_workflow_run", json!({"run": run, "reason": REASON})),
+        (
+            "pause_workflow_run",
+            json!({"form": "ANY", "run": run, "reason": REASON}),
+        ),
+        (
+            "resume_workflow_run",
+            json!({"form": "ANY", "run": run, "reason": REASON}),
+        ),
         (
             "unblock_workflow_run",
-            json!({"run": run, "quarantine": "1", "reason": REASON}),
+            json!({"form": "ANY", "run": run, "quarantine": "1", "reason": REASON}),
         ),
         (
             "fail_workflow_run",
-            json!({"run": run, "running_steps": "STOP_RUNNING_STEPS", "reason": REASON}),
+            json!({"form": "ANY", "run": run, "running_steps": "STOP_RUNNING_STEPS", "reason": REASON}),
         ),
         (
             "request_workflow_end",
-            json!({"run": run, "window": 60_000_000, "reason": REASON}),
+            json!({"form": "ANY", "run": run, "window": 60_000_000, "reason": REASON}),
         ),
         (
             "move_workflow_to_version",
-            json!({"run": run, "version": 1, "reason": REASON}),
+            json!({"form": "ANY", "run": run, "version": 1, "reason": REASON}),
         ),
         ("create_schedule", definition()),
         ("change_schedule", definition()),

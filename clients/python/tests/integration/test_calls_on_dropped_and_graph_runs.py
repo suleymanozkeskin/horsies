@@ -306,6 +306,43 @@ async def test_each_read_and_wait_by_a_ref_of_the_other_form_answers_the_workflo
             assert read.definition == found, f'{call}: {read.answer}'
 
 
+# SAFETY: the outcome of any command of the app. One arm names the only one that holds a definition.
+def _definition_that_a_command_found(outcome: object) -> str | None:
+    match outcome:
+        case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):
+            return found.name
+        case _:
+            return None
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_each_command_by_a_ref_of_the_other_form_answers_the_workflow_of_the_run_and_changes_nothing(db_url: str) -> None:
+    stop, why = horsies.RunningSteps.STOP_RUNNING_STEPS, 'by another form'
+    async with await _open(db_url) as rt:
+        receiver = await rt.app.start(_receiver, 1)
+        graph = await rt.app.start(_graph, 1)
+        assert isinstance(receiver, horsies.Started) and isinstance(graph, horsies.Started), (receiver, graph)
+        as_graph = horsies.GraphRunRef.of_id(receiver.run.id)
+        as_durable = horsies.DurableRunRef.of_id(graph.run.id)
+        of_the_receiver: list[object] = [
+            await rt.app.pause(as_graph, reason=why),
+            await rt.app.resume(as_graph, reason=why),
+            await rt.app.fail(as_graph, running_steps=stop, reason=why),
+            await rt.app.cancel(as_graph, running_steps=stop, reason=why),
+        ]
+        of_the_graph: list[object] = [
+            await rt.app.pause(as_durable, reason=why),
+            await rt.app.request_end(as_durable, window=timedelta(minutes=1), reason=why),
+            await rt.app.move_to_version(as_durable, version=2, reason=why),
+            await rt.app.cancel(as_durable, running_steps=stop, reason=why),
+        ]
+        paused = await rt.app.pause(horsies.DurableRunRef.of_id(receiver.run.id), reason='by its own form')
+    assert [_definition_that_a_command_found(outcome) for outcome in of_the_receiver] == [RECEIVER_NAME] * 4, of_the_receiver
+    assert [_definition_that_a_command_found(outcome) for outcome in of_the_graph] == [GRAPH_NAME] * 4, of_the_graph
+    assert isinstance(paused, horsies.Applied), paused
+
+
 async def _cancelled_runs(rt: horsies.TestRuntime) -> tuple[horsies.TaskRunId, horsies.WorkflowRunId]:
     """A run of `_echo` and a run of `_receiver` that were cancelled, so a rerun takes them."""
     sent = await rt.app.send(_echo, 1)
