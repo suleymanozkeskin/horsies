@@ -47,16 +47,20 @@ impl ValueCodec for TestCodec {
 
 fn start_child_process() {}
 
-/// Every configuration builder, with every default changed once.
-pub fn config(url: &str) -> Config {
-    let cluster = Cluster::new()
+/// Every setting of the database, with every default changed once.
+pub fn cluster() -> Cluster {
+    Cluster::new()
         .stored_value_limit_bytes(1 << 20)
         .repeat_records(Duration::from_secs(86_400))
         .worker_snapshots(Duration::from_secs(86_400))
         .incident_records(Duration::from_secs(86_400))
         .batches_at_once(2)
         .lock_entries_for_other_apps(10)
-        .cluster_cap(Cap::at_most(100));
+        .cluster_cap(Cap::at_most(100))
+}
+
+/// Every configuration builder, with every default changed once.
+pub fn config(url: &str) -> Config {
     let shared_async = SharedAsyncProcesses::new(SharedProcessSpec {
         count: 1,
         seats_per_process: 8,
@@ -90,7 +94,6 @@ pub fn config(url: &str) -> Config {
             start_child_process,
             Duration::from_secs(5),
         ))
-        .cluster(cluster)
         .claim_lease(Duration::from_secs(30))
         .beat_interval(Duration::from_secs(5))
         .self_stop_after(Duration::from_secs(20))

@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError,
-    Retention, RunStop, Schedule, SchedulePattern, Signal, Task, TaskSpec, WorkflowContext,
+    Retention, RunStop, Schedule, ScheduleSet, SchedulePattern, Signal, Task, TaskSpec, WorkflowContext,
 };
 
 use crate::instance::DEFAULT_QUEUE;
@@ -109,11 +109,11 @@ pub fn definitions() -> Definitions {
         .task::<NamedTwiceSecond>()
         .durable_function::<SignalLimitsV1>()
         .durable_function::<SignalLimitsV2>()
-        .schedule(Schedule::new(
+        .schedules(ScheduleSet::new("test").schedule(Schedule::new(
             BAD_CRON_SCHEDULE,
             NamedTwiceFirst::call(()),
             SchedulePattern::cron(BAD_CRON_TEXT),
             Tz::UTC,
             1,
-        ))
+        )))
 }

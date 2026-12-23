@@ -273,7 +273,6 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
           worker: {
             ...WORKER,
             workflows: { wakeUpCrashLimit: 3 },
-            ...(declaration.cluster === undefined ? {} : { cluster: declaration.cluster }),
           },
         });
 
@@ -310,7 +309,6 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
           worker: {
             ...WORKER,
             workflows: { wakeUpCrashLimit: 3 },
-            ...(declaration.cluster === undefined ? {} : { cluster: declaration.cluster }),
           },
         });
 

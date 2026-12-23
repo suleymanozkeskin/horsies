@@ -239,7 +239,7 @@ fn a_schedule_without_the_limit_key_field_is_refused_by_check() {
     }
     let defs = Definitions::new()
         .task::<KeyedMissingTask>()
-        .schedule(crate::Schedule::new(
+        .schedules(crate::ScheduleSet::new("test").schedule(crate::Schedule::new(
             "rs_missing_sched",
             KeyedMissingTask::call(OtherIn {
                 other: "acme".to_owned(),
@@ -247,7 +247,7 @@ fn a_schedule_without_the_limit_key_field_is_refused_by_check() {
             crate::SchedulePattern::daily(3, 0),
             chrono_tz::UTC,
             1,
-        ));
+        )));
     let invalid = crate::check(&defs).expect_err("missing key field must be refused");
     assert!(
         invalid.problems.iter().any(|p| {
@@ -292,13 +292,13 @@ fn a_schedule_with_a_non_canonical_limit_key_value_is_refused_by_check() {
     }
     let defs = Definitions::new()
         .task::<KeyedFloatTask>()
-        .schedule(crate::Schedule::new(
+        .schedules(crate::ScheduleSet::new("test").schedule(crate::Schedule::new(
             "rs_float_sched",
             KeyedFloatTask::call(FloatKeyIn { tenant: 1.5 }),
             crate::SchedulePattern::daily(3, 0),
             chrono_tz::UTC,
             1,
-        ));
+        )));
     let invalid = crate::check(&defs).expect_err("non-canonical key value must be refused");
     assert!(
         invalid.problems.iter().any(|p| {

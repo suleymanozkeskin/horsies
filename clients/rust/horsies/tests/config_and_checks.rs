@@ -1011,7 +1011,6 @@ fn full_worker_config() -> Config {
                 .linger(Duration::from_secs(5)),
         )
         .child_process_start(ChildProcessStart::new(|| {}, Duration::from_secs(5)))
-        .cluster(Cluster::new().batches_at_once(2))
         .claim_lease(Duration::from_secs(60))
         .beat_interval(Duration::from_secs(15))
         .self_stop_after(Duration::from_secs(90))
@@ -1052,7 +1051,7 @@ fn valid_full_worker_scheduler_and_app_database_config_creates_client() {
         .task::<HighQueueTask>()
         .durable_function::<SimpleDurableV1>()
         .graph::<LimitedGraphOk>()
-        .schedule(Schedule::new(
+        .schedules(ScheduleSet::new("test").schedule(Schedule::new(
             "hourly_high",
             HighQueueTask::call(()),
             SchedulePattern::interval(Duration::from_secs(3600)),
@@ -1086,7 +1085,7 @@ fn valid_full_worker_scheduler_and_app_database_config_creates_client() {
             SchedulePattern::cron("0 */2 * * *"),
             Tz::UTC,
             1,
-        ));
+        )));
     let passed = horsies::check(&defs).expect("valid full definitions should pass check");
     assert_eq!(passed.definitions, 9);
     assert_eq!(passed.builders_run, 1);
@@ -1239,12 +1238,13 @@ fn config_refuses_invalid_worker_and_policy_settings() {
 
     // cluster_cap with prefetch_buffer > 0
     let err = Client::create(
-        Definitions::new().task::<HighQueueTask>(),
+        Definitions::new()
+            .task::<HighQueueTask>()
+            .cluster(Cluster::new().cluster_cap(Cap::AtMost(4))),
         Config::new(Database::new(UNUSED_DB)).worker(
             Worker::new("bad-cap")
                 .isolated(IsolatedProcesses::new(1))
-                .prefetch_buffer(2)
-                .cluster(Cluster::new().cluster_cap(Cap::AtMost(4))),
+                .prefetch_buffer(2),
         ),
     )
     .expect_err("cluster cap with prefetch must fail");
@@ -1459,13 +1459,13 @@ fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
     );
 
     // Schedule targeting unlisted task & duplicate schedule name & bad cron
-    let err = horsies::check(&Definitions::new().schedule(Schedule::new(
+    let err = horsies::check(&Definitions::new().schedules(ScheduleSet::new("test").schedule(Schedule::new(
         "s1",
         HighQueueTask::call(()),
         SchedulePattern::interval(Duration::from_secs(60)),
         Tz::UTC,
         1,
-    )))
+    ))))
     .expect_err("schedule targeting unlisted task must fail");
     assert!(
         has_code(&err, CheckProblemCode::DefinitionReferencedNotListed),
@@ -1475,7 +1475,7 @@ fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
     let err = horsies::check(
         &Definitions::new()
             .task::<HighQueueTask>()
-            .schedule(Schedule::new(
+            .schedules(ScheduleSet::new("test").schedule(Schedule::new(
                 "dup_sched",
                 HighQueueTask::call(()),
                 SchedulePattern::interval(Duration::from_secs(60)),
@@ -1488,7 +1488,7 @@ fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
                 SchedulePattern::interval(Duration::from_secs(120)),
                 Tz::UTC,
                 1,
-            )),
+            ))),
     )
     .expect_err("duplicate schedule name must fail");
     assert!(
@@ -1499,13 +1499,13 @@ fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
     let err = horsies::check(
         &Definitions::new()
             .task::<HighQueueTask>()
-            .schedule(Schedule::new(
+            .schedules(ScheduleSet::new("test").schedule(Schedule::new(
                 "bad_cron",
                 HighQueueTask::call(()),
                 SchedulePattern::cron("not a cron"),
                 Tz::UTC,
                 1,
-            )),
+            ))),
     )
     .expect_err("invalid cron must fail");
     assert!(
@@ -2184,7 +2184,7 @@ fn worker_with_every_seat() -> Config {
 }
 
 /// The problems of `definitions` at `horsies::check` and at `Client::create` with a worker.
-fn refused_at_check_and_create(definitions: fn() -> Definitions) -> (Vec<Listed>, Vec<Listed>) {
+fn refused_at_check_and_create(definitions: impl Fn() -> Definitions) -> (Vec<Listed>, Vec<Listed>) {
     let at_check = horsies::check(&definitions()).expect_err("the check refuses the definitions");
     let at_create = Client::create(definitions(), worker_with_every_seat())
         .expect_err("create refuses the definitions");
@@ -2412,14 +2412,7 @@ fn a_queue_number_outside_its_bound_is_one_problem_with_a_worker() {
 }
 
 #[test]
-fn a_cluster_number_outside_its_bound_is_one_core_problem_at_create() {
-    let with_cluster = |cluster: Cluster| {
-        Config::new(Database::new(UNUSED_DB)).worker(
-            Worker::new("cluster")
-                .isolated(IsolatedProcesses::new(1))
-                .cluster(cluster),
-        )
-    };
+fn a_cluster_number_outside_its_bound_is_one_core_problem_at_check_and_at_create() {
     let cases: [(Cluster, Vec<Listed>); 2] = [
         (
             Cluster::new().cluster_cap(Cap::AtMost(3_000_000_000)),
@@ -2441,12 +2434,13 @@ fn a_cluster_number_outside_its_bound_is_one_core_problem_at_create() {
         ),
     ];
     for (cluster, expected) in cases {
-        let err = Client::create(
-            Definitions::new().task::<HighQueueTask>(),
-            with_cluster(cluster),
-        )
-        .expect_err("create refuses the cluster settings");
-        assert_eq!(listed(&err), expected);
+        let (at_check, at_create) = refused_at_check_and_create(|| {
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .cluster(cluster.clone())
+        });
+        assert_eq!(at_check, expected, "check");
+        assert_eq!(at_create, expected, "create");
     }
 }
 
@@ -2778,13 +2772,13 @@ fn a_run_limit_declared_with_two_settings_is_one_core_problem_and_the_same_setti
 fn schedule_of(name: &'static str, pattern: SchedulePattern) -> Definitions {
     Definitions::new()
         .task::<HighQueueTask>()
-        .schedule(Schedule::new(
+        .schedules(ScheduleSet::new("test").schedule(Schedule::new(
             name,
             HighQueueTask::call(()),
             pattern,
             Tz::UTC,
             1,
-        ))
+        )))
 }
 
 #[test]
@@ -2820,7 +2814,7 @@ fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule()
         Definitions::new()
             .task::<HighQueueTask>()
             .durable_function::<SimpleDurableV1>()
-            .schedule(Schedule::new(
+            .schedules(ScheduleSet::new("test").schedule(Schedule::new(
                 "task_call_option",
                 HighQueueTask::call(()).priority(3),
                 SchedulePattern::interval(Duration::from_secs(60)),
@@ -2837,7 +2831,7 @@ fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule()
                 )
                 .deadline_after(Duration::from_secs(60))
                 .priority(2),
-            )
+            ))
     };
     let (at_check, at_create) = refused_at_check_and_create(definitions);
     for listed in [at_check, at_create] {
@@ -3033,13 +3027,13 @@ fn a_step_call_and_a_graph_node_of_an_unlisted_task_have_their_own_codes() {
 
 #[test]
 fn a_schedule_of_an_unlisted_target_reports_its_code_and_its_other_problems() {
-    let bad_pattern = horsies::check(&Definitions::new().schedule(Schedule::new(
+    let bad_pattern = horsies::check(&Definitions::new().schedules(ScheduleSet::new("test").schedule(Schedule::new(
         "unlisted_bad_pattern",
         HighQueueTask::call(()),
         SchedulePattern::cron("not a cron"),
         Tz::UTC,
         1,
-    )))
+    ))))
     .expect_err("the unlisted target and the bad pattern are both refused");
     assert!(
         has_code(
@@ -3048,13 +3042,13 @@ fn a_schedule_of_an_unlisted_target_reports_its_code_and_its_other_problems() {
         ) && has_code(&bad_pattern, CheckProblemCode::CronExpressionMalformed),
         "{bad_pattern:?}"
     );
-    let bad_catch_up = horsies::check(&Definitions::new().schedule(Schedule::new(
+    let bad_catch_up = horsies::check(&Definitions::new().schedules(ScheduleSet::new("test").schedule(Schedule::new(
         "unlisted_catch_up",
         HighQueueTask::call(()),
         SchedulePattern::interval(Duration::from_secs(60)),
         Tz::UTC,
         0,
-    )))
+    ))))
     .expect_err("the unlisted target and catch_up 0 are both refused");
     assert!(
         has_code(

@@ -13,7 +13,7 @@ use horsies::{
     Attempt, AttemptStop, CallName, CancelScope, Config, CrashPoint, Database, Definitions,
     DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, HorsiesDefect,
     KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, RerunOutcome,
-    Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
+    Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule, ScheduleSet,
     SchedulePattern, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime, TestRuntimeReason,
     TestSettings, WaitAnswer, WhenFull, WorkflowContext,
 };
@@ -132,7 +132,7 @@ async fn a_cron_expression_whose_stored_form_is_longer_than_255_bytes_fires() {
         1,
     );
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
-        defs().schedule(schedule),
+        defs().schedules(ScheduleSet::new("test").schedule(schedule)),
         TestSettings::new(database.url().to_owned()),
         async |rt| {
             // Seven days hold a weekday, so the schedule is due at least one time.

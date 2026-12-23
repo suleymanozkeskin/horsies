@@ -2,7 +2,6 @@
 // ledger facts of an attempt.
 
 import {
-  Cap,
   Definitions,
   Duration,
   PROCESS_LOSS_CODES,
@@ -126,8 +125,6 @@ export interface WorkerProfileOptions {
   /** Seats of the shared thread child process, when the profile has one (the Python `mixed_worker` always does). */
   readonly sharedThread?: number | undefined;
   readonly databaseStepConnections?: number;
-  readonly storedValueLimitBytes?: number;
-  readonly clusterCap?: number | undefined;
   readonly shutdownWaitLimit?: Duration | undefined;
   readonly prefetchBuffer?: number | undefined;
   readonly claimLease?: Duration | undefined;
@@ -135,18 +132,6 @@ export interface WorkerProfileOptions {
 }
 
 export function mixedWorker(name: string, options: WorkerProfileOptions): Worker {
-  const cluster =
-    options.storedValueLimitBytes === undefined && options.clusterCap === undefined
-      ? {}
-      : {
-          cluster: {
-            ...(options.storedValueLimitBytes === undefined
-              ? {}
-              : { storedValueLimitBytes: options.storedValueLimitBytes }),
-            ...(options.clusterCap === undefined ? {} : { clusterCap: Cap.atMost(options.clusterCap) }),
-          },
-        };
-
   return {
     name,
     ...(options.isolated === undefined ? {} : { isolated: { count: options.isolated } }),
@@ -169,7 +154,6 @@ export function mixedWorker(name: string, options: WorkerProfileOptions): Worker
         }),
     workflows: { wakeUpCrashLimit: WAKE_UP_CRASH_LIMIT },
     ...(options.prefetchBuffer === undefined ? {} : { prefetchBuffer: options.prefetchBuffer }),
-    ...cluster,
     claimLease: options.claimLease ?? CLAIM_LEASE,
     beatInterval: BEAT_INTERVAL,
     selfStopAfter: options.selfStopAfter ?? SELF_STOP_AFTER,

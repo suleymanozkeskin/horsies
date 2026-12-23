@@ -137,7 +137,7 @@ fn a_refusal_lists_the_findings_beside_its_problems() {
         &Definitions::new()
             .task::<WorkTask>()
             .durable_function::<CutShortDurable>()
-            .schedule(refused_schedule),
+            .schedules(ScheduleSet::new("test").schedule(refused_schedule)),
     )
     .expect_err("a schedule that makes no pattern is refused");
     let listed: Vec<(CheckProblemCode, CheckSeverity)> = invalid

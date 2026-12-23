@@ -17,6 +17,7 @@ import {
   Retry,
   RunLimit,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   defineTask,
 } from "../../horsies/src/index.ts";
@@ -40,7 +41,7 @@ const taskImpl = implement(taskDef, async () => ok({ done: true }));
 function definitionsWithInput(input: unknown) {
   return Definitions({
     tasks: [taskImpl],
-    schedules: [
+    schedules: ScheduleSet({ name: "test", schedules: [
       Schedule({
         name: "nightly",
         target: taskDef,
@@ -50,7 +51,7 @@ function definitionsWithInput(input: unknown) {
         timezone: "UTC",
         catchUp: 1,
       }),
-    ],
+    ] }),
   });
 }
 
@@ -102,7 +103,7 @@ describe("a schedule whose target run limit key cannot be made", () => {
 
     const defs = Definitions({
       tasks: [implement(target, async () => ok(true))],
-      schedules: [
+      schedules: ScheduleSet({ name: "test", schedules: [
         Schedule({
           name: "si_ts_missing_key",
           target,
@@ -111,7 +112,7 @@ describe("a schedule whose target run limit key cannot be made", () => {
           timezone: "UTC",
           catchUp: 1,
         }),
-      ],
+      ] }),
     });
 
     const res = check(defs);
@@ -138,7 +139,7 @@ describe("a schedule whose target run limit key cannot be made", () => {
 
     const defs = Definitions({
       tasks: [implement(target, async () => ok(true))],
-      schedules: [
+      schedules: ScheduleSet({ name: "test", schedules: [
         Schedule({
           name: "si_ts_bad_key",
           target,
@@ -147,7 +148,7 @@ describe("a schedule whose target run limit key cannot be made", () => {
           timezone: "UTC",
           catchUp: 1,
         }),
-      ],
+      ] }),
     });
 
     const res = check(defs);

@@ -492,6 +492,7 @@ macro_rules! async_program {
                     .task::<Exhausts>()
                     .task::<Blocked>()
                     .durable_function::<FailureCatalogue>()
+                    .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
             }
 
             pub fn catalogue_call(
@@ -842,6 +843,7 @@ pub mod shared_thread {
             .blocking_task::<Exhausts>()
             .blocking_task::<Blocked>()
             .blocking_durable_function::<FailureCatalogue>()
+            .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
     }
 
     pub fn catalogue_call(
@@ -908,7 +910,6 @@ pub fn worker(mode: Mode) -> Worker {
         .shared_async(SharedAsyncProcesses::new(spec()))
         .shared_thread(SharedThreadProcesses::new(spec()))
         .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT))
-        .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
         .claim_lease(CLAIM_LEASE)
         .beat_interval(BEAT_INTERVAL)
         .self_stop_after(SELF_STOP_AFTER)

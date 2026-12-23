@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono_tz::UTC;
 use horsies::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
-    DurableFunctionSpec, Execution, InvalidConfig, NoError, RunLimit, RunStop, Schedule,
+    DurableFunctionSpec, Execution, InvalidConfig, NoError, RunLimit, RunStop, Schedule, ScheduleSet,
     SchedulePattern, Scheduler, Task, TaskSpec, Telemetry, WhenFull, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -69,7 +69,7 @@ pub fn definitions() -> Definitions {
     Definitions::new()
         .task::<Held>()
         .durable_function::<Broken>()
-        .schedule(Schedule::new(
+        .schedules(ScheduleSet::new("test").schedule(Schedule::new(
             SCHEDULE,
             Held::call(Label {
                 label: "tick".to_owned(),
@@ -77,7 +77,7 @@ pub fn definitions() -> Definitions {
             SchedulePattern::interval(Duration::from_secs(2)),
             UTC,
             1,
-        ))
+        )))
 }
 
 pub fn worker() -> Worker {

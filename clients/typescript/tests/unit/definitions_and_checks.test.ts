@@ -30,6 +30,7 @@ import {
   Retry,
   RunLimit,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
 } from "../../horsies/src/index.ts";
 import type { GraphBody, GraphDefinition } from "../../horsies/src/index.ts";
@@ -289,7 +290,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     const bundle = Definitions({
       tasks: [taskImpl, dbStepImpl],
       workflows: [durableImpl, graphImpl],
-      schedules: [taskSchedule, wfSchedule],
+      schedules: ScheduleSet({ name: "test", schedules: [taskSchedule, wfSchedule] }),
     });
 
     assert.ok(Object.isFrozen(bundle));
@@ -552,7 +553,7 @@ describe("check(definitions) static verification", () => {
           },
         }),
       ],
-      schedules: [
+      schedules: ScheduleSet({ name: "test", schedules: [
         Schedule({
           name: "nightly_checkout",
           target: graphWf,
@@ -561,7 +562,7 @@ describe("check(definitions) static verification", () => {
           timezone: "UTC",
           catchUp: 1,
         }),
-      ],
+      ] }),
     });
 
     const res = check(defs);
@@ -679,7 +680,7 @@ describe("check(definitions) static verification", () => {
       catchUp: 1,
     });
 
-    const scheduleRes = check(Definitions({ tasks: [scheduleTarget.impl], schedules: [badSchedule] }));
+    const scheduleRes = check(Definitions({ tasks: [scheduleTarget.impl], schedules: ScheduleSet({ name: "test", schedules: [badSchedule] }) }));
 
     assert.equal(scheduleRes.kind, "ERR");
     assert.ok(scheduleRes.error.problems.some((p) => p.code === "TEXT_NOT_UTF8" && p.subject.text === "schedule name"));
@@ -776,7 +777,7 @@ describe("check(definitions) static verification", () => {
       catchUp: 0,
     });
 
-    const resCatchUp = check(Definitions({ tasks: [impl], schedules: [badCatchUp] }));
+    const resCatchUp = check(Definitions({ tasks: [impl], schedules: ScheduleSet({ name: "test", schedules: [badCatchUp] }) }));
 
     assert.equal(resCatchUp.kind, "ERR");
     assert.ok(resCatchUp.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
@@ -817,7 +818,7 @@ describe("check(definitions) static verification", () => {
       catchUp: 1,
     });
 
-    const resCron = check(Definitions({ tasks: [impl], schedules: [badCron] }));
+    const resCron = check(Definitions({ tasks: [impl], schedules: ScheduleSet({ name: "test", schedules: [badCron] }) }));
 
     assert.equal(resCron.kind, "ERR");
     assert.deepEqual(
@@ -834,7 +835,7 @@ describe("check(definitions) static verification", () => {
       catchUp: 1,
     });
 
-    const resInterval = check(Definitions({ tasks: [impl], schedules: [badInterval] }));
+    const resInterval = check(Definitions({ tasks: [impl], schedules: ScheduleSet({ name: "test", schedules: [badInterval] }) }));
 
     assert.equal(resInterval.kind, "ERR");
     assert.ok(resInterval.error.problems.some((p) => p.code === "DURATION_NOT_WHOLE_SECONDS" && p.subject.text === "schedule bad_interval_sched"));
@@ -848,7 +849,7 @@ describe("check(definitions) static verification", () => {
       catchUp: 1,
     });
 
-    const resTz = check(Definitions({ tasks: [impl], schedules: [emptyTz] }));
+    const resTz = check(Definitions({ tasks: [impl], schedules: ScheduleSet({ name: "test", schedules: [emptyTz] }) }));
 
     assert.equal(resTz.kind, "ERR");
     assert.deepEqual(
@@ -865,7 +866,7 @@ describe("check(definitions) static verification", () => {
       catchUp: 1,
     });
 
-    const resUnknownTz = check(Definitions({ tasks: [impl], schedules: [unknownTz] }));
+    const resUnknownTz = check(Definitions({ tasks: [impl], schedules: ScheduleSet({ name: "test", schedules: [unknownTz] }) }));
 
     assert.equal(resUnknownTz.kind, "ERR");
     assert.ok(resUnknownTz.error.problems.some((p) => p.code === "TIME_ZONE_UNKNOWN" && p.subject.text === "schedule unknown_tz_sched"));
@@ -1266,7 +1267,7 @@ describe("check(definitions) static verification", () => {
       catchUp: 0,
     });
 
-    const res = check(Definitions({ tasks: [impl], schedules: [s1, s2] }));
+    const res = check(Definitions({ tasks: [impl], schedules: ScheduleSet({ name: "test", schedules: [s1, s2] }) }));
 
     assert.equal(res.kind, "ERR");
     assert.ok(res.error.problems.some((p) => p.code === "SCHEDULE_NAME_REPEATED"));

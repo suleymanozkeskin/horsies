@@ -11,7 +11,7 @@ use chrono_tz::UTC;
 use horsies::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
-    GraphCall, GraphEnd, GraphRunRef, GraphSpec, InvalidConfig, NoError, Origin, RunStop, Schedule,
+    GraphCall, GraphEnd, GraphRunRef, GraphSpec, InvalidConfig, NoError, Origin, RunStop, Schedule, ScheduleSet,
     SchedulePattern, Scheduler, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -132,7 +132,7 @@ pub fn definitions(mode: Mode) -> Definitions {
             .task::<AuditStep>()
             .graph::<NightlyGraph>()
             .durable_function::<Audit>()
-            .schedule(Schedule::new(
+            .schedules(ScheduleSet::new("test").schedule(Schedule::new(
                 "tick",
                 Tick::call(Label {
                     label: "tick".to_owned(),
@@ -149,7 +149,7 @@ pub fn definitions(mode: Mode) -> Definitions {
                 SchedulePattern::interval(NIGHTLY_EVERY),
                 UTC,
                 NIGHTLY_CATCH_UP,
-            )),
+            ))),
         Mode::Isolated | Mode::SharedThread => panic!("SCH-02 runs on shared_async"),
     }
 }

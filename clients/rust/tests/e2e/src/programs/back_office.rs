@@ -17,7 +17,7 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, InvalidConfig, NoError, Origin,
-    Queue, RunEndHookInput, RunLimit, RunStop, Schedule, SchedulePattern, Scheduler, Task,
+    Queue, RunEndHookInput, RunLimit, RunStop, Schedule, ScheduleSet, SchedulePattern, Scheduler, Task,
     TaskRunRef, TaskSpec, WhenFull, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -306,7 +306,7 @@ pub fn definitions(mode: Mode) -> Definitions {
             .durable_function::<SyncAccounts>()
             .durable_function::<QuotaCheck>()
             .durable_function::<QuotaReport>()
-            .schedule(Schedule::new(
+            .schedules(ScheduleSet::new("test").schedule(Schedule::new(
                 "rollup",
                 DailyRollup::call(Label {
                     label: "rollup".to_owned(),
@@ -333,7 +333,7 @@ pub fn definitions(mode: Mode) -> Definitions {
                 SchedulePattern::interval(EVERY),
                 UTC,
                 1,
-            )),
+            ))),
         Mode::Isolated | Mode::SharedThread => panic!("SCH-01 runs on shared_async"),
     }
 }

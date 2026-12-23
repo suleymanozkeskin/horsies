@@ -34,7 +34,7 @@ use horsies::{
     CommandOutcome, Config, Database, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, EndHook, EndRequest, Execution, FirstOf1, FirstOf2, FirstOf8, Graph,
     GraphBuilder, GraphEnd, GraphSpec, HorsiesError, InvalidConfig, NoError, Reason, RelayWake,
-    Retention, RunLimit, RunStop, Schedule, SchedulePattern, Scheduler, SharedProcessSpec,
+    Retention, RunLimit, RunStop, Schedule, ScheduleSet, SchedulePattern, Scheduler, SharedProcessSpec,
     SharedThreadProcesses, Signal, SignalReceived, StepEndHookInput, StepOutcome,
     StopRequestAnswer, Task, TaskCall, TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
     blocking,
@@ -989,7 +989,7 @@ pub fn definitions() -> Definitions {
         .durable_function::<SrReturnNested>()
         .durable_function::<SrAlwaysRaise>()
         .durable_function::<SrPausePoison>()
-        .schedule(code_schedule)
+        .schedules(ScheduleSet::new("test").schedule(code_schedule))
 }
 
 /// `sr_echo` only: the definitions of the outbox worker and of the schema worker.

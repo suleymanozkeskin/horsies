@@ -14,6 +14,7 @@ import {
   Retry,
   RunLimit,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   defineDurableFunction,
   defineSignal,
@@ -39,8 +40,6 @@ export type RefusedNumberCode =
 export interface RefusedDeclaration {
   readonly label: string;
   readonly definitions: ReturnType<typeof Definitions>;
-  /** The cluster settings of the worker of `create`; `check` takes none. */
-  readonly cluster?: Cluster | undefined;
   readonly code: RefusedNumberCode;
   readonly subject: string;
   /** A part of the detail: the field and the number, as the core writes them. */
@@ -51,7 +50,11 @@ const QUEUE = Queue("wide_numbers", { priority: 10 });
 const SECOND = Duration.seconds(1);
 const HOURLY = SchedulePattern.hourly({ minute: 0 });
 
-function taskWith(name: string, options: Partial<Parameters<typeof defineTask>[0]>): ReturnType<typeof Definitions> {
+function taskWith(
+  name: string,
+  options: Partial<Parameters<typeof defineTask>[0]>,
+  cluster: Cluster = {},
+): ReturnType<typeof Definitions> {
   const task = defineTask({
     name,
     input: h.int(),
@@ -64,7 +67,7 @@ function taskWith(name: string, options: Partial<Parameters<typeof defineTask>[0
     ...options,
   } as Parameters<typeof defineTask>[0]);
 
-  return Definitions({ tasks: [implement(task, async (_attempt, input) => ok(input))] });
+  return Definitions({ tasks: [implement(task, async (_attempt, input) => ok(input))], cluster });
 }
 
 function durableWith(name: string, options: Partial<Parameters<typeof defineDurableFunction>[0]>): ReturnType<typeof Definitions> {
@@ -97,7 +100,7 @@ function scheduleWith(catchUp: number): ReturnType<typeof Definitions> {
 
   return Definitions({
     tasks: [implement(target, async (_attempt, input) => ok(input))],
-    schedules: [Schedule({ name: "wide_schedule", target, input: 1, pattern: HOURLY, timezone: "UTC", catchUp })],
+    schedules: ScheduleSet({ name: "test", schedules: [Schedule({ name: "wide_schedule", target, input: 1, pattern: HOURLY, timezone: "UTC", catchUp })] }),
   });
 }
 
@@ -179,25 +182,21 @@ export function definitionsCases(number: number): readonly RefusedDeclaration[] 
   ];
 }
 
-/** The cluster settings whose number `number` the check refuses, at `create` (a worker holds them). */
+/** The cluster settings whose number `number` the check refuses. */
 export function clusterCases(number: number): readonly RefusedDeclaration[] {
   const text = String(number);
-  const definitions = taskWith("wide_cluster", {});
-
   return [
     {
       label: `cluster batchesAtOnce ${text}`,
       code: "VALUE_OUT_OF_BOUND",
-      definitions,
-      cluster: { batchesAtOnce: number },
+      definitions: taskWith("wide_cluster", {}, { batchesAtOnce: number }),
       subject: "cluster settings",
       detail: `\`batches_at_once\` is ${text};`,
     },
     {
       label: `cluster storedValueLimitBytes ${text}`,
       code: "VALUE_OUT_OF_BOUND",
-      definitions,
-      cluster: { storedValueLimitBytes: number },
+      definitions: taskWith("wide_cluster", {}, { storedValueLimitBytes: number }),
       subject: "cluster settings",
       detail: `\`stored_value_limit\` is ${text};`,
     },
@@ -248,21 +247,19 @@ export const OPTION_CASES: readonly RefusedDeclaration[] = [
 ];
 
 /** A record window that is not a whole number of days (`DURATION_NOT_WHOLE_DAYS`) or not above zero
- * (`DURATION_NOT_ABOVE_ZERO`): the windows are whole days, 1 to 1,825. At `create`. */
+ * (`DURATION_NOT_ABOVE_ZERO`): the windows are whole days, 1 to 1,825. */
 export const RECORD_WINDOW_CASES: readonly RefusedDeclaration[] = [
   {
     label: "worker snapshots kept 36 hours",
     code: "DURATION_NOT_WHOLE_DAYS",
-    definitions: taskWith("wide_window", {}),
-    cluster: { workerSnapshots: Duration.hours(36) },
+    definitions: taskWith("wide_window", {}, { workerSnapshots: Duration.hours(36) }),
     subject: "cluster settings",
     detail: "`worker_snapshot_days` is 1.5;",
   },
   {
     label: "incident records kept 0 days",
     code: "DURATION_NOT_ABOVE_ZERO",
-    definitions: taskWith("wide_window", {}),
-    cluster: { incidentRecords: Duration.days(0) },
+    definitions: taskWith("wide_window", {}, { incidentRecords: Duration.days(0) }),
     subject: "cluster settings",
     detail: "`incident_record_days` is 0;",
   },

@@ -36,10 +36,11 @@ import {
   Retry,
   RunLimit,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   AllOf,
 } from "../../horsies/src/index.ts";
-import type { Cluster, SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
+import type { SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
 import { HorsiesDefect } from "../../horsies/src/defect.ts";
 import { configProblemOf, nativeProblemOf, problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
@@ -92,7 +93,7 @@ function scheduled(options: { readonly pattern?: SchedulePatternType; readonly t
 
   return Definitions({
     tasks: [implement(target, async (_attempt, input) => ok(input))],
-    schedules: [
+    schedules: ScheduleSet({ name: "test", schedules: [
       Schedule({
         name: options.name ?? "occ_schedule",
         target,
@@ -102,7 +103,7 @@ function scheduled(options: { readonly pattern?: SchedulePatternType; readonly t
         catchUp: 1,
         ...(options.deadlineAfter === undefined ? {} : { deadlineAfter: options.deadlineAfter }),
       }),
-    ],
+    ] }),
   });
 }
 
@@ -114,14 +115,13 @@ function checked(definitions: Program): Problems {
 }
 
 /** The code and the subject of each problem of `Horsies.create` with a worker, or `[]` when it creates the app. */
-function created(definitions: Program, cluster?: Cluster): Problems {
+function created(definitions: Program): Problems {
   const outcome = Horsies.create(definitions, {
     database: { url: UNREACHABLE_URL },
     worker: {
       name: "occ",
       sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },
       workflows: { wakeUpCrashLimit: 3 },
-      ...(cluster === undefined ? {} : { cluster }),
     },
   });
 
