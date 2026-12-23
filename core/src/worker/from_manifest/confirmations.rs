@@ -200,11 +200,11 @@ async fn settle_confirmation(
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
         (WakeUpEnd::NotBegun, _) => {
-            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueWakeUp);
         }
         (WakeUpEnd::NotDispatched(cause), _begun_or_not) => {
             release_unreached(&dispatch, &confirmation, cause).await;
-            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueWakeUp);
         }
         (end, Some(begun)) => {
             dispatch

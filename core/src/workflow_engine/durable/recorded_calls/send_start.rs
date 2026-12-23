@@ -376,7 +376,6 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
-        self.fence_new_work_before_side_effects().await?;
         let mut fresh = item;
         fresh.task_run_id = None;
         fresh.sent_at = None;
@@ -392,7 +391,8 @@ impl DurableContext {
                 if let RecordedCallRefusal::DeploymentCause(code) =
                     recorded_call_refusal_of(refused, CallName::Send)
                 {
-                    return Err(deployment_quarantine(step_seq, StepCallKind::Send, code));
+                    let refused = deployment_quarantine(step_seq, StepCallKind::Send, code);
+                    return Err(self.refusal_on_an_active_run(refused).await);
                 }
                 let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused { cause });
                 self.record_without_effect(&step, &recorded).await?;
@@ -424,7 +424,6 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
-        self.fence_new_work_before_side_effects().await?;
         match self.prepare_frontier_start(item) {
             Ok(prepared) => self.apply_recorded_start(&step, &prepared).await,
             Err(refused) => {
@@ -432,7 +431,8 @@ impl DurableContext {
                 if let RecordedCallRefusal::DeploymentCause(code) =
                     recorded_call_refusal_of(refused, CallName::Start)
                 {
-                    return Err(deployment_quarantine(step_seq, StepCallKind::Start, code));
+                    let refused = deployment_quarantine(step_seq, StepCallKind::Start, code);
+                    return Err(self.refusal_on_an_active_run(refused).await);
                 }
                 let recorded = RecordedStart::Refused(RecordedRunRefusal::InputRefused { cause });
                 self.record_without_effect(&step, &recorded).await?;

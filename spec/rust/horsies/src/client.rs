@@ -145,6 +145,8 @@ impl Cluster {
 
 /// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value.
 /// Defaults: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s; `linger` 2 s.
+/// `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that
+/// finds no free seat takes the seat at once.
 #[derive(Debug, Clone)]
 pub struct WorkflowPolicy {
     wake_up_crash_limit: u32,

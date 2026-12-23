@@ -95,9 +95,9 @@ use crate::workflow_engine::durable::registry_cache::DurableRegistryCache;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, decode_segment_refusal, encode_recorded_id, encode_recorded_now,
-    encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, PatchAtCursor,
+    encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, OutcomeSignal, PatchAtCursor,
     RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
-    PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
+    StoredSignal, PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
@@ -106,7 +106,9 @@ use crate::workflow_engine::durable::step_deadline::{
     child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
     NoTimeToBegin,
 };
-use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
+use crate::workflow_engine::durable::step_definitions::{
+    require_step_listed_in, ListedTask, StepDefinition,
+};
 use crate::workflow_engine::durable::step_ends::{write_step_ends_in, StepEnd};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
@@ -172,6 +174,9 @@ mod deferred_call;
 mod drain;
 pub(crate) mod dry_replay;
 mod inbox_slice;
+mod kept_front;
+#[cfg(test)]
+mod kept_front_turn_tests;
 mod phase1;
 #[cfg(test)]
 mod work_after_stop_tests;
@@ -179,6 +184,7 @@ use after_phase1::{end_after_phase1, TurnAfterPhase1};
 pub(crate) use cancel_causes::{cancel_causes_of_steps_in, CancelledStep};
 use deferred_call::end_wake_up_of_deferred_call;
 use drain::drive_ending_drain;
+pub(crate) use kept_front::KeptFront;
 use phase1::{
     phase1_reconcile_in_tx, start_phase1_step_hooks_in, AfterPhase1, BodyJournal, Phase1Input,
     Phase1Output, Phase1Result,
@@ -707,6 +713,9 @@ pub struct DurableRunOptions {
     pub steps_recorded_before: i32,
     /// Where the engine tells that the run has its end.
     pub(crate) run_end: RunEndNote,
+    /// The ended steps that the earlier turns of this wake-up read, shared by all
+    /// its turns.
+    pub(crate) kept_front: KeptFront,
 }
 
 #[cfg(test)]
@@ -730,6 +739,7 @@ impl DurableRunOptions {
             linger: LingerWindow::Closed,
             steps_recorded_before: 0,
             run_end: RunEndNote::default(),
+            kept_front: KeptFront::default(),
         }
     }
 }
@@ -1285,6 +1295,10 @@ pub struct DurableContext {
     pub(super) emitted_notices: bool,
     pub(super) hook_targets: Arc<HookTargetCache>,
     pub(super) registry_cache: Arc<DurableRegistryCache>,
+    /// The tasks of the inline and database steps that this wake-up called, by
+    /// name: a task is read once in a wake-up. A registration that commits
+    /// after that read holds for the next wake-up.
+    pub(super) listed_tasks: HashMap<String, ListedTask>,
     /// The version move that this wake-up replays, if any.
     pub(super) version_move: MoveReplay,
     /// The step of a `record_begin` that awaits its `record_finish`.
@@ -1480,9 +1494,9 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_before_hook_targets(&req.end_hooks).await?;
 
-        let encoded_input = encode_stored_bytes(
+        let encoded = encode_stored_bytes(
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
@@ -1490,8 +1504,15 @@ impl DurableContext {
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
-        )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+        );
+        let encoded_input = match encoded {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                let refused =
+                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                return Err(self.refusal_on_an_active_run(refused).await);
+            }
+        };
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
@@ -1683,7 +1704,7 @@ impl DurableContext {
                                 error_code_id: Some(err_id),
                                 error_code: Some(code.to_owned()),
                                 envelope: Some(env),
-                                signal_seq: None,
+                                signal: None,
                             }),
                             false,
                         ));
@@ -2051,9 +2072,9 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_before_hook_targets(&req.end_hooks).await?;
 
-        let encoded_input = encode_stored_bytes(
+        let encoded = encode_stored_bytes(
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
@@ -2061,8 +2082,15 @@ impl DurableContext {
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
-        )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+        );
+        let encoded_input = match encoded {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                let refused =
+                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                return Err(self.refusal_on_an_active_run(refused).await);
+            }
+        };
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunChild, &req.end_hooks)
@@ -2147,7 +2175,7 @@ impl DurableContext {
                         error_code_id: Some(err_id),
                         error_code: Some(code.to_owned()),
                         envelope: Some(env),
-                        signal_seq: None,
+                        signal: None,
                     }),
                     false,
                 ));
@@ -2348,7 +2376,7 @@ impl DurableContext {
                                 error_code_id: Some(err_id),
                                 error_code: Some(code.to_owned()),
                                 envelope: Some(env),
-                                signal_seq: None,
+                                signal: None,
                             }),
                             false,
                         ));
@@ -3813,7 +3841,7 @@ impl DurableContext {
                         None
                     },
                     envelope: Some(envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(pub_out)
@@ -3885,7 +3913,10 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_before_hook_targets(end_hooks).await?;
+        let (task, encoded_input) = self
+            .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
+            .await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunInlineStep, end_hooks)
@@ -3893,7 +3924,6 @@ impl DurableContext {
         let claim = self.wake_up.claimed_facts("run an inline step");
         let req = InlineStepRequest {
             workflow_run_id: self.wake_up.workflow_run_id(),
-            workflow_version_id: self.version_meta.workflow_version_id,
             root_workflow_run_id: self.root_workflow_run_id,
             retention_class_id: self.wake_up.retention_class_id(),
             worker_id: claim.begun.worker_id,
@@ -3902,7 +3932,9 @@ impl DurableContext {
             segment: self.cursor.segment(),
             step_seq,
             task_name: task_name.to_owned(),
+            task,
             plain_input,
+            encoded_input,
             input_digest,
             config,
             trace_id: self.trace_id,
@@ -3963,7 +3995,7 @@ impl DurableContext {
                     error_code_id: None,
                     error_code: None,
                     envelope: Some(stored_envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(DurableStepOutcome::Succeeded(plain_output))
@@ -4005,7 +4037,7 @@ impl DurableContext {
                     error_code_id: None,
                     error_code: Some(error_code),
                     envelope: Some(stored_envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 self.recorded_step_outcome(step_seq)
@@ -4053,7 +4085,7 @@ impl DurableContext {
                                 .to_owned(),
                         ),
                         envelope: Some(env),
-                        signal_seq: None,
+                        signal: None,
                     });
                     self.cursor.register_persisted_step(step_row, out_row);
                 }
@@ -4129,7 +4161,10 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_before_hook_targets(end_hooks).await?;
+        let (task, encoded_input) = self
+            .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
+            .await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunDatabaseStep, end_hooks)
@@ -4137,7 +4172,6 @@ impl DurableContext {
         let claim = self.wake_up.claimed_facts("run a database step");
         let req = DatabaseStepRequest {
             workflow_run_id: self.wake_up.workflow_run_id(),
-            workflow_version_id: self.version_meta.workflow_version_id,
             root_workflow_run_id: self.root_workflow_run_id,
             retention_class_id: self.wake_up.retention_class_id(),
             worker_id: claim.begun.worker_id,
@@ -4146,7 +4180,8 @@ impl DurableContext {
             segment: self.cursor.segment(),
             step_seq,
             task_name: task_name.to_owned(),
-            plain_input,
+            task,
+            encoded_input,
             input_digest,
             config,
             trace_id: self.trace_id,
@@ -4206,7 +4241,7 @@ impl DurableContext {
                     error_code_id: None,
                     error_code: None,
                     envelope: Some(stored_envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(DurableStepOutcome::Succeeded(plain_output))
@@ -4248,7 +4283,7 @@ impl DurableContext {
                     error_code_id: None,
                     error_code: Some(error_code),
                     envelope: Some(stored_envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 self.recorded_step_outcome(step_seq)
@@ -4568,11 +4603,75 @@ impl DurableContext {
         DurableBodyError::Quarantine(mismatch.detail)
     }
 
+    /// Checks the run before the end hook targets of a new step are resolved:
+    /// a target that no step named before gets a registry row, and a call on a
+    /// paused or ending run writes nothing. A call with no end hook makes no
+    /// check here: its transaction checks the run before it writes.
+    async fn fence_before_hook_targets(
+        &self,
+        end_hooks: &[HookTargetSpec],
+    ) -> Result<(), DurableBodyError> {
+        match end_hooks {
+            [] => Ok(()),
+            [_, ..] => self.fence_new_work_before_side_effects().await,
+        }
+    }
+
+    /// What an inline or a database step needs before its transaction: the
+    /// registry facts of its task, and its input in the stored form. It writes
+    /// nothing. A run that is not active gives its own refusal, also when the
+    /// task is not listed or the input is refused.
+    async fn prepared_step_in_wake_up(
+        &mut self,
+        step_seq: i32,
+        task_name: &str,
+        plain_input: &[u8],
+        stored_value_limit: usize,
+    ) -> Result<(ListedTask, Vec<u8>), DurableBodyError> {
+        let encoded = encode_stored_bytes(
+            Some(self.codec.as_ref()),
+            plain_input,
+            &CodecContext {
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
+                role: CodecRole::Input,
+            },
+            Some(stored_value_limit),
+        );
+        let encoded_input = match encoded {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                let refused =
+                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                return Err(self.refusal_on_an_active_run(refused).await);
+            }
+        };
+        match self.listed_task(step_seq, task_name).await {
+            Ok(task) => Ok((task, encoded_input)),
+            Err(refused @ DurableBodyError::Quarantine(_)) => {
+                Err(self.refusal_on_an_active_run(refused).await)
+            }
+            Err(failed) => Err(failed),
+        }
+    }
+
+    /// The error of a new-work call that is refused before its transaction:
+    /// `refused` on an active run of this wake-up, and the refusal of the fence
+    /// on a paused or ending run, or when this wake-up lost the run. So such a
+    /// run gives the same answer for a good and for a bad call.
+    pub(super) async fn refusal_on_an_active_run(
+        &self,
+        refused: DurableBodyError,
+    ) -> DurableBodyError {
+        match self.fence_new_work_before_side_effects().await {
+            Ok(()) => refused,
+            Err(stopped) => stopped,
+        }
+    }
+
     /// Locks the run row and its advisory lock, checks that this wake-up
-    /// holds the claim and the run is active, and writes nothing. Every
-    /// new-work call runs it before validation, end-hook target resolution,
-    /// and input encoding: a call on a paused or ending run writes nothing
-    /// and quarantines nothing.
+    /// holds the claim and the run is active, and writes nothing. It is a
+    /// transaction of its own, so a call runs it only when it would write or
+    /// fail before the transaction of its step, which makes the same check.
     pub(super) async fn fence_new_work_before_side_effects(&self) -> Result<(), DurableBodyError> {
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
@@ -4851,7 +4950,7 @@ impl DurableContext {
             error_code_id: Some(error_code_id),
             error_code: Some(ended.code.to_owned()),
             envelope: Some(envelope),
-            signal_seq: None,
+            signal: None,
         };
         Ok((step, outcome))
     }
@@ -5017,7 +5116,7 @@ impl DurableContext {
                             error_code_id: None,
                             error_code: None,
                             envelope: Some(stored_bytes),
-                            signal_seq: None,
+                            signal: None,
                         },
                         DurableStepOutcome::Succeeded(plain_bytes.to_vec()),
                         false,
@@ -5083,7 +5182,7 @@ impl DurableContext {
                             error_code_id: Some(err_id),
                             error_code: Some(code.to_owned()),
                             envelope: Some(env),
-                            signal_seq: None,
+                            signal: None,
                         },
                         DurableStepOutcome::Failed {
                             error_code: code.to_owned(),
@@ -5552,6 +5651,7 @@ where
                 sup_leaf: &sup_leaf,
                 begun,
                 look: &look,
+                kept_front: &options.kept_front,
                 deadline,
             },
         )
@@ -5583,6 +5683,7 @@ where
         phase1_steps_recorded,
         step_hooks: _,
         open_with_work: _,
+        ended_through,
         reconciled_at: _,
     } = match phase1 {
         Phase1Result::Ready(out) => *out,
@@ -5695,6 +5796,15 @@ where
         }
     };
 
+    match options.linger {
+        // Another turn of this wake-up can come.
+        LingerWindow::OpenUntil(_) => {
+            options
+                .kept_front
+                .keep(run.segment_first_seq, ended_through, &steps, &outcomes);
+        }
+        LingerWindow::Closed => {}
+    }
     let max_cap = options
         .max_steps_per_segment
         .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
@@ -5736,6 +5846,7 @@ where
         emitted_notices: false,
         hook_targets: Arc::clone(&options.hook_targets),
         registry_cache: Arc::clone(&options.registry_cache),
+        listed_tasks: HashMap::new(),
         version_move: MoveReplay::of_begun(begun),
         pending_record: None,
         staged_segment_refusals: Vec::new(),
@@ -7077,7 +7188,7 @@ async fn load_active_segment_steps_in(
     steps_leaf: &str,
     workflow_run_id: Uuid,
     retention_class_id: i16,
-    segment_first_seq: i32,
+    after_seq: i32,
     deadline: WorkDeadline,
 ) -> Result<Vec<RecordedStepRow>, BrokerError> {
     let sql = format!(
@@ -7104,7 +7215,7 @@ async fn load_active_segment_steps_in(
             ParameterType::Int2,
             ParameterType::Int4,
         ],
-        &[&workflow_run_id, &retention_class_id, &segment_first_seq],
+        &[&workflow_run_id, &retention_class_id, &after_seq],
         deadline,
     )
     .await
@@ -7210,21 +7321,52 @@ async fn load_active_segment_steps_in(
     Ok(out)
 }
 
+/// The signal of one loaded outcome row, with the values of its signal row
+/// when the join found it.
+fn outcome_signal_of(
+    row: &tokio_postgres::Row,
+    statement: &'static str,
+) -> Result<Option<OutcomeSignal>, BrokerError> {
+    let Some(signal_seq) = get_col::<Option<i64>>(row, statement, "signal_seq")? else {
+        return Ok(None);
+    };
+    let Some(name) = get_col::<Option<String>>(row, statement, "signal_name")? else {
+        return Ok(Some(OutcomeSignal::Named { signal_seq }));
+    };
+    Ok(Some(OutcomeSignal::Read(Box::new(StoredSignal {
+        signal_seq,
+        name,
+        payload: get_col(row, statement, "payload")?,
+        match_key_text: get_col(row, statement, "match_key_text")?,
+        match_key_digest: get_col(row, statement, "match_key_digest")?,
+        arrived_at: get_col(row, statement, "arrived_at")?,
+        dedup_digest: get_col(row, statement, "dedup_digest")?,
+    }))))
+}
+
+/// Loads the outcomes of the active segment, each with the signal that it
+/// names, in one statement.
 async fn load_active_segment_outcomes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    outcomes_leaf: &str,
+    leaves: &LeafNames,
     workflow_run_id: Uuid,
     retention_class_id: i16,
-    segment_first_seq: i32,
+    after_seq: i32,
     deadline: WorkDeadline,
 ) -> Result<Vec<RecordedStepOutcomeRow>, BrokerError> {
+    let (outcomes_leaf, signals_leaf) = (&leaves.outcomes_leaf, &leaves.signals_leaf);
     let sql = format!(
         "SELECT \
              o.step_seq, o.outcome_kind, o.error_code_id, ec.code AS error_code, \
-             o.envelope, o.signal_seq \
+             o.envelope, o.signal_seq, n.name AS signal_name, s.payload, s.match_key_text, \
+             s.match_key_digest, s.arrived_at, s.dedup_digest \
          FROM horsies.{outcomes_leaf} o \
          LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
+         LEFT JOIN horsies.{signals_leaf} s \
+           ON s.workflow_run_id = o.workflow_run_id AND s.signal_seq = o.signal_seq \
+          AND s.retention_class_id = o.retention_class_id \
+         LEFT JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
          WHERE o.workflow_run_id = $1 \
            AND o.retention_class_id = $2 \
            AND o.step_seq > $3 \
@@ -7240,7 +7382,7 @@ async fn load_active_segment_outcomes_in(
             ParameterType::Int2,
             ParameterType::Int4,
         ],
-        &[&workflow_run_id, &retention_class_id, &segment_first_seq],
+        &[&workflow_run_id, &retention_class_id, &after_seq],
         deadline,
     )
     .await
@@ -7257,7 +7399,7 @@ async fn load_active_segment_outcomes_in(
             error_code_id: get_col(row, "durable_load_active_segment_outcomes", "error_code_id")?,
             error_code: get_col(row, "durable_load_active_segment_outcomes", "error_code")?,
             envelope: get_col(row, "durable_load_active_segment_outcomes", "envelope")?,
-            signal_seq: get_col(row, "durable_load_active_segment_outcomes", "signal_seq")?,
+            signal: outcome_signal_of(row, "durable_load_active_segment_outcomes")?,
         });
     }
     Ok(out)
