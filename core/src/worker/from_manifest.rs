@@ -69,6 +69,8 @@ pub(crate) mod child_exits;
 #[cfg(test)]
 mod children_failure_tests;
 #[cfg(test)]
+mod claim_count_tests;
+#[cfg(test)]
 mod claim_release_tests;
 pub(crate) mod claimed;
 mod claimed_ahead;
