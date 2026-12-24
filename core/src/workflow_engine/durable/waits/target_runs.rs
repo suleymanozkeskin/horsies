@@ -27,6 +27,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{load_candidate_classes_in, retention_family_of_task_run_id};
 use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
@@ -467,12 +468,14 @@ fn leaf_column<'row, T: tokio_postgres::types::FromSql<'row>>(
 /// `$2`: the bulk form of the probe that classifies one absent run.
 static COVERING_RANGES_OF_IDS: TypedStatement = TypedStatement::new(
     "durable_waits_covering_ranges_of_ids",
-    "SELECT t.id, p.retention_class_id, p.state, p.purged_at \
+    concat!(
+        "SELECT t.id, p.retention_class_id, p.state, p.purged_at \
      FROM unnest($2::uuid[]) AS t(id) \
-     JOIN horsies.horsies_partition_ranges p ON p.lower_id <= t.id AND p.upper_id > t.id \
-     JOIN horsies.horsies_retention_classes rc \
-       ON rc.retention_class_id = p.retention_class_id \
-     WHERE rc.family = $1 AND rc.kind = 1",
+     CROSS JOIN horsies.horsies_retention_classes rc JOIN ",
+        range_of_id!("rc.retention_class_id", "t.id"),
+        " \
+     WHERE rc.family = $1 AND rc.kind = 1"
+    ),
     &[ParameterType::Int2, ParameterType::UuidArray],
 );
 
