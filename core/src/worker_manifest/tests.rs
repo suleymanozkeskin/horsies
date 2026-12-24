@@ -41,6 +41,7 @@ pub(crate) fn full_profile() -> Value {
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
         "drain_timeout_micros": 1_500_000,
+        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
 }
@@ -109,6 +110,13 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "command": {
                 "program": "/usr/bin/python3",
                 "args": ["-X", "dev", "-m", "horsies.core.worker.child_main"]
+            },
+            "preload": {
+                "kind": "COMMAND",
+                "command": {
+                    "program": "/usr/bin/python3",
+                    "args": ["-X", "dev", "-m", "horsies.core.worker.preload_main"]
+                }
             },
             "program": {
                 "kind": "PYTHON",
@@ -253,6 +261,7 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
         },
         drain_timeout: DrainTimeout::try_from(Duration::from_millis(1500))
             .expect("1.5 s is a drain timeout"),
+        preload: ChildPreload::NoPreload,
         parent_cpu: ParentCpu::Shared,
     };
     assert_eq!(profile, expected);
@@ -299,7 +308,7 @@ fn an_unknown_field_or_a_missing_one_is_refused_with_its_path() {
     let removed = profile
         .as_object_mut()
         .expect("a profile is an object")
-        .remove("parent_cpu");
+        .remove("preload");
     assert!(removed.is_some());
     assert!(
         refused_path(&manifest(&json!({"batch": profile}), &named("batch")))
@@ -710,6 +719,16 @@ fn each_choice_parses_from_its_wire_name() {
         document["child_launch"]["log_level"] = json!(wire);
         assert_eq!(parsed(&document).child_launch.log_level, level);
     }
+    for (wire, preload) in [
+        ("LIBRARY", ChildPreload::Library),
+        ("APP", ChildPreload::App),
+        ("NO_PRELOAD", ChildPreload::NoPreload),
+    ] {
+        let mut profile = full_profile();
+        profile["preload"] = json!(wire);
+        let manifest = parsed(&manifest(&json!({"batch": profile}), &named("batch")));
+        assert_eq!(manifest.profiles["batch"].to_profile().preload, preload);
+    }
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
     document["claim"]["claim_lease"] = json!({"kind": "MICROSECONDS", "micros": 30_000_000});
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
@@ -881,17 +900,33 @@ fn a_missing_section_is_refused() {
     }
 }
 
-/// The command of the children keeps its interpreter flags, and a manifest
-/// has no other launch command: a `preload` member is an unknown field.
+/// The preload command keeps its interpreter flags; a child program with no
+/// preload process parses too.
 #[test]
-fn the_child_command_keeps_its_flags_and_a_preload_member_is_refused() {
+fn the_preload_launch_parses_in_both_forms() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    assert_eq!(
-        parsed(&document).child_launch.command.args,
-        ["-X", "dev", "-m", "horsies.core.worker.child_main"]
-    );
+    let preload = parsed(&document).child_launch.preload;
+    match preload {
+        PreloadLaunch::Command { command } => {
+            assert_eq!(command.program, "/usr/bin/python3");
+            assert_eq!(
+                command.args,
+                ["-X", "dev", "-m", "horsies.core.worker.preload_main"]
+            );
+        }
+        PreloadLaunch::NoPreloadProgram => panic!("the fixture has a preload command"),
+    }
     document["child_launch"]["preload"] = json!({"kind": "NO_PRELOAD_PROGRAM"});
-    assert_eq!(refused_path(&document), "child_launch.preload");
+    assert_eq!(
+        parsed(&document).child_launch.preload,
+        PreloadLaunch::NoPreloadProgram
+    );
+    let removed = document["child_launch"]
+        .as_object_mut()
+        .expect("the child launch is an object")
+        .remove("preload");
+    assert!(removed.is_some());
+    assert!(refused_path(&document).starts_with("child_launch"));
 }
 
 // --- the profile set of the live check ----------------------------------------

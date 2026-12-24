@@ -2936,6 +2936,7 @@ export function serializeAppConfigForBridge(
       name: w.name,
       launch: {
         command: launchCommandOfProcess(),
+        preload: null,
         log_level: "INFO",
       },
       isolated:

@@ -405,6 +405,66 @@ uses = [
 ]
 
 [[bound]]
+name = "PRELOAD_REPARENT_WAIT"
+value = 5
+unit = "seconds"
+kind = "TIMING"
+status = "reasoned"
+reason = "How long a forked Python child waits until its parent is the worker (the middle process exits first). At the bound the child exits with `reparent_failed_exit_code`. It is the time that the worker waits for the answer to one fork request: a child that needs longer has no worker that waits for it."
+reason_source = "`PRELOAD_FORK_TIMEOUT` in core/src/worker/executor/supervisor/spawner/preload.rs"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_REPARENT_WAIT_SECONDS", expr = "5.0" },
+]
+
+[[bound]]
+name = "PRELOAD_INIT_FRAME_TIMEOUT"
+value = 30
+unit = "seconds"
+kind = "TIMING"
+status = "reasoned"
+reason = "How long the preload process waits for the first frame of its worker, which the worker writes directly after the start. At the bound it exits with `bad_parent_frame_exit_code`, and the children start with exec. A child waits as long for the same frame."
+reason_source = "`INIT_FRAME_TIMEOUT` in core/src/worker/executor/child_host/host.rs"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_INIT_FRAME_TIMEOUT_SECONDS", expr = "30.0" },
+]
+
+[[bound]]
+name = "PRELOAD_REPARENT_POLL"
+value = 0.0002
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The sleep between two checks of the parent pid while the child waits to be reparented. A shorter sleep shortens the wait by at most this time and costs a few more checks; the wait ends at `PRELOAD_REPARENT_WAIT`; chosen, no constraint, change freely."
+reason_source = "the loop in clients/python/horsies/core/worker/preload_main.py (the value changes only the delay of the loop)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_REPARENT_POLL_SECONDS", expr = "0.0002" },
+]
+
+[[bound]]
+name = "PRELOAD_READ_CHUNK_BYTES"
+value = 4096
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The size of one `recv` on the preload socket; the frame reader keeps the bytes until a frame is complete, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "the frame read loop in clients/python/horsies/core/worker/preload_main.py (`push_bytes` after each `recv`)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_READ_CHUNK_BYTES", expr = "4096" },
+]
+
+[[bound]]
+name = "PRELOAD_PID_READ_BYTES"
+value = 32
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The size of one read of the grandchild pid text from the pipe; the loop reads until end of data, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "`_double_fork_child` in clients/python/horsies/core/worker/preload_main.py"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_PID_READ_BYTES", expr = "32" },
+]
+
+[[bound]]
 name = "PROCESS_MAPS_READ_BOUND_BYTES"
 value = 1048576
 unit = "bytes"
@@ -1157,6 +1217,20 @@ file = "clients/python/horsies/core/worker/child_launch.py"
 scopes = ["_read_child_words"]
 values = [2, 4]
 reason = "The words of a child command end with the socket fd and the worker pid (the last two words); the shortest command is the kind, the target and those two words (four words)."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/worker/preload_main.py"
+scopes = ["_entry_of", "parse_preload_arguments"]
+values = [2, 5]
+reason = "The words of the preload command end with the socket fd, the worker pid and the mode; an entry has at least two words, its kind and its target, so the shortest command has five."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/worker/preload_main.py"
+scopes = ["_PR_SET_NAME", "_STANDARD_STREAMS"]
+values = [2, 15]
+reason = "Numbers of the operating system: the `prctl` operation `PR_SET_NAME` of <linux/prctl.h>, and the descriptor of the standard error."
 
 [[structural]]
 language = "python"

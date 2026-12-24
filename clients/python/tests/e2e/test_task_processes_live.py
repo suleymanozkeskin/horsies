@@ -393,6 +393,7 @@ async def test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_
 
 
 # Public names of the shared live-worker helpers: other test modules import these.
+alive = _alive
 end = _end
 failure_code = _failure_code
 locator = _locator

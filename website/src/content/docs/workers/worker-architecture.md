@@ -38,6 +38,7 @@ worker process
 ├── self-stop watchdog thread monotonic clock; stops the worker when the beat fails
 ├── async runtime             claim, begin, end writes, calls of attempts, background passes,
 │                             LISTEN connection
+├── preload process           Python on Linux only; forks the children below
 ├── shared async children     count x seats_per_process async seats
 ├── shared thread children    count x seats_per_process thread seats
 └── isolated children         count x 1 seat
@@ -45,9 +46,22 @@ worker process
 
 At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
 
+### The Preload Process on Linux
+
+A Python worker on Linux starts one more process, the preload process. It imports the horsies library once and forks each child process. The children share the memory of the library, and they start faster. It runs no task and opens no database connection.
+
+- Each child imports your app itself, so the state of your modules is never shared between children.
+- The worker is the parent of each child. The end of the preload process touches no running child.
+- When the preload process ends, new children start as new processes until it runs again. The worker starts it again after 5 s, at most five times.
+- When it cannot start, the worker writes one WARNING record with the cause, and each child starts as a new process.
+- Its process name is `horsies-preload` (`ps -o comm`). Each forked child shows the same command line in `ps`, with the name of the Python program.
+- The memory that the kernel reports for a child includes the shared pages. To see what one more child costs, read `Private_Clean` and `Private_Dirty` in `/proc/<pid>/smaps_rollup`.
+
+On other platforms, and for the Rust and TypeScript clients, each child starts as a new process.
+
 ### The Files of a Running Worker
 
-A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code.
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the horsies library of the start of the worker, and the new code of your app.
 
 The worker gives each child a list of its definitions. The child compares it with the definitions that its own program serves:
 

@@ -474,6 +474,11 @@ pub enum WorkerStartRefused {
     /// The CPUs that the profile asks for cannot be given.
     #[error("the worker could not be placed: {0}")]
     Placement(PlacementRefused),
+    /// The preload process did not load the app that the children share. Only the
+    /// preload mode `app` refuses the start: its children share the state of the
+    /// app's modules, and children that start with `exec` do not.
+    #[error("the preload process of the children did not load the app: {reason}")]
+    PreloadOfTheApp { reason: String },
     /// The first generation of the children did not start.
     #[error("{0}")]
     ChildrenStart(ChildrenStartFailed),
