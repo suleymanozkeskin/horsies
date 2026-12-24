@@ -95,7 +95,7 @@ Rules of a graph:
   A static input that does not fit the input type of its task is refused at `check` (`NODE_INPUT_TYPE_MISMATCH`).
 - Joins: `AllOf(*members)`, `AnyOf(*members)`, `QuorumOf(min, *members)`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
 - `NodeOutcome[T, E]` is `Completed`, a declared error `E`, `NotCompleted(BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | NodeSkipped)`, or `NodeNotEnded`.
-- `g.end(output=node, completes_when=join)`: every sink node must be in `completes_when`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted(EndJoinNotMet)`.
+- `g.end(output=node, completes_when=join)`: the output is a task, a child or a signal wait (a sleep and a join have no value). Every sink node must be in `completes_when`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted(EndJoinNotMet)`.
   A node behind `x.ended()` is refused when `completes_when` needs `x` to complete, directly or through a later node (`ENDED_NODE_REQUIRED_BY_END_JOIN`): it never runs after a failure of `x`. For a cleanup node, use `output=cleanup, completes_when=AllOf(cleanup, report.ended())`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
