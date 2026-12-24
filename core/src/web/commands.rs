@@ -229,18 +229,32 @@ async fn task_cancel(
 
 // ---- workflow commands ----
 
-#[derive(Debug, Deserialize)]
+/// What the end of a workflow run does to its running steps, in the words of
+/// the client library. The steps that wait or are claimed always stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum RunningSteps {
+pub(crate) enum RunningSteps {
     LetRunningStepsFinish,
     StopRunningSteps,
 }
 
 impl RunningSteps {
-    const fn policy(&self) -> EndingTaskPolicy {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 2] = [Self::LetRunningStepsFinish, Self::StopRunningSteps];
+
+    const fn policy(self) -> EndingTaskPolicy {
         match self {
             Self::LetRunningStepsFinish => EndingTaskPolicy::WaitingOrClaimedOnly,
             Self::StopRunningSteps => EndingTaskPolicy::IncludeRunning,
+        }
+    }
+}
+
+impl From<EndingTaskPolicy> for RunningSteps {
+    fn from(policy: EndingTaskPolicy) -> Self {
+        match policy {
+            EndingTaskPolicy::WaitingOrClaimedOnly => Self::LetRunningStepsFinish,
+            EndingTaskPolicy::IncludeRunning => Self::StopRunningSteps,
         }
     }
 }
@@ -303,14 +317,14 @@ fn workflow_action(name: &str, body: &WorkflowCommandBody) -> Result<WorkflowAct
         }
         "cancel" => {
             refuse_extra(name, body, &["running_steps"])?;
-            let steps = require(body.running_steps.as_ref(), name, "running_steps")?;
+            let steps = require(body.running_steps, name, "running_steps")?;
             Ok(WorkflowAction::Cancel {
                 running_steps: steps.policy(),
             })
         }
         "fail" => {
             refuse_extra(name, body, &["running_steps"])?;
-            let steps = require(body.running_steps.as_ref(), name, "running_steps")?;
+            let steps = require(body.running_steps, name, "running_steps")?;
             Ok(WorkflowAction::Fail {
                 running_steps: steps.policy(),
             })

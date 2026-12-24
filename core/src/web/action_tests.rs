@@ -362,10 +362,7 @@ async fn a_repeat_of_a_command_whose_record_retention_deleted_answers_409() {
 
         let (status, answer) = post(&handler, &path, &body).await;
 
-        assert_eq!(
-            answer["code"], "REQUEST_RECORD_LOST_TO_RETENTION",
-            "{path}: {answer}"
-        );
+        assert_eq!(answer["code"], "OUTCOME_UNKNOWABLE", "{path}: {answer}");
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {answer}");
     }
 }
@@ -418,10 +415,7 @@ async fn a_repeat_of_a_workflow_command_whose_record_retention_deleted_answers_4
         )
         .await;
 
-        assert_eq!(
-            answer["code"], "REQUEST_RECORD_LOST_TO_RETENTION",
-            "{command}: {answer}"
-        );
+        assert_eq!(answer["code"], "OUTCOME_UNKNOWABLE", "{command}: {answer}");
         assert_eq!(status, StatusCode::CONFLICT, "{command}: {answer}");
     }
     h.teardown().await;
@@ -435,16 +429,16 @@ async fn a_queue_and_a_schedule_that_are_not_registered_answer_404() {
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
 
-    for path in [
-        "/api/queues/nowhere/pause",
-        "/api/queues/nowhere/resume",
-        "/api/schedules/nowhere/pause",
-        "/api/schedules/nowhere/resume",
+    for (path, code) in [
+        ("/api/queues/nowhere/pause", "QUEUE_NOT_REGISTERED"),
+        ("/api/queues/nowhere/resume", "QUEUE_NOT_REGISTERED"),
+        ("/api/schedules/nowhere/pause", "SCHEDULE_NOT_REGISTERED"),
+        ("/api/schedules/nowhere/resume", "SCHEDULE_NOT_REGISTERED"),
     ] {
         let (status, body) = post(&handler, path, r#"{"reason":"stop"}"#).await;
 
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
-        assert_eq!(body["code"], "OBJECT_NOT_FOUND", "{path}");
+        assert_eq!(body["code"], code, "{path}");
     }
 }
 
@@ -745,7 +739,7 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "COMMAND_NOT_ALLOWED_IN_STATE", "{body}");
+    assert_eq!(body["code"], "CANCEL_REFUSED_TASK_RUNNING", "{body}");
     let live_state: i16 =
         sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
             .bind(running)
