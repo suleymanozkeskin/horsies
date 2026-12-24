@@ -446,7 +446,7 @@ The step runs in the seat of the wake-up and holds one database connection until
 | Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A `uuid` comes as text, a `timestamptz` as a `Date`, and an integer above 2^53 - 1 as a `bigint`. |
 | Rows of an answer | At most 10,000 for each statement. `rowCount` counts these rows. An `UPDATE` with no `RETURNING` answers none. |
 | Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
-| Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
+| Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
 | A failed statement | `query` throws an `Error` whose `code` is the SQLSTATE. PostgreSQL refuses each later statement of the transaction, and nothing of it can commit. Let the error leave the body, or return an error. **Do not catch it and return a value.** |
 
 ## Open Steps When the Body Returns
