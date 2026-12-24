@@ -26,9 +26,7 @@ where
 {
     let code = match error {
         LostCallUnreadable::TextForm(refused) => refused.invalid_call_code(),
-        LostCallUnreadable::OfACommand | LostCallUnreadable::RequestNotBuilt { .. } => {
-            CoreInvalidCallCode::TextFormMalformed
-        }
+        LostCallUnreadable::RequestNotBuilt { .. } => CoreInvalidCallCode::TextFormMalformed,
     };
     crate::link::refused_parse(code, error.to_string())
 }
