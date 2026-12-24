@@ -749,7 +749,7 @@ pub struct NotifyDeclaration {
 /// schema functions and of the core. A test compares the list with the functions
 /// and with the channel names of the core. Each channel also carries the gap
 /// notice ([`GAP_NOTICE_PROTOCOL`]).
-pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 11] = [
+pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 12] = [
     NotifyDeclaration {
         channel: NotifyChannel::Exact("horsies_app_outbox"),
         payload: "app_database_name",
@@ -788,6 +788,10 @@ pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 11] = [
     },
     NotifyDeclaration {
         channel: NotifyChannel::Exact("run_done"),
+        payload: "workflow_run_id",
+    },
+    NotifyDeclaration {
+        channel: NotifyChannel::Exact("run_reply"),
         payload: "workflow_run_id",
     },
     NotifyDeclaration {
