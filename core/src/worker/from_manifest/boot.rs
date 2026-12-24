@@ -621,7 +621,7 @@ pub(super) fn recovery_turn_interval(
 }
 
 /// The held ends of a worker of `plan` on `beats`: the claim gate closes
-/// at its seats; each end is held at most `T_self` with no answer of the
+/// at its claim budget; each end is held at most `T_self` with no answer of the
 /// database about it.
 fn held_ends_of(
     plan: &BootPlan,
@@ -629,7 +629,10 @@ fn held_ends_of(
     telemetry: crate::telemetry::worker::WorkerTelemetry,
 ) -> HeldEnds {
     HeldEnds::new(
-        HeldEndsCapacity::of_profile(&plan.selected.profile),
+        HeldEndsCapacity::of_claim_budget(claim_budget(
+            &plan.selected.profile,
+            plan.prefetch_buffer,
+        )),
         plan.timing.self_stop_after,
         beats.liveness.gate(),
         beats.regains.clone(),

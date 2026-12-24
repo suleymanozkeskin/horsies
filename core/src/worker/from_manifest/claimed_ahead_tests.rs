@@ -66,7 +66,7 @@ fn one_isolated_child_claiming_three() -> serde_json::Value {
 
 /// The claim lease of the worker of a test.
 #[derive(Clone, Copy)]
-enum ClaimLease {
+pub(super) enum ClaimLease {
     /// The default of the manifest.
     Default,
     /// This many microseconds.
@@ -75,7 +75,11 @@ enum ClaimLease {
 
 /// The manifest of a worker of one isolated child on `url`, with the
 /// claim-ahead option 2 and the claim lease `claim_lease`.
-fn manifest_of(url: &str, command: &ChildCommand, claim_lease: ClaimLease) -> WorkerManifest {
+pub(super) fn manifest_of(
+    url: &str,
+    command: &ChildCommand,
+    claim_lease: ClaimLease,
+) -> WorkerManifest {
     let mut document = worker_document_on(url, command);
     let Some(profiles) = document["profiles"].as_object_mut() else {
         panic!("the manifest has its profiles");

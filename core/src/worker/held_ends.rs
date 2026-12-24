@@ -29,7 +29,7 @@
 //!   the end, or a DDL statement on the table of the ends, stops no worker.
 //! - The claim gate ([`HeldEnds::claim_gate`]) lets no claim start while
 //!   the liveness gate of the worker is closed, while the held ends and the
-//!   ends in transit reach the seat count of the worker
+//!   ends in transit reach the claim budget of the worker
 //!   ([`HeldEndsCapacity`], `H`), or while the held ends leave less than one
 //!   share of the byte bound free (the byte bound divided by `H`).
 //! - An attempt is handed over from its slot to its writer with an
@@ -60,7 +60,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::core::config::{ByteSize, WorkerProfile};
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::config::ByteSize;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{EndPathStop, EndPathStopRequest, LivenessGate};
 use crate::worker::reconnect_flush::LockRegains;
@@ -100,21 +101,21 @@ impl fmt::Display for EndSubject {
     }
 }
 
-/// `H`: the seat count of the worker, the held ends at which its claim gate
-/// closes. Built only by [`HeldEndsCapacity::of_profile`].
+/// `H`: the claim budget of the worker, the held ends at which its claim gate
+/// closes. Built only by [`HeldEndsCapacity::of_claim_budget`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldEndsCapacity(NonZeroUsize);
 
 impl HeldEndsCapacity {
-    /// The capacity of a worker of `profile`: its seat count. Pure.
-    ///
-    /// Panics on a profile with no seat: the app config refuses a profile
-    /// with no child, so a validated profile has a seat.
-    pub fn of_profile(profile: &WorkerProfile) -> Self {
-        let seats = usize::try_from(profile.seat_count()).unwrap_or(usize::MAX);
-        match NonZeroUsize::new(seats) {
-            Some(seats) => Self(seats),
-            None => panic!("a validated worker profile has at least one seat"),
+    /// The capacity of a worker of the claim budget `budget`: its seats and the
+    /// attempts that it claims ahead of them. An attempt whose end is in its write
+    /// is still one that the worker holds, and its seat runs the next one
+    /// meanwhile. A capacity of the seats alone would let the writes of the ends
+    /// stop the seats. Pure.
+    pub fn of_claim_budget(budget: ClaimLimit) -> Self {
+        match NonZeroUsize::new(budget.get()) {
+            Some(count) => Self(count),
+            None => panic!("a claim budget is at least 1"),
         }
     }
 

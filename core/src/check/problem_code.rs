@@ -685,7 +685,7 @@ pub enum CheckProblemCode {
         remedy = "Give the schedule input the key field of the target's run limit, with a canonical key text."
     )]
     ScheduleLimitKeyInvalid,
-    /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`.
+    /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, or it observes another run, without declaring the possible targets in `waits_on`.
     #[code_catalog(
         remedy = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
     )]
@@ -698,7 +698,9 @@ pub enum CheckProblemCode {
     /// A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice.
     #[code_catalog(remedy = "Remove `on_stop_request`, or run the task isolated.")]
     OnStopRequestOnSharedTask,
-    /// The data of a declared error has a member `kind`. A declared error of the TypeScript client is one flat object whose `kind` is the code of the error, so the member would replace the code.
-    #[code_catalog(remedy = "Rename the member: `kind` holds the code of the error.")]
+    /// The data of a declared error has a member with the name of the fact that holds its code: `kind` in the TypeScript client, `code` in the Python client. The member would replace the code.
+    #[code_catalog(
+        remedy = "Rename the member that the detail names: its name belongs to the code of the error."
+    )]
     ErrorDataMemberReserved,
 }

@@ -1018,6 +1018,8 @@ pub struct BodyFacts {
     unresolved_task_sites: usize,
     unresolved_child_sites: usize,
     context_passed_on: usize,
+    /// The calls that read another run or wait for its change.
+    observing_sites: usize,
 }
 
 impl BodyFacts {
@@ -1035,6 +1037,7 @@ impl BodyFacts {
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
             context_passed_on: 0,
+            observing_sites: 0,
         }
     }
 
@@ -1063,6 +1066,7 @@ impl BodyFacts {
             unresolved_task_sites,
             unresolved_child_sites,
             context_passed_on,
+            observing_sites: 0,
         }
     }
 
@@ -1088,6 +1092,7 @@ impl BodyFacts {
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
             context_passed_on: 0,
+            observing_sites: 0,
         }
     }
 
@@ -1105,6 +1110,22 @@ impl BodyFacts {
             started_workflows,
             ..self
         }
+    }
+
+    /// These facts with the count of the calls that observe another run: `state` and `published` of the context, and the
+    /// members of `ChangeOf`.
+    #[doc(hidden)]
+    pub const fn with_observing_sites(self, observing_sites: usize) -> BodyFacts {
+        BodyFacts {
+            observing_sites,
+            ..self
+        }
+    }
+
+    /// Whether the body observes another run. The core quarantines a run that observes a run whose definition its version
+    /// does not list, also a run that it started itself.
+    pub(crate) fn observed_runs(&self) -> UnnamedTargets {
+        UnnamedTargets::of(self.observing_sites)
     }
 
     /// The tasks and workflows of the runs that the body starts outside itself, for the check
@@ -2662,6 +2683,7 @@ impl DurableDraft {
                 body_sent_targets: Vec::new(),
                 body_unnamed_tasks: UnnamedTargets::None,
                 body_unnamed_children: UnnamedTargets::None,
+                body_observed_runs: UnnamedTargets::None,
                 body_read: BodyRead::Finished,
             },
         }

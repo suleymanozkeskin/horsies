@@ -22,7 +22,7 @@ from enum import Enum
 from typing import Final, cast
 from uuid import UUID
 
-from horsies import DeferredCall, StepKind
+from horsies import DeferredCall, Error, StepKind
 from tests.json_values import Json, JsonObject
 
 _WORD_START: Final[re.Pattern[str]] = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
@@ -76,6 +76,8 @@ def _members(value: object) -> Json:
     if type(value).__str__ is not object.__str__:
         found['text'] = str(value)
     for name, member in inspect.getmembers(value, lambda member: member is not None and not callable(member)):
-        if not name.startswith('_'):
+        # The code of a declared error is its kind.
+        is_the_kind = isinstance(value, Error) and name == 'code'
+        if not name.startswith('_') and not is_the_kind:
             found['step_kind' if isinstance(member, StepKind) else name] = neutral(member)
     return found

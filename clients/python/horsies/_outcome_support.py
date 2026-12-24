@@ -14,8 +14,8 @@ import functools
 import inspect
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from collections.abc import Callable
-from typing import Any, Protocol, TypedDict
+from collections.abc import Callable, Mapping
+from typing import Any, Never, Protocol, TypedDict
 from typing import cast as typing_cast
 
 from horsies._reasons import HorsiesDefect
@@ -152,6 +152,33 @@ class _MarkingField:
         self._stored.__set__(instance, value)
 
 
+class _MarkingCode:
+    """The code of a declared error on the hidden subclass: a read of `error.code` marks the error as looked at, as a read
+    of a field does. On the class it is the code itself. A write is refused, as the frozen class refuses it."""
+
+    __slots__ = ('_code',)
+
+    def __init__(self, code: str) -> None:
+        self._code = code
+
+    # SAFETY: the instance is a declared error of any class; the ledger keys it by identity.
+    def __get__(self, instance: object | None, owner: type | None = None, /) -> str:
+        if instance is not None:
+            record_looked_at(instance)
+        return self._code
+
+    def __set__(self, instance: object, value: object, /) -> Never:
+        _ = value
+        raise dataclasses.FrozenInstanceError(f'cannot assign to the field code of {type(instance).__name__}')
+
+
+def _marking_code(keywords: HiddenSubclassKeywords, fields: Mapping[str, _MarkingField]) -> dict[str, _MarkingCode]:
+    """The marking code of a declared error; none for a failed outcome, whose reason tells its code, and none for an error
+    with a data field of that name, which the check refuses (`ERROR_DATA_MEMBER_RESERVED`)."""
+    code = keywords.get('code')
+    return {} if code is None or 'code' in fields else {'code': _MarkingCode(code)}
+
+
 def _marking_fields(public_class: 'LookedAtKind') -> dict[str, _MarkingField]:
     """One marking field for each field of the public class."""
     # SAFETY: every class with a `LookedAtKind` metaclass is a dataclass (outcomes and declared errors are).
@@ -227,6 +254,7 @@ def _looked_at_subclass(cls: 'LookedAtKind') -> 'LookedAtKind':
     if existing is not None:
         # SAFETY: the only writer of this attribute is `_looked_at_subclass`, which stores the `LookedAtKind` it made.
         return typing_cast('LookedAtKind', existing)
+    keywords, marking = cls.hidden_subclass_keywords(), _marking_fields(cls)
     made = type.__new__(
         type(cls),
         cls.__name__,
@@ -236,11 +264,12 @@ def _looked_at_subclass(cls: 'LookedAtKind') -> 'LookedAtKind':
             '__module__': cls.__module__,
             '__qualname__': cls.__qualname__,
             '_is_looked_at_subclass': True,
-            **_marking_fields(cls),
+            **marking,
+            **_marking_code(keywords, marking),
             **_texts_without_marking(cls),
             **_value_methods_of_hidden_subclass(cls),
         },
-        **cls.hidden_subclass_keywords(),
+        **keywords,
     )
     type.__setattr__(cls, _SUBCLASS_ATTRIBUTE, made)
     return made

@@ -115,6 +115,18 @@ def test_a_read_of_the_run_of_a_maybe_outcome_marks_it_as_looked_at() -> None:
         end_ledger(token)
 
 
+def test_the_code_of_a_declared_error_is_on_its_instance_and_a_read_marks_it_as_looked_at() -> None:
+    (ledger, token), error = _tracked_declared_error()
+    try:
+        assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome | FailedOutcomeReturned)
+        assert (error.code, type(error).code, copy.copy(error).code) == ('LEDGER_DECLINED',) * 3
+        assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            error.code = 'ANOTHER'  # type: ignore[misc]  # SAFETY: the test writes a read-only fact
+    finally:
+        end_ledger(token)
+
+
 def test_a_read_of_the_data_of_a_declared_error_marks_it_as_looked_at() -> None:
     (ledger, token), error = _tracked_declared_error()
     try:
