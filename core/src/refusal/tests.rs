@@ -315,6 +315,10 @@ fn domain_classes_4() -> Vec<ClassSample> {
             RefusalKind::OutcomeUnknownCallAgain,
         ),
         (
+            "OUTCOME_UNKNOWN_READS_THE_STATE",
+            RefusalKind::OutcomeUnknownReadsTheState,
+        ),
+        (
             "OUTCOME_UNKNOWABLE",
             RefusalKind::OutcomeUnknowable {
                 run_ids: RunsToReconcile::Runs(NonEmptyRunIds::new(vec![task_run()]).unwrap()),
@@ -821,9 +825,5 @@ fn an_outcome_unknown_retries_by_the_keying_of_its_lost_call() {
     assert_eq!(
         kind(LostCallKeying::Unkeyed).retry(),
         RetryCondition::OnlyAsRepeat
-    );
-    assert_eq!(
-        kind(LostCallKeying::ReadsTheState).retry(),
-        RetryCondition::SameCallReadsTheState
     );
 }

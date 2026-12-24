@@ -57,7 +57,7 @@ pub enum CompanyScheduleCreation {
 
 /// Registers a company's nightly sales report schedule as a data-owned schedule, so the team can move its time
 /// (from 02:00 to 03:00) without a deploy. `catch_up_days >= 1` runs the missed report of a day once after downtime.
-/// A schedule of this name is an outcome (`ScheduleNameTaken`), not a failure. The name is the key of the create, so
+/// A schedule of this name is an outcome (`ScheduleAlreadyCreated` or `ScheduleNameTaken`), not a failure. The name is the key of the create, so
 /// a create whose reply was lost is made again once.
 pub async fn create_company_schedule(
     app: &Client,
@@ -86,7 +86,8 @@ pub async fn create_company_schedule(
         ScheduleCreateOutcome::ScheduleCreated { first_fire_at, .. } => {
             Ok(CompanyScheduleCreation::Created { first_fire_at })
         }
-        ScheduleCreateOutcome::ScheduleNameTaken => Ok(CompanyScheduleCreation::AlreadyExisted),
+        ScheduleCreateOutcome::ScheduleAlreadyCreated { .. }
+        | ScheduleCreateOutcome::ScheduleNameTaken => Ok(CompanyScheduleCreation::AlreadyExisted),
         ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(to_ops_error(&reason)),
         ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(to_ops_error(&maybe.reason)),
     }

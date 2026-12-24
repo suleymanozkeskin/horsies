@@ -34,7 +34,8 @@ async def enable_tenant_reconcile(
     app: AsyncHorsies, tenant_id: str, account_ids: tuple[str, ...]
 ) -> ScheduleCreateOutcome:
     """Creates the nightly reconciliation schedule of one tenant (owned by data). The caller matches the outcome."""
-    # ScheduleNameTaken is the other fact of this create: the name acts as the key of the call.
+    # The name acts as the key of the call: the same create again gives ScheduleAlreadyCreated, and a name with another
+    # definition gives ScheduleNameTaken.
     return await app.schedules.create(
         f"tenant_{tenant_id}_reconcile",
         nightly_reconcile,

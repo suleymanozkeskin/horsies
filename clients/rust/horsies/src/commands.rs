@@ -96,21 +96,25 @@ pub(crate) fn command_error<N: FromAnyRefusal>(
 
 pub(crate) fn command_error_of<N: FromAnyRefusal>(any: AnyRefusal) -> CommandRefused<N> {
     match any.form() {
-        RefusalForm::LostReplyRepeatable { reply, .. } => {
-            CommandRefused::MaybeApplied(MaybeApplied {
-                reason: reply.reading_the_state("command"),
-            })
+        RefusalForm::LostReplyReadsTheState(reply) => {
+            CommandRefused::MaybeApplied(MaybeApplied { reason: reply })
         }
-        RefusalForm::LostReplySameCall(_) => crate::link::defect(
-            "command".to_owned(),
-            "expected a lost reply with retry SAME_CALL_READS_THE_STATE for a command, got SAME_CALL_AGAIN"
-                .to_owned(),
-        ),
+        RefusalForm::LostReplyRepeatable { reply, .. } => another_repair("command", reply.retry()),
+        RefusalForm::LostReplySameCall(reply) => another_repair("command", reply.retry()),
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
         | RefusalForm::Reason(_)) => CommandRefused::NotApplied(from_any(other.into())),
     }
+}
+
+/// The defect of a lost command, schedule create or schedule fire whose repair is not the same call that reads the
+/// state.
+pub(crate) fn another_repair(subject: &str, retry: RetryCondition) -> ! {
+    crate::link::defect(
+        subject.to_owned(),
+        format!("expected a lost reply with retry SAME_CALL_READS_THE_STATE, got {retry:?}"),
+    )
 }
 
 /// A request that failed its checks: nothing was written.
@@ -523,6 +527,14 @@ mod lost_reply_reason_tests {
         )
     }
 
+    fn lost_reads_the_state(call: CoreCallName) -> AnyRefusal {
+        let subject = RefusalSubject {
+            call,
+            target: SubjectTarget::NoTarget,
+        };
+        any_refusal_parts(RefusalKind::OutcomeUnknownReadsTheState, &subject, "lost")
+    }
+
     fn lost_call_again(call: CoreCallName) -> AnyRefusal {
         let subject = RefusalSubject {
             call,
@@ -533,10 +545,8 @@ mod lost_reply_reason_tests {
 
     #[test]
     fn a_command_accepts_same_call_reads_the_state_and_rejects_each_other_retry_as_a_defect() {
-        let refused: CommandRefused<TaskCancelReason> = command_error_of(lost_repeat(
-            CoreCallName::CancelRun,
-            LostCallKeying::ReadsTheState,
-        ));
+        let refused: CommandRefused<TaskCancelReason> =
+            command_error_of(lost_reads_the_state(CoreCallName::CancelRun));
         match refused {
             CommandRefused::MaybeApplied(maybe) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallReadsTheState);

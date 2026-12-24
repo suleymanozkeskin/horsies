@@ -817,6 +817,10 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(outcomeAgain.kind, "LOST_REPLY");
     assert.equal(outcomeAgain.kind === "LOST_REPLY" ? outcomeAgain.retry : "", "SAME_CALL_AGAIN");
 
+    const outcomeReadsTheState = refusalFromRecord(domainRecord("OUTCOME_UNKNOWN_READS_THE_STATE"));
+    assert.equal(outcomeReadsTheState.kind, "LOST_REPLY");
+    assert.equal(outcomeReadsTheState.kind === "LOST_REPLY" ? outcomeReadsTheState.retry : "", "SAME_CALL_READS_THE_STATE");
+
     const outcomeUnknowable = refusalFromRecord(
       domainRecord("OUTCOME_UNKNOWABLE", {
         run_ids: { kind: "runs", runs: [{ kind: "task", id: SAMPLE_UUID }, { kind: "workflow", id: SAMPLE_UUID }] },

@@ -10,8 +10,6 @@
     clippy::unused_result_ok
 )]
 
-use serde_json::json;
-
 use crate::broker::ops::limits::{
     list_limit_runs, LimitRunsError, LimitRunsPage, LimitRunsRead, LimitRunsRequest,
 };
@@ -22,10 +20,9 @@ use crate::broker::run_limits::{
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
-use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{
-    command_record, command_site, invalid_call, open_pools, read_site, record_lost_to_retention,
+    command_site, invalid_call, open_pools, read_site, record_lost_to_retention,
 };
 use crate::operations::commands::types::{CommandId, MaxOpen, OperatorReason};
 use crate::operations::ops::public_runs::PublicLimitRunsPage;
@@ -117,7 +114,7 @@ impl sealed::Sealed for SetMaxOpen {}
 impl CoreOperation for SetMaxOpen {
     const CALL: CallName = CallName::SetMaxOpen;
     const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown, CommandIdReused);
+        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknownReadsTheState, CommandIdReused);
     type Answer = MaxOpenChanged;
 
     fn target(&self) -> SubjectTarget {
@@ -125,16 +122,7 @@ impl CoreOperation for SetMaxOpen {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::SetMaxOpen.as_str(),
-            json!({
-                member::LIMIT: self.limit.as_str(),
-                member::MAX_OPEN: self.max_open.get(),
-                member::COMMAND_ID: self.command_id.uuid(),
-                member::REASON: self.reason.as_str(),
-            }),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, MaxOpenChanged> {
@@ -145,7 +133,7 @@ impl CoreOperation for SetMaxOpen {
 impl SetMaxOpen {
     async fn set(self, on: &Connected) -> Result<MaxOpenChanged, Failure> {
         use crate::operations::commands::types::CommandEffect;
-        let site = command_site(Self::CALL, self.lost_reply());
+        let site = command_site(Self::CALL);
         let pools = open_pools(on, &site)?;
         let log = on.statement_log();
         let request = SetMaxOpenRequest {

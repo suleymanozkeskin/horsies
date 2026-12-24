@@ -98,6 +98,7 @@ from horsies._outcomes import (
     ReplayFoundProblems,
     ReplayIncomplete,
     ReplyNotComing,
+    ScheduleAlreadyCreated,
     ScheduleCreated,
     ScheduleNameTaken,
     Seen,
@@ -1515,7 +1516,11 @@ def decode_create_schedule_reply(answered: bool, meta: bytes, values: bytes, nam
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('ScheduleCreateOutcome', failed_write(refusal, WriteVerb.CREATE_SCHEDULE, decoder=lambda r: r))
     ans = wo.decode_create_schedule_answer(meta, values)
-    return ScheduleCreated(name=name, first_fire_at=ans.first_fire_at)
+    match ans:
+        case wo.CreateScheduleAnsCreated():
+            return ScheduleCreated(name=name, first_fire_at=ans.first_fire_at)
+        case wo.CreateScheduleAnsAlreadyCreated():
+            return ScheduleAlreadyCreated(name=name, next_fire_at=ans.next_fire_at)
 
 
 def _fired_run_ref(ans: wo.FireScheduleAns) -> AnyRunRef:

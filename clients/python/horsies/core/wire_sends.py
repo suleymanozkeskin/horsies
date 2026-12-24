@@ -1450,27 +1450,6 @@ def _call_of_repaired(repaired: wo.RepeatAnsRepaired) -> str:
             return 'rerun of a task run'
         case wo.RepeatAnsRepairedRerunWorkflowRun():
             return 'rerun of a workflow run'
-        case (
-            wo.RepeatAnsRepairedCancelTaskRun()
-            | wo.RepeatAnsRepairedCancelWorkflowRun()
-            | wo.RepeatAnsRepairedPauseWorkflowRun()
-            | wo.RepeatAnsRepairedResumeWorkflowRun()
-            | wo.RepeatAnsRepairedUnblockWorkflowRun()
-            | wo.RepeatAnsRepairedFailWorkflowRun()
-            | wo.RepeatAnsRepairedRequestWorkflowEnd()
-            | wo.RepeatAnsRepairedMoveWorkflowToVersion()
-            | wo.RepeatAnsRepairedCreateSchedule()
-            | wo.RepeatAnsRepairedChangeSchedule()
-            | wo.RepeatAnsRepairedRemoveSchedule()
-            | wo.RepeatAnsRepairedPauseSchedule()
-            | wo.RepeatAnsRepairedResumeSchedule()
-            | wo.RepeatAnsRepairedFireSchedule()
-            | wo.RepeatAnsRepairedPauseQueue()
-            | wo.RepeatAnsRepairedResumeQueue()
-            | wo.RepeatAnsRepairedSetMaxOpen()
-            | wo.RepeatAnsRepairedDrainWorker()
-        ):
-            return 'command, which app.repeat does not take'
         case _:
             assert_never(repaired)
 

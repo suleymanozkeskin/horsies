@@ -341,15 +341,11 @@ retry = "NEVER"
 fields = { child = "WorkflowRunId", released_at = "time" }
 meaning = "Child workflow step: the parent run ended and released the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running."
 
-[reason.CommandIdReused]
-code = "COMMAND_ID_REUSED"
-retry = "AFTER_CALL_CHANGE"
-meaning = "The command id was used for another command. A command id belongs to one command."
-
 [removed]
 # v9 refusal classes that v10 does not keep as reasons, with the decision.
 OutcomeUnknown = "replaced by the Maybe outcomes with the reason LostReply: a write has three facts"
 OutcomeUnknownCallAgain = "replaced by LostReply with retry SAME_CALL_AGAIN; for publish and output.write the call gives no outcome"
+OutcomeUnknownReadsTheState = "replaced by LostReply with retry SAME_CALL_READS_THE_STATE: a command, a schedule create and a schedule fire have no text for a repeat"
 KeyConflict = "an outcome (the other fact of a keyed call), not a reason"
 ScheduleNameTaken = "an outcome (the other fact of schedules.create; the name acts as its key)"
 SignalRefusedWorkflowRunEnded = "RunAlreadyEnded is the one name for an ended run"

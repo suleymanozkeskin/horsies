@@ -14,15 +14,9 @@
     clippy::unused_result_ok
 )]
 
+use crate::catalog::InvalidCallCode;
 use crate::core::defaults::TEXT_FORM_MAX_OUTCOME_UNKNOWN;
-use crate::operations::commands::{
-    CancelTaskRun, CancelWorkflowRun, ChangeSchedule, CreateSchedule, FailWorkflowRun,
-    FireSchedule, MoveWorkflowToVersion, PauseQueue, PauseSchedule, PauseWorkflowRun,
-    RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule, ResumeWorkflowRun, SetMaxOpen,
-    UnblockWorkflowRun,
-};
 use crate::operations::operation::EarlierCall;
-use crate::operations::ops::DrainWorker;
 use crate::operations::repeat::{
     FirstCall, LostCallUnreadable, Repeat, RepeatAnswer, RepeatedAnswer,
 };
@@ -50,7 +44,9 @@ crate::wire_family!(Repeat);
 /// first call.
 ///
 /// Reading fails as a shape defect: the client library takes the text from the
-/// refusal `OutcomeUnknown`, which the core wrote.
+/// refusal `OutcomeUnknown`, which the core wrote. The record of a command that an
+/// earlier version wrote is `InvalidCall` (`TEXT_OF_ANOTHER_KIND`): no repeat runs
+/// a command.
 #[derive(Debug, Clone)]
 pub struct LostCallArgument {
     /// The repeat that the text reads into.
@@ -85,9 +81,14 @@ impl ReadWire for LostCallArgument {
         let text = text.to_owned();
         Repeat::of_text(&text)
             .map(|repeat| Self { repeat, text })
-            .map_err(|error| {
-                tracing::error!(%error, "the lost call text of a repeat is not readable: {error}");
-                from.shape(ShapeCause::LostCallUnreadable)
+            .map_err(|error| match error {
+                LostCallUnreadable::OfACommand => {
+                    from.refuse(InvalidCallCode::TextOfAnotherKind, error.to_string())
+                }
+                LostCallUnreadable::TextForm(_) | LostCallUnreadable::RequestNotBuilt { .. } => {
+                    tracing::error!(%error, "the lost call text of a repeat is not readable: {error}");
+                    from.shape(ShapeCause::LostCallUnreadable)
+                }
             })
     }
 }
@@ -163,60 +164,6 @@ wire_union_rw!(RepeatedAnswer, "call", {
     RepeatedAnswer::WorkflowRerun(answer) => "rerun_workflow_run" {
         answer: <RerunWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
     } => RepeatedAnswer::WorkflowRerun(answer),
-    RepeatedAnswer::CancelTaskRun(answer) => "cancel_task_run" {
-        answer: <CancelTaskRun as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::CancelTaskRun(answer),
-    RepeatedAnswer::CancelWorkflowRun(answer) => "cancel_workflow_run" {
-        answer: <CancelWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::CancelWorkflowRun(answer),
-    RepeatedAnswer::PauseWorkflowRun(answer) => "pause_workflow_run" {
-        answer: <PauseWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::PauseWorkflowRun(answer),
-    RepeatedAnswer::ResumeWorkflowRun(answer) => "resume_workflow_run" {
-        answer: <ResumeWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::ResumeWorkflowRun(answer),
-    RepeatedAnswer::UnblockWorkflowRun(answer) => "unblock_workflow_run" {
-        answer: <UnblockWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::UnblockWorkflowRun(answer),
-    RepeatedAnswer::FailWorkflowRun(answer) => "fail_workflow_run" {
-        answer: <FailWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::FailWorkflowRun(answer),
-    RepeatedAnswer::RequestWorkflowEnd(answer) => "request_workflow_end" {
-        answer: <RequestWorkflowEnd as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::RequestWorkflowEnd(answer),
-    RepeatedAnswer::MoveWorkflowToVersion(answer) => "move_workflow_to_version" {
-        answer: <MoveWorkflowToVersion as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::MoveWorkflowToVersion(answer),
-    RepeatedAnswer::CreateSchedule(answer) => "create_schedule" {
-        answer: <CreateSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::CreateSchedule(answer),
-    RepeatedAnswer::ChangeSchedule(answer) => "change_schedule" {
-        answer: <ChangeSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::ChangeSchedule(answer),
-    RepeatedAnswer::RemoveSchedule(answer) => "remove_schedule" {
-        answer: <RemoveSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::RemoveSchedule(answer),
-    RepeatedAnswer::PauseSchedule(answer) => "pause_schedule" {
-        answer: <PauseSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::PauseSchedule(answer),
-    RepeatedAnswer::ResumeSchedule(answer) => "resume_schedule" {
-        answer: <ResumeSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::ResumeSchedule(answer),
-    RepeatedAnswer::FireSchedule(answer) => "fire_schedule" {
-        answer: <FireSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::FireSchedule(answer),
-    RepeatedAnswer::PauseQueue(answer) => "pause_queue" {
-        answer: <PauseQueue as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::PauseQueue(answer),
-    RepeatedAnswer::ResumeQueue(answer) => "resume_queue" {
-        answer: <ResumeQueue as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::ResumeQueue(answer),
-    RepeatedAnswer::SetMaxOpen(answer) => "set_max_open" {
-        answer: <SetMaxOpen as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::SetMaxOpen(answer),
-    RepeatedAnswer::DrainWorker(answer) => "drain_worker" {
-        answer: <DrainWorker as CoreOperation>::Answer = Clone::clone(answer),
-    } => RepeatedAnswer::DrainWorker(answer),
 });
 
 #[cfg(test)]

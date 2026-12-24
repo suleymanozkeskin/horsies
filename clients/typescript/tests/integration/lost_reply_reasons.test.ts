@@ -174,6 +174,18 @@ describe("lost reply retry reasons", () => {
         assert.equal(sched.kind, "MAYBE_SCHEDULE_CREATED");
         assert.equal(sched.reason.retry, "SAME_CALL_READS_THE_STATE");
 
+        const schedAgain = await rt.app.schedules.create({
+          name: "lr_ts_sched",
+          target: taskDef,
+          input: { n: 1 },
+          pattern: SchedulePattern.hourly({ minute: 0 }),
+          timezone: "UTC",
+          catchUp: 1,
+          reason: "lost create",
+        });
+
+        assert.equal(schedAgain.kind, "SCHEDULE_ALREADY_CREATED");
+
         const createdSched = await rt.app.schedules.create({
           name: "lr_ts_sched_fire",
           target: taskDef,

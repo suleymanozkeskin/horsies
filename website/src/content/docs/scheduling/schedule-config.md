@@ -274,6 +274,7 @@ from horsies import (
     Fired,
     NotApplied,
     Ok,
+    ScheduleAlreadyCreated,
     ScheduleCreated,
     ScheduleNameTaken,
     SchedulePattern,
@@ -304,8 +305,10 @@ async def main() -> None:
         ):
             case ScheduleCreated(name, first_fire_at):
                 print(f"created {name}, first fire {first_fire_at.isoformat()}")
+            case ScheduleAlreadyCreated(name, _):
+                print(f"{name} exists already")
             case ScheduleNameTaken():
-                print("digest_hourly exists already")
+                print("another schedule has the name digest_hourly")
             case other:
                 raise SystemExit(f"create refused: {other}")
 
@@ -372,16 +375,17 @@ refused: SCHEDULE_OWNED_BY_CODE
 removed
 ```
 
-Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0000 is refused with `TEXT_FORM_MALFORMED`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0000 is refused with `TEXT_FORM_MALFORMED`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|
-| `schedules.create(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `ScheduleCreated(name, first_fire_at)`, `ScheduleNameTaken`, `ScheduleNotCreated`, `MaybeScheduleCreated`. |
+| `schedules.create(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `ScheduleCreated(name, first_fire_at)`, `ScheduleAlreadyCreated(name, next_fire_at)`, `ScheduleNameTaken`, `ScheduleNotCreated`, `MaybeScheduleCreated`. |
 | `schedules.change(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `Applied`, `AlreadyInTargetState`, `NotApplied` (`ScheduleOwnedByCode`, `ScheduleWasRemoved`, ...), `MaybeApplied`. |
 | `schedules.remove(name, *, reason)` | The same as `change`. |
 | `schedules.pause(name, *, reason)`, `schedules.resume(name, *, reason)` | `Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied`. Both work on a code schedule. |
 | `schedules.fire(name, *, fire_time, reason)` | `Fired(run, fire_time)`, `AlreadyFired(run, fire_time)`, `NotFired`, `MaybeFired`. |
 
+- `create` compares the target, the input, the pattern, the time zone, `catch_up`, the retention, `priority` and `deadline_after` with the stored schedule. All the same gives `ScheduleAlreadyCreated`; its `next_fire_at` is `None` while the schedule is paused. A difference, or a code schedule with the name, gives `ScheduleNameTaken`. Both write nothing.
 - `fire_time` must be a fire time of the pattern in the time zone of the schedule, with a time zone of its own. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
 - `fire` for a fire time that the scheduler fired already gives `AlreadyFired` with the same run.
 - The target of a data schedule must be registered in the database by a worker that has started. A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.

@@ -40,6 +40,7 @@ from horsies import (
     RunEnded,
     RunLimitFull,
     RunNotFound,
+    ScheduleAlreadyCreated,
     ScheduleCreated,
     ScheduleNameTaken,
     Sent,
@@ -297,8 +298,10 @@ async def enable_nightly_reconcile(tenant_id: str, account_ids: tuple[str, ...])
     match await enable_tenant_reconcile(app, tenant_id, account_ids):
         case ScheduleCreated(name):
             return Reply(201, {"schedule": name})
+        case ScheduleAlreadyCreated(name):
+            return Reply(200, {"schedule": name})
         case ScheduleNameTaken():
-            return Reply(409, {"error": f"tenant {tenant_id} has a nightly reconciliation"})
+            return Reply(409, {"error": f"tenant {tenant_id} has another nightly reconciliation"})
         case ScheduleNotCreated(reason) | MaybeScheduleCreated(reason):
             return reply_for(reason)
 

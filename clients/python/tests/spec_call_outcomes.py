@@ -15,8 +15,10 @@ _MODEL: Final[Path] = Path(__file__).resolve().parents[3] / 'spec' / 'model'
 _HELD_ANSWER: Final[str] = '@held_answer'
 _DECLARED: Final[str] = '@declared'
 
-LOST_REPLY_REASONS: Final[frozenset[str]] = frozenset({'OutcomeUnknown', 'OutcomeUnknownCallAgain'})
-"""The two reasons that the spec names `LostReply`: one for each repair of a lost reply."""
+LOST_REPLY_REASONS: Final[frozenset[str]] = frozenset(
+    {'OutcomeUnknown', 'OutcomeUnknownCallAgain', 'OutcomeUnknownReadsTheState'}
+)
+"""The three reasons that the spec names `LostReply`: one for each repair of a lost reply."""
 
 
 @dataclass(frozen=True)

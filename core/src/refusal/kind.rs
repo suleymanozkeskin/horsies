@@ -156,6 +156,10 @@ pub enum RefusalKind {
     OutcomeUnknown { lost_call: LostCallRecord },
     /// The reply was lost; the same call again repairs it.
     OutcomeUnknownCallAgain,
+    /// The reply of a command, a schedule create or a schedule fire was lost;
+    /// the same call again repairs it, and its answer says which state it
+    /// found.
+    OutcomeUnknownReadsTheState,
     /// The record of the call is gone; reconcile with `run_ids`, or with the
     /// state of the subject when `run_ids` names no run.
     OutcomeUnknowable { run_ids: RunsToReconcile },
@@ -274,6 +278,7 @@ impl RefusalKind {
             Self::ApplyRefused { .. } => RefusalCode::ApplyRefused,
             Self::OutcomeUnknown { .. } => RefusalCode::OutcomeUnknown,
             Self::OutcomeUnknownCallAgain => RefusalCode::OutcomeUnknownCallAgain,
+            Self::OutcomeUnknownReadsTheState => RefusalCode::OutcomeUnknownReadsTheState,
             Self::OutcomeUnknowable { .. } => RefusalCode::OutcomeUnknowable,
             Self::CallerTransactionFailed { .. } => RefusalCode::CallerTransactionFailed,
             Self::RerunSourceIsChild { .. } => RefusalCode::RerunSourceIsChild,
@@ -374,6 +379,7 @@ impl RefusalKind {
             Self::ApplyRefused { .. } => RetryCondition::AfterDeploymentChange,
             Self::OutcomeUnknown { lost_call } => lost_call.keying().retry(),
             Self::OutcomeUnknownCallAgain => RetryCondition::SameCallAgain,
+            Self::OutcomeUnknownReadsTheState => RetryCondition::SameCallReadsTheState,
             Self::OutcomeUnknowable { .. } => RetryCondition::ReconcileByIds,
             Self::CallerTransactionFailed { .. } => RetryCondition::AfterCallerTransactionRestart,
         }

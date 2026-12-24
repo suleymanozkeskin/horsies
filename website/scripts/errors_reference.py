@@ -260,7 +260,7 @@ When the reply of a command, a schedule write or a schedule fire is lost, the ca
 | pause, resume of a queue | `AlreadyInTargetState` | `Applied` |
 | set_max_open | `MaxOpenChanged` with the same `max_open` | `MaxOpenChanged` |
 | drain_worker | `AlreadyInTargetState`; `NotApplied(WorkerAlreadyDeclaredDead)` once the worker is declared dead | `Applied` |
-| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `ScheduleCreated` |
+| schedule create | `ScheduleAlreadyCreated` with the next fire time; `ScheduleNameTaken` when the definition of the schedule changed since | `ScheduleCreated` |
 | schedule change | `Applied` (the call writes the same values again) | `Applied` |
 | schedule remove | `NotApplied(ScheduleWasRemoved)` | `Applied` |
 | pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |

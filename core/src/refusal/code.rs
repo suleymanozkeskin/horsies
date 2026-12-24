@@ -458,6 +458,8 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     OutcomeUnknownCallAgain,
     /// The code of a domain or recovery class of refusal.
+    OutcomeUnknownReadsTheState,
+    /// The code of a domain or recovery class of refusal.
     OutcomeUnknowable,
     /// The code of a domain or recovery class of refusal.
     CallerTransactionFailed,

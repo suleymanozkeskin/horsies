@@ -1069,24 +1069,31 @@ pub enum EndHooksAnswer {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A create may have committed (`reason.retry()` is `SameCallReadsTheState`). `app.repeat` does not take it. The same call
-/// again is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers
-/// the same), and `ScheduleCreated` when it did not.
+/// again is safe: it answers `ScheduleAlreadyCreated` when the first create committed, and `ScheduleCreated` when it did
+/// not.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeScheduleCreated {
     pub reason: LostReply<RepairByReadingTheState>,
 }
 
-/// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
-/// one schedule), nothing was created, or the create may have committed.
+/// The outcome of `schedules().create`: the data schedule was created, it exists already with this definition, another
+/// schedule has this name (a name names one schedule), nothing was created, or the create may have committed.
 #[derive(Debug, Clone)]
-#[must_use = "a schedule create answers ScheduleCreated, ScheduleNameTaken, ScheduleNotCreated or MaybeScheduleCreated"]
+#[must_use = "a schedule create answers ScheduleCreated, ScheduleAlreadyCreated, ScheduleNameTaken, ScheduleNotCreated or MaybeScheduleCreated"]
 pub enum ScheduleCreateOutcome {
     /// The data schedule `name` was created; `first_fire_at` is its first fire time.
     ScheduleCreated {
         name: String,
         first_fire_at: Timestamp,
     },
+    /// A data schedule with this name and this definition exists; nothing was written. `next_fire_at` is its next fire
+    /// time, and `None` while the schedule is paused.
+    ScheduleAlreadyCreated {
+        name: String,
+        next_fire_at: Option<Timestamp>,
+    },
+    /// A schedule with this name exists and has another definition, or the code owns it; nothing was written.
     ScheduleNameTaken,
     ScheduleNotCreated(ScheduleCreateReason),
     MaybeScheduleCreated(MaybeScheduleCreated),
@@ -1390,6 +1397,7 @@ pub enum OutcomeKind {
     VersionMoveRecorded,
     MaxOpenChanged,
     ScheduleCreated,
+    ScheduleAlreadyCreated,
     ScheduleNameTaken,
     ScheduleNotCreated,
     MaybeScheduleCreated,

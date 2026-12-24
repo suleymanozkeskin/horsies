@@ -142,7 +142,8 @@ async fn create(h: &GraphTestHarness, name: &str) -> DateTime<Utc> {
         .expect("create the schedule")
     {
         CreateDataScheduleOutcome::Applied { next_fire_at, .. } => next_fire_at,
-        other @ CreateDataScheduleOutcome::AlreadyApplied { .. } => {
+        other @ (CreateDataScheduleOutcome::AlreadyApplied { .. }
+        | CreateDataScheduleOutcome::SameDefinitionExists { .. }) => {
             panic!("a new schedule, not {other:?}")
         }
     }

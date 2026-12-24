@@ -324,10 +324,16 @@ fact = "happened"
 fields = { name = "text", first_fire_at = "time" }
 meaning = "The data schedule was created."
 
+[outcome.ScheduleAlreadyCreated]
+verb = "schedules.create"
+fact = "other"
+fields = { name = "text", next_fire_at = "time or none" }
+meaning = "A data schedule with this name and this definition exists; nothing was written. next_fire_at is its next fire time, and none while the schedule is paused, as schedules.state gives it."
+
 [outcome.ScheduleNameTaken]
 verb = "schedules.create"
 fact = "other"
-meaning = "A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule."
+meaning = "A schedule with this name exists and has another definition, or the code owns it; nothing was written. A name names one schedule."
 
 [outcome.ScheduleNotCreated]
 verb = "schedules.create"
@@ -341,7 +347,7 @@ verb = "schedules.create"
 fact = "maybe"
 params = ["Reason"]
 fields = { reason = "LostReplyReadsTheState (LostReply with SAME_CALL_READS_THE_STATE)" }
-meaning = "The create may have committed. app.repeat does not take it. The same call again is safe: it answers ScheduleNameTaken when the first create committed (another create of the name answers the same), and ScheduleCreated when it did not."
+meaning = "The create may have committed. app.repeat does not take it. The same call again is safe: it answers ScheduleAlreadyCreated when the first create committed, and ScheduleCreated when it did not."
 
 [outcome.Fired]
 verb = "schedules.fire"

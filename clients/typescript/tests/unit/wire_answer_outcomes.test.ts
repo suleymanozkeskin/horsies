@@ -19,7 +19,13 @@ import type { RefusalRecord } from "../support/recorded_outcomes.ts";
 import { CALLS } from "../support/wire_answer_calls.ts";
 
 /** Classes whose records hold a run, or the repair of a lost reply: a record of another kind of call is a defect. */
-const NAMES_A_KIND_OF_CALL = new Set(["KeyConflict", "OutcomeUnknown", "OutcomeUnknownCallAgain", "OutcomeUnknowable"]);
+const NAMES_A_KIND_OF_CALL = new Set([
+  "KeyConflict",
+  "OutcomeUnknown",
+  "OutcomeUnknownCallAgain",
+  "OutcomeUnknownReadsTheState",
+  "OutcomeUnknowable",
+]);
 
 describe("the recorded answers of the core", () => {
   const answers = recordedAnswers("outcomes.jsonl");

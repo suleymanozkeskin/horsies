@@ -102,9 +102,9 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         RefusalKind::OutcomeUnknowable { .. } => (CONFLICT, ApiCode::RequestRecordLostToRetention),
         RefusalKind::WorkerAlreadyDeclaredDead { .. } => (CONFLICT, ApiCode::WorkerDeclaredDead),
         RefusalKind::ScheduleWasRemoved => (CONFLICT, ApiCode::ScheduleWasRemoved),
-        RefusalKind::OutcomeUnknown { .. } | RefusalKind::OutcomeUnknownCallAgain => {
-            (UNAVAILABLE, ApiCode::OutcomeUnknown)
-        }
+        RefusalKind::OutcomeUnknown { .. }
+        | RefusalKind::OutcomeUnknownCallAgain
+        | RefusalKind::OutcomeUnknownReadsTheState => (UNAVAILABLE, ApiCode::OutcomeUnknown),
         RefusalKind::FeedPositionAheadOfReader => (CONFLICT, ApiCode::FeedPositionAhead),
         RefusalKind::FeedGap { .. } => (CONFLICT, ApiCode::FeedGap),
         RefusalKind::KeyConflict { .. }

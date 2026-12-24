@@ -617,6 +617,7 @@
 "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK":"Remove the cancel grace: a thread seat cannot be cancelled.",
 "WORKER_HAS_NO_SEAT_FOR_TASK_MODE":"Add a child process group of the task's mode, or an isolated group, to the worker profile.",
 "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS":"Remove `database_step_connections=0` from the group, or give the group 1 connection or more.",
+"WORKER_HAS_NO_SCHEDULER":"Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. If another worker fires them, nothing is wrong.",
 "TIME_ZONE_UNKNOWN":"Use an IANA time zone name in its exact form, such as `Europe/Istanbul`.",
 "CRON_EXPRESSION_MALFORMED":"Correct the cron expression; the detail names the term that is wrong.",
 "DURATION_NOT_WHOLE_SECONDS":"Give the duration as a whole number of seconds.",

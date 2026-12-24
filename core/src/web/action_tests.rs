@@ -1047,6 +1047,11 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
             ApiCode::OutcomeUnknown,
         ),
         (
+            RefusalKind::OutcomeUnknownReadsTheState,
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiCode::OutcomeUnknown,
+        ),
+        (
             RefusalKind::Deploy(DeployCode::QueueNotRegistered),
             StatusCode::NOT_FOUND,
             ApiCode::ObjectNotFound,

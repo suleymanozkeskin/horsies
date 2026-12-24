@@ -602,10 +602,6 @@ core/src/manifest.rs	PRODUCER_MANIFEST_VERSION	u32	1	no
 core/src/operations/caller/rollback_only.rs	DIVISION_BY_ZERO	&str	"22012"	no
 core/src/operations/caller/signals/held.rs	KIND_FOREVER	i16	2	no
 core/src/operations/caller/signals/held.rs	KIND_PERIOD	i16	1	no
-core/src/operations/commands/lost/read.rs	HEX_DIGIT_BITS	u32	4	no
-core/src/operations/commands/lost/read.rs	HEX_LETTER_BASE	u8	10	no
-core/src/operations/commands/lost/read.rs	MICROSECONDS_PER_SECOND	u128	1_000_000	no
-core/src/operations/commands/lost/read.rs	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/commands/types.rs	MAXIMUM	u16	i16::MAX as u16	no
 core/src/operations/commands/types.rs	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/ops/check_live.rs	LIVE_CHECK_BUILDERS_RUN	u32	0	no

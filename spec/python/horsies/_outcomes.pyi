@@ -63,7 +63,7 @@ from ._context import EndRunCancelled, NewSegment
 from ._definitions import Error
 from ._reasons import (
     ApplyRefused, AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull,
-    CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
+    CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
     EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun,
     GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
     LostReply, LostReplyCallAgain, LostReplyReadsTheState, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
@@ -512,7 +512,7 @@ class NotApplied[R: Reason = Reason]:
 
 @final
 class MaybeApplied:
-    """The command may have been applied (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. A command sets
+    """The command may have been applied (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. A command sets
     a state, so the same command again is safe: after an applied first command it finds the state set and answers so
     (`AlreadyInTargetState`, or the refusal of that state: `RunAlreadyEnded` after a cancel or a fail ended the run,
     `CommandNotAllowedInState` while a failed run ends, `NotQuarantined` after an unblock, `ScheduleWasRemoved` after a
@@ -566,8 +566,19 @@ class ScheduleCreated:
     def first_fire_at(self) -> datetime: ...
 
 @final
+class ScheduleAlreadyCreated:
+    """A data schedule with this name and this definition exists; nothing was written. `next_fire_at` is its next fire
+    time, and `None` while the schedule is paused."""
+    __match_args__ = ("name", "next_fire_at")
+    @property
+    def name(self) -> str: ...
+    @property
+    def next_fire_at(self) -> datetime | None: ...
+
+@final
 class ScheduleNameTaken:
-    """A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule."""
+    """A schedule with this name exists and has another definition, or the code owns it; nothing was written. A name
+    names one schedule."""
 
 @final
 class ScheduleNotCreated[R: Reason = Reason]:
@@ -578,9 +589,9 @@ class ScheduleNotCreated[R: Reason = Reason]:
 
 @final
 class MaybeScheduleCreated:
-    """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
-    is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
-    same), and `ScheduleCreated` when it did not."""
+    """The create may have committed (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. The same
+    call again is safe: it answers `ScheduleAlreadyCreated` when the first create committed, and `ScheduleCreated` when
+    it did not."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> LostReplyReadsTheState: ...
@@ -616,7 +627,7 @@ class NotFired[R: Reason = Reason]:
 
 @final
 class MaybeFired:
-    """The fire may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again is
+    """The fire may have committed (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. The same call again is
     safe: the schedule name and the fire time fix the id of the run, so it answers `AlreadyFired` with that run when
     the first fire committed, and `Fired` when it did not. After a change of the input or the target of the schedule,
     a fired time answers `NotFired(FireTimeTakenByAnotherRun)` with that run."""
@@ -1480,25 +1491,25 @@ type _CommandFailure = (
     | NotApplied[TransientError[CommandTransient]]
 )
 type TaskCancelOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[CancelRefusedTaskRunning]
+    Applied | AlreadyInTargetState | NotApplied[CancelRefusedTaskRunning]
     | NotApplied[TaskRunIsStepOfWorkflowRun] | _CommandTarget | _CommandFailure | MaybeApplied
 )
 type WorkflowCommandOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[CommandNotAllowedInState]
+    Applied | AlreadyInTargetState | NotApplied[CommandNotAllowedInState]
     | _CommandTarget | _CommandFailure | MaybeApplied
 )
 """`cancel` of a workflow run, `pause`, `resume`, `fail`."""
 type UnblockOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[CommandNotAllowedInState]
+    Applied | AlreadyInTargetState | NotApplied[CommandNotAllowedInState]
     | NotApplied[NotQuarantined] | NotApplied[QuarantineNotCurrent] | _CommandTarget | _CommandFailure | MaybeApplied
 )
 type RequestEndOutcome = (
-    EndRequestRecorded | EarlierEndRequestKept | NotApplied[CommandIdReused] | NotApplied[CommandNotAllowedInState]
+    EndRequestRecorded | EarlierEndRequestKept | NotApplied[CommandNotAllowedInState]
     | _CommandTarget | NotApplied[InvalidCall[CommandRequestEndInvalid]] | NotApplied[DeployError[CommandRequestEndDeploy]]
     | NotApplied[TransientError[CommandRequestEndTransient]] | MaybeApplied
 )
 type MoveToVersionOutcome = (
-    VersionMoveRecorded | NotApplied[CommandIdReused] | NotApplied[CommandNotAllowedInState]
+    VersionMoveRecorded | NotApplied[CommandNotAllowedInState]
     | NotApplied[VersionMoveChangesRunLimit] | NotApplied[VersionMoveDropsBufferedSignal] | _CommandTarget
     | NotApplied[InvalidCall[CommandMoveVersionInvalid]] | NotApplied[DeployError[CommandMoveVersionDeploy]]
     | NotApplied[TransientError[CommandMoveVersionTransient]] | MaybeApplied
@@ -1535,27 +1546,27 @@ type RecordedMoveToVersionOutcome = (
 
 # Schedules, queues, limits, the feed, operations
 type ScheduleCreateOutcome = (
-    ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
+    ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
     | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode]
+    Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
     | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleChangeInvalid]]
     | NotApplied[DeployError[ScheduleChangeDeploy]] | NotApplied[TransientError[ScheduleChangeTransient]] | MaybeApplied
 )
 type ScheduleRemoveOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode]
+    Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
     | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleCommandInvalid]]
     | NotApplied[DeployError[ScheduleCommandDeploy]] | NotApplied[TransientError[ScheduleCommandTransient]] | MaybeApplied
 )
 type SchedulePauseOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleWasRemoved]
+    Applied | AlreadyInTargetState | NotApplied[ScheduleWasRemoved]
     | NotApplied[InvalidCall[ScheduleCommandInvalid]] | NotApplied[DeployError[ScheduleCommandDeploy]]
     | NotApplied[TransientError[ScheduleCommandTransient]] | MaybeApplied
 )
 """`schedules.pause` and `schedules.resume`."""
 type ScheduleFireOutcome = (
-    Fired | AlreadyFired | NotFired[CommandIdReused] | NotFired[FireTimeTakenByAnotherRun] | NotFired[RunLimitFull]
+    Fired | AlreadyFired | NotFired[FireTimeTakenByAnotherRun] | NotFired[RunLimitFull]
     | NotFired[IdRangeClosed] | NotFired[ScheduleWasRemoved] | NotFired[InvalidCall[ScheduleFireInvalid]]
     | NotFired[DeployError[ScheduleFireDeploy]] | NotFired[TransientError[ScheduleFireTransient]] | MaybeFired
 )
@@ -1572,12 +1583,12 @@ type QueueStateOutcome = (
     | NotRead[TransientError[QueueReadTransient]]
 )
 type QueueCommandOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[InvalidCall[QueueCommandInvalid]]
+    Applied | AlreadyInTargetState | NotApplied[InvalidCall[QueueCommandInvalid]]
     | NotApplied[DeployError[QueueCommandDeploy]] | NotApplied[TransientError[QueueCommandTransient]] | MaybeApplied
 )
 """`queues.pause` and `queues.resume`."""
 type SetMaxOpenOutcome = (
-    MaxOpenChanged | NotApplied[CommandIdReused] | NotApplied[InvalidCall[LimitCommandInvalid]]
+    MaxOpenChanged | NotApplied[InvalidCall[LimitCommandInvalid]]
     | NotApplied[DeployError[LimitCommandDeploy]] | NotApplied[TransientError[LimitCommandTransient]] | MaybeApplied
 )
 type LimitStateOutcome = (
@@ -1606,7 +1617,7 @@ type FeedPositionOutcome = Found[FeedPosition] | _OpsReadFailure
 type HealthOutcome = Found[HealthReport] | _OpsReadFailure
 type DatabaseTimeOutcome = Found[datetime] | _OpsReadFailure
 type DrainWorkerOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[WorkerNotFound]
+    Applied | AlreadyInTargetState | NotApplied[WorkerNotFound]
     | NotApplied[WorkerAlreadyDeclaredDead] | NotApplied[InvalidCall[OpsDrainInvalid]]
     | NotApplied[DeployError[OpsDrainDeploy]] | NotApplied[TransientError[OpsDrainTransient]] | MaybeApplied
 )
@@ -1729,7 +1740,7 @@ type AnyOutcome = (
     | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
     | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied
     | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept
-    | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
+    | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
     | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
     | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey

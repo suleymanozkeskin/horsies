@@ -92,7 +92,7 @@ describe("reasons of the wire", () => {
     const unkeyed = makeLostReply({ call: "SEND" }, "d", { retry: "ONLY_AS_REPEAT" });
 
     const ofCommand = refusalFromRecord(
-      record({ code: "OUTCOME_UNKNOWN", payload: { lost_call: { keying: "READS_THE_STATE", text: "t", new_runs: [] } } }),
+      record({ code: "OUTCOME_UNKNOWN_READS_THE_STATE" }),
     );
 
     assert.equal(keyed.retry, "SAME_CALL_AGAIN");

@@ -869,8 +869,6 @@ domain_reasons! {
     /// Only from `attempt.app`: the attempt that made the call ended or lost its claim before the call committed. Nothing
     /// was written.
     AttemptLostClaim {} => Never;
-    /// The command id was used for another command. A command id belongs to one command.
-    CommandIdReused {} => AfterCallChange;
     /// (`new_segment`) Steps of this segment are still open.
     NewSegmentWithOpenSteps { open_steps: u32 } => AfterCallChange;
     /// (`move_to_version`) The target version names another run limit.
@@ -1077,27 +1075,6 @@ impl<K> LostReply<K> {
             detail: self.detail,
             retry: RetryCondition::SameCallAgain,
             lost_text: None,
-            repair: std::marker::PhantomData,
-        }
-    }
-
-    /// The lost reply of a command, a schedule create or a schedule fire (`SameCallReadsTheState`). A lost reply with
-    /// another retry value is a defect here.
-    pub(crate) fn reading_the_state(self, subject: &str) -> LostReply<RepairByReadingTheState> {
-        if self.retry != RetryCondition::SameCallReadsTheState {
-            crate::link::defect(
-                subject.to_owned(),
-                format!(
-                    "expected a lost reply with retry SAME_CALL_READS_THE_STATE, got {:?}",
-                    self.retry
-                ),
-            );
-        }
-        LostReply {
-            subject: self.subject,
-            detail: self.detail,
-            retry: RetryCondition::SameCallReadsTheState,
-            lost_text: self.lost_text,
             repair: std::marker::PhantomData,
         }
     }

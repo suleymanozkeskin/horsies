@@ -1,12 +1,13 @@
 //! The operation `Repeat`: repairs a lost reply (v9 `app.repeat`).
 //!
-//! A call that creates runs, sends a signal or commands keeps its request in
+//! A call that creates runs or sends a signal keeps its request in
 //! the `OutcomeUnknown` text form when its reply is lost. `Repeat` reads that
 //! text back into the operation value of the first call and runs it with
 //! [`CallCopy::Repeat`]: the call finds its first copy by the pre-assigned ids
-//! (sends, starts, reruns), by the request id and its digest (signals) or by
-//! the operator command id (commands), and answers what the first copy
-//! answered. It never applies a request twice.
+//! (sends, starts, reruns) or by the request id and its digest (signals), and
+//! answers what the first copy answered. It never applies a request twice. A
+//! command, a schedule create and a schedule fire have no such text: the same
+//! call again repairs them.
 //!
 //! The answers of a repeat: the stored first answer ([`RepeatAnswer`]), or the
 //! refusals of the repeat union: `RepeatRefusedFirstCallNotCommitted` (no
@@ -46,8 +47,8 @@ pub struct Repeat {
 impl Repeat {
     /// Reads the text of a lost call into the repeat of its first call.
     ///
-    /// The text is the `OutcomeUnknown` text form. A payload that starts with
-    /// `{` is a command; any other payload starts with the subtag of its call.
+    /// The text is the `OutcomeUnknown` text form, and its payload starts with
+    /// the subtag of its call.
     ///
     /// Errors: [`LostCallUnreadable`] for a text that is no `OutcomeUnknown`
     /// text form of a repeatable call, or whose request cannot be built again.
@@ -63,8 +64,8 @@ impl Repeat {
         &self.call
     }
 
-    /// The runs that the lost call may have created: none for a command or a
-    /// signal. A client reads them from the text of a lost call, before it
+    /// The runs that the lost call may have created: none for a signal.
+    /// A client reads them from the text of a lost call, before it
     /// repeats the call.
     pub fn new_runs(&self) -> Vec<RunId> {
         self.call.new_runs()

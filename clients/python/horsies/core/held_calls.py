@@ -98,6 +98,7 @@ from horsies.core.refusals import (
     CallAgainWire,
     KeyConflictWire,
     LostWriteWire,
+    ReadsTheStateWire,
     UnmappedReasonWire,
     ScheduleNameTakenWire,
     WireRefusal,
@@ -491,7 +492,7 @@ class HeldApply:
                 if self.verb not in _CONFLICT_VERBS:
                     raise HorsiesDefect('call_answer', f'the apply of {self.verb.value} answered a key conflict')
                 return KeyConflict(self.make_ref(conflict.existing._uuid))
-            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
+            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | ReadsTheStateWire() | UnmappedReasonWire():
                 return failed_write(refusal, write_verb, decoder=lambda r: r)
             case _:
                 assert_never(refusal)
@@ -993,7 +994,7 @@ def _refuses_the_read(refusal: WireRefusal) -> bool:
     match refusal:
         case TransientError() | DeployError() | InvalidCall():
             return True
-        case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
+        case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | ReadsTheStateWire() | UnmappedReasonWire():
             return False
         case _:
             assert_never(refusal)

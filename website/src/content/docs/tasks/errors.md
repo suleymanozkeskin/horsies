@@ -184,7 +184,6 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completes_when did not hold. |
 | `NodeSkipped` | `NODE_SKIPPED` | `NEVER` | Graph node: the node never ran because its waits_for join could no longer hold. |
 | `ChildStepReleased` | `CHILD_STEP_RELEASED` | `NEVER` | Child workflow step: the parent run ended and released the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running. |
-| `CommandIdReused` | `COMMAND_ID_REUSED` | `AFTER_CALL_CHANGE` | The command id was used for another command. A command id belongs to one command. |
 
 ### The Retry Conditions
 
@@ -217,7 +216,7 @@ When the reply of a command, a schedule write or a schedule fire is lost, the ca
 | pause, resume of a queue | `AlreadyInTargetState` | `Applied` |
 | set_max_open | `MaxOpenChanged` with the same `max_open` | `MaxOpenChanged` |
 | drain_worker | `AlreadyInTargetState`; `NotApplied(WorkerAlreadyDeclaredDead)` once the worker is declared dead | `Applied` |
-| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `ScheduleCreated` |
+| schedule create | `ScheduleAlreadyCreated` with the next fire time; `ScheduleNameTaken` when the definition of the schedule changed since | `ScheduleCreated` |
 | schedule change | `Applied` (the call writes the same values again) | `Applied` |
 | schedule remove | `NotApplied(ScheduleWasRemoved)` | `Applied` |
 | pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |
