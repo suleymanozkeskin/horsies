@@ -345,8 +345,8 @@ describe("`horsies check` of an app says when a lost worker is declared dead and
     assert.equal(
       lastLineOf(`, worker: { name: "w", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } }`),
       "[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s "
-        + "+ kill of the children 5 s + liveness_margin 30 s); its running work is recovered after 220 s "
-        + "(+ beat_interval 30 s + kill of the children 5 s)",
+        + "+ kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s "
+        + "(+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)",
     );
     assert.equal(lastLineOf(""), "[DEFAULT] cancel_grace (task plain_task): 5 s");
   });

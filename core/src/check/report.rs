@@ -18,7 +18,7 @@ use std::time::Duration;
 use crate::check::defaults::{seconds_text, DefinitionDefaults};
 use crate::check::exit_code::{CheckExitCode, NotRunCause};
 use crate::check::types::{CheckPassed, CheckProblem, CheckSeverity, ProblemLocation};
-use crate::worker::liveness::WorkerLivenessTiming;
+use crate::worker::liveness::{LostWorkerTimes, RECOVERY_TURNS_OF_A_LOST_WORKER};
 
 /// The output stream of one report line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,20 +127,23 @@ pub fn format_default_line(subject: &str, option: &str, value: &str) -> String {
     format!("[DEFAULT] {} ({subject}): {value}", option.to_lowercase())
 }
 
-/// The text of the line of a worker: the death span, then the time from the
-/// last beat to the recovery of its running work (the death span and the settle
-/// span), each with the times that it is the sum of. Pure.
-pub(crate) fn format_lost_worker_line(timing: &WorkerLivenessTiming) -> String {
+/// The text of the line of a worker: the death span, then the longest time from
+/// the last beat to the recovery of its running work, each with the times that it
+/// is the sum of. Pure.
+pub(crate) fn format_lost_worker_line(times: &LostWorkerTimes) -> String {
+    let timing = &times.timing;
     let beat = duration_text(timing.beat_interval);
     let kill = duration_text(timing.child_kill_wait);
     format!(
         "[WORKER] a lost worker is declared dead after {} (self_stop_after {} + beat_interval {beat} \
-         + kill of the children {kill} + liveness_margin {}); its running work is recovered after {} \
-         (+ beat_interval {beat} + kill of the children {kill})",
+         + kill of the children {kill} + liveness_margin {}); its running work is recovered within {} \
+         (+ beat_interval {beat} + kill of the children {kill} + {RECOVERY_TURNS_OF_A_LOST_WORKER} \
+         recovery turns of {})",
         duration_text(timing.death_span()),
         duration_text(timing.self_stop_after),
         duration_text(timing.liveness_margin),
-        duration_text(timing.death_span().saturating_add(timing.settle_span())),
+        duration_text(times.recovered_within()),
+        duration_text(times.recovery_turn),
     )
 }
 
@@ -276,6 +279,8 @@ mod tests {
     use crate::check::defaults::UsedDefault;
     use crate::check::problem_code::CheckProblemCode;
     use crate::check::types::{NoSourceCause, SourceLocation};
+    use crate::core::config::recovery::RecoveryConfig;
+    use crate::worker::liveness::WorkerLivenessTiming;
 
     fn finding() -> CheckProblem {
         CheckProblem::new(
@@ -347,22 +352,30 @@ mod tests {
     #[test]
     fn the_line_of_a_worker_gives_the_death_span_and_the_recovery_with_their_parts() {
         assert_eq!(
-            format_lost_worker_line(&WorkerLivenessTiming::default()),
+            format_lost_worker_line(
+                &LostWorkerTimes::from_recovery_config(&RecoveryConfig::default())
+                    .expect("the default times are valid")
+            ),
             "[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + \
              beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running \
-             work is recovered after 220 s (+ beat_interval 30 s + kill of the children 5 s)"
+             work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + \
+             3 recovery turns of 30 s)"
         );
-        let short = WorkerLivenessTiming {
-            beat_interval: Duration::from_secs(1),
-            self_stop_after: Duration::from_millis(2_500),
-            liveness_margin: Duration::from_secs(1),
-            child_kill_wait: Duration::from_secs(2),
+        let short = LostWorkerTimes {
+            timing: WorkerLivenessTiming {
+                beat_interval: Duration::from_secs(1),
+                self_stop_after: Duration::from_millis(2_500),
+                liveness_margin: Duration::from_secs(1),
+                child_kill_wait: Duration::from_secs(2),
+            },
+            recovery_turn: Duration::from_millis(500),
         };
         assert_eq!(
             format_lost_worker_line(&short),
             "[WORKER] a lost worker is declared dead after 6500000 us (self_stop_after 2500000 us + \
              beat_interval 1 s + kill of the children 2 s + liveness_margin 1 s); its running work is \
-             recovered after 9500000 us (+ beat_interval 1 s + kill of the children 2 s)"
+             recovered within 11 s (+ beat_interval 1 s + kill of the children 2 s + 3 recovery \
+             turns of 500000 us)"
         );
     }
 
