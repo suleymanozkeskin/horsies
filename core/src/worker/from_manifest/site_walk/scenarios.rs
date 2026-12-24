@@ -14,7 +14,9 @@ use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
 use crate::db::statement_sites::outside_the_worker;
 use crate::worker::from_manifest::serve_tests::{operator_cancel, send_owed_notices};
 use crate::worker::from_manifest::test_child::step_bodies::LOCK_STEP;
-use crate::worker::from_manifest::test_child::walk_bodies::{EVERY_CALL_FLOW, EVERY_CALL_STATUS};
+use crate::worker::from_manifest::test_child::walk_bodies::{
+    EVERY_CALL_FLOW, EVERY_CALL_STATUS, UNTIL_STOPPED_TASK,
+};
 use crate::worker::from_manifest::test_child::{
     DURABLE_FLOW, ECHO_TASK, GRAPH_FLOW, LEAF_FLOW, PAUSE_TASK,
 };
@@ -54,11 +56,12 @@ const CANCELLED: i16 = 3;
 /// The state of a workflow run that completed.
 const RUN_COMPLETED: i16 = 7;
 
-/// The tasks of every scenario: the echo task on the isolated child, the
-/// pause task on the shared child.
-const TASKS: [(&str, ExecutionMode); 2] = [
+/// The tasks of every scenario: the echo task on the isolated child, the pause
+/// task and the task that runs until its stop on the shared child.
+const TASKS: [(&str, ExecutionMode); 3] = [
     (ECHO_TASK, ExecutionMode::Isolated),
     (PAUSE_TASK, ExecutionMode::SharedAsync),
+    (UNTIL_STOPPED_TASK, ExecutionMode::SharedAsync),
 ];
 
 fn under_a_cluster_cap(mut definitions: AppDefinitions, limit: i32) -> AppDefinitions {
@@ -154,7 +157,7 @@ fn every_call_definitions() -> AppDefinitions {
             mode: ExecutionMode::SharedAsync,
             steps: vec![
                 WaitTarget::Task(ECHO_TASK.to_owned()),
-                WaitTarget::Task(PAUSE_TASK.to_owned()),
+                WaitTarget::Task(UNTIL_STOPPED_TASK.to_owned()),
                 WaitTarget::Task(LOCK_STEP.to_owned()),
                 WaitTarget::Workflow(LEAF_FLOW.to_owned()),
             ],
