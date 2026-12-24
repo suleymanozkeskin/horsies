@@ -336,8 +336,6 @@ __all__ = [
     'CtxSignalReqTargetRetentionNotKnown',
     'CtxSignalReqTargetRetention',
     'CtxSignalReqTarget',
-    'CtxSignalReqMatchKeyNoKey',
-    'CtxSignalReqMatchKeyKey',
     'CtxSignalReqMatchKey',
     'CtxSignalReqDedupByRequestId',
     'CtxSignalReqDedupByKey',
@@ -388,8 +386,6 @@ __all__ = [
     'CtxSignalOrStartReqStartRunLimit',
     'CtxSignalOrStartReqStartTrace',
     'CtxSignalOrStartReqStart',
-    'CtxSignalOrStartReqMatchKeyNoKey',
-    'CtxSignalOrStartReqMatchKeyKey',
     'CtxSignalOrStartReqMatchKey',
     'CtxSignalOrStartReqDedupByRequestId',
     'CtxSignalOrStartReqDedupByKey',
@@ -675,8 +671,6 @@ __all__ = [
     'CtxReadOtherRunAns',
     'CtxWaitFirstReqMembersItemStepHandle',
     'CtxWaitFirstReqMembersItemStep',
-    'CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey',
-    'CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyKey',
     'CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey',
     'CtxWaitFirstReqMembersItemSignalArrivalDeclared',
     'CtxWaitFirstReqMembersItemSignalArrivalEndRequest',
@@ -841,8 +835,6 @@ __all__ = [
     'CtxWaitFirstAns',
     'CtxWaitAllReqMembersItemStepHandle',
     'CtxWaitAllReqMembersItemStep',
-    'CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyNoKey',
-    'CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyKey',
     'CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey',
     'CtxWaitAllReqMembersItemSignalArrivalDeclared',
     'CtxWaitAllReqMembersItemSignalArrivalEndRequest',
@@ -890,8 +882,6 @@ __all__ = [
     'CtxWaitAllReqMembersItemChangeMember',
     'CtxWaitAllReqMembersItemChange',
     'CtxWaitAllReqMembersItem',
-    'CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey',
-    'CtxWaitAllReqEarlyItemDeclaredMatchKeyKey',
     'CtxWaitAllReqEarlyItemDeclaredMatchKey',
     'CtxWaitAllReqEarlyItemDeclared',
     'CtxWaitAllReqEarlyItemEndRequest',
@@ -1683,15 +1673,9 @@ class CtxSignalReqTarget(WireRecord):
     retention: CtxSignalReqTargetRetention
 
 
-class CtxSignalReqMatchKeyNoKey(WireRecord):
-    pass
-
-
-class CtxSignalReqMatchKeyKey(WireRecord):
-    key: str
-
-
-type CtxSignalReqMatchKey = CtxSignalReqMatchKeyNoKey | CtxSignalReqMatchKeyKey
+class CtxSignalReqMatchKey(WireRecord):
+    declared: Literal['NOT_TAKEN', 'REQUIRED']
+    key: str | None = None
 
 
 class CtxSignalReqDedupByRequestId(WireRecord):
@@ -2669,6 +2653,7 @@ type CtxWaitFirstReqUntil = CtxWaitFirstReqUntilNoTimeBound | CtxWaitFirstReqUnt
 class CtxWaitFirstReq(WireRecord):
     members: Sequence[CtxWaitFirstReqMembersItem]
     until: CtxWaitFirstReqUntil
+    others: Literal['LET_RUN', 'STOP']
 
 
 class CtxWaitFirstAnsStepEnded(WireRecord):
@@ -2956,7 +2941,7 @@ class CtxUnansweredReplyFailedErrorWorkflowFailed(WireRecord):
 
 class CtxUnansweredReplyFailedErrorInvalidCall(WireRecord):
     detail: str
-    code: Literal['INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED', 'TEXT_HAS_NUL']
+    code: Literal['INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED', 'TEXT_HAS_NUL', 'SIGNAL_MATCH_KEY_MISSING', 'SIGNAL_MATCH_KEY_NOT_TAKEN']
     field: Literal['key', 'key.keep', 'task', 'queue', 'workflow', 'input', 'delay', 'deadline', 'priority', 'retention', 'payload', 'match_key', 'dedup_key', 'run', 'source', 'reason', 'items', 'name', 'target', 'pattern', 'timezone', 'catch_up', 'deadline_after', 'fire_time', 'page_size', 'after', 'from_at', 'to_at', 'max_open', 'role', 'start', 'max_lag', 'max_wait', 'filter', 'worker', 'version', 'max_runs', 'handler', 'allow_commands', 'definitions', 'database', 'connection', 'lost', 'call', 'published', 'sent', 'step', 'scope', 'running_steps', 'quarantine', 'window', 'chunk', 'value', 'until', 'end_hooks', 'when_parent_ends', 'received', 'pending', 'on_signal', 'patch', 'compute', 'members', 'state', 'before', 'end', 'reasons', 'id', 'text', 'url', 'point', 'by', 'stand_in', 'max_steps', 'wake_up_crash_limit', 'error_code']
 
 
@@ -3194,8 +3179,6 @@ CtxSignalOrStartReqStartRunLimitInputField = CtxSendReqRunLimitInputField
 CtxSignalOrStartReqStartRunLimitCreatingRun = CtxSendReqRunLimitCreatingRun
 CtxSignalOrStartReqStartRunLimit = CtxSendReqRunLimit
 CtxSignalOrStartReqStartTrace = CtxSendReqTrace
-CtxSignalOrStartReqMatchKeyNoKey = CtxSignalReqMatchKeyNoKey
-CtxSignalOrStartReqMatchKeyKey = CtxSignalReqMatchKeyKey
 CtxSignalOrStartReqMatchKey = CtxSignalReqMatchKey
 CtxSignalOrStartReqDedupByRequestId = CtxSignalReqDedupByRequestId
 CtxSignalOrStartReqDedupByKey = CtxSignalReqDedupByKey
@@ -3328,8 +3311,6 @@ CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErasedErasedRoot = CtxRead
 CtxReadOtherRunAnsTaskStateStateStateEndedEndErrorDataErasedErased = CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKeyErasedErased
 CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition = CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 CtxWaitFirstReqMembersItemStepHandle = CtxAwaitStepReqHandle
-CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey = CtxSignalReqMatchKeyNoKey
-CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyKey = CtxSignalReqMatchKeyKey
 CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey = CtxSignalReqMatchKey
 CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays = CtxSendReqRetentionDays
 CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever = CtxSendReqRetentionForever
@@ -3437,8 +3418,6 @@ CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention = CtxReadOtherRu
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition = CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 CtxWaitAllReqMembersItemStepHandle = CtxAwaitStepReqHandle
 CtxWaitAllReqMembersItemStep = CtxWaitFirstReqMembersItemStep
-CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyNoKey = CtxSignalReqMatchKeyNoKey
-CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyKey = CtxSignalReqMatchKeyKey
 CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey = CtxSignalReqMatchKey
 CtxWaitAllReqMembersItemSignalArrivalDeclared = CtxWaitFirstReqMembersItemSignalArrivalDeclared
 CtxWaitAllReqMembersItemSignalArrivalEndRequest = CtxWaitFirstReqMembersItemSignalArrivalEndRequest
@@ -3486,8 +3465,6 @@ CtxWaitAllReqMembersItemChangeMemberReply = CtxWaitFirstReqMembersItemChangeMemb
 CtxWaitAllReqMembersItemChangeMember = CtxWaitFirstReqMembersItemChangeMember
 CtxWaitAllReqMembersItemChange = CtxWaitFirstReqMembersItemChange
 CtxWaitAllReqMembersItem = CtxWaitFirstReqMembersItem
-CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey = CtxSignalReqMatchKeyNoKey
-CtxWaitAllReqEarlyItemDeclaredMatchKeyKey = CtxSignalReqMatchKeyKey
 CtxWaitAllReqEarlyItemDeclaredMatchKey = CtxSignalReqMatchKey
 CtxWaitAllReqUntilNoTimeBound = CtxWaitFirstReqUntilNoTimeBound
 CtxWaitAllReqUntilBoundTargetAfterDuration = CtxSleepReqTargetAfterDuration
@@ -5138,29 +5115,12 @@ def _enc_CtxSignalReqTarget(val: CtxSignalReqTarget, enc: WireEncoder) -> dict[s
     return obj
 
 
-def _enc_CtxSignalReqMatchKeyNoKey(val: CtxSignalReqMatchKeyNoKey, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    return obj
-
-
-def _enc_CtxSignalReqMatchKeyKey(val: CtxSignalReqMatchKeyKey, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['key'] = val.key
-    return obj
-
-
 def _enc_CtxSignalReqMatchKey(val: CtxSignalReqMatchKey, enc: WireEncoder) -> dict[str, object]:
-    match val:
-        case CtxSignalReqMatchKeyNoKey():
-            obj = _enc_CtxSignalReqMatchKeyNoKey(val, enc)
-            obj['kind'] = 'no_key'
-            return obj
-        case CtxSignalReqMatchKeyKey():
-            obj = _enc_CtxSignalReqMatchKeyKey(val, enc)
-            obj['kind'] = 'key'
-            return obj
-        case _:
-            raise WireEncodeError(f'unexpected variant for CtxSignalReqMatchKey: {type(val).__name__}')
+    obj: dict[str, object] = {}
+    obj['declared'] = val.declared
+    if (v := val.key) is not None:
+        obj['key'] = v
+    return obj
 
 
 def _enc_CtxSignalReqDedupByRequestId(val: CtxSignalReqDedupByRequestId, enc: WireEncoder) -> dict[str, object]:
@@ -7880,6 +7840,7 @@ def _enc_CtxWaitFirstReq(val: CtxWaitFirstReq, enc: WireEncoder) -> dict[str, ob
     obj: dict[str, object] = {}
     obj['members'] = [_enc_CtxWaitFirstReqMembersItem(item_0, enc) for item_0 in val.members]
     obj['until'] = _enc_CtxWaitFirstReqUntil(val.until, enc)
+    obj['others'] = val.others
     return obj
 
 
@@ -8758,7 +8719,7 @@ def _dec_CtxUnansweredReplyFailedErrorInvalidCall(raw: object, dec: WireDecoder)
     if 'code' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorInvalidCall.code'))
     raw_v = obj['code']
-    f_code = cast('Literal[\'INPUT_REFUSED\', \'PAYLOAD_REFUSED\', \'VALUE_TOO_LARGE\', \'DEADLINE_NOT_AFTER_DUE_TIME\', \'DUE_TIME_OVER_MAXIMUM\', \'COUNT_OUT_OF_RANGE\', \'TEXT_SIZE_OUT_OF_RANGE\', \'DURATION_OUT_OF_RANGE\', \'BYTE_SIZE_OUT_OF_RANGE\', \'TIME_ZONE_MISSING\', \'NAME_INVALID\', \'TEXT_FORM_MALFORMED\', \'TEXT_OF_ANOTHER_KIND\', \'TEXT_FROM_NEWER_FORMAT\', \'TEXT_OF_ANOTHER_DEFINITION\', \'SIGNAL_NOT_DECLARED\', \'PUBLISHED_VALUE_NOT_DECLARED\', \'NOT_A_FIRE_TIME_OF_PATTERN\', \'WORKER_CONFIG_MISSING\', \'TEST_DATABASE_IS_PRODUCTION\', \'TEST_DATABASE_IN_USE\', \'DURATION_OVER_MAXIMUM\', \'STEP_OF_ANOTHER_DEFINITION\', \'NODE_ID_ON_DURABLE_FUNCTION_RUN\', \'APP_DATABASE_NOT_IN_CONFIG\', \'CURSOR_OF_ANOTHER_LIST\', \'KEY_REPEATED_IN_BATCH\', \'BATCH_ITEM_OF_ANOTHER_DEFINITION\', \'CALL_OF_ANOTHER_DATABASE\', \'FEED_START_POSITION_OUT_OF_RANGE\', \'RUN_LIMIT_HAS_NO_KEY_FIELD\', \'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN\', \'STEP_NOT_IN_SEGMENT\', \'RUN_LIMIT_KEY_MISSING\', \'ERROR_CODE_TEXT_INVALID\', \'END_HOOK_TARGET_NOT_QUEUED_TASK\', \'RUN_LIMIT_KEY_ON_END_HOOK_TARGET\', \'WAIT_NEEDS_UNTIL\', \'WAIT_ALL_SIGNAL_NOT_EARLY\', \'TIME_BEFORE_MINIMUM\', \'TIME_NOT_WHOLE_MICROSECONDS\', \'DURATION_NOT_WHOLE_MICROSECONDS\', \'SIGNAL_NAME_RESERVED\', \'WINDOW_ENDS_BEFORE_START\', \'BATCH_EMPTY\', \'QUEUE_NAME_INVALID\', \'CALL_STORAGE_MISMATCH\', \'INPUT_NOT_JSON\', \'ID_GENERATION_FAILED\', \'TEXT_HAS_NUL\']', dec.expect_choice(raw_v, ('INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED', 'TEXT_HAS_NUL',), 'CtxUnansweredReplyFailedErrorInvalidCall.code'))
+    f_code = cast('Literal[\'INPUT_REFUSED\', \'PAYLOAD_REFUSED\', \'VALUE_TOO_LARGE\', \'DEADLINE_NOT_AFTER_DUE_TIME\', \'DUE_TIME_OVER_MAXIMUM\', \'COUNT_OUT_OF_RANGE\', \'TEXT_SIZE_OUT_OF_RANGE\', \'DURATION_OUT_OF_RANGE\', \'BYTE_SIZE_OUT_OF_RANGE\', \'TIME_ZONE_MISSING\', \'NAME_INVALID\', \'TEXT_FORM_MALFORMED\', \'TEXT_OF_ANOTHER_KIND\', \'TEXT_FROM_NEWER_FORMAT\', \'TEXT_OF_ANOTHER_DEFINITION\', \'SIGNAL_NOT_DECLARED\', \'PUBLISHED_VALUE_NOT_DECLARED\', \'NOT_A_FIRE_TIME_OF_PATTERN\', \'WORKER_CONFIG_MISSING\', \'TEST_DATABASE_IS_PRODUCTION\', \'TEST_DATABASE_IN_USE\', \'DURATION_OVER_MAXIMUM\', \'STEP_OF_ANOTHER_DEFINITION\', \'NODE_ID_ON_DURABLE_FUNCTION_RUN\', \'APP_DATABASE_NOT_IN_CONFIG\', \'CURSOR_OF_ANOTHER_LIST\', \'KEY_REPEATED_IN_BATCH\', \'BATCH_ITEM_OF_ANOTHER_DEFINITION\', \'CALL_OF_ANOTHER_DATABASE\', \'FEED_START_POSITION_OUT_OF_RANGE\', \'RUN_LIMIT_HAS_NO_KEY_FIELD\', \'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN\', \'STEP_NOT_IN_SEGMENT\', \'RUN_LIMIT_KEY_MISSING\', \'ERROR_CODE_TEXT_INVALID\', \'END_HOOK_TARGET_NOT_QUEUED_TASK\', \'RUN_LIMIT_KEY_ON_END_HOOK_TARGET\', \'WAIT_NEEDS_UNTIL\', \'WAIT_ALL_SIGNAL_NOT_EARLY\', \'TIME_BEFORE_MINIMUM\', \'TIME_NOT_WHOLE_MICROSECONDS\', \'DURATION_NOT_WHOLE_MICROSECONDS\', \'SIGNAL_NAME_RESERVED\', \'WINDOW_ENDS_BEFORE_START\', \'BATCH_EMPTY\', \'QUEUE_NAME_INVALID\', \'CALL_STORAGE_MISMATCH\', \'INPUT_NOT_JSON\', \'ID_GENERATION_FAILED\', \'TEXT_HAS_NUL\', \'SIGNAL_MATCH_KEY_MISSING\', \'SIGNAL_MATCH_KEY_NOT_TAKEN\']', dec.expect_choice(raw_v, ('INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'FEED_START_POSITION_OUT_OF_RANGE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'SIGNAL_NAME_RESERVED', 'WINDOW_ENDS_BEFORE_START', 'BATCH_EMPTY', 'QUEUE_NAME_INVALID', 'CALL_STORAGE_MISMATCH', 'INPUT_NOT_JSON', 'ID_GENERATION_FAILED', 'TEXT_HAS_NUL', 'SIGNAL_MATCH_KEY_MISSING', 'SIGNAL_MATCH_KEY_NOT_TAKEN',), 'CtxUnansweredReplyFailedErrorInvalidCall.code'))
     if 'field' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorInvalidCall.field'))
     raw_v = obj['field']

@@ -90,6 +90,7 @@ describe("reasons of the wire", () => {
   it("a lost reply follows the key of the call", () => {
     const keyed = makeLostReply({ call: "SEND" }, "d", { retry: "SAME_CALL_AGAIN" });
     const unkeyed = makeLostReply({ call: "SEND" }, "d", { retry: "ONLY_AS_REPEAT" });
+
     const ofCommand = refusalFromRecord(
       record({ code: "OUTCOME_UNKNOWN", payload: { lost_call: { keying: "READS_THE_STATE", text: "t", new_runs: [] } } }),
     );
