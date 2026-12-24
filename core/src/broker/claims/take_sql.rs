@@ -28,9 +28,9 @@
 //! when several routes serve the queue. It leaves them, and it takes one entry
 //! at least, so the worker claims again at once.
 //!
-//! The update names the taken ids as an array, so every plan reads them by the
-//! primary key. With a join alone a generic plan expects a tenth of the
-//! backlog and reads the whole queue table for one claim.
+//! The update looks each taken entry up in the primary key
+//! (`entry_of_the_taken`). With a plain join a generic plan can read the whole
+//! queue table for one claim, or compare each entry with every taken one.
 //!
 //! The statement sets `synchronous_commit = off` for its own transaction
 //! (`set_config(..., true)`): claims are ephemeral and are reclaimed on
@@ -54,6 +54,61 @@ macro_rules! not_held_by_worker {
     };
 }
 pub(super) use not_held_by_worker;
+
+/// The entry `q` of the taken one `a`, still waiting: a lookup in the primary key for
+/// each taken entry, whatever a plan expects.
+///
+/// The array of one element is an index condition and no join condition, so no plan can
+/// join the entries in another way. With `=` a plan that expects few entries compares
+/// each entry with every taken one, or reads the whole queue. The two times stand in one
+/// expression, so that no partial index of the waiting entries serves the update.
+macro_rules! entry_of_the_taken {
+    ($key:literal) => {
+        concat!(
+            "q.",
+            $key,
+            " = ANY(ARRAY[a.",
+            $key,
+            "]) AND coalesce(q.claimed_at, q.parked_at) IS NULL"
+        )
+    };
+}
+
+/// The columns `queue_stripe` and `cluster_stripe` of the taken entry `$entry`: the
+/// stripe at its place, or NULL where no limit holds. The stripes stand in the order of
+/// the places (`super::take::TakeBindings`), so each one is a position in an array and
+/// no join. `$queues` holds the limited queues; `$firsts` and `$counts` hold where the
+/// places of each begin in `$queue_stripes`, and how many there are.
+macro_rules! stripes_of_the_taken {
+    ($entry:literal, $queues:literal, $firsts:literal, $queue_stripes:literal,
+     $counts:literal, $cluster_stripes:literal) => {
+        concat!(
+            "(SELECT ($",
+            $queue_stripes,
+            "::int2[])[($",
+            $firsts,
+            "::int4[])[limited.place] + ",
+            $entry,
+            ".q_rn - 1] \
+              FROM (SELECT array_position($",
+            $queues,
+            "::int2[], ",
+            $entry,
+            ".queue_id) AS place) \
+                   AS limited \
+              WHERE ",
+            $entry,
+            ".q_rn <= ($",
+            $counts,
+            "::int4[])[limited.place]) AS queue_stripe, \
+             ($",
+            $cluster_stripes,
+            "::int2[])[",
+            $entry,
+            ".g_rn] AS cluster_stripe"
+        )
+    };
+}
 
 /// The part `next_due` of a take statement: the first later due time among the
 /// waiting entries of the pairs that the statement reads, with one index probe
@@ -252,16 +307,10 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          SELECT \
              n.task_run_id, \
              n.g_rn, \
-             qs.stripe AS queue_stripe, \
-             cs.stripe AS cluster_stripe \
+             ",
+        stripes_of_the_taken!("n", "8", "9", "10", "11", "12"),
+        " \
          FROM numbered n \
-         LEFT JOIN unnest($8::int2[], $9::int4[], $10::int2[]) \
-              AS qs(queue_id, q_rn, stripe) \
-           ON qs.queue_id = n.queue_id \
-          AND qs.q_rn = n.q_rn \
-         LEFT JOIN unnest($11::int4[], $12::int2[]) \
-              AS cs(g_rn, stripe) \
-           ON cs.g_rn = n.g_rn \
      ), \
      updated AS ( \
          UPDATE horsies.horsies_attempt_queue q \
@@ -274,10 +323,9 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
-         WHERE q.task_run_id = a.task_run_id \
-           AND q.task_run_id = ANY(ARRAY(SELECT i.task_run_id FROM assigned i)) \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
+         WHERE ",
+        entry_of_the_taken!("task_run_id"),
+        " \
          RETURNING \
              a.g_rn, \
              q.task_run_id, \
@@ -376,9 +424,9 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
         ParameterType::Int4,      // $6 worker_id
         ParameterType::Int8,      // $7 lease_us
         ParameterType::Int2Array, // $8 queue_slot_queues
-        ParameterType::Int4Array, // $9 queue_slot_ords
+        ParameterType::Int4Array, // $9 queue_slot_firsts
         ParameterType::Int2Array, // $10 queue_slot_stripes
-        ParameterType::Int4Array, // $11 cluster_slot_ords
+        ParameterType::Int4Array, // $11 queue_slot_counts
         ParameterType::Int2Array, // $12 cluster_slot_stripes
         ParameterType::Int2Array, // queue_pool_queues
         ParameterType::Int2Array, // queue_pool_ids
@@ -550,16 +598,10 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          SELECT \
              b.task_run_id, \
              b.g_rn, \
-             qs.stripe AS queue_stripe, \
-             cs.stripe AS cluster_stripe \
+             ",
+        stripes_of_the_taken!("b", "9", "10", "11", "12", "13"),
+        " \
          FROM bounded b \
-         LEFT JOIN unnest($9::int2[], $10::int4[], $11::int2[]) \
-              AS qs(queue_id, q_rn, stripe) \
-           ON qs.queue_id = b.queue_id \
-          AND qs.q_rn = b.q_rn \
-         LEFT JOIN unnest($12::int4[], $13::int2[]) \
-              AS cs(g_rn, stripe) \
-           ON cs.g_rn = b.g_rn \
      ), \
      updated AS ( \
          UPDATE horsies.horsies_attempt_queue q \
@@ -572,10 +614,9 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
-         WHERE q.task_run_id = a.task_run_id \
-           AND q.task_run_id = ANY(ARRAY(SELECT i.task_run_id FROM assigned i)) \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
+         WHERE ",
+        entry_of_the_taken!("task_run_id"),
+        " \
          RETURNING \
              a.g_rn, \
              q.task_run_id, \
@@ -675,9 +716,9 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
         ParameterType::Int4,      // $7 worker_id
         ParameterType::Int8,      // $8 lease_us
         ParameterType::Int2Array, // $9 queue_slot_queues
-        ParameterType::Int4Array, // $10 queue_slot_ords
+        ParameterType::Int4Array, // $10 queue_slot_firsts
         ParameterType::Int2Array, // $11 queue_slot_stripes
-        ParameterType::Int4Array, // $12 cluster_slot_ords
+        ParameterType::Int4Array, // $12 queue_slot_counts
         ParameterType::Int2Array, // $13 cluster_slot_stripes
         ParameterType::Int2Array, // queue_pool_queues
         ParameterType::Int2Array, // queue_pool_ids
@@ -827,16 +868,10 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          SELECT \
              n.workflow_run_id, \
              n.g_rn, \
-             qs.stripe AS queue_stripe, \
-             cs.stripe AS cluster_stripe \
+             ",
+        stripes_of_the_taken!("n", "6", "7", "8", "9", "10"),
+        " \
          FROM numbered n \
-         LEFT JOIN unnest($6::int2[], $7::int4[], $8::int2[]) \
-              AS qs(queue_id, q_rn, stripe) \
-           ON qs.queue_id = n.queue_id \
-          AND qs.q_rn = n.q_rn \
-         LEFT JOIN unnest($9::int4[], $10::int2[]) \
-              AS cs(g_rn, stripe) \
-           ON cs.g_rn = n.g_rn \
      ), \
      updated AS ( \
          UPDATE horsies.horsies_wake_up_queue q \
@@ -847,10 +882,9 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
-         WHERE q.workflow_run_id = a.workflow_run_id \
-           AND q.workflow_run_id = ANY(ARRAY(SELECT i.workflow_run_id FROM assigned i)) \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
+         WHERE ",
+        entry_of_the_taken!("workflow_run_id"),
+        " \
          RETURNING \
              a.g_rn, \
              q.workflow_run_id, \
@@ -934,9 +968,9 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
         ParameterType::Int4,      // $4 effective_limit
         ParameterType::Int4,      // $5 worker_id
         ParameterType::Int2Array, // $6 queue_slot_queues
-        ParameterType::Int4Array, // $7 queue_slot_ords
+        ParameterType::Int4Array, // $7 queue_slot_firsts
         ParameterType::Int2Array, // $8 queue_slot_stripes
-        ParameterType::Int4Array, // $9 cluster_slot_ords
+        ParameterType::Int4Array, // $9 queue_slot_counts
         ParameterType::Int2Array, // $10 cluster_slot_stripes
         ParameterType::Int2Array, // queue_pool_queues
         ParameterType::Int2Array, // queue_pool_ids
@@ -1096,16 +1130,10 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
          SELECT \
              b.workflow_run_id, \
              b.g_rn, \
-             qs.stripe AS queue_stripe, \
-             cs.stripe AS cluster_stripe \
+             ",
+        stripes_of_the_taken!("b", "7", "8", "9", "10", "11"),
+        " \
          FROM bounded b \
-         LEFT JOIN unnest($7::int2[], $8::int4[], $9::int2[]) \
-              AS qs(queue_id, q_rn, stripe) \
-           ON qs.queue_id = b.queue_id \
-          AND qs.q_rn = b.q_rn \
-         LEFT JOIN unnest($10::int4[], $11::int2[]) \
-              AS cs(g_rn, stripe) \
-           ON cs.g_rn = b.g_rn \
      ), \
      updated AS ( \
          UPDATE horsies.horsies_wake_up_queue q \
@@ -1116,10 +1144,9 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
-         WHERE q.workflow_run_id = a.workflow_run_id \
-           AND q.workflow_run_id = ANY(ARRAY(SELECT i.workflow_run_id FROM assigned i)) \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
+         WHERE ",
+        entry_of_the_taken!("workflow_run_id"),
+        " \
          RETURNING \
              a.g_rn, \
              q.workflow_run_id, \
@@ -1204,9 +1231,9 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
         ParameterType::Int4,      // $5 effective_limit
         ParameterType::Int4,      // $6 worker_id
         ParameterType::Int2Array, // $7 queue_slot_queues
-        ParameterType::Int4Array, // $8 queue_slot_ords
+        ParameterType::Int4Array, // $8 queue_slot_firsts
         ParameterType::Int2Array, // $9 queue_slot_stripes
-        ParameterType::Int4Array, // $10 cluster_slot_ords
+        ParameterType::Int4Array, // $10 queue_slot_counts
         ParameterType::Int2Array, // $11 cluster_slot_stripes
         ParameterType::Int2Array, // queue_pool_queues
         ParameterType::Int2Array, // queue_pool_ids
@@ -1215,3 +1242,47 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
         ParameterType::UuidArray, // runs_held_by_worker
     ],
 );
+
+#[cfg(test)]
+mod linear_batch_tests {
+    use super::*;
+    use crate::test_support::queue_plans::{assert_linear_in_the_batch, BatchStatement};
+
+    #[tokio::test]
+    async fn the_claims_are_linear_in_the_entries_that_they_take() {
+        assert_linear_in_the_batch(
+            "",
+            &[
+                "horsies_attempt_queue",
+                "horsies_wake_up_queue",
+                "horsies_claim_routes",
+                "horsies_route_priorities",
+                "horsies_queue_pauses",
+                "horsies_queue_permit_stripes",
+            ],
+            &[
+                BatchStatement {
+                    name: CLAIM_ATTEMPTS_SIMPLE.name(),
+                    sql: CLAIM_ATTEMPTS_SIMPLE.sql(),
+                    members: &["a", "i", "n", "b", "qs", "cs"],
+                },
+                BatchStatement {
+                    name: CLAIM_ATTEMPTS_CAPPED.name(),
+                    sql: CLAIM_ATTEMPTS_CAPPED.sql(),
+                    members: &["a", "i", "n", "b", "qs", "cs"],
+                },
+                BatchStatement {
+                    name: CLAIM_WAKE_UPS_SIMPLE.name(),
+                    sql: CLAIM_WAKE_UPS_SIMPLE.sql(),
+                    members: &["a", "i", "n", "b", "qs", "cs"],
+                },
+                BatchStatement {
+                    name: CLAIM_WAKE_UPS_CAPPED.name(),
+                    sql: CLAIM_WAKE_UPS_CAPPED.sql(),
+                    members: &["a", "i", "n", "b", "qs", "cs"],
+                },
+            ],
+        )
+        .await;
+    }
+}
