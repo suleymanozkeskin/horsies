@@ -84,7 +84,7 @@ impl RerunTaskRun {
             request: request.clone(),
             task_name,
         }
-        .to_text();
+        .checked_text();
         let lost = lost_call_record(
             CallName::Rerun,
             vec![RunId::Task(new_run)],
