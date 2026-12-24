@@ -13,9 +13,11 @@ use super::dispatch::{
     RunWorkflow, Settlement, TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
 };
 use super::outcome::OutcomeWriter;
+use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::history_reads::read_task_run_attempts;
+use crate::broker::terminalization::RunKey;
 use crate::catalog::{BuiltInCode, RunEndKind};
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -105,6 +107,7 @@ pub(super) async fn make_claimed_task(
     ClaimedTask {
         task_id,
         tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
+        key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: task_id,
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "plain_task".to_owned(),
@@ -1028,6 +1031,105 @@ async fn a_plain_success_settle_stays_within_the_end_batch_round_trip_ceiling() 
         .await;
 }
 
+/// The key of the task run of `task`, as the read of its input gives it to the worker.
+async fn key_of_the_input_read(fx: &TaskSendFixture, task: &ClaimedTask) -> RunKey {
+    let read = read_task_run_inputs(
+        &fx.core,
+        StatementLog::Off,
+        &[TaskRunInputKey {
+            task_run_id: task.task_id,
+            retention_class_id: task.retention_class_id,
+            attempt: 1,
+            workflow_run_id: None,
+        }],
+    )
+    .await
+    .expect("read the input");
+    read.found[&task.task_id].key
+}
+
+/// The end of a task by the worker takes the key from the read of the input: it reads no
+/// row of the task run again, and it ends the key of a run that has one. Another session
+/// holds the table of the task runs locked, so an end that reads it does not finish.
+#[tokio::test]
+async fn the_end_takes_the_key_from_the_input_read_and_reads_no_task_run() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            1,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    let plain = make_claimed_task(&fx, 3, 1, None).await;
+    let keyed = make_claimed_task(&fx, 3, 1, None).await;
+    let locker = crate::test_support::connect(fx.pool.url()).await;
+    let digest = keyed.task_id;
+    locker
+        .batch_execute(&format!(
+            "UPDATE horsies.horsies_task_runs SET key_digest = '{digest}' WHERE id = '{digest}'; \
+             INSERT INTO horsies.horsies_idempotency_keys \
+                 (key_digest, subject_id, request_digest, keep, subject_kind, state) \
+             VALUES ('{digest}', '{digest}', '{digest}', interval '1 day', 1, 1)"
+        ))
+        .await
+        .expect("give one run a key");
+    assert_eq!(key_of_the_input_read(&fx, &plain).await, RunKey::NoKey);
+    assert_eq!(
+        key_of_the_input_read(&fx, &keyed).await,
+        RunKey::Digest(digest)
+    );
+
+    locker
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("lock the task runs");
+    for (task, key) in [(plain, RunKey::NoKey), (keyed, RunKey::Digest(digest))] {
+        let task = ClaimedTask { key, ..task };
+        let end = AttemptEnd::Result {
+            envelope: ResultEnvelopeText::new(
+                r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+            ),
+            start: AttemptStart::Reported {
+                started_at: task.begun_at,
+            },
+        };
+        let settled = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            writer.settle(&task, end),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("the end with {key:?} waits for the task runs"));
+        assert_eq!(
+            settled,
+            Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+        );
+    }
+    locker
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("free the task runs");
+    let key_state: i16 = locker
+        .query_one(
+            "SELECT state FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+            &[&digest],
+        )
+        .await
+        .expect("the key of the run")
+        .get(0);
+    assert_eq!(key_state, 2, "the end of the run ended its key");
+
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
 async fn seed_plain_begun_tasks(
     h: &crate::workflow_engine::port_tests::support::GraphTestHarness,
     count: usize,
@@ -1069,6 +1171,7 @@ async fn seed_plain_begun_tasks(
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_id,
             tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
+            key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: task_id,
             task_name: "t.echo".to_owned(),
             queue_name: "default".to_owned(),
@@ -1104,6 +1207,7 @@ fn step_claimed_tasks(
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 task_id: c.task_run_id,
                 tree_root: crate::core::value_codec::CodecRoot::workflow_run(wf_run_id),
+                key: crate::broker::terminalization::RunKey::NotRead,
                 operation_chain_root: c.task_run_id,
                 task_name: "t.slow".to_owned(),
                 queue_name: "default".to_owned(),
