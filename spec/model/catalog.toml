@@ -978,21 +978,11 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_due"]
 
-[profile.repeat_send_keyed]
-from = "send_keyed"
-drop = ["InvalidCall", "TransientError"]
-DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_key_compare"]
-
 [profile.repeat_send_batch]
 from = "send_batch"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_batch"]
 InvalidCall = ["i_due"]
-
-[profile.repeat_send_batch_keyed]
-from = "send_batch_keyed"
-drop = ["InvalidCall", "TransientError"]
-DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_key_compare", "d_batch"]
 
 [profile.repeat_start]
 from = "start"
@@ -1000,33 +990,17 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_due"]
 
-[profile.repeat_start_keyed]
-from = "start_keyed"
-drop = ["InvalidCall", "TransientError"]
-DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
-
 [profile.repeat_start_batch]
 from = "start_batch"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_batch"]
 InvalidCall = ["i_due"]
 
-[profile.repeat_start_batch_keyed]
-from = "start_batch_keyed"
-drop = ["InvalidCall", "TransientError"]
-DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare", "d_batch"]
-
 [profile.repeat_signal]
 from = "signal"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_store_value", "d_key_compare"]
 InvalidCall = ["i_signal_name"]
-
-[profile.repeat_signal_or_start]
-from = "signal_or_start"
-drop = ["InvalidCall"]
-TransientError = ["t_key_moved"]
-DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 
 [profile.repeat_rerun_task]
 from = "rerun_task"
