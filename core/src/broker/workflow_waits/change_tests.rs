@@ -35,6 +35,7 @@ use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::db::{
     CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
 };
+use crate::test_support::listening::until_the_wait_listens;
 use crate::test_support::silent_server::SilentServer;
 use crate::workflow_engine::durable::{run_durable_wake_up, DurableContext, DurableRunOptions};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
@@ -126,13 +127,7 @@ async fn status_value_name_id(h: &GraphTestHarness) -> i32 {
         .get(0)
 }
 
-/// Lets a spawned wait subscribe and read once: a change after it reaches the wait through the
-/// notice, a change before it through the first read; both answer.
-async fn let_the_wait_subscribe() {
-    tokio::time::sleep(Duration::from_millis(400)).await;
-}
-
-/// A slice far longer than any test: an answer inside the test came from the notice or the first read.
+/// A slice far longer than any test: an answer inside the test came from the notice.
 const SLICE_BEYOND_THE_TEST: Duration = Duration::from_secs(120);
 
 fn state_request(run: Uuid, after: ChangeAfter, max_wait: Duration) -> ChangeWaitRequest<'static> {
@@ -304,7 +299,7 @@ async fn a_change_wait_answers_the_next_state_change_after_its_token_through_the
     assert!(matches!(first.outcome, DurableTurnOutcome::Yield { .. }));
     let after = ChangeAfter::Token(ChangeToken::of_state_change_seq(run, 1));
     let waiter = spawn_wait(&h, state_request(run, after, LONG_WAIT));
-    let_the_wait_subscribe().await;
+    until_the_wait_listens(h.db.url()).await;
     assert!(!waiter.is_finished(), "no change yet: the wait waits");
     assert_eq!(waiter_rows(&h).await, 0, "a waiting caller writes no row");
     h.command_applies(run, WorkflowRunCommandAction::Pause)
@@ -476,7 +471,7 @@ async fn a_change_wait_holds_no_pooled_connection() {
         )
         .await
     });
-    let_the_wait_subscribe().await;
+    until_the_wait_listens(h.db.url()).await;
     let ping = TypedStatement::new("test_change_wait_ping", "SELECT 1::int4", &[]);
     wait_pool
         .query(
@@ -579,7 +574,7 @@ async fn a_published_value_wait_on_a_workflow_run_answers_the_next_publish_throu
         &h,
         status_request(run, ChangeAfter::Token(token), LONG_WAIT),
     );
-    let_the_wait_subscribe().await;
+    until_the_wait_listens(h.db.url()).await;
     assert!(!waiter.is_finished(), "nothing newer is published");
     assert_eq!(waiter_rows(&h).await, 0, "a waiting caller writes no row");
     let second = h.durable_turn_of("dur.w", publishes_two).await;
@@ -645,7 +640,7 @@ async fn a_published_value_wait_answers_the_publish_that_ended_the_run() {
         &h,
         status_request(run, ChangeAfter::Token(token), LONG_WAIT),
     );
-    let_the_wait_subscribe().await;
+    until_the_wait_listens(h.db.url()).await;
     let last = h
         .durable_turn_of("dur.w", publishes_three_and_completes)
         .await;
@@ -713,7 +708,7 @@ async fn a_published_value_wait_answers_the_publish_of_the_first_node_of_a_graph
     });
     let run = h.start_graph("wf.pub", 1, b"{}").await;
     let waiter = spawn_wait(&h, status_request(run, ChangeAfter::NotSeenYet, LONG_WAIT));
-    let_the_wait_subscribe().await;
+    until_the_wait_listens(h.db.url()).await;
     let _ = h.drive_until_quiescent(None, 50).await;
     send_owed_notices(&h).await;
     let answer = tokio::time::timeout(Duration::from_secs(20), waiter)
