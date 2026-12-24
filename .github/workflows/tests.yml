@@ -575,6 +575,13 @@ jobs:
           --out core/baseline/0002_compact_checks.sql
           --check
 
+      - name: Verify row rules baseline is up to date
+        run: >-
+          python3 tools/row-rules/generate.py
+          --schema core/baseline/0001_schema.sql
+          --out core/baseline/0002_row_rules.sql
+          --check
+
       - name: Check the workspace
         run: cargo check --workspace --all-targets
 
