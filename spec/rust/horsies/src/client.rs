@@ -575,6 +575,7 @@ pub enum CheckProblemCode {
     WorkersDisagreeOnTaskQueueOrOptions,
     WaitingWorkOnUnservedRoute,
     WorkersDisagreeOnClusterSettings,
+    WorkersDisagreeOnSchedules,
     RunLimitDefinitionConflict,
     RunLimitLiveMaxOpenDiffersFromInitial,
     TaskRunLimitConflict,

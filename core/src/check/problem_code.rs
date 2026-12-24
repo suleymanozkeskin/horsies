@@ -543,6 +543,11 @@ pub enum CheckProblemCode {
     /// The check problem `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`.
     #[code_catalog(remedy = "Deploy the same cluster settings on every worker.")]
     WorkersDisagreeOnClusterSettings,
+    /// The check problem `WORKERS_DISAGREE_ON_SCHEDULES`.
+    #[code_catalog(
+        remedy = "Deploy the same schedules in this schedule set on every worker: finish the rollout."
+    )]
+    WorkersDisagreeOnSchedules,
     /// The check problem `RUN_LIMIT_DEFINITION_CONFLICT`.
     #[code_catalog(
         remedy = "Give the changed run limit a new name, or declare the stored values again."

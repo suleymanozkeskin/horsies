@@ -59,6 +59,7 @@ use crate::workflow_engine::port_tests::support::{
 };
 
 mod samples;
+mod schedule_sets;
 
 fn default_retention_classes() -> Vec<RetentionClassDeclaration> {
     vec![
