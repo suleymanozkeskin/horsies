@@ -917,6 +917,19 @@ impl<R> Clone for DefinitionRef<R> {
 
 impl<R> Copy for DefinitionRef<R> {}
 
+impl<R> DefinitionRef<R> {
+    /// This definition with the bare id as the ref of its runs, for a list of definitions of any kind.
+    #[doc(hidden)]
+    pub fn with_plain_ids(self) -> DefinitionRef<uuid::Uuid> {
+        DefinitionRef {
+            name: self.name,
+            version: self.version,
+            make_ref: |id, _name, _version| id,
+            runs: PhantomData,
+        }
+    }
+}
+
 /// Whether a body can call definitions of a kind that its call sites do not name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnnamedTargets {
@@ -959,8 +972,10 @@ pub struct BodyFacts {
     unresolved_task_sites: usize,
     unresolved_child_sites: usize,
     context_passed_on: usize,
-    /// The calls that read another run or wait for its change.
-    observing_sites: usize,
+    /// The definitions of the runs that the body reads or waits on, where the call writes them.
+    observed_definitions: &'static [fn() -> DefinitionRef<uuid::Uuid>],
+    /// The calls that read another run or wait for its change and do not write its definition.
+    unnamed_observing_sites: usize,
 }
 
 impl BodyFacts {
@@ -978,7 +993,8 @@ impl BodyFacts {
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
             context_passed_on: 0,
-            observing_sites: 0,
+            observed_definitions: &[],
+            unnamed_observing_sites: 0,
         }
     }
 
@@ -1007,7 +1023,8 @@ impl BodyFacts {
             unresolved_task_sites,
             unresolved_child_sites,
             context_passed_on,
-            observing_sites: 0,
+            observed_definitions: &[],
+            unnamed_observing_sites: 0,
         }
     }
 
@@ -1033,7 +1050,8 @@ impl BodyFacts {
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
             context_passed_on: 0,
-            observing_sites: 0,
+            observed_definitions: &[],
+            unnamed_observing_sites: 0,
         }
     }
 
@@ -1053,20 +1071,33 @@ impl BodyFacts {
         }
     }
 
-    /// These facts with the count of the calls that observe another run: `state` and `published` of the context, and the
-    /// members of `ChangeOf`.
+    /// These facts with the calls that observe another run: `state` and `published` of the context, and the members of
+    /// `ChangeOf`. `observed_definitions`: the `X` of each call on `X::ref_of(..)`. `unnamed_observing_sites`: the count
+    /// of the other ones.
     #[doc(hidden)]
-    pub const fn with_observing_sites(self, observing_sites: usize) -> BodyFacts {
+    pub const fn with_observed_runs(
+        self,
+        observed_definitions: &'static [fn() -> DefinitionRef<uuid::Uuid>],
+        unnamed_observing_sites: usize,
+    ) -> BodyFacts {
         BodyFacts {
-            observing_sites,
+            observed_definitions,
+            unnamed_observing_sites,
             ..self
         }
     }
 
-    /// Whether the body observes another run. The core quarantines a run that observes a run whose definition its version
-    /// does not list, also a run that it started itself.
-    pub(crate) fn observed_runs(&self) -> UnnamedTargets {
-        UnnamedTargets::of(self.observing_sites)
+    /// The definitions of the runs that the body observes, where the call writes them, in the order of the calls.
+    pub(crate) fn observed_targets(&self) -> Vec<WaitTargetData> {
+        self.observed_definitions
+            .iter()
+            .map(|definition| wait_target_of(&definition()))
+            .collect()
+    }
+
+    /// Whether the body observes a run whose definition the call does not write.
+    pub(crate) fn unnamed_observed_runs(&self) -> UnnamedTargets {
+        UnnamedTargets::of(self.unnamed_observing_sites)
     }
 
     /// The tasks and workflows of the runs that the body starts outside itself, for the check
@@ -2624,7 +2655,8 @@ impl DurableDraft {
                 body_sent_targets: Vec::new(),
                 body_unnamed_tasks: UnnamedTargets::None,
                 body_unnamed_children: UnnamedTargets::None,
-                body_observed_runs: UnnamedTargets::None,
+                body_observed_targets: Vec::new(),
+                body_unnamed_observed: UnnamedTargets::None,
                 body_read: BodyRead::Finished,
             },
         }

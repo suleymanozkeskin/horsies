@@ -2570,6 +2570,12 @@ impl Client {
         Ok(client)
     }
 
+    /// What the calls of a durable body know of the definitions.
+    #[cfg(test)]
+    pub(crate) fn call_specs(&self) -> Arc<crate::registry::CallSpecs> {
+        Arc::clone(&self.shared.specs)
+    }
+
     /// This client with a link whose calls all read `reply`.
     #[cfg(test)]
     pub(crate) fn with_recorded_reply(

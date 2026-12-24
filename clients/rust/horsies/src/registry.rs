@@ -209,8 +209,10 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
     /// Whether the body can call a child workflow that its call sites do not name.
     pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
-    /// Whether the body reads another run or waits for its change.
-    pub(crate) body_observed_runs: crate::definitions::UnnamedTargets,
+    /// The definitions of the runs that the body reads or waits on, where the call writes them.
+    pub(crate) body_observed_targets: Vec<WaitTargetData>,
+    /// Whether the body reads another run, or waits for its change, with a call that does not write its definition.
+    pub(crate) body_unnamed_observed: crate::definitions::UnnamedTargets,
     /// How far the scan of the body read it.
     pub(crate) body_read: crate::definitions::BodyRead,
 }
@@ -228,7 +230,8 @@ impl DurableFunctionSpecData {
         self.body_sent_targets = facts.sent_targets();
         self.body_unnamed_tasks = facts.unnamed_tasks();
         self.body_unnamed_children = facts.unnamed_children();
-        self.body_observed_runs = facts.observed_runs();
+        self.body_observed_targets = facts.observed_targets();
+        self.body_unnamed_observed = facts.unnamed_observed_runs();
         self.body_read = facts.read();
     }
 }
@@ -409,10 +412,19 @@ impl WorkflowEntry {
         }
     }
 
-    /// Whether the body of a durable function reads another run or waits for its change; never for a graph.
-    pub(crate) fn body_observed_runs(&self) -> crate::definitions::UnnamedTargets {
+    /// The definitions of the runs that the body of a durable function observes, where the call writes them; none for a
+    /// graph.
+    pub(crate) fn body_observed_targets(&self) -> &[WaitTargetData] {
         match &self.kind {
-            WorkflowKindEntry::Durable { spec, .. } => spec.body_observed_runs,
+            WorkflowKindEntry::Durable { spec, .. } => &spec.body_observed_targets,
+            WorkflowKindEntry::Graph { .. } => &[],
+        }
+    }
+
+    /// Whether the body of a durable function observes a run whose definition the call does not write; never for a graph.
+    pub(crate) fn body_unnamed_observed(&self) -> crate::definitions::UnnamedTargets {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.body_unnamed_observed,
             WorkflowKindEntry::Graph { .. } => crate::definitions::UnnamedTargets::None,
         }
     }
