@@ -26,7 +26,8 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | Input read before the begin of an attempt | 1 | One statement on the leaf of the retention class and the period |
 | Begin of a plain attempt | 1 | One batch update in autocommit |
 | Begin of a step attempt | 4 | `BEGIN`; the shared lock of the owning workflow run; the batch update; `COMMIT` |
-| End of one attempt | 5 | `BEGIN`; the peek at the queue row for the lock keys; the check that the leaves exist; the end function; `COMMIT` |
+| End of one attempt: plain, with a run limit, with a retry, or of a workflow step | 1 | One call of the end function in autocommit: it takes the locks, checks the leaves and writes the end |
+| End of one attempt, on a session that is not at `READ COMMITTED` (a pooler in transaction mode, with another default level) | 4 | The end function, which writes nothing; `BEGIN`; the end function; `COMMIT` |
 | First read of a wait for a live task run | 1 | The probe of the attempt queue, joined with the task name |
 | First read of a wait for an ended task run | 2 | The live probe, and the end row of its leaf |
 | Start of one workflow run | 11 | `BEGIN`; the clock and settings; the period ranges; the workflow versions; the root start id locks; the admission of the ranges; the route priorities; the inserts; the notices owed; `COMMIT` |

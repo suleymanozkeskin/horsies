@@ -1612,10 +1612,10 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
         })
         .collect();
 
-    // Send 64-item unified end batch through proxy armed to drop the post-COMMIT reply.
+    // Send the 64-item end batch, one statement in autocommit, and lose its reply.
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
-    proxy.arm_reset_next_commit_reply();
+    proxy.arm_reset_next_reply_containing(b"APPLIED");
 
     let first_err = end_task_run_batch(
         &proxy_pool,
@@ -1626,7 +1626,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
         None,
     )
     .await
-    .expect_err("lost commit reply on end batch must return OutcomeUnknown");
+    .expect_err("lost reply of the end batch must return OutcomeUnknown");
     assert!(
         matches!(
             &first_err,
