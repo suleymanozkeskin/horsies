@@ -794,48 +794,6 @@ export interface BatchItem<I, D = Deadline> {
 /** One item of a keyed batch: the item carries its `key`. */
 export type KeyedBatchItem<I, D = Deadline> = BatchItem<I, D> & { readonly key: Once };
 
-export interface RunFilterNamespace {
-  /** Lists open or non-completed task runs (completed task runs are read from the event feed, not run lists). `task`:
-   * a definition or a plain registered task name. */
-  taskRuns(options?: {
-    readonly task?: AnyTaskDefinition | string | undefined;
-    readonly before?: Date | undefined;
-  } & (
-    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
-    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
-  )): RunFilter;
-  /** Lists workflow runs. `workflow`: a definition (one version) or a plain registered workflow name (all versions). */
-  workflowRuns(options?: {
-    readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly before?: Date | undefined;
-  } & (
-    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
-    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
-  )): RunFilter;
-  /** Lists quarantined workflow runs. `workflow`: a definition (one version) or a plain registered workflow name (all
-   * versions). `reasons`: absent means every reason. */
-  quarantined(options?: {
-    readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly reasons?: readonly QuarantineReason[] | undefined;
-    readonly before?: Date | undefined;
-  }): RunFilter;
-  notCompletedTaskRuns(options?: {
-    readonly task?: AnyTaskDefinition | string | undefined;
-    readonly before?: Date | undefined;
-  }): RunFilter;
-  notCompletedWorkflowRuns(options?: {
-    readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly before?: Date | undefined;
-  }): RunFilter;
-  /** Lists task runs currently in `CLAIMED`, `RUNNING`, or `CANCELLING` using a bounded scan of open runs (at most
-   * 10,000 entries scanned per page; a page may return empty `items` with `nextPage` present and
-   * `scanLimitReached: true` — continue paging until `nextPage` is absent). */
-  liveTaskRuns(options?: { readonly task?: AnyTaskDefinition | string | undefined }): RunFilter;
-  childrenOf(run: AnyWorkflowRunRef): RunFilter;
-  stepsOf(run: AnyWorkflowRunRef): RunFilter;
-  rerunsOf(run: AnyTaskRunRef | AnyWorkflowRunRef): RunFilter;
-}
-
 export interface HorsiesNamespace {
   /** Checks the configuration and the definitions, with no database. `worker` absent: a sender-only process. `scheduler`
    * absent: no scheduler. `valueCodec` absent: values are stored as they are. It parses the database settings and reads

@@ -777,15 +777,24 @@ async def wait_worker_state_published(
 
 
 async def list_task_summaries_by_name(app: AsyncHorsies, *, task_name: str) -> list[TaskSummary]:
-    """Return every live or archived task run for ``task_name`` through ``ops.list_runs``."""
+    """Return every open and ended task run for ``task_name`` through ``ops.list_runs``, each run once.
+
+    The open runs are read first: a run that ends between the two lists is in both, and its ended row counts."""
+    collected: dict[str, TaskSummary] = {}
+    for run_filter in (
+        horsies.RunFilter.open_task_runs(task=task_name),
+        horsies.RunFilter.ended_task_runs(task=task_name),
+    ):
+        for summary in await _task_summaries_of(app, run_filter, task_name=task_name):
+            collected[summary.task_id] = summary
+    return list(collected.values())
+
+
+async def _task_summaries_of(app: AsyncHorsies, run_filter: horsies.RunFilter, *, task_name: str) -> list[TaskSummary]:
     collected: list[TaskSummary] = []
     after: PageCursor | None = None
     for _ in range(10_000):
-        found = await app.ops.list_runs(
-            horsies.RunFilter.task_runs(task=task_name),
-            page_size=TASK_LIST_PAGE_LIMIT,
-            after=after,
-        )
+        found = await app.ops.list_runs(run_filter, page_size=TASK_LIST_PAGE_LIMIT, after=after)
         if isinstance(found, Found):
             for item in found.value.items:
                 if isinstance(item, horsies.TaskRunSummary):
@@ -833,8 +842,8 @@ def _list_task_ids_by_name_sql(task_name: str) -> list[str]:
 async def list_task_ids_by_name(app: AsyncHorsies, *, task_name: str) -> list[str]:
     """Return every live or archived task id for ``task_name``.
 
-    ``ops.list_runs`` lists only open task runs, so archived task ids come from the
-    redesigned task-run fact tables and open ids from ``ops.list_runs``.
+    The ids come from ``ops.list_runs`` and from the task-run fact tables, so a run that one of the
+    two leaves out is still in the result.
     """
     open_summaries = await list_task_summaries_by_name(app, task_name=task_name)
     archived_ids = await asyncio.to_thread(_list_task_ids_by_name_sql, task_name)
@@ -865,7 +874,7 @@ async def count_live_tasks(app: AsyncHorsies) -> int:
     after: PageCursor | None = None
     for _ in range(10_000):
         found = await app.ops.list_runs(
-            horsies.RunFilter.live_task_runs(),
+            horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})),
             page_size=TASK_LIST_PAGE_LIMIT,
             after=after,
         )

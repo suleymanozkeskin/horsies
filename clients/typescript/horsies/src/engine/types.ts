@@ -43,7 +43,6 @@ export type {
   Repaired,
   RetentionNamespace,
   RetryNamespace,
-  RunFilterNamespace,
   SUPPORTED_EXECUTION_KINDSValueType,
   SchedulePatternNamespace,
   SendResult,

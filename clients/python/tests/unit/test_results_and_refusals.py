@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import cast
 
 import pytest
 
 import horsies
+from horsies._catalog import wire_ops as wo
 from horsies import (
     ApplyRefused,
     AttemptLostClaim,
@@ -93,7 +93,6 @@ from horsies import (
     WorkerId,
     WorkerNotFound,
     WorkflowRunId,
-    WorkflowRunStateCode,
 )
 from horsies._catalog import catalog as cat
 from horsies.core.events_conv import convert_state_change_cause, decode_origin_dict
@@ -445,50 +444,31 @@ def test_typed_ids_and_tokens_reject_malformed_text(
     assert isinstance(res.error, InvalidCall)
 
 
-def _filter_task_runs(now: datetime) -> RunFilter:
-    return RunFilter.task_runs(task='pay', state=TaskRunStateCode.WAITING, before=now)
+def test_a_run_list_with_no_set_asks_for_every_member() -> None:
+    """A set that is left out is every state, end or reason on the wire, so the core reads one meaning."""
+    open_tasks = RunFilter.open_task_runs()._wire_filter
+    open_workflows = RunFilter.open_workflow_runs()._wire_filter
+    ended_tasks = RunFilter.ended_task_runs()._wire_filter
+    ended_workflows = RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED)._wire_filter
+    quarantined = RunFilter.quarantined_workflow_runs()._wire_filter
+    assert isinstance(open_tasks, wo.ListRunsReqFilterOpenTaskRuns)
+    assert set(open_tasks.states) == {code.value for code in TaskRunStateCode} - {'ENDED'}
+    assert isinstance(open_workflows, wo.ListRunsReqFilterOpenWorkflowRuns)
+    assert set(open_workflows.states) == {'ACTIVE', 'PAUSED', 'ENDING'}
+    assert isinstance(ended_tasks, wo.ListRunsReqFilterEndedTaskRuns)
+    assert set(ended_tasks.ends) == {end.value for end in horsies.RunEndKind}
+    assert isinstance(ended_workflows, wo.ListRunsReqFilterEndedWorkflowRuns)
+    assert (set(ended_workflows.ends), ended_workflows.children) == ({end.value for end in horsies.RunEndKind}, 'INCLUDED')
+    assert isinstance(quarantined, wo.ListRunsReqFilterQuarantinedWorkflowRuns)
+    assert set(quarantined.reasons) == {reason.value for reason in QuarantineReason}
 
 
-def _filter_workflow_runs(now: datetime) -> RunFilter:
-    return RunFilter.workflow_runs(workflow='order', state=WorkflowRunStateCode.ACTIVE, before=now)
-
-
-def test_a_run_list_by_state_and_by_end_at_once_is_a_defect() -> None:
-    with pytest.raises(horsies.HorsiesDefect, match='state and end exclude each other'):
-        RunFilter.workflow_runs(state=WorkflowRunStateCode.ACTIVE, end=horsies.RunEndKind.FAILED)  # pyright: ignore[reportCallIssue]  # SAFETY: no overload takes both; the test gives both on purpose
-
-
-def _filter_quarantined(now: datetime) -> RunFilter:
-    return RunFilter.quarantined(workflow='order', reasons=frozenset({QuarantineReason.WORKFLOW_CODE_RAISED}), before=now)
-
-
-def _filter_not_completed_task_runs(_now: datetime) -> RunFilter:
-    return RunFilter.not_completed_task_runs(task='pay')
-
-
-def _filter_not_completed_workflow_runs(_now: datetime) -> RunFilter:
-    return RunFilter.not_completed_workflow_runs(workflow='order')
-
-
-def _filter_live_task_runs(_now: datetime) -> RunFilter:
-    return RunFilter.live_task_runs()
-
-
-@pytest.mark.parametrize(
-    'factory',
-    [
-        pytest.param(_filter_task_runs, id='task_runs'),
-        pytest.param(_filter_workflow_runs, id='workflow_runs'),
-        pytest.param(_filter_quarantined, id='quarantined'),
-        pytest.param(_filter_not_completed_task_runs, id='not_completed_task_runs'),
-        pytest.param(_filter_not_completed_workflow_runs, id='not_completed_workflow_runs'),
-        pytest.param(_filter_live_task_runs, id='live_task_runs'),
-    ],
-)
-def test_run_filter_all_six_constructors(factory: Callable[[datetime], RunFilter]) -> None:
-    """All six `RunFilter` factory methods build distinct filter values."""
-    f = factory(datetime(2026, 6, 1, tzinfo=timezone.utc))
-    assert isinstance(f, RunFilter)
+def test_a_run_list_keeps_its_narrowings() -> None:
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    wire = RunFilter.ended_task_runs(task='pay', ends=horsies.NOT_COMPLETED_ENDS, before=now)._wire_filter
+    assert isinstance(wire, wo.ListRunsReqFilterEndedTaskRuns)
+    assert wire.target == wo.ListRunsReqFilterOpenTaskRunsTargetTask(name='pay')
+    assert (set(wire.ends), wire.before) == ({'FAILED', 'CANCELLED', 'DEADLINE_PASSED'}, now)
 
 
 @pytest.mark.parametrize(

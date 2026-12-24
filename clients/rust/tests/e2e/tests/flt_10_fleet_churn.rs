@@ -111,7 +111,7 @@ async fn check_bounds(app: &Client, roots: &BTreeMap<String, ChurnRef>) {
     let page = app
         .ops()
         .list_runs(
-            RunFilter::task_runs().task_state(TaskRunStateCode::Running),
+            RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Running]),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await

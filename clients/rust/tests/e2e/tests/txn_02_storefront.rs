@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use horsies::{
     CallAnswer, Client, DurableRunRef, NoError, Once, OutboxInstallOutcome, PageRequest, Reason,
     ReasonCode, RelayWake, RunEndKind, RunFilter, SendHeld, SendOutcome, SignalOrStartHeld,
-    SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef, WorkflowRunStateCode,
+    SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef,
 };
 use horsies_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, wait_until, worker_start,
@@ -634,8 +634,17 @@ impl RelayScenario {
         wait_effect_keys(url, "email", cart_ids).await;
         let ended = async || {
             for open_runs in [
-                RunFilter::workflow_runs().workflow_state(WorkflowRunStateCode::Active),
-                RunFilter::live_task_runs(),
+                RunFilter::from(
+                    RunFilter::open_workflow_runs()
+                        .states(&[horsies::OpenWorkflowRunState::Active]),
+                ),
+                RunFilter::open_task_runs()
+                    .states(&[
+                        horsies::TaskRunOpenCode::Claimed,
+                        horsies::TaskRunOpenCode::Running,
+                        horsies::TaskRunOpenCode::Cancelling,
+                    ])
+                    .into(),
             ] {
                 let listed = app
                     .ops()

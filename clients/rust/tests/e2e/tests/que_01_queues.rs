@@ -80,15 +80,8 @@ async fn queue_of<W: WorkflowRef>(
 }
 
 async fn report_graphs(app: &Client) -> Vec<ReportGraphRef> {
-    let page = app
-        .ops()
-        .list_runs(
-            RunFilter::workflow_runs().definition(program::report_graph_definition()),
-            PageRequest::first(invariants::PAGE_SIZE),
-        )
+    invariants::every_workflow_run(app, program::report_graph_definition())
         .await
-        .expect("list report graphs");
-    page.items
         .iter()
         .map(|item| {
             let run = invariants::workflow_id(RunSummary::run(item), "report graph");

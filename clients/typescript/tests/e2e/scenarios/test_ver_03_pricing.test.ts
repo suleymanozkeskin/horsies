@@ -314,7 +314,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
           await refusing.value.close();
         }
 
-        const openRuns = await app.ops.listRuns(H.RunFilter.workflowRuns({ state: "ACTIVE" }), {
+        const openRuns = await app.ops.listRuns(H.RunFilter.openWorkflowRuns({ states: ["ACTIVE"] }), {
           pageSize: invariants.PAGE_SIZE,
         });
 

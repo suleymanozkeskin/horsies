@@ -51,7 +51,7 @@ async def list_quarantined_for_workflow(app: AsyncHorsies, workflow_name: str) -
         case NotRead(reason):
             raise SystemExit(f"database time not read ({reason.code}, retry {reason.retry}): {reason.detail}")
 
-    run_filter = RunFilter.quarantined(workflow=workflow_name, before=snapshot_time)
+    run_filter = RunFilter.quarantined_workflow_runs(workflow=workflow_name, before=snapshot_time)
     match await app.ops.list_runs(run_filter, page_size=MAX_RUNS):
         case Found(page):
             return list(page.items)

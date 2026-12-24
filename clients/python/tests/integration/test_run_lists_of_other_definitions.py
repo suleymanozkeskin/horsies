@@ -73,9 +73,15 @@ async def test_the_run_lists_show_a_workflow_run_that_the_app_does_not_define(db
         operator = horsies.AsyncHorsies.create(_NO_WORKFLOW, database=horsies.Database(url=db_url))
         assert isinstance(operator, horsies.Ok), operator
         async with operator.value as app:
-            listed = await app.ops.list_runs(horsies.RunFilter.workflow_runs(), page_size=10)
-            assert isinstance(listed, horsies.Found), listed
-            assert {item.run: item.form for item in listed.value.items} == {
+            forms: dict[object, horsies.RunForm] = {}
+            for run_filter in (
+                horsies.RunFilter.open_workflow_runs(),
+                horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED),
+            ):
+                listed = await app.ops.list_runs(run_filter, page_size=10)
+                assert isinstance(listed, horsies.Found), listed
+                forms.update({item.run: item.form for item in listed.value.items})
+            assert forms == {
                 durable.run.id: horsies.RunForm.DURABLE_FUNCTION,
                 graph.run.id: horsies.RunForm.GRAPH,
             }

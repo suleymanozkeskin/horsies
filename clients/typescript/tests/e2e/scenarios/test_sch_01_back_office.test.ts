@@ -42,25 +42,23 @@ const STEP_BOUND = harness.STEP_BOUND;
 async function waitRunsEnded(app: H.Horsies): Promise<void> {
   await harness.waitUntil(
     async () => {
-      for (const state of ["ACTIVE", "ENDING"] as const) {
-        const found = await app.ops.listRuns(H.RunFilter.workflowRuns({ state }), {
-          pageSize: invariants.PAGE_SIZE,
-        });
+      const found = await app.ops.listRuns(H.RunFilter.openWorkflowRuns({ states: ["ACTIVE", "ENDING"] }), {
+        pageSize: invariants.PAGE_SIZE,
+      });
 
-        // guarantee: T05p
-        assert.equal(found.kind, "FOUND", JSON.stringify(found));
+      // guarantee: T05p
+      assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
-        if (found.kind === "FOUND" && found.value.items.length > 0) {
-          return undefined;
-        }
+      if (found.kind === "FOUND" && found.value.items.length > 0) {
+        return undefined;
       }
 
-      const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: invariants.PAGE_SIZE });
+      const live = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize: invariants.PAGE_SIZE });
 
       // guarantee: T06p
       assert.equal(live.kind, "FOUND", JSON.stringify(live));
 
-      const waiting = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "WAITING" }), {
+      const waiting = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["WAITING"] }), {
         pageSize: invariants.PAGE_SIZE,
       });
 
@@ -319,9 +317,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
 
         assert.deepEqual(reportKeys, [...endedQuotaRuns].sort(), JSON.stringify({ reportKeys, endedQuotaRuns }));
 
-        const hooks = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.quotaReport }), {
-          pageSize: invariants.PAGE_SIZE,
-        });
+        const hooks = await invariants.everyWorkflowRun(app, prog.quotaReport);
 
         assert.equal(hooks.kind, "FOUND", JSON.stringify(hooks));
 

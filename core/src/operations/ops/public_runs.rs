@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::broker::ops::limits::{LimitRunsCursor, LimitRunsPage, LimitStanding, LimitedRun};
 use crate::broker::ops::list_runs::{
-    RunForm, RunListCursor, RunPage, RunPageScan, RunState, RunSubject, RunSummary,
+    RunForm, RunListCursor, RunPage, RunState, RunSubject, RunSummary,
 };
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::{PauseReason, RunEndKind};
@@ -58,7 +58,6 @@ pub struct PublicRunPage {
     pub next_after: Option<RunListCursor>,
     /// The feed position of the snapshot that read the page.
     pub position: FeedPositionText,
-    pub scan: RunPageScan,
 }
 
 /// A listed holder or waiter of a run limit.
@@ -101,7 +100,6 @@ impl From<&RunPage> for PublicRunPage {
             items: page.items.iter().map(PublicRunSummary::from).collect(),
             next_after: page.next_after,
             position: page.position,
-            scan: page.scan,
         }
     }
 }
