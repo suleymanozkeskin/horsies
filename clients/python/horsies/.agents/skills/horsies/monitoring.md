@@ -66,11 +66,11 @@ Waits that read changes: `app.wait(run, max_wait=)` (the end), `app.wait_change(
 ## List runs
 
 ```python
-from horsies import RunFilter, RunSummary, TaskRunSummary, WorkflowRunSummary
+from horsies import NOT_COMPLETED_ENDS, RunFilter, RunSummary, TaskRunSummary, WorkflowRunSummary
 
 
 async def list_failed(app: AsyncHorsies) -> list[RunSummary]:
-    match await app.ops.list_runs(RunFilter.not_completed_task_runs(), page_size=100):
+    match await app.ops.list_runs(RunFilter.ended_task_runs(ends=NOT_COMPLETED_ENDS), page_size=100):
         case Found(page):
             return list(page.items)
         case NotRead():
@@ -85,14 +85,14 @@ def run_text(summary: RunSummary) -> str:
             return f'workflow {name} v{version} {run.to_text()} {state}'
 ```
 
-- Filters: `RunFilter.task_runs(task=, state=, before=)` (open task runs), `workflow_runs(workflow=, state=, before=)` or `workflow_runs(workflow=, end=, before=)`,
-  `quarantined(workflow=, reasons=, before=)`, `not_completed_task_runs(...)`, `not_completed_workflow_runs(...)`,
-  `live_task_runs(...)` (claimed, running and cancelling), `children_of(run)`, `steps_of(run)`, `reruns_of(run)`.
+- Filters: `RunFilter.open_task_runs(task=, states=, before=)`, `ended_task_runs(task=, ends=, before=)` (without the runs of steps),
+  `open_workflow_runs(workflow=, states=, before=)` (active, paused and ending), `ended_workflow_runs(children=, workflow=, ends=, before=)` (`children` is needed: `ChildRuns.INCLUDED` or `LEFT_OUT`),
+  `quarantined_workflow_runs(workflow=, reasons=, before=)`, `children_of(run)`, `steps_of(run)`, `reruns_of(run)`.
+- `states`, `ends` and `reasons` are frozen sets of the codes. A set that you leave out is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `FAILED`, `CANCELLED` and `DEADLINE_PASSED`.
 - A `str` name matches every registered version of a definition.
 - A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef.of_id(row.run)` for `RunForm.DURABLE_FUNCTION`, `GraphRunRef.of_id(row.run)` for `RunForm.GRAPH`, `TaskRunRef.of_id(row.run)` for a task row. These refs leave the values encoded; `definition.ref(row.run)` gives a typed ref.
 - `page_size` is 1 to 1,000. Page with `after=page.next_page` until it is `None`. A bounded scan can give a short or empty page while `next_page` is set: keep paging.
-- Completed task runs are not in the list: read them from the event feed.
-- Pass `before=` from `app.ops.database_time()` to pin a snapshot while you page.
+- No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before=` from `app.ops.database_time()` to pin the end of a list while you page.
 
 ## Event feed
 
@@ -175,7 +175,7 @@ async def repair_if_quarantined(app: AsyncHorsies, run: DurableRunRef[object, ob
 - `unblock` returns the run to the state that it had (running, paused or ending). A quarantine id never becomes current again: read the state again after a change.
 - A run quarantined by `STEP_INPUT_CHANGED` can move to a version that matches. Record the move first with `app.move_to_version(run, version=2, reason=)`, then unblock the run with `app.unblock(run, quarantine=quarantine.id, reason=)`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
-- Find them with `RunFilter.quarantined(workflow='name')`. Find them before a deploy with `app.ops.replay_test(max_runs=...)`.
+- Find them with `RunFilter.quarantined_workflow_runs(workflow='name')`. Find them before a deploy with `app.ops.replay_test(max_runs=...)`.
 
 ## Web UI
 
@@ -220,7 +220,7 @@ async def run_monitoring_example(url: str) -> None:
         assert isinstance(sent, horsies.Sent)
         horsies.ignore(await runtime.run_until_idle(max_items=50))
 
-        failed = await app.ops.list_runs(RunFilter.not_completed_task_runs(), page_size=10)
+        failed = await app.ops.list_runs(RunFilter.ended_task_runs(ends=NOT_COMPLETED_ENDS), page_size=10)
         assert isinstance(failed, Found) and [summary.run for summary in failed.value.items] == [sent.run.id]
         assert 'checked_job' in run_text(failed.value.items[0])
         assert 'checked_job' in await describe(app, sent.run)
