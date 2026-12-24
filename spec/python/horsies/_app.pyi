@@ -399,7 +399,17 @@ class CheckProblemCode(StrEnum):
     NAME_TEXT_INVALID = "NAME_TEXT_INVALID"
     """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
     ON_STOP_REQUEST_ON_SHARED_TASK = "ON_STOP_REQUEST_ON_SHARED_TASK"
+    ERROR_DATA_MEMBER_RESERVED = "ERROR_DATA_MEMBER_RESERVED"
     """A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice."""
+    ENDED_NODE_REQUIRED_BY_END_JOIN = "ENDED_NODE_REQUIRED_BY_END_JOIN"
+    """A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to
+    complete: when it does not complete, the run ends and the waiting node never runs."""
+    WAIT_TARGET_NOT_NAMED = "WAIT_TARGET_NOT_NAMED"
+    """A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot
+    name: a finding that names the call, because a missing entry of `waits_on` quarantines the run."""
+    STOP_REQUEST_NOT_READ = "STOP_REQUEST_NOT_READ"
+    """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the
+    body: a finding, because such a body runs to its end after a cancel."""
 
 @final
 @dataclass(frozen=True)
@@ -481,7 +491,8 @@ class DefinitionDefaults:
 @dataclass(frozen=True)
 class CheckPassed:
     """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
-    not read (for example a body with no source) and an outcome that a body drops. `defaults` lists the defaults that
+    not read (for example a body with no source), an outcome that a body drops, a target that the check cannot name
+    beside a `waits_on`, and a stop request that a body does not ask for. `defaults` lists the defaults that
     each definition uses (queue, retry, retention, cancel grace), in the order of the definitions; `horsies check`
     prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`.
     """

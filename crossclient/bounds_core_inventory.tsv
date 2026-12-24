@@ -883,6 +883,7 @@ core/src/worker/from_manifest/boot.rs	END_BATCH_FLUSHERS	NonZeroUsize	match NonZ
 core/src/worker/from_manifest/boot.rs	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
 core/src/worker/from_manifest/feed_sequencer.rs	PASSES_PER_TURN	u32	32	no
 core/src/worker/from_manifest/feed_sequencer.rs	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/seat_filler.rs	BEGINS_AT_ONCE	usize	2	no
 core/src/worker/from_manifest/seat_notify_probe.rs	WAKES_BUFFERED	usize	64	no
 core/src/worker/from_manifest/site_walk.rs	END_BOUND	Duration	Duration::from_secs(40)	no
 core/src/worker/from_manifest/site_walk.rs	HOLD	Duration	Duration::from_millis(700)	no

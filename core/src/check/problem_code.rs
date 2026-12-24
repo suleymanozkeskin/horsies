@@ -700,9 +700,9 @@ pub enum CheckProblemCode {
         remedy = "Give the schedule input the key field of the target's run limit, with a canonical key text."
     )]
     ScheduleLimitKeyInvalid,
-    /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`.
+    /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `waits_on`.
     #[code_catalog(
-        remedy = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
+        remedy = "Name each step, child or node target directly at its call site, or list every possible target in `waits_on`. List there also the definition of every run that the body observes."
     )]
     WaitTargetsNotDeclared,
     /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
@@ -713,7 +713,24 @@ pub enum CheckProblemCode {
     /// A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice.
     #[code_catalog(remedy = "Remove `on_stop_request`, or run the task isolated.")]
     OnStopRequestOnSharedTask,
-    /// The data of a declared error has a member `kind`. A declared error of the TypeScript client is one flat object whose `kind` is the code of the error, so the member would replace the code.
-    #[code_catalog(remedy = "Rename the member: `kind` holds the code of the error.")]
+    /// The data of a declared error has a member with the name of the fact that holds its code: `kind` in the TypeScript client, `code` in the Python client. The member would replace the code.
+    #[code_catalog(
+        remedy = "Rename the member that the detail names: its name belongs to the code of the error."
+    )]
     ErrorDataMemberReserved,
+    /// A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs.
+    #[code_catalog(
+        remedy = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
+    )]
+    EndedNodeRequiredByEndJoin,
+    /// A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `waits_on` quarantines the run.
+    #[code_catalog(
+        remedy = "Name the target directly at its call, or make sure that `waits_on` lists every target that this call can have."
+    )]
+    WaitTargetNotNamed,
+    /// A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel.
+    #[code_catalog(
+        remedy = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."
+    )]
+    StopRequestNotRead,
 }

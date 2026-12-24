@@ -320,7 +320,7 @@ A body that sees `STOP_REQUESTED` cleans up and returns that value as its result
 | `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that its child process takes no new work, and a new child process replaces it. See [A Shared Async Body That Does Not Stop](#a-shared-async-body-that-does-not-stop). |
 | `"SHARED_THREAD"` | The body can read the request. It runs on until it returns or its `timeout` passes: a thread cannot be cancelled. |
 | `"ISOLATED"` with `onStopRequest: "KILL_AFTER_GRACE"` (default) | The body has `cancelGrace` to stop. After that its child process is killed. |
-| `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | The body reads `attempt.stopRequest()` and decides. horsies kills the child process only for the `timeout` of the task. |
+| `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | The body reads `attempt.stopRequest()` and decides. horsies kills the child process only for the `timeout` of the task. `horsies check` lists a body that never reads it with the finding `STOP_REQUEST_NOT_READ`. |
 
 `cancelGrace` is a `Duration` above zero. The `timeout` of the task (`TIMEOUT_PASSED`) and a worker drain (`WORKER_DRAINING`) also send a stop request. The `timeout` bounds an isolated task with both settings of `onStopRequest`: a body that goes on is killed `cancelGrace` after its `timeout`, and with `"LEAVE_TO_BODY"` 5 seconds after it. The attempt then ends with `TASK_TIMEOUT`. After the stop request of a drain, the body has the `shutdownWaitLimit` of the worker in place of `cancelGrace`: the worker waits for the body.
 

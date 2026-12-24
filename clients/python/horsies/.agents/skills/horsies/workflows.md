@@ -96,6 +96,7 @@ Rules of a graph:
 - Joins: `AllOf(*members)`, `AnyOf(*members)`, `QuorumOf(min, *members)`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
 - `NodeOutcome[T, E]` is `Completed`, a declared error `E`, `NotCompleted(SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | NodeSkipped)`, or `NodeNotEnded`.
 - `g.end(output=node, completes_when=join)`: every sink node must be in `completes_when`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted(EndJoinNotMet)`.
+  A node behind `x.ended()` is refused when `completes_when` needs `x` to complete, directly or through a later node (`ENDED_NODE_REQUIRED_BY_END_JOIN`): it never runs after a failure of `x`. For a cleanup node, use `output=cleanup, completes_when=AllOf(cleanup, report.ended())`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
 ## Durable functions
@@ -173,7 +174,7 @@ Rules of a durable function:
 
 Wait members: `Signal.arrival(match_key=...)`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
-List in `waits_on` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` does not report a missing entry: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+List in `waits_on` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waits_on` (`WAIT_TARGETS_NOT_DECLARED`). An entry that is missing in a list that is not empty is found at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It returns the outcome types of the app without `Maybe...`, `DeployError` and `TransientError`.
 
 ```python
@@ -268,7 +269,7 @@ def wrapped_order(g: GraphBuilder, input: Basket) -> GraphEnd[int]:
 
 A child outcome adds `NotCompleted(EndJoinNotMet)` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 `check` refuses two kinds of cycle. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
-A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `waits_on`: `check` does not report a missing one, and the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). A graph builder has the same rule for its `g.task` and `g.child` calls, on each branch. With a `waits_on`, `check` lists each call that it cannot name (`WAIT_TARGET_NOT_NAMED`, a finding). The wait edges are the named call sites plus `waits_on`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `waits_on`. `check` refuses a body with no `waits_on` at all, and one that writes an unlisted definition at the call (`ChangeOf.end(charge.ref(run_id))`); another missing entry quarantines the run (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
 
 ## Start, command and wait
 

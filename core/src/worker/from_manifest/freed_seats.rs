@@ -2,6 +2,8 @@
 //! what each end left of its run in the queues ([`LeftOfRun`]). The claim loop
 //! claims for a freed seat when a claim can find work for it: the last claims
 //! left due entries, or passed over an entry of a run that the worker held.
+//! They also carry the two rings between the claim loop and the seat filler
+//! ([`super::seat_filler`]): attempts wait in the buffer, and a claim has room.
 
 #![deny(
     clippy::too_many_lines,
@@ -79,6 +81,11 @@ impl LeftOfRun {
 #[derive(Debug, Default)]
 pub(super) struct FreedSeats {
     freed: Notify,
+    /// Rung for the seat filler: an attempt waits in the buffer, places came back,
+    /// or an end was written, which can open the claim gate.
+    filler: Notify,
+    /// Rung for the claim loop: a place is open, or the buffer has room again.
+    room: Notify,
     /// Whether an end left an entry of an attempt that can be due.
     attempt_left: AtomicBool,
     /// Whether an end left an entry of a wake-up that can be due.
@@ -95,6 +102,28 @@ impl FreedSeats {
             LeftOfRun::MaybeADueWakeUp => self.wake_up_left.store(true, Ordering::Release),
         }
         self.freed.notify_one();
+        self.ring_filler();
+    }
+
+    /// Wakes the seat filler. A ring before its wait ends the wait at once.
+    pub(super) fn ring_filler(&self) {
+        self.filler.notify_one();
+    }
+
+    /// Waits for a ring of the seat filler. Cancel-safe.
+    pub(super) async fn filler_rung(&self) {
+        self.filler.notified().await;
+    }
+
+    /// Wakes the claim loop: a claim can have room now, while the ends of the runs
+    /// that left it may still be in their write.
+    pub(super) fn room_opened(&self) {
+        self.room.notify_one();
+    }
+
+    /// Waits until a claim can have room. Cancel-safe.
+    pub(super) async fn room(&self) {
+        self.room.notified().await;
     }
 
     /// Waits for a freed seat. A seat that was given back before the wait ends

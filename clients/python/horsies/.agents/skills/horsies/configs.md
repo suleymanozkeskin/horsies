@@ -136,7 +136,7 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=ScheduleSet('monitoring', (
 - `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority=` and `deadline_after=`. A workflow target starts the version that the schedule names.
 - A worker whose `Definitions` has a schedule runs the scheduler each second. Give `scheduler=Scheduler(check_interval=)` for another interval, or `scheduler=Scheduler()` when the only schedules are data schedules. Several schedulers never fire one slot twice.
-- The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
+- The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). The pause of a deleted schedule stays stored under its name, and a later deploy that lists the schedule again gets it back.
 - Code schedules come from `Definitions.schedules`. Data schedules come from `app.schedules.create(name, target, input, pattern=, timezone=, catch_up=, reason=)`.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, fire_time=, reason=)`, `state(name)` and `fires(name, page_size=)` work on both.
 - `SchedulePattern.fire_times(zone, start, end, limit)` lists fire times with no database:
@@ -215,7 +215,7 @@ async def run_check_example(url: str) -> None:
 - `Err(InvalidConfig(problems=...))` lists every problem. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`PROBLEM` or `FINDING`), `subject`, `detail` and `location`: `SourceLocation(file, line, column)` or `NoSourceLocation(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
-  `OUTCOME_DISCARDED_WITHOUT_IGNORE` is a finding: `check` exits 1 and `create` does not refuse.
+  `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ` are findings: `check` exits 1 and `create` does not refuse.
 - `await app.ops.check_live()` (or `horsies check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckFoundProblems`.
   An `idle_in_transaction_session_timeout` of 0 is a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`), and PostgreSQL has 0 by default. Set it above 0 and below the wake-up time limit, or `horsies check --live` exits 2.

@@ -111,6 +111,7 @@ Rules of a graph:
 - Joins: `AllOf([...members])`, `AnyOf([...members])`, `QuorumOf(minCompleted, [...members])`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
 - `h.nodeOutcome(definition)` is the schema of a node outcome. A value of it has `kind` `"COMPLETED"` (with `value`), the code of a declared error, `"NOT_COMPLETED"` (with `reason`: `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`; a child-graph node adds `END_JOIN_NOT_MET`) or `"NODE_NOT_ENDED"`.
 - `g.end({ output: node, completesWhen: join })`: every sink node must be in `completesWhen`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NOT_COMPLETED` with the reason `END_JOIN_NOT_MET`.
+  A node behind `x.ended()` is refused when `completesWhen` needs `x` to complete, directly or through a later node (`ENDED_NODE_REQUIRED_BY_END_JOIN`): it never runs after a failure of `x`. For a cleanup node, use `{ output: cleanup, completesWhen: AllOf([cleanup, report.ended()]) }`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
 ## Durable functions
@@ -203,7 +204,7 @@ Rules of a durable function:
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
-List in `waitsOn` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` does not report a missing entry: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+List in `waitsOn` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waitsOn` (`WAIT_TARGETS_NOT_DECLARED`). An entry that is missing in a list that is not empty is found at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded and returns the same outcome kinds as the app, without the `MAYBE_...` kinds.
 
 ```ts
@@ -368,7 +369,7 @@ A row of a run list names the form of a child run and its id. `definition.ref(id
 A child outcome adds `END_JOIN_NOT_MET` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
 The check names the target of a step or child call by the variable, or the member of an object, that holds the definition: it reads the source line of the `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction` or `defineGraph` call. The definition can have any name.
-An import with another name (`import { sendEmail as mail }`), a definition that a function of the program makes, a variable of the body, a helper, an unreadable body, or a `ctx` passed on needs `waitsOn: [...]` that lists every possible target. When a source file cannot be read, the check compares the name of the definition: `checkStock` names `"check_stock"`. `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waitsOn`.
+An import with another name (`import { sendEmail as mail }`), a definition that a function of the program makes, a variable of the body, a helper, an unreadable body, or a `ctx` passed on needs `waitsOn: [...]` that lists every possible target. When a source file cannot be read, the check compares the name of the definition: `checkStock` names `"check_stock"`. `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). A graph builder has the same rule for its `g.task` and `g.child` calls, on each branch. With a `waitsOn`, `check` lists each call that it cannot name (`WAIT_TARGET_NOT_NAMED`, a finding). The wait edges are the named call sites plus `waitsOn`.
 
 ## Start, command and wait
 

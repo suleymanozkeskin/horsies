@@ -116,7 +116,8 @@ impl Queue {
     }
 }
 
-/// How long the record of an ended run is kept: whole days (1 to 18,250), or forever.
+/// How long the record of an ended run is kept: whole days (1 to 18,250), or forever. A call can name only a retention
+/// that a registered definition uses (`RetentionClassNotRegistered`): horsies keeps storage for those only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
     kept: RetentionLength,
@@ -585,7 +586,8 @@ impl Deadline {
     }
 }
 
-/// An idempotency key: while the key's run is open, and for `keep` after its end (or forever), the same request
+/// An idempotency key. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
+/// While the key's run is open, and for `keep` after its end (or forever), the same request
 /// gives that run (`already_sent`) and another request gives `KeyConflict`.
 #[derive(Debug, Clone)]
 pub struct Once {
@@ -1047,6 +1049,86 @@ pub(crate) enum BodyRead {
     CutShort { depth_limit: usize },
 }
 
+/// A place in the source file of an impl: the line and the column, both from 1. Only the attributes write it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceInFile {
+    pub(crate) line: u32,
+    pub(crate) column: u32,
+}
+
+impl PlaceInFile {
+    #[doc(hidden)]
+    pub const fn new(line: u32, column: u32) -> PlaceInFile {
+        PlaceInFile { line, column }
+    }
+}
+
+/// The kind of the definition that a step, child or node call names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CalledKind {
+    Task,
+    Workflow,
+}
+
+/// A step, child or node call whose target the scan cannot name. Only `#[horsies::workflow]` writes it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnnamedCall {
+    pub(crate) called: CalledKind,
+    /// The method of the context or of the builder: `run_step`, `task_after`.
+    pub(crate) method: &'static str,
+    pub(crate) place: PlaceInFile,
+}
+
+impl UnnamedCall {
+    /// A call of a method that names a task.
+    #[doc(hidden)]
+    pub const fn task(method: &'static str, line: u32, column: u32) -> UnnamedCall {
+        UnnamedCall {
+            called: CalledKind::Task,
+            method,
+            place: PlaceInFile::new(line, column),
+        }
+    }
+
+    /// A call of a method that names a child workflow.
+    #[doc(hidden)]
+    pub const fn workflow(method: &'static str, line: u32, column: u32) -> UnnamedCall {
+        UnnamedCall {
+            called: CalledKind::Workflow,
+            method,
+            place: PlaceInFile::new(line, column),
+        }
+    }
+}
+
+/// The step, child and node targets that the scan of a body or of a builder read, and what hides a target from it.
+#[derive(Debug, Clone)]
+pub(crate) struct ScannedTargets {
+    /// The tasks and the child workflows that the call sites name.
+    pub(crate) named: Vec<WaitTargetData>,
+    /// Whether the body can call a task that its call sites do not name.
+    pub(crate) unnamed_tasks: UnnamedTargets,
+    /// Whether the body can call a child workflow that its call sites do not name.
+    pub(crate) unnamed_children: UnnamedTargets,
+    /// The calls whose target the scan cannot name.
+    pub(crate) unnamed_calls: &'static [UnnamedCall],
+    /// The places where the body gives its context or its builder to other code.
+    pub(crate) passed_on: &'static [PlaceInFile],
+}
+
+impl ScannedTargets {
+    /// The targets of a definition whose body is not read yet.
+    pub(crate) const NONE: ScannedTargets = ScannedTargets {
+        named: Vec::new(),
+        unnamed_tasks: UnnamedTargets::None,
+        unnamed_children: UnnamedTargets::None,
+        unnamed_calls: &[],
+        passed_on: &[],
+    };
+}
+
 /// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads and the step
 /// targets it names. Only the attribute writes it.
 #[derive(Debug, Clone, Copy)]
@@ -1061,9 +1143,11 @@ pub struct BodyFacts {
     sent_tasks: &'static [&'static str],
     /// The names of the workflows that the body starts with no wait for them.
     started_workflows: &'static [&'static str],
-    unresolved_task_sites: usize,
-    unresolved_child_sites: usize,
-    context_passed_on: usize,
+    unnamed_calls: &'static [UnnamedCall],
+    /// The places where the body gives its context or its builder to other code.
+    passed_on: &'static [PlaceInFile],
+    /// The calls that read another run or wait for its change.
+    observing_sites: usize,
 }
 
 impl BodyFacts {
@@ -1078,25 +1162,24 @@ impl BodyFacts {
             child_targets: &[],
             sent_tasks: &[],
             started_workflows: &[],
-            unresolved_task_sites: 0,
-            unresolved_child_sites: 0,
-            context_passed_on: 0,
+            unnamed_calls: &[],
+            passed_on: &[],
+            observing_sites: 0,
         }
     }
 
     /// The facts that the attribute found: each patch that `patch_applies` names as a constant or `Patch::new("..")`,
-    /// the `NAME` of each task or database step that a step method names as `X::call(..)`, the ones of these that the
-    /// body runs as inline steps, and the `NAME` of each child workflow that `run_child` or `start_child` names as
-    /// `X::call(..)`.
+    /// the `NAME` of each task or database step that a step method or a node method names as `X::call(..)`, the ones of
+    /// these that the body runs as inline steps, the `NAME` of each child workflow that a child method or a node method
+    /// names so, and the places that hide a target from the scan.
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute_with(
         patches: &'static [Patch],
         task_targets: &'static [&'static str],
         inline_targets: &'static [&'static str],
         child_targets: &'static [&'static str],
-        unresolved_task_sites: usize,
-        unresolved_child_sites: usize,
-        context_passed_on: usize,
+        unnamed_calls: &'static [UnnamedCall],
+        passed_on: &'static [PlaceInFile],
     ) -> BodyFacts {
         BodyFacts {
             read: BodyRead::Finished,
@@ -1106,9 +1189,9 @@ impl BodyFacts {
             child_targets,
             sent_tasks: &[],
             started_workflows: &[],
-            unresolved_task_sites,
-            unresolved_child_sites,
-            context_passed_on,
+            unnamed_calls,
+            passed_on,
+            observing_sites: 0,
         }
     }
 
@@ -1131,9 +1214,9 @@ impl BodyFacts {
             child_targets,
             sent_tasks: &[],
             started_workflows: &[],
-            unresolved_task_sites: 0,
-            unresolved_child_sites: 0,
-            context_passed_on: 0,
+            unnamed_calls: &[],
+            passed_on: &[],
+            observing_sites: 0,
         }
     }
 
@@ -1151,6 +1234,22 @@ impl BodyFacts {
             started_workflows,
             ..self
         }
+    }
+
+    /// These facts with the count of the calls that observe another run: `state` and `published` of the context, and the
+    /// members of `ChangeOf`.
+    #[doc(hidden)]
+    pub const fn with_observing_sites(self, observing_sites: usize) -> BodyFacts {
+        BodyFacts {
+            observing_sites,
+            ..self
+        }
+    }
+
+    /// Whether the body observes another run. The core quarantines a run that observes a run whose definition its version
+    /// does not list, also a run that it started itself.
+    pub(crate) fn observed_runs(&self) -> UnnamedTargets {
+        UnnamedTargets::of(self.observing_sites)
     }
 
     /// The tasks and workflows of the runs that the body starts outside itself, for the check
@@ -1198,29 +1297,31 @@ impl BodyFacts {
         self.inline_targets
     }
 
-    /// Whether the body can call a task that it does not name: a step method with another argument, or a context
-    /// that the body passes on.
-    pub(crate) fn unnamed_tasks(&self) -> UnnamedTargets {
+    /// Whether the body can call a definition of `kind` that it does not name: a method with another argument, or a
+    /// context or a builder that the body passes on.
+    fn unnamed(&self, kind: CalledKind) -> UnnamedTargets {
         match self.read {
             BodyRead::Finished => {
-                UnnamedTargets::of(self.unresolved_task_sites + self.context_passed_on)
+                let calls = self.unnamed_calls.iter().filter(|call| call.called == kind);
+                UnnamedTargets::of(calls.count() + self.passed_on.len())
             }
             BodyRead::CutShort { .. } => UnnamedTargets::Some,
         }
     }
 
-    /// As `unnamed_tasks`, for child workflows.
-    pub(crate) fn unnamed_children(&self) -> UnnamedTargets {
-        match self.read {
-            BodyRead::Finished => {
-                UnnamedTargets::of(self.unresolved_child_sites + self.context_passed_on)
-            }
-            BodyRead::CutShort { .. } => UnnamedTargets::Some,
+    /// The step, child and node targets of the body, and what hides a target from the scan.
+    pub(crate) fn scanned_targets(&self) -> ScannedTargets {
+        ScannedTargets {
+            named: self.step_targets(),
+            unnamed_tasks: self.unnamed(CalledKind::Task),
+            unnamed_children: self.unnamed(CalledKind::Workflow),
+            unnamed_calls: self.unnamed_calls,
+            passed_on: self.passed_on,
         }
     }
 
     /// The tasks and children that the body names at a call site, as wait targets of its version.
-    pub(crate) fn step_targets(&self) -> Vec<WaitTargetData> {
+    fn step_targets(&self) -> Vec<WaitTargetData> {
         let tasks = self.task_targets.iter().copied().map(WaitTargetData::Task);
         let children = self
             .child_targets
@@ -1234,6 +1335,32 @@ impl BodyFacts {
 // ---------------------------------------------------------------------------------------------------------------------
 // Tasks
 // ---------------------------------------------------------------------------------------------------------------------
+
+/// What the scan of `#[horsies::task]` saw of the stop request in a task body.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopRequestUse {
+    /// The body calls `stop_request`.
+    Read,
+    /// The body does not call `stop_request`, and gives its attempt to code that the scan does not read.
+    AttemptPassedOn,
+    /// The body does not call `stop_request`, and keeps its attempt.
+    NotRead,
+}
+
+/// What `#[horsies::task]` records about the body of a task. Only the attribute writes it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct TaskBodyFacts {
+    pub(crate) stop_request: StopRequestUse,
+}
+
+impl TaskBodyFacts {
+    #[doc(hidden)]
+    pub const fn written_by_task_attribute(stop_request: StopRequestUse) -> TaskBodyFacts {
+        TaskBodyFacts { stop_request }
+    }
+}
 
 /// A task with an `async fn` body (a shared async seat or an isolated child process). The impl takes
 /// `#[horsies::task]`, which writes `TASK_ATTRIBUTE` and denies `unused_must_use` on `run`. Its timeout is 1 s to
@@ -1249,7 +1376,7 @@ pub trait Task: Sized + Send + Sync + 'static {
     type Error: HorsiesError;
     /// Written by `#[horsies::task]`.
     #[doc(hidden)]
-    const TASK_ATTRIBUTE: ();
+    const TASK_ATTRIBUTE: TaskBodyFacts;
     #[doc(hidden)]
     const SITE_FILE: &'static str = "";
     #[doc(hidden)]
@@ -1295,7 +1422,7 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     type Error: HorsiesError;
     /// Written by `#[horsies::task]`.
     #[doc(hidden)]
-    const TASK_ATTRIBUTE: ();
+    const TASK_ATTRIBUTE: TaskBodyFacts;
     #[doc(hidden)]
     const SITE_FILE: &'static str = "";
     #[doc(hidden)]
@@ -1785,7 +1912,8 @@ macro_rules! workflow_call_options {
                 self.options.priority = Some(priority);
                 self
             }
-            /// The retention of the run (no call: the version's retention). Standalone starts only.
+            /// The retention of the run (no call: the version's retention). Standalone starts only; a class that no
+            /// registered definition declares gives `DeployError` `RetentionClassNotRegistered`.
             pub fn retention(mut self, retention: Retention) -> $name<$($param),*> {
                 self.options.retention = Some(retention);
                 self
@@ -2299,6 +2427,7 @@ impl Definitions {
                 error_codes: <D::Error as HorsiesError>::CODES,
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
+                stop_request: D::TASK_ATTRIBUTE.stop_request,
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2321,6 +2450,7 @@ impl Definitions {
                 error_codes: <D::Error as HorsiesError>::CODES,
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
+                stop_request: D::TASK_ATTRIBUTE.stop_request,
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2413,6 +2543,7 @@ impl Definitions {
         crate::error_codec::register_error::<NoError>();
         let mut resolved = D::spec().into_resolved(self.registry.default_retention.resolved());
         resolved.data.body_read = D::BODY_FACTS.read();
+        resolved.data.scanned_targets = D::BODY_FACTS.scanned_targets();
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2752,11 +2883,10 @@ impl DurableDraft {
                 max_steps_per_segment: self.max_steps_per_segment,
                 waits_on: shared.waits_on,
                 body_patches: Vec::new(),
-                body_targets: Vec::new(),
+                scanned_targets: ScannedTargets::NONE,
                 body_inline_tasks: Vec::new(),
                 body_sent_targets: Vec::new(),
-                body_unnamed_tasks: UnnamedTargets::None,
-                body_unnamed_children: UnnamedTargets::None,
+                body_observed_runs: UnnamedTargets::None,
                 body_read: BodyRead::Finished,
             },
         }
@@ -2804,6 +2934,7 @@ impl GraphDraft {
                 end_hooks: shared.end_hooks,
                 run_limit: shared.run_limit,
                 waits_on: shared.waits_on,
+                scanned_targets: ScannedTargets::NONE,
                 body_read: BodyRead::Finished,
                 check_inputs: self.check_inputs,
             },

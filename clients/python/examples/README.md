@@ -148,8 +148,8 @@ validate_order
 `shipping` is a graph of its own, with its own run and nodes.
 
 `send_order_email` runs after a completed, failed, or skipped capture, and picks
-the confirmation or the apology. The order run completes only when the capture
-completed.
+the confirmation or the apology. The order run completes when the email went out,
+and its output is the receipt: the template says how the order went.
 
 ## Crashes and retries
 

@@ -17,6 +17,16 @@ Four settings bound the work that runs at the same time. Each one bounds a diffe
 | Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Definitions` | The claimed or running task attempts and workflow wake-ups of all queues together, capped or not | All workers |
 | Run limit | `RunLimit(...)` on a task or a workflow | The open runs that name the limit, or the open runs per key | All workers |
 
+Start from what you want to bound:
+
+| You want | Use |
+|----------|-----|
+| At most 5 calls to one API at the same time, in all workers | A queue cap: put the tasks that call it on a queue with `cap=Cap.at_most(5)` |
+| At most one open run for each customer, the waiting runs too | A run limit with a key: `run_limit=limit.per_key(...)` |
+| Refuse a send while a run is open, in place of a longer line | A run limit with `when_full=WhenFull.REFUSE` |
+| At most 200 running attempts and wake-ups in the whole installation, for example to protect the database | The cluster cap |
+| The amount of work that one machine takes | The seats of its `Worker` |
+
 ## Client Forms
 
 | Item | Python | TypeScript | Rust |

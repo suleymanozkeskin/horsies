@@ -535,6 +535,18 @@ def final_declared_error() -> Extra:
     return Extra(tasks=(task,), workflows=())
 
 
+def error_with_a_field_named_code() -> Extra:
+    class Numbered(horsies.Error, code='INV_NUMBERED'):
+        code: int  # type: ignore[misc]  # SAFETY: the mutation is this data field with the name of the fact that tells the code
+
+    @horsies.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+    async def task(attempt: AsyncAttempt, value: int) -> TaskResult[int, Numbered]:
+        _ = attempt
+        return Ok(value)
+
+    return Extra(tasks=(task,), workflows=())
+
+
 def input_type_that_cannot_cross_the_wire() -> Extra:
     class NotWire:
         pass
@@ -783,6 +795,43 @@ def body_discards_an_outcome() -> Extra:
     return Extra((task,), (make_workflow('inv_flow', body),))
 
 
+def body_picks_a_task_beside_its_waits_on() -> Extra:
+    task = make_task('inv_task', Retry.none())
+
+    async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
+        picked = task
+        horsies.ignore(await ctx.run_step(picked, value))
+        return Ok(value)
+
+    flow = horsies.durable_function(
+        'inv_flow', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, waits_on=(task,)
+    )(body)
+    return Extra((task,), (flow,))
+
+
+def body_leaves_a_stop_request_unread() -> Extra:
+    @horsies.task(
+        'inv_task', execution=Execution.ISOLATED, timeout=TASK_TIMEOUT, on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY
+    )
+    def task(attempt: horsies.Attempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    return Extra((task,), ())
+
+
+def graph_cleans_up_behind_a_node_that_must_complete() -> Extra:
+    task = make_task('inv_task', Retry.none())
+
+    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
+        work = g.task('work', task, value)
+        cleanup = g.task('cleanup', task, value, waits_for=AllOf(work.ended()))
+        return g.end(output=work, completes_when=AllOf(work, cleanup))
+
+    return Extra((task,), (graph,))
+
+
 def body_without_a_source() -> Extra:
     namespace: dict[str, object] = {'Ok': Ok}  # SAFETY: the namespace of a generated program text: names of different kinds that `exec` reads
     exec('async def body(ctx, value):\n    return Ok(value)\n', namespace)  # noqa: S102
@@ -888,6 +937,7 @@ def _option_mutations() -> tuple[DefinitionMutation, ...]:
         _m('error_code_with_a_space', error_code_with_a_space, check_refuses('ERROR_CODE_TEXT_INVALID')),
         _m('error_code_of_a_built_in_code', error_code_of_a_built_in_code, check_refuses('ERROR_CODE_RESERVED')),
         _m('final_declared_error', final_declared_error, check_refuses('DECLARED_ERROR_IS_FINAL')),
+        _m('error_with_a_field_named_code', error_with_a_field_named_code, check_refuses('ERROR_DATA_MEMBER_RESERVED')),
         _m('input_type_that_cannot_cross_the_wire', input_type_that_cannot_cross_the_wire, check_refuses('TYPE_CANNOT_CROSS_WIRE')),
         _m(
             'blocking_shared_task_with_a_cancel_grace',
@@ -927,6 +977,12 @@ def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
         ),
         _m('body_discards_an_outcome', body_discards_an_outcome, Passes(frozenset({'OUTCOME_DISCARDED_WITHOUT_IGNORE'}))),
         _m(
+            'body_picks_a_task_beside_its_waits_on',
+            body_picks_a_task_beside_its_waits_on,
+            Passes(frozenset({'WAIT_TARGET_NOT_NAMED'})),
+        ),
+        _m('body_leaves_a_stop_request_unread', body_leaves_a_stop_request_unread, Passes(frozenset({'STOP_REQUEST_NOT_READ'}))),
+        _m(
             'body_without_a_source',
             body_without_a_source,
             check_refuses('BODY_SOURCE_NOT_AVAILABLE', 'WAIT_TARGETS_NOT_DECLARED'),
@@ -936,6 +992,11 @@ def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
 
 def _graph_builder_mutations() -> tuple[DefinitionMutation, ...]:
     return (
+        _m(
+            'graph_cleans_up_behind_a_node_that_must_complete',
+            graph_cleans_up_behind_a_node_that_must_complete,
+            check_refuses('ENDED_NODE_REQUIRED_BY_END_JOIN'),
+        ),
         _m(
             'graph_waits_for_a_signal_it_does_not_declare',
             graph_waits_for_a_signal_it_does_not_declare,

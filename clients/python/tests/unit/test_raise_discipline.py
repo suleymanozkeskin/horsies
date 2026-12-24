@@ -95,6 +95,11 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'raises `AttributeError` for a field that the instance does not have, as Python does: `hasattr` and `getattr` need it.',
     ),
     Boundary(
+        '_outcome_support.py',
+        '_MarkingCode.__set__',
+        'raises `FrozenInstanceError` for a write to the code of a declared error, as the frozen class of the error does.',
+    ),
+    Boundary(
         '_context_calls.py',
         'AsyncWorkflowContext.record',
         'a bare `raise` forwards the exception of the user function `compute` after the failure is recorded.',

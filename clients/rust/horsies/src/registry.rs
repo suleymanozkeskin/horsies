@@ -202,16 +202,14 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) waits_on: Vec<WaitTargetData>,
     /// The patches that the body reads (`BodyFacts`), written by `#[horsies::workflow]`.
     pub(crate) body_patches: Vec<&'static str>,
-    /// The tasks and children that the body names at a call site (`BodyFacts`), written by `#[horsies::workflow]`.
-    pub(crate) body_targets: Vec<WaitTargetData>,
-    /// The tasks of `body_targets` that the body runs as inline steps.
+    /// The step and child targets that the scan of the body read (`BodyFacts`), written by `#[horsies::workflow]`.
+    pub(crate) scanned_targets: crate::definitions::ScannedTargets,
+    /// The named tasks of `scanned_targets` that the body runs as inline steps.
     pub(crate) body_inline_tasks: Vec<&'static str>,
     /// The tasks and workflows of the runs that the body starts outside itself.
     pub(crate) body_sent_targets: Vec<WaitTargetData>,
-    /// Whether the body can call a task that its call sites do not name.
-    pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
-    /// Whether the body can call a child workflow that its call sites do not name.
-    pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
+    /// Whether the body reads another run or waits for its change.
+    pub(crate) body_observed_runs: crate::definitions::UnnamedTargets,
     /// How far the scan of the body read it.
     pub(crate) body_read: crate::definitions::BodyRead,
 }
@@ -224,11 +222,10 @@ impl DurableFunctionSpecData {
             .iter()
             .map(crate::definitions::Patch::name)
             .collect();
-        self.body_targets = facts.step_targets();
+        self.scanned_targets = facts.scanned_targets();
         self.body_inline_tasks = facts.inline_targets().to_vec();
         self.body_sent_targets = facts.sent_targets();
-        self.body_unnamed_tasks = facts.unnamed_tasks();
-        self.body_unnamed_children = facts.unnamed_children();
+        self.body_observed_runs = facts.observed_runs();
         self.body_read = facts.read();
     }
 }
@@ -244,6 +241,8 @@ pub(crate) struct GraphSpecData {
     pub(crate) end_hooks: Vec<EndHookTargetData>,
     pub(crate) run_limit: Option<RunLimitData>,
     pub(crate) waits_on: Vec<WaitTargetData>,
+    /// The node targets that the scan of the builder read (`BodyFacts`), written by `#[horsies::workflow]`.
+    pub(crate) scanned_targets: crate::definitions::ScannedTargets,
     /// How far the scan of the builder read it.
     pub(crate) body_read: crate::definitions::BodyRead,
     pub(crate) check_inputs: Vec<Result<Vec<u8>, String>>,
@@ -258,6 +257,8 @@ pub(crate) struct TaskEntry {
     pub(crate) site: DefinitionSite,
     /// The registered body, made once for each registry that is built from this entry.
     pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
+    /// What the scan of the body saw of the stop request, written by `#[horsies::task]`.
+    pub(crate) stop_request: crate::definitions::StopRequestUse,
     pub(crate) input_shape: InputShape,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
@@ -377,11 +378,11 @@ impl WorkflowEntry {
         }
     }
 
-    /// The tasks and children that the body of a durable function names at a call site; none for a graph.
-    pub(crate) fn body_targets(&self) -> &[WaitTargetData] {
+    /// The step and child targets that the scan of a durable body read, or the node targets of a graph builder.
+    pub(crate) fn scanned_targets(&self) -> &crate::definitions::ScannedTargets {
         match &self.kind {
-            WorkflowKindEntry::Durable { spec, .. } => &spec.body_targets,
-            WorkflowKindEntry::Graph { .. } => &[],
+            WorkflowKindEntry::Durable { spec, .. } => &spec.scanned_targets,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.scanned_targets,
         }
     }
 
@@ -393,19 +394,11 @@ impl WorkflowEntry {
         }
     }
 
-    /// The kinds of definition that the body of a durable function can call without naming them; none for a graph.
-    pub(crate) fn body_unnamed(
-        &self,
-    ) -> (
-        crate::definitions::UnnamedTargets,
-        crate::definitions::UnnamedTargets,
-    ) {
-        use crate::definitions::UnnamedTargets;
+    /// Whether the body of a durable function reads another run or waits for its change; never for a graph.
+    pub(crate) fn body_observed_runs(&self) -> crate::definitions::UnnamedTargets {
         match &self.kind {
-            WorkflowKindEntry::Durable { spec, .. } => {
-                (spec.body_unnamed_tasks, spec.body_unnamed_children)
-            }
-            WorkflowKindEntry::Graph { .. } => (UnnamedTargets::None, UnnamedTargets::None),
+            WorkflowKindEntry::Durable { spec, .. } => spec.body_observed_runs,
+            WorkflowKindEntry::Graph { .. } => crate::definitions::UnnamedTargets::None,
         }
     }
 

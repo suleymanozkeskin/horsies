@@ -450,6 +450,9 @@ pub struct PoolBoard {
     /// Woken when a child becomes ready to take a task after a boot. Holds
     /// at most one wake while no one waits.
     child_ready: Notify,
+    /// Woken when a child has a free place and no run of its pool waits for it.
+    /// Holds at most one wake while no one waits.
+    place_open: Notify,
     /// Where the boots of the slots are told: a child ready, a slot down, a
     /// slot back in service.
     telemetry: WorkerTelemetry,
@@ -526,6 +529,7 @@ impl PoolBoard {
             first_generation_in: CancellationToken::new(),
             new_kind: Notify::new(),
             child_ready: Notify::new(),
+            place_open: Notify::new(),
             telemetry: WorkerTelemetry::Off,
             notices: NoticeRoute::Dropped,
             attempts: AttemptRoute::NotServed,
@@ -772,6 +776,19 @@ impl PoolBoard {
     /// once. Cancel-safe: a wait dropped before it returns loses no wake.
     pub async fn child_ready(&self) {
         self.child_ready.notified().await;
+    }
+
+    /// A child has a free place: its last run gave its end. The place counts in
+    /// the free capacity of its pool already. Wakes the one waiter once; wakes
+    /// noted while no one waits are kept as one.
+    pub(super) fn note_place_open(&self) {
+        self.place_open.notify_one();
+    }
+
+    /// Waits until a child has a free place. A wake noted before the wait returns
+    /// at once. Cancel-safe.
+    pub(crate) async fn place_open(&self) {
+        self.place_open.notified().await;
     }
 
     /// Log a start with slots down: how many slots serve, and why each down

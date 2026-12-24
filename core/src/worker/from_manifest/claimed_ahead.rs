@@ -4,10 +4,10 @@
 //!
 //! A claim-ahead attempt is claimed, not begun: its task run reads
 //! `claimed`, and the claim renewal keeps its lease ([`HeldClaims`]) while
-//! it waits. When a seat of its mode is free, the claim loop takes it out of
-//! the buffer, begins it and sends it to its pool, so a run shows `running`
-//! only from the begin and its dispatch phase (claim to begin) covers the
-//! wait. A begin that got no reply may have committed: its attempt waits here
+//! it waits. When a seat of its mode is free, the seat filler
+//! ([`super::seat_filler`]) or the claim loop takes it out of the buffer, begins
+//! it and sends it to its pool, so a run shows `running` only from the begin and
+//! its dispatch phase (claim to begin) covers the wait. A begin that got no reply may have committed: its attempt waits here
 //! for the same begin again, which tells. A worker that stops releases every
 //! attempt of the buffer, which then waits for any worker to claim it again.
 //!
@@ -43,6 +43,32 @@ pub(super) struct HeldAhead {
 pub(super) struct TakenAhead {
     pub(super) to_begin: Vec<HeldAhead>,
     pub(super) to_release: Vec<ClaimedAheadAttempt>,
+}
+
+impl TakenAhead {
+    /// Whether nothing was taken.
+    pub(super) fn is_empty(&self) -> bool {
+        self.to_begin.is_empty() && self.to_release.is_empty()
+    }
+
+    /// The places that the attempts to begin take under `plan`. Pure.
+    pub(super) fn places(&self, plan: ClaimPlan) -> FreeCapacity {
+        let mut places = FreeCapacity {
+            isolated: 0,
+            shared_async: 0,
+            shared_thread: 0,
+        };
+        for entry in &self.to_begin {
+            match plan.route(entry.attempt.read.claimed.execution_mode) {
+                ClaimRoute::ServedBy(ExecutionMode::Isolated) => places.isolated += 1,
+                ClaimRoute::ServedBy(ExecutionMode::SharedAsync) => places.shared_async += 1,
+                ClaimRoute::ServedBy(ExecutionMode::SharedThread) => places.shared_thread += 1,
+                // Such an attempt is released and takes no place.
+                ClaimRoute::NotServed => {}
+            }
+        }
+        places
+    }
 }
 
 /// The waiting attempts of a worker, oldest first.

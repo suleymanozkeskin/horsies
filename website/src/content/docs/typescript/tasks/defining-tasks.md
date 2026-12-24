@@ -203,7 +203,7 @@ operation key is text: true | fencing token is a number: true
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/typescript/tasks/retry-policy/). |
 | `retention` | no | `defaultRetention` of `Definitions`, 7 days | How long the record of an ended run is kept: `Retention.days(n)` (1 to 18,250) or `Retention.forever()`. |
 | `cancelGrace` | no | 5 seconds | `SHARED_ASYNC` and `ISOLATED` tasks only: a `SHARED_THREAD` task takes none. The time that the body has after a stop request, before horsies ends the attempt. A grace on an isolated task with `onStopRequest: "LEAVE_TO_BODY"` is not stored. See [Cancellation](/horsies/typescript/tasks/cancellation/). |
-| `onStopRequest` | no | `"KILL_AFTER_GRACE"` | Isolated tasks only: what happens after `cancelGrace`. `"LEAVE_TO_BODY"` leaves the stop to the body. |
+| `onStopRequest` | no | `"KILL_AFTER_GRACE"` | Isolated tasks only: what happens after `cancelGrace`. `"LEAVE_TO_BODY"` leaves the stop to the body: the body must call `attempt.stopRequest()`. `horsies check` lists a body that never calls it with the finding `STOP_REQUEST_NOT_READ`. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/typescript/tasks/retrieving-results/). |
 | `runLimit` | no | none | A `RunLimit` that bounds the open runs of this kind. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/). |
 

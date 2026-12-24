@@ -344,7 +344,7 @@ failing [lint, unit]: END_JOIN_NOT_MET
 | `execution` | `"SHARED_ASYNC"` or `"ISOLATED"`: the kind of seat that runs the wake-ups of the run, and the builder with them. `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. The tasks of the nodes have their own `execution`. |
 | `deadline` | A `Duration`, or `null` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
-| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `waitsOn` | As for a durable function. For a graph, `waitsOn` lists the node targets that no build of `checkInputs` makes. A run whose builder makes a node outside the check-input targets and `waitsOn` is quarantined with `GRAPH_BUILD_REFUSED`. |
+| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `waitsOn` | As for a durable function. For a graph, `waitsOn` lists the node targets that `horsies check` cannot name at a `g.task` or `g.child` call. The check reads the source of `build` and names the target of each call, on each branch, as it does for the calls of a durable body. A call that it cannot name is refused with `WAIT_TARGETS_NOT_DECLARED` when `waitsOn` is empty, and is the finding `WAIT_TARGET_NOT_NAMED` otherwise. A run whose builder makes a node outside the named targets, the targets of the check inputs and `waitsOn` is quarantined with `GRAPH_BUILD_REFUSED`. |
 
 The body has two parts:
 
@@ -418,7 +418,7 @@ horsies holds each input to the declared input type of the task when the node st
 
 ## What a Failing Node Does
 
-A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, each running attempt finishes and keeps its result, and horsies cancels each waiting step and each open child workflow, and skips every node that has not started. The run then ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
+A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. `horsies check` refuses such a node when `completesWhen` needs `node` to complete, directly or through the nodes after it (`ENDED_NODE_REQUIRED_BY_END_JOIN`): it never runs after a failure of `node`. Wait for the node itself, or use an output and a `completesWhen` that do not need it. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, each running attempt finishes and keeps its result, and horsies cancels each waiting step and each open child workflow, and skips every node that has not started. The run then ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
 
 ## Reading a Run
 
