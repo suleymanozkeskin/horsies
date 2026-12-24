@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { groupMarks, healthMarks, isLate, memoryText, stuckOf, wholeSeconds } from '@/lib/worker-health';
+import { beatAgeMs, groupMarks, healthMarks, isLate, memoryText, stuckOf, wholeSeconds } from '@/lib/worker-health';
+import type { ReadClock } from '@/lib/read-clock';
 import { workerFacts } from '@/test/server-views';
 import type { ChildFacts, Worker, WorkerLiveness, WorkerSnapshot } from '@/types/api';
 
-const NOW = Date.parse('2026-12-23T10:01:00Z');
+const NOW_MS = Date.parse('2026-12-23T10:01:00Z');
+/** An answer that the page has just got. */
+const NOW: ReadClock = { readMs: NOW_MS, nowMs: NOW_MS };
 const base: Worker = workerFacts.workers.find(each => each.snapshot !== null)!;
 const serving: ChildFacts = { pid: 11, mode: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0, drain: { kind: 'no_drain_clock' } };
 const stuck: ChildFacts = { ...serving, pid: 12, state: 'DRAINING', stuck: 1, drain: { kind: 'running', started_at: '2026-12-23T10:00:00Z', deadline: '2026-12-23T10:01:25Z' } };
@@ -39,6 +42,16 @@ describe('the marks of a worker', () => {
     const late = worker([], { beatAt: '2026-12-23T09:59:48Z' });
     expect(healthMarks(late, NOW).map(({ tone, words, short }) => [tone, words, short])).toEqual([['error', 'declared dead in 1m 53s', 'dead in 1m 53s']]);
     expect([worker([], { beatAt: '2026-12-23T10:00:00Z' }), { ...late, liveness: { kind: 'dead' as const, dead_at: '2026-12-23T10:00:59Z' } }].map(each => isLate(each, NOW))).toEqual([false, false]);
+  });
+
+  it('judge a beat at the time of the read: the wait for the next read makes no beat late', () => {
+    const [profile, readMs] = [{ ...base.start.profile!, beat_interval_ms: 5_000 }, NOW_MS];
+    const start = { ...base.start, death_span_ms: 30_000, profile };
+    const beats = (ageMs: number): Worker => ({ ...worker([]), start, last_beat_at: new Date(readMs - ageMs).toISOString() });
+    const later: ReadClock = { readMs, nowMs: readMs + 15_000 };
+    expect(healthMarks(beats(5_000), later)).toEqual([]);
+    expect(healthMarks(beats(11_000), later).map(({ words }) => words)).toEqual(['declared dead in 4s']);
+    expect(beatAgeMs(beats(5_000), later)).toBe(5_000);
   });
 
   it('are counted once for each worker of a group', () => {

@@ -1,6 +1,7 @@
 //! The plan of a statement on a queue with many waiting entries, under the session
 //! settings of the core.
 
+use serde_json::Value;
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use crate::db::KEPT_SESSION_SETUP_SQL;
@@ -87,4 +88,147 @@ pub(crate) async fn plan_in_a_core_session(client: &Client, sql: &str) -> Vec<St
 pub(crate) fn reads_index(plan: &[String], index: &str) -> bool {
     plan.iter()
         .any(|line| line.contains("Scan") && line.split_whitespace().any(|word| word == index))
+}
+
+/// A statement that works on a batch, and the names of the batch in its plan.
+pub(crate) struct BatchStatement<'a> {
+    /// The name of the statement in a failure.
+    pub(crate) name: &'a str,
+    pub(crate) sql: &'a str,
+    /// The aliases of the unnested arrays and of the common table expressions that
+    /// hold one row for each member.
+    pub(crate) members: &'a [&'a str],
+}
+
+/// Asserts that no plan of `statements` compares every member of the batch with every
+/// other, under the settings of the core: on `tables` as the migrations and `setup`
+/// left them, and after an `ANALYZE` of them.
+///
+/// All failures come in one message: the name, the statistics and the loop.
+pub(crate) async fn assert_linear_in_the_batch(
+    setup: &str,
+    tables: &[&str],
+    statements: &[BatchStatement<'_>],
+) {
+    let pool = crate::test_support::migrated_pool().await;
+    let client = crate::test_support::connect(pool.url()).await;
+    client.batch_execute(setup).await.expect("the setup");
+    client
+        .batch_execute(KEPT_SESSION_SETUP_SQL)
+        .await
+        .expect("the session settings of the core");
+    let mut failures = Vec::new();
+    for statistics in ["no statistics", "after ANALYZE"] {
+        for statement in statements {
+            let plan = generic_plan_tree(&client, statement.sql).await;
+            let mut loops = Vec::new();
+            loops_over_the_members(&plan, statement.members, &mut loops);
+            failures.extend(
+                loops
+                    .into_iter()
+                    .map(|found| format!("{} ({statistics}): {found}", statement.name)),
+            );
+        }
+        for table in tables {
+            client
+                .batch_execute(&format!("ANALYZE horsies.{table}"))
+                .await
+                .expect("read the statistics of a table");
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The root node of the plan of `sql` for any values of its parameters.
+async fn generic_plan_tree(client: &Client, sql: &str) -> Value {
+    let messages = client
+        .simple_query(&format!("EXPLAIN (GENERIC_PLAN, FORMAT JSON) {sql}"))
+        .await
+        .expect("explain the statement");
+    let text: String = messages
+        .iter()
+        .filter_map(|message| {
+            // `SimpleQueryMessage` is non-exhaustive: only its rows are read.
+            let SimpleQueryMessage::Row(row) = message else {
+                return None;
+            };
+            row.get(0).map(str::to_owned)
+        })
+        .collect();
+    let explained: Value = serde_json::from_str(&text).expect("the plan is JSON");
+    explained[0]["Plan"].clone()
+}
+
+/// Adds to `found` each nested loop below `node` that goes over the whole batch once
+/// for each row of its other side: its inner side reads `members` again, or its join
+/// filter compares them.
+fn loops_over_the_members(node: &Value, members: &[&str], found: &mut Vec<String>) {
+    let text = |name: &str| node.get(name).and_then(Value::as_str).unwrap_or("");
+    let children: Vec<&Value> = node
+        .get("Plans")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    if text("Node Type") == "Nested Loop" {
+        let filter = text("Join Filter");
+        let filtered = members
+            .iter()
+            .find(|member| filter.contains(&format!("{member}.")));
+        let read_again = children
+            .iter()
+            .filter(|child| {
+                child.get("Parent Relationship").and_then(Value::as_str) == Some("Inner")
+            })
+            .find_map(|inner| member_scanned_in(inner, members));
+        if let Some(member) = filtered.map(|member| (*member).to_owned()).or(read_again) {
+            found.push(format!(
+                "a nested loop over {member}, join filter {filter:?}"
+            ));
+        }
+    }
+    for child in children {
+        loops_over_the_members(child, members, found);
+    }
+}
+
+/// The first of `members` that `node` or a node below it scans.
+fn member_scanned_in(node: &Value, members: &[&str]) -> Option<String> {
+    let alias = node.get("Alias").and_then(Value::as_str);
+    if let Some(alias) = alias.filter(|alias| members.contains(alias)) {
+        return Some(alias.to_owned());
+    }
+    node.get("Plans")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find_map(|child| member_scanned_in(child, members))
+}
+
+/// The rule sees a loop over the batch, and accepts a loop that looks each member up
+/// in an index.
+#[tokio::test]
+async fn a_loop_over_the_members_is_found_and_a_lookup_for_each_member_is_not() {
+    let pool = crate::test_support::migrated_pool().await;
+    let client = crate::test_support::connect(pool.url()).await;
+    client
+        .batch_execute(&format!(
+            "{KEPT_SESSION_SETUP_SQL}; SET enable_hashjoin = off; SET enable_mergejoin = off;"
+        ))
+        .await
+        .expect("only nested loops");
+    let mut found = Vec::new();
+    let compared = "SELECT 1 FROM unnest($1::uuid[]) AS a(id) JOIN unnest($2::uuid[]) AS b(id) \
+                    ON a.id = b.id";
+    let plan = generic_plan_tree(&client, compared).await;
+    loops_over_the_members(&plan, &["a", "b"], &mut found);
+    assert_eq!(found.len(), 1, "{plan:#}");
+
+    found.clear();
+    let looked_up = "SELECT r.state FROM unnest($1::uuid[]) AS a(id) CROSS JOIN LATERAL ( \
+                     SELECT q.state FROM horsies.horsies_attempt_queue q \
+                     WHERE q.task_run_id = a.id OFFSET 0) AS r";
+    let plan = generic_plan_tree(&client, looked_up).await;
+    loops_over_the_members(&plan, &["a"], &mut found);
+    assert!(found.is_empty(), "{found:?} {plan:#}");
 }

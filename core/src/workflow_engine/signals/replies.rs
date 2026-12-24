@@ -1,9 +1,9 @@
 //! Replies to signals as the sender sees them: the reply fact of one sent
 //! signal, read in one snapshot (the reply row, else the receiver's end and the
-//! signal's consumption), and the caller's wait for it. A reply writes no
-//! notice, so the wait polls that read with a bounded backoff until its
-//! bound. The end of the receiver owes `run_done`: a wait with a listener wakes
-//! at it and reads at once.
+//! signal's consumption), and the caller's wait for it. A reply owes the notice
+//! `run_reply` and the end of the receiver owes `run_done`: a wait with a
+//! listener wakes at both and reads at once. A wait without one polls that read
+//! with a bounded backoff until its bound.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,8 +14,9 @@
     clippy::unused_result_ok
 )]
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
@@ -23,17 +24,18 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::good_reads::GoodReads;
-use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_CHANNEL};
+use crate::broker::process_listener::{ProcessListener, RUN_DONE_CHANNEL, RUN_REPLY_CHANNEL};
+use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
+use crate::broker::workflow_waits::DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE;
 use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PayloadFilter, Row, Transaction, TypedStatement,
-    WakeEvent, WakeSubscription, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::signals::target_run::{workflow_run_leaves_in, WorkflowRunLeaves};
 
@@ -379,9 +381,9 @@ pub async fn wait_for_reply(
 }
 
 /// Waits up to `max_wait` for the reply to `sent`. With a listener, the wait
-/// reads again at the `run_done` notice of the receiver; a listener that
-/// cannot subscribe, or that stops, leaves the wait on the backoff. Each read
-/// that answered is noted in `good_reads`.
+/// reads again at each notice of the receiver, a reply or its end, and at the
+/// slice of the run waits. Without one, it reads at the backoff. Each read that
+/// answered is noted in `good_reads`.
 ///
 /// Errors: a failed read; a receiver or a
 /// signal that is not there; a reply that does not decode.
@@ -393,18 +395,102 @@ pub async fn wait_for_reply_listening(
     (sent, max_wait): (SentSignalRef, Duration),
     good_reads: &GoodReads,
 ) -> Result<ReplyWaitAnswer, ReplyWaitError> {
-    let started = Instant::now();
-    let mut pause = REPLY_POLL_FIRST_PAUSE;
-    let mut wake = subscribe_receiver_end(listener, sent, max_wait).await;
+    let first_read_at = Instant::now();
+    // None: a limit that the clock cannot hold never passes
+    let deadline = first_read_at.checked_add(max_wait);
+    let mut rereads = match listener {
+        Some(listener) => {
+            let pace = WaitPace {
+                first_read_at,
+                deadline,
+                slice: DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE,
+            };
+            ReplyRereads::Listening(rereads_at_notices(listener, sent, pace))
+        }
+        None => ReplyRereads::Polling {
+            pause: REPLY_POLL_FIRST_PAUSE,
+            deadline,
+        },
+    };
+    let source = ReplySource {
+        pool,
+        log,
+        codec,
+        good_reads,
+    };
+    wait_with(source, sent, &mut rereads).await
+}
+
+/// Where a wait reads the reply, and where it notes its good reads.
+#[derive(Clone, Copy)]
+struct ReplySource<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    codec: Option<&'a dyn ValueCodec>,
+    good_reads: &'a GoodReads,
+}
+
+/// When a wait reads the reply again.
+enum ReplyRereads<'a> {
+    /// At a reply notice of the receiver, at its end, and at each slice.
+    Listening(Rereads<'a>),
+    /// The process has no listener: at a pause that doubles up to
+    /// [`REPLY_POLL_LONGEST_PAUSE`].
+    Polling {
+        pause: Duration,
+        deadline: Option<Instant>,
+    },
+}
+
+impl ReplyRereads<'_> {
+    async fn next(&mut self) -> NextRead {
+        match self {
+            Self::Listening(rereads) => rereads.next().await,
+            Self::Polling { pause, deadline } => {
+                let now = Instant::now();
+                let longest = match *deadline {
+                    None => *pause,
+                    Some(limit) if now >= limit => return NextRead::LimitPassed,
+                    Some(limit) => limit.saturating_duration_since(now).min(*pause),
+                };
+                tokio::time::sleep(longest).await;
+                *pause = (*pause * 2).min(REPLY_POLL_LONGEST_PAUSE);
+                NextRead::Due
+            }
+        }
+    }
+}
+
+/// The reads of a wait for the reply to `sent` at the notices of its receiver.
+fn rereads_at_notices(
+    listener: &ProcessListener,
+    sent: SentSignalRef,
+    pace: WaitPace,
+) -> Rereads<'_> {
+    let channels = [RUN_REPLY_CHANNEL, RUN_DONE_CHANNEL];
+    Rereads::of_run(
+        Some(listener),
+        sent.receiver.workflow_run_id,
+        &channels,
+        pace,
+    )
+}
+
+/// Reads the reply to `sent` now and at each read of `rereads`, until an answer or the limit.
+async fn wait_with(
+    source: ReplySource<'_>,
+    sent: SentSignalRef,
+    rereads: &mut ReplyRereads<'_>,
+) -> Result<ReplyWaitAnswer, ReplyWaitError> {
     loop {
-        let fact = read_reply_fact(pool, log, sent).await?;
-        good_reads.note();
+        let fact = read_reply_fact(source.pool, source.log, sent).await?;
+        source.good_reads.note();
         let receiver_state = match fact {
             ReplyFact::Replied {
                 stored_value,
                 receiver_root,
                 ..
-            } => return decode_reply(codec, &stored_value, receiver_root),
+            } => return decode_reply(source.codec, &stored_value, receiver_root),
             ReplyFact::NotComing {
                 cause,
                 receiver_end,
@@ -420,51 +506,9 @@ pub async fn wait_for_reply_listening(
             }
             ReplyFact::NotYet { receiver_state } => receiver_state,
         };
-        let waited = started.elapsed();
-        if waited >= max_wait {
-            return Ok(ReplyWaitAnswer::TimedOut { receiver_state });
-        }
-        wake = wait_one_pause(wake, pause.min(max_wait - waited)).await;
-        pause = (pause * 2).min(REPLY_POLL_LONGEST_PAUSE);
-    }
-}
-
-/// Subscribes to the `run_done` notice of the receiver, within the bound of
-/// the wait. None: no listener, a refused subscription, or the bound passed.
-async fn subscribe_receiver_end(
-    listener: Option<&ProcessListener>,
-    sent: SentSignalRef,
-    max_wait: Duration,
-) -> Option<WakeSubscription> {
-    let listener = listener?;
-    let channel = fixed_channel(RUN_DONE_CHANNEL);
-    let filter = PayloadFilter::Payload(sent.receiver.workflow_run_id.to_string());
-    match tokio::time::timeout(max_wait, listener.subscribe_wake(channel, filter)).await {
-        Ok(Ok(subscription)) => Some(subscription),
-        Ok(Err(_refused)) => None,
-        Err(_elapsed) => None,
-    }
-}
-
-/// Waits `pause`, or less when the receiver's end notice arrives. A stopped
-/// listener leaves the wait on the sleeps.
-async fn wait_one_pause(
-    wake: Option<WakeSubscription>,
-    pause: Duration,
-) -> Option<WakeSubscription> {
-    match wake {
-        Some(subscription) => {
-            tokio::select! {
-                event = subscription.recv() => match event {
-                    WakeEvent::Notified | WakeEvent::Gap => Some(subscription),
-                    WakeEvent::Stopped => None,
-                },
-                () = tokio::time::sleep(pause) => Some(subscription),
-            }
-        }
-        None => {
-            tokio::time::sleep(pause).await;
-            None
+        match rereads.next().await {
+            NextRead::Due => {}
+            NextRead::LimitPassed => return Ok(ReplyWaitAnswer::TimedOut { receiver_state }),
         }
     }
 }
@@ -498,3 +542,6 @@ fn decode_reply(
         .map(ReplyWaitAnswer::Replied)
         .map_err(ReplyWaitError::ReplyNotDecodable)
 }
+
+#[cfg(test)]
+mod tests;
