@@ -351,7 +351,7 @@ horsies.task.sent
   help: Send calls from this producer, by task, queue and result. A call counts once, so a batch of tasks adds 1.
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
-  label result (horsies.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "OUTCOME_UNKNOWN" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR" "ATTEMPT_LOST_CLAIM"
+  label result (horsies.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "LOST_REPLY" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR" "ATTEMPT_LOST_CLAIM"
 horsies.task.send.duration
   prometheus: horsies_task_send_duration_seconds
   kind: histogram
@@ -367,7 +367,7 @@ horsies.workflow.started
   recorder: producer
   help: Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.
   label workflow (horsies.workflow.name): declared workflow names, fallback "(unregistered)"
-  label result (horsies.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "OUTCOME_UNKNOWN" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR" "ATTEMPT_LOST_CLAIM"
+  label result (horsies.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "LOST_REPLY" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR" "ATTEMPT_LOST_CLAIM"
 horsies.workflow.start.duration
   prometheus: horsies_workflow_start_duration_seconds
   kind: histogram

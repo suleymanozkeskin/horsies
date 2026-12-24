@@ -248,7 +248,7 @@ export function RunCommands({ detail }: { detail: WorkflowDetail }): ReactNode {
         effects={<EndEffects detail={detail} end="cancelled" />}
         confirm="cancel the run"
         done="cancelled"
-        send={request => commandWorkflow(id, { name: 'cancel', running_steps: 'WAITING_OR_CLAIMED_ONLY' }, request)}
+        send={request => commandWorkflow(id, { name: 'cancel', running_steps: 'LET_RUNNING_STEPS_FINISH' }, request)}
         refreshKeys={REFRESH_KEYS}
       />
       <CommandButton
@@ -261,7 +261,7 @@ export function RunCommands({ detail }: { detail: WorkflowDetail }): ReactNode {
         effects={<EndEffects detail={detail} end="failed" />}
         confirm="fail the run"
         done="failed"
-        send={request => commandWorkflow(id, { name: 'fail', running_steps: 'WAITING_OR_CLAIMED_ONLY' }, request)}
+        send={request => commandWorkflow(id, { name: 'fail', running_steps: 'LET_RUNNING_STEPS_FINISH' }, request)}
         refreshKeys={REFRESH_KEYS}
       />
     </>
