@@ -26,15 +26,15 @@ _LEFT: list[asyncio.Future[Any]] = []
 
 
 @horsies.database_step_task('uw_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _hurried_step(tx: horsies.AsyncCallerTransaction, how: str) -> horsies.TaskResult[str]:
+async def _hurried_step(tx: horsies.AsyncCallerTransaction, how: str) -> horsies.DatabaseStepResult[str]:
     """Starts a statement and a send, and returns while they run. Its late statement starts after its return."""
 
     async def late() -> str:
         await asyncio.sleep(0.2)
         try:
             await tx.connection.execute("INSERT INTO app_orders (id) VALUES ('late')", ())
-        except Exception as refused:
-            return str(getattr(refused, 'code', refused))
+        except horsies.DatabaseStatementFailed as refused:
+            return repr(refused.cause)
         return 'the late statement ran'
 
     _LEFT.append(asyncio.ensure_future(tx.connection.execute("INSERT INTO app_orders (id) VALUES ('hurried')", ())))
@@ -79,4 +79,4 @@ async def test_a_statement_and_a_call_that_a_step_body_did_not_await_are_a_part_
             await connection.execute('SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id IS NULL')
         ).fetchone()
         late = await asyncio.wait_for(_LEFT[2], timeout=5)
-        assert (rows, runs, late) == ([('hurried',)], (1,), 'NO_OPEN_STEP')
+        assert (rows, runs, late) == ([('hurried',)], (1,), repr(horsies.StatementRefusedByHorsies(horsies.StatementRefusalCode.NO_OPEN_STEP)))

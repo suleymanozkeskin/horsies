@@ -1859,7 +1859,9 @@ pub mod inline_step_call_has_no_priority {
 #[cfg(feature = "database_step_has_no_connection_type")]
 pub mod database_step_has_no_connection_type {
     use crate::fixtures::*;
-    use horsies::{CallerTransaction, DatabaseStepSpec, DatabaseStepTask, NoError};
+    use horsies::{
+        CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, NoError,
+    };
     use std::time::Duration;
     pub struct Chosen;
     /// A database step task has no associated `Connection` type: its body gets `StepConnection` (E0437).
@@ -1872,7 +1874,10 @@ pub mod database_step_has_no_connection_type {
         fn spec() -> DatabaseStepSpec<Self> {
             DatabaseStepSpec::new(Duration::from_secs(5))
         }
-        async fn run(_tx: &mut CallerTransaction<'_>, _input: Order) -> Result<u64, NoError> {
+        async fn run(
+            _tx: &mut CallerTransaction<'_>,
+            _input: Order,
+        ) -> Result<u64, DatabaseStepStop<NoError>> {
             Ok(1)
         }
     }

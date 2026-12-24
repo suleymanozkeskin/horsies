@@ -24,10 +24,11 @@ use uuid::Uuid;
 use crate::broker::ops::limits::LimitRunsCursor;
 use crate::broker::ops::list_runs::RunListCursor;
 use crate::broker::repeat::{
-    encode_text_form, ChangeTokenText, FeedPositionText, PageCursorText, TextFormKind, WorkerIdText,
+    ChangeTokenText, FeedPositionText, OutcomeUnknownTaskSend, PageCursorText, WorkerIdText,
 };
 use crate::broker::schedules::{FireCursorEntry, ScheduleFiresCursor};
 use crate::broker::workflow_waits::ChangeToken;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::wire::families::{
     attempts, caller, commands, feed_ops, reads, repeat, sends,
@@ -218,9 +219,10 @@ fn page_cursor_for(op: &str) -> Option<String> {
 fn special_slot(place: Place<'_>) -> Option<Vec<u8>> {
     match (place.op, place.member) {
         ("repeat", "lost") => {
-            encode_text_form(TextFormKind::OutcomeUnknown, br#"{"op":"cancel_task_run"}"#)
-                .ok()
-                .map(String::into_bytes)
+            let item = TaskSendItem::new("plain_task", 3, b"{}".to_vec());
+            let send = prepare_task_send(&item, &PrepareSendConfig::default()).ok()?;
+            let text = OutcomeUnknownTaskSend { send }.to_text().ok()?;
+            Some(text.into_bytes())
         }
         _ => None,
     }

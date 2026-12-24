@@ -1484,7 +1484,7 @@ class _ClientWire:
 ).replace(
     '    outcome = await _run(core, built, invalid, decode)',
     '    outcome = _run_sync(core, built, invalid, decode)',
-).replace('from horsies.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task', 'from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open').replace('from collections.abc import Awaitable, Callable, Sequence', 'from collections.abc import Callable, Sequence').replace('        AsyncDbConnection,\n', '')
+).replace('from horsies.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task', 'from horsies.core.caller_tx import StepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open').replace('from collections.abc import Awaitable, Callable, Sequence', 'from collections.abc import Callable, Sequence').replace('        AsyncDbConnection,\n', '')
 
 BLOCKING_BODIES: dict[tuple[str, str], str] = {}
 BLOCKING_BODIES[('Horsies', 'serve')] = '''\
@@ -1557,7 +1557,7 @@ def __init__(self, core_client: _ClientWire | None, connection: C, *, step_tx: _
     self._after_commit = CallsAfterCommit(calls)
 
 @staticmethod
-def _for_database_step(conn: BlockingStepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
+def _for_database_step(conn: StepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
     return CallerTransaction(None, conn, step_tx=step_tx)''',
     'OutboxTransaction': '''\
 __slots__ = ('_conn', '_after_commit')

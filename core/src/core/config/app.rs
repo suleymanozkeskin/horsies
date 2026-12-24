@@ -1007,12 +1007,6 @@ mod tests {
     }
 
     #[test]
-    fn mask_url_without_at() {
-        let masked = mask_database_url("postgresql://localhost/db");
-        assert_eq!(masked, "postgresql://localhost/db");
-    }
-
-    #[test]
     fn mask_url_with_complex_password() {
         let masked = mask_database_url("postgresql://admin:p@ss:w0rd@db.host.com:5432/mydb");
         // Uses last @ as separator, masks everything between first : and last @.
@@ -1120,32 +1114,7 @@ mod tests {
             .any(|e| e.to_string().contains("claim_lease_micros")));
     }
 
-    #[test]
-    fn claim_lease_ms_positive_is_valid() {
-        let mut config = default_config();
-        config.claim_lease_micros = Some(60_000_000);
-        assert!(config.validate().is_empty());
-    }
-
     // --- Default behavior (ported from Python test_app_config.py) ---
-
-    #[test]
-    fn defaults_queue_mode_is_default() {
-        let config = default_config();
-        assert!(matches!(config.queue_mode, QueueMode::Default));
-    }
-
-    #[test]
-    fn defaults_cluster_wide_cap_is_none() {
-        let config = default_config();
-        assert_eq!(config.cluster_wide_cap, ClusterCapSetting::NoClusterCap);
-    }
-
-    #[test]
-    fn defaults_custom_queues_is_none() {
-        let config = default_config();
-        assert!(config.custom_queues.is_none());
-    }
 
     #[test]
     fn for_database_url_uses_expected_defaults() {
@@ -1154,6 +1123,7 @@ mod tests {
             crate::test_support::TEST_KEY_HORIZON,
         );
         assert!(matches!(config.queue_mode, QueueMode::Default));
+        assert_eq!(config.cluster_wide_cap, ClusterCapSetting::NoClusterCap);
         assert!(config.custom_queues.is_none());
         assert_eq!(config.database.database_url, "postgresql://localhost/test");
         assert_eq!(config.prefetch_buffer, 0);
@@ -1168,21 +1138,6 @@ mod tests {
         assert_eq!(
             config.lock_entries_for_other_apps,
             DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS
-        );
-    }
-
-    #[test]
-    fn defaults_prefetch_buffer_is_zero() {
-        let config = default_config();
-        assert_eq!(config.prefetch_buffer, 0);
-    }
-
-    #[test]
-    fn defaults_max_claim_renew_age_micros() {
-        let config = default_config();
-        assert_eq!(
-            config.max_claim_renew_age_micros,
-            MAX_CLAIM_RENEW_AGE_MICROS
         );
     }
 

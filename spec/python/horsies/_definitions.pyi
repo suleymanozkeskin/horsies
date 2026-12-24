@@ -16,7 +16,7 @@ from ._blocking import Attempt, CallerTransaction, WorkflowContext
 from ._context import (
     AsyncAttempt, AsyncWorkflowContext, EndRequested, GraphBuilder, GraphEnd, SignalArrival, SignalReceived,
 )
-from ._outcomes import Err, MaybeStarted, MaybeSent, Ok, TaskResult, WorkflowResult
+from ._outcomes import DatabaseStepResult, Err, MaybeStarted, MaybeSent, Ok, TaskResult, WorkflowResult
 from ._reasons import BuiltInCode, InvalidCall, LostReplyOnlyAsRepeat
 from ._runs import DurableRunRef, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId
 
@@ -321,11 +321,11 @@ def task(
 class DatabaseStepTaskDecorator:
     @overload
     def __call__[In, T, E: Error](
-        self, body: Callable[[AsyncCallerTransaction, In], Awaitable[TaskResult[T, E]]]
+        self, body: Callable[[AsyncCallerTransaction, In], Awaitable[DatabaseStepResult[T, E]]]
     ) -> DatabaseStepTask[In, T, E]: ...
     @overload
     def __call__[In, T, E: Error](
-        self, body: Callable[[CallerTransaction, In], TaskResult[T, E]]
+        self, body: Callable[[CallerTransaction, In], DatabaseStepResult[T, E]]
     ) -> DatabaseStepTask[In, T, E]: ...
 
 def database_step_task(name: str, *, timeout: timedelta, retry: Retry = ...) -> DatabaseStepTaskDecorator:

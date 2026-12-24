@@ -259,7 +259,8 @@ fn domain_classes_3() -> Vec<ClassSample> {
     ]
 }
 
-/// Domain and recovery classes 43 to 55 of v9, with their codes.
+/// The classes of a worker, of a kept key, of a rerun source and of a run that is not
+/// built or recorded yet, with their codes.
 fn domain_classes_4() -> Vec<ClassSample> {
     vec![
         ("WORKER_NOT_FOUND", RefusalKind::WorkerNotFound),
@@ -304,6 +305,13 @@ fn domain_classes_4() -> Vec<ClassSample> {
                 released_at: at(),
             },
         ),
+    ]
+}
+
+/// The classes of a lost reply, of the caller's transaction and of a reused
+/// command id, with their codes.
+fn domain_classes_5() -> Vec<ClassSample> {
+    vec![
         (
             "OUTCOME_UNKNOWN",
             RefusalKind::OutcomeUnknown {
@@ -334,13 +342,14 @@ fn domain_classes_4() -> Vec<ClassSample> {
     ]
 }
 
-/// One value of each of the 56 domain and recovery classes, with its v9 code.
+/// One value of each of the domain and recovery classes, with its v9 code.
 pub(crate) fn one_of_each_domain_class() -> Vec<ClassSample> {
     [
         domain_classes_1(),
         domain_classes_2(),
         domain_classes_3(),
         domain_classes_4(),
+        domain_classes_5(),
     ]
     .concat()
 }
@@ -480,7 +489,7 @@ fn the_classes_are_the_three_groups_and_the_domain_classes() {
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(EXPECTED_DOMAIN_CLASSES.len() + 3, 60);
+    assert_eq!(EXPECTED_DOMAIN_CLASSES.len() + 3, 61);
 }
 
 #[test]

@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final
@@ -311,74 +311,6 @@ def ensure_external_tables(db_url: str) -> None:
             cur.execute(EXTERNAL_TABLES_DDL)
 
 
-ONLINE_DDL_LOCK_TARGET_TABLE: Final = 'horsies.horsies_idempotency_keys'
-ONLINE_DDL_READER_LOCK_TIMEOUT_MS: Final = 10_000
-
-
-def _with_application_name(db_url: str, application_name: str) -> str:
-    base, sep, qs = db_url.partition('?')
-    parts = [
-        p
-        for p in (qs.split('&') if sep and qs else [])
-        if p and not p.startswith('application_name=')
-    ]
-    parts.append(f'application_name={application_name}')
-    return f'{base}?{"&".join(parts)}'
-
-
-def open_online_ddl_access_share_lock(
-    db_url: str,
-    *,
-    application_name: str,
-    lock_timeout_ms: int = ONLINE_DDL_READER_LOCK_TIMEOUT_MS,
-) -> tuple[psycopg.Connection[Any], int, bool]:
-    """Open a reader transaction holding ``AccessShareLock`` on migration 1014's target table.
-
-    Uses bounded ``SET LOCAL lock_timeout`` and ``LOCK TABLE ... IN ACCESS SHARE MODE`` (zero row
-    reads) so L23 blocks migration 1014's ``ALTER TABLE ... DROP CONSTRAINT``
-    (``AccessExclusiveLock``) while remaining strictly black-box with respect to table rows and
-    columns and never hanging unboundedly if another session holds a conflicting lock.
-    """
-    if lock_timeout_ms < 1:
-        raise ValueError(f'lock_timeout_ms must be >= 1, got {lock_timeout_ms}')
-    conn = psycopg.connect(_with_application_name(db_url, application_name), autocommit=False)
-    try:
-        with conn.cursor() as cur:
-            cur.execute('SELECT pg_backend_pid()')
-            pid_row = cur.fetchone()
-            pid = int(pid_row[0]) if pid_row is not None else 0
-            cur.execute(f'SET LOCAL lock_timeout = {int(lock_timeout_ms)}')
-            cur.execute(f'LOCK TABLE {ONLINE_DDL_LOCK_TARGET_TABLE} IN ACCESS SHARE MODE')
-        granted = has_granted_table_lock(
-            db_url,
-            table_name=ONLINE_DDL_LOCK_TARGET_TABLE,
-            pid=pid,
-            lock_mode='AccessShareLock',
-        )
-        return conn, pid, granted
-    except BaseException:
-        try:
-            conn.rollback()
-        finally:
-            conn.close()
-        raise
-
-
-def list_online_ddl_lock_waiters(
-    db_url: str,
-    *,
-    application_name: str | None = None,
-    lock_mode: str | None = None,
-) -> tuple[float, list[TableLockWaiter]]:
-    """Return ungranted ``pg_locks`` waiters on migration 1014's target table."""
-    return list_table_lock_waiters(
-        db_url,
-        table_name=ONLINE_DDL_LOCK_TARGET_TABLE,
-        application_name=application_name,
-        lock_mode=lock_mode,
-    )
-
-
 def truncate_all(db_url: str) -> None:
     """Truncate Horsies runtime/history tables and external fault tables between tests."""
     with psycopg.connect(db_url, autocommit=False) as conn:
@@ -555,27 +487,6 @@ def has_granted_table_lock(
             )
             row = cur.fetchone()
             return bool(row is not None and row[0])
-
-
-def fetch_migration_max_version(db_url: str) -> int:
-    """Return ``MAX(version)`` recorded in ``horsies.horsies_migrations`` (0 if empty)."""
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute('SELECT COALESCE(MAX(version), 0) FROM horsies.horsies_migrations')
-            row = cur.fetchone()
-            return int(row[0]) if row is not None and row[0] is not None else 0
-
-
-def chain_version_before(chain_versions: Iterable[int], *, version: int) -> int:
-    """The newest version of ``chain_versions`` older than ``version``. Pure.
-
-    Raises:
-        ValueError: the chain holds no version older than ``version``.
-    """
-    older = [v for v in chain_versions if v < version]
-    if not older:
-        raise ValueError(f'the embedded chain holds no migration before {version}')
-    return max(older)
 
 
 def fetch_worker_beat_state_on_connection(

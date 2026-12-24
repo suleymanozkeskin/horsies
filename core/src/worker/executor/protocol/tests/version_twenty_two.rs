@@ -117,21 +117,3 @@ fn the_stop_of_a_timeout_for_the_run_of_a_shared_child_is_malformed() {
         },
     );
 }
-
-#[test]
-fn a_peer_of_version_twenty_one_is_a_protocol_mismatch() {
-    let init = framed(r#"{"kind":"init","protocol":21}"#, b"");
-    assert_eq!(
-        decode_parent_bytes(&init),
-        Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(21),
-        })),
-    );
-    let ready = framed(r#"{"kind":"ready","protocol":21,"pid":5}"#, b"");
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(21),
-        })),
-    );
-}

@@ -275,7 +275,8 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
 ```
 
 - List its body in `Definitions({ tasks: [...] })`. A durable body runs it with `await ctx.runDatabaseStep(recordSale, item)`. The tables are in the horsies database.
-- `tx.connection.query(text, params)` takes `$1` placeholders and gives `{ rows, rowCount }` with the type `unknown`. A row is an array of its values. A parameter is `null`, a boolean, a `bigint`, a number, a string, a `Uint8Array`, a `Date`, or an object (`jsonb`). Cast a value or a column of another type in the SQL (`$1::uuid`, `amount::text`).
+- `tx.connection.query(text, params)` takes `$1` placeholders and gives a `StatementAnswer`, `{ rows, rowCount }`. A row is an array of its values, each with the type `unknown`. A parameter is `null`, a boolean, a `bigint`, a number, a string, a `Uint8Array`, a `Date`, or an object (`jsonb`). Cast a value or a column of another type in the SQL (`$1::uuid`, `amount::text`).
+- A failed statement throws `DatabaseStatementFailed`. Its `cause.kind` is `REFUSED_BY_DATABASE` (with `sqlstate`), `CONNECTION_LOST` (the next wake-up runs the body again) or `REFUSED_BY_HORSIES` (with `code`).
 - A returned error, a thrown error or the timeout rolls the writes back. After a failed statement, let the error leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock ends the step `UNHANDLED_EXCEPTION` too: list that code in `retry` when the body can meet one.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.afterCommit`. A send or a start of `tx.now` exists if and only if the step commits.
 

@@ -18,6 +18,19 @@ pub trait CallerConnection: Send {
     fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
+/// The connection of a blocking [`CallerTransaction`]: the connection of a driver ([`CallerConnection`]), or the
+/// [`StepConnection`] of a database step. Sealed: an application implements `CallerConnection` for its driver.
+pub trait TransactionConnection: transaction_connection::Sealed + Send {}
+
+impl<C: CallerConnection> TransactionConnection for C {}
+impl TransactionConnection for StepConnection {}
+
+mod transaction_connection {
+    pub trait Sealed {}
+    impl<C: super::CallerConnection> Sealed for C {}
+    impl Sealed for super::StepConnection {}
+}
+
 /// The connection of a blocking database step body: its statements and its caller-transaction calls run in the
 /// transaction of the step, as [`crate::StepConnection`].
 #[derive(Debug)]
@@ -25,18 +38,16 @@ pub struct StepConnection {
     _private: (),
 }
 
-impl CallerConnection for StepConnection {
-    fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        unimplemented!("API design crate")
-    }
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+impl StepConnection {
+    /// Runs one statement and answers its rows and the row count of its command.
+    pub fn execute(&mut self, statement: &str, params: &[SqlValue]) -> Result<StatementAnswer, DatabaseStatementFailed> {
         unimplemented!("API design crate")
     }
 }
 
 /// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
 /// in the transaction, `after_commit()` holds it. No `Drop`.
-pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
+pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: &'c mut C,
 }
 
@@ -47,12 +58,12 @@ pub struct OutboxTransaction<'c, C: CallerConnection> {
 }
 
 /// `tx.now()` (blocking): the calls that are written in the transaction, as [`crate::CallsNow`].
-pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
+pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
     connection: &'t mut C,
 }
 
 /// `tx.after_commit()` (blocking): the held calls, as [`crate::CallsAfterCommit`].
-pub struct CallsAfterCommit<'t, C: CallerConnection = StepConnection> {
+pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
     connection: &'t mut C,
 }
 
@@ -126,7 +137,7 @@ pub struct WorkflowContext {
     run: u32,
 }
 
-impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
+impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
         self.connection
@@ -141,7 +152,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     }
 }
 
-impl<'t, C: CallerConnection> CallsNow<'t, C> {
+impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -177,7 +188,7 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
     }
 }
 
-impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
+impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,

@@ -15,10 +15,11 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask,
     BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec,
-    CallerTransaction, DatabaseStepSpec, DatabaseStepTask, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses, NoError,
-    RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StepEndReason,
-    StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions,
+    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution,
+    IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses, SharedProcessSpec,
+    SharedThreadProcesses, StepEndReason, StepError, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -229,12 +230,13 @@ async fn insert_transfer_row(
     kind: &str,
     number: i32,
 ) {
-    use horsies::CallerConnection;
-
     let attempt = number.to_string();
     if let Err(error) = tx
         .connection()
-        .execute(INSERT_ROW, &[transfer_id, kind, attempt.as_str()])
+        .execute(
+            INSERT_ROW,
+            &[transfer_id.into(), kind.into(), attempt.as_str().into()],
+        )
         .await
     {
         panic!("transfer {transfer_id}: insert the {kind} row: {error:?}");
@@ -248,13 +250,11 @@ fn insert_transfer_row_blocking(
     kind: &str,
     number: i32,
 ) {
-    use horsies::blocking::CallerConnection;
-
     let attempt = number.to_string();
-    if let Err(error) = tx
-        .connection()
-        .execute(INSERT_ROW, &[transfer_id, kind, attempt.as_str()])
-    {
+    if let Err(error) = tx.connection().execute(
+        INSERT_ROW,
+        &[transfer_id.into(), kind.into(), attempt.as_str().into()],
+    ) {
         panic!("transfer {transfer_id}: insert the {kind} row: {error:?}");
     }
 }
@@ -458,7 +458,6 @@ macro_rules! async_program {
     ($module:ident, $execution:expr) => {
         pub mod $module {
             use super::*;
-            use horsies::CallerConnection;
 
             pub struct ComputeFee;
 
@@ -642,14 +641,17 @@ macro_rules! async_program {
                 async fn run(
                     tx: &mut CallerTransaction<'_>,
                     value: PostingRef,
-                ) -> Result<EntryPosted, NoError> {
+                ) -> Result<EntryPosted, DatabaseStepStop<NoError>> {
                     let number = record_db_step_start_async("post_entry", &value.entry_id).await;
                     let attempt_text = number.to_string();
                     let entry = value.entry_id.as_str();
                     let kind = "post";
                     if let Err(error) = tx
                         .connection()
-                        .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
+                        .execute(
+                            INSERT_ROW,
+                            &[entry.into(), kind.into(), attempt_text.as_str().into()],
+                        )
                         .await
                     {
                         panic!("post_entry insert: {error:?}");
@@ -708,21 +710,25 @@ macro_rules! async_program {
                 async fn run(
                     tx: &mut CallerTransaction<'_>,
                     value: PostingRef,
-                ) -> Result<EntryPosted, EntryRejected> {
+                ) -> Result<EntryPosted, DatabaseStepStop<EntryRejected>> {
                     let number = record_db_step_start_async("reject_entry", &value.entry_id).await;
                     let attempt_text = number.to_string();
                     let entry = value.entry_id.as_str();
                     let kind = "reject";
                     if let Err(error) = tx
                         .connection()
-                        .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
+                        .execute(
+                            INSERT_ROW,
+                            &[entry.into(), kind.into(), attempt_text.as_str().into()],
+                        )
                         .await
                     {
                         panic!("reject_entry insert: {error:?}");
                     }
                     Err(EntryRejected::EntryRejected {
                         entry_id: value.entry_id,
-                    })
+                    }
+                    .into())
                 }
             }
 
@@ -741,14 +747,17 @@ macro_rules! async_program {
                 async fn run(
                     tx: &mut CallerTransaction<'_>,
                     value: PostingRef,
-                ) -> Result<EntryFlaked, FlakyEntry> {
+                ) -> Result<EntryFlaked, DatabaseStepStop<FlakyEntry>> {
                     let number = record_db_step_start_async("flaky_entry", &value.entry_id).await;
                     let attempt_text = number.to_string();
                     let entry = value.entry_id.as_str();
                     let kind = "flaky";
                     if let Err(error) = tx
                         .connection()
-                        .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
+                        .execute(
+                            INSERT_ROW,
+                            &[entry.into(), kind.into(), attempt_text.as_str().into()],
+                        )
                         .await
                     {
                         panic!("flaky_entry insert: {error:?}");
@@ -756,7 +765,8 @@ macro_rules! async_program {
                     if number == 1 {
                         return Err(FlakyEntry::FlakyEntry {
                             entry_id: value.entry_id,
-                        });
+                        }
+                        .into());
                     }
                     Ok(EntryFlaked {
                         entry_id: value.entry_id,
@@ -779,14 +789,17 @@ macro_rules! async_program {
                 async fn run(
                     tx: &mut CallerTransaction<'_>,
                     value: PostingRef,
-                ) -> Result<EntryPosted, NoError> {
+                ) -> Result<EntryPosted, DatabaseStepStop<NoError>> {
                     let number = record_db_step_start_async("bad_entry", &value.entry_id).await;
                     let attempt_text = number.to_string();
                     let entry = value.entry_id.as_str();
                     let kind = "bad";
                     if let Err(error) = tx
                         .connection()
-                        .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
+                        .execute(
+                            INSERT_ROW,
+                            &[entry.into(), kind.into(), attempt_text.as_str().into()],
+                        )
                         .await
                     {
                         panic!("bad_entry insert: {error:?}");
@@ -861,7 +874,7 @@ macro_rules! async_program {
                 async fn run(
                     tx: &mut CallerTransaction<'_>,
                     value: TransferIn,
-                ) -> Result<Transferred, NoError> {
+                ) -> Result<Transferred, DatabaseStepStop<NoError>> {
                     let id = value.transfer_id;
                     let number = record_db_step_start_async("transfer", &id).await;
                     insert_transfer_row(tx, &id, "debit", number).await;
@@ -1023,7 +1036,6 @@ async_program!(shared_async, Execution::Shared);
 
 pub mod shared_thread {
     use super::*;
-    use horsies::blocking::CallerConnection;
 
     pub struct ComputeFee;
 
@@ -1207,15 +1219,15 @@ pub mod shared_thread {
         fn run(
             tx: &mut blocking::CallerTransaction<'_>,
             value: PostingRef,
-        ) -> Result<EntryPosted, NoError> {
+        ) -> Result<EntryPosted, DatabaseStepStop<NoError>> {
             let number = record_db_step_start_blocking("post_entry", &value.entry_id);
             let attempt_text = number.to_string();
             let entry = value.entry_id.as_str();
             let kind = "post";
-            if let Err(error) = tx
-                .connection()
-                .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
-            {
+            if let Err(error) = tx.connection().execute(
+                INSERT_ROW,
+                &[entry.into(), kind.into(), attempt_text.as_str().into()],
+            ) {
                 panic!("post_entry insert: {error:?}");
             }
             match tx.now().send(Notify::call(NotifyIn {
@@ -1263,20 +1275,21 @@ pub mod shared_thread {
         fn run(
             tx: &mut blocking::CallerTransaction<'_>,
             value: PostingRef,
-        ) -> Result<EntryPosted, EntryRejected> {
+        ) -> Result<EntryPosted, DatabaseStepStop<EntryRejected>> {
             let number = record_db_step_start_blocking("reject_entry", &value.entry_id);
             let attempt_text = number.to_string();
             let entry = value.entry_id.as_str();
             let kind = "reject";
-            if let Err(error) = tx
-                .connection()
-                .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
-            {
+            if let Err(error) = tx.connection().execute(
+                INSERT_ROW,
+                &[entry.into(), kind.into(), attempt_text.as_str().into()],
+            ) {
                 panic!("reject_entry insert: {error:?}");
             }
             Err(EntryRejected::EntryRejected {
                 entry_id: value.entry_id,
-            })
+            }
+            .into())
         }
     }
 
@@ -1295,21 +1308,22 @@ pub mod shared_thread {
         fn run(
             tx: &mut blocking::CallerTransaction<'_>,
             value: PostingRef,
-        ) -> Result<EntryFlaked, FlakyEntry> {
+        ) -> Result<EntryFlaked, DatabaseStepStop<FlakyEntry>> {
             let number = record_db_step_start_blocking("flaky_entry", &value.entry_id);
             let attempt_text = number.to_string();
             let entry = value.entry_id.as_str();
             let kind = "flaky";
-            if let Err(error) = tx
-                .connection()
-                .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
-            {
+            if let Err(error) = tx.connection().execute(
+                INSERT_ROW,
+                &[entry.into(), kind.into(), attempt_text.as_str().into()],
+            ) {
                 panic!("flaky_entry insert: {error:?}");
             }
             if number == 1 {
                 return Err(FlakyEntry::FlakyEntry {
                     entry_id: value.entry_id,
-                });
+                }
+                .into());
             }
             Ok(EntryFlaked {
                 entry_id: value.entry_id,
@@ -1332,15 +1346,15 @@ pub mod shared_thread {
         fn run(
             tx: &mut blocking::CallerTransaction<'_>,
             value: PostingRef,
-        ) -> Result<EntryPosted, NoError> {
+        ) -> Result<EntryPosted, DatabaseStepStop<NoError>> {
             let number = record_db_step_start_blocking("bad_entry", &value.entry_id);
             let attempt_text = number.to_string();
             let entry = value.entry_id.as_str();
             let kind = "bad";
-            if let Err(error) = tx
-                .connection()
-                .execute(INSERT_ROW, &[entry, kind, attempt_text.as_str()])
-            {
+            if let Err(error) = tx.connection().execute(
+                INSERT_ROW,
+                &[entry.into(), kind.into(), attempt_text.as_str().into()],
+            ) {
                 panic!("bad_entry insert: {error:?}");
             }
             panic!("bad_entry raises on purpose");
@@ -1413,7 +1427,7 @@ pub mod shared_thread {
         fn run(
             tx: &mut blocking::CallerTransaction<'_>,
             value: TransferIn,
-        ) -> Result<Transferred, NoError> {
+        ) -> Result<Transferred, DatabaseStepStop<NoError>> {
             let id = value.transfer_id;
             let number = record_db_step_start_blocking("transfer", &id);
             insert_transfer_row_blocking(tx, &id, "debit", number);

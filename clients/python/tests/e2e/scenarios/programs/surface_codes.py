@@ -265,7 +265,7 @@ def program() -> Program:
     @horsies.database_step_task('surface_codes_database_step', timeout=BODY_TIMEOUT)
     async def database_step(
         tx: horsies.AsyncCallerTransaction, value: Label
-    ) -> horsies.TaskResult[Done]:
+    ) -> horsies.DatabaseStepResult[Done]:
         _ = tx
         return horsies.Ok(Done(label=value.label))
 

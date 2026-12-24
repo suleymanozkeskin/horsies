@@ -206,17 +206,18 @@ async def parallel_sizes(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowRe
 A database step task writes your tables and the record of the step in one transaction:
 
 ```python
-from horsies import AsyncCallerTransaction
+from horsies import AsyncCallerTransaction, DatabaseStepResult
 
 
 @horsies.database_step_task('record_sale', timeout=timedelta(seconds=10))
-async def record_sale(tx: AsyncCallerTransaction, input: Item) -> TaskResult[str]:
+async def record_sale(tx: AsyncCallerTransaction, input: Item) -> DatabaseStepResult[str]:
     await tx.connection.execute('INSERT INTO sales (sku) VALUES ($1)', (input.sku,))
     return Ok(input.sku)
 ```
 
 - List it in `Definitions(tasks=(...))`. A durable body runs it with `await ctx.run_database_step(record_sale, item)`. The tables are in the horsies database.
-- `tx.connection.execute(sql, params)` takes `$1` placeholders and gives a list of tuples with untyped columns. It is not psycopg: `%s` and a cursor belong to the connection of your own transaction. A parameter is `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, an aware `datetime`, a `dict` or a `list` (`jsonb`). Cast a value or a column of another type in the SQL (`$1::numeric`, `amount::text`).
+- `tx.connection.execute(sql, params)` takes `$1` placeholders and gives a `StatementAnswer`: `rows` (a tuple for each row, with untyped columns) and `row_count` (`None` for a command with no count). It is not psycopg: `%s` and a cursor belong to the connection of your own transaction. A parameter is `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, an aware `datetime`, a `dict` or a `list` (`jsonb`). Cast a value or a column of another type in the SQL (`$1::numeric`, `amount::text`).
+- A failed statement raises `DatabaseStatementFailed`. Its `cause` is `StatementRefusedByDatabase(sqlstate)`, `StatementConnectionLost()` (the next wake-up runs the body again) or `StatementRefusedByHorsies(code)`.
 - A returned error, an exception or the timeout rolls the writes back. After a failed statement, let the exception leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock ends the step `UNHANDLED_EXCEPTION` too: list that code in `retry=` when the body can meet one.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.after_commit`. A send or a start of `tx.now` exists if and only if the step commits.
 

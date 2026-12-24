@@ -884,6 +884,9 @@ class RefusalCode(Enum):
     OUTCOME_UNKNOWN_CALL_AGAIN = 'OUTCOME_UNKNOWN_CALL_AGAIN'
     """The code of a domain or recovery class of refusal."""
 
+    OUTCOME_UNKNOWN_READS_THE_STATE = 'OUTCOME_UNKNOWN_READS_THE_STATE'
+    """The code of a domain or recovery class of refusal."""
+
     OUTCOME_UNKNOWABLE = 'OUTCOME_UNKNOWABLE'
     """The code of a domain or recovery class of refusal."""
 

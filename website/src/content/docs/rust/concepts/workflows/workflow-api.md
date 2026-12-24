@@ -243,7 +243,7 @@ A database step writes your own tables and the record of the step in one transac
 ```rust
 use std::time::Duration;
 
-use horsies::{CallerConnection, CallerTransaction, DatabaseStepSpec, DatabaseStepTask, HorsiesError};
+use horsies::{CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, HorsiesError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,8 +254,8 @@ pub struct Payment {
 
 #[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
 pub enum PaymentError {
-    #[horsies(code = "STATEMENT_REFUSED")]
-    StatementRefused { sqlstate: String },
+    #[horsies(code = "STATEMENT_FAILED")]
+    StatementFailed { detail: String },
 }
 
 pub struct RecordPayment;
@@ -270,23 +270,29 @@ impl DatabaseStepTask for RecordPayment {
         DatabaseStepSpec::new(Duration::from_secs(10))
     }
 
-    async fn run(tx: &mut CallerTransaction<'_>, input: Payment) -> Result<u64, PaymentError> {
-        let cents = input.cents.to_string();
-        let paid = "UPDATE orders SET paid_cents = paid_cents + $1::bigint WHERE order_id = $2";
-        tx.connection()
-            .execute(paid, &[cents.as_str(), input.order_id.as_str()])
+    async fn run(tx: &mut CallerTransaction<'_>, input: Payment) -> Result<u64, DatabaseStepStop<PaymentError>> {
+        let paid = "UPDATE orders SET paid_cents = paid_cents + $1 WHERE order_id = $2";
+        let answer = tx
+            .connection()
+            .execute(paid, &[input.cents.into(), input.order_id.into()])
             .await
-            .map_err(|refused| PaymentError::StatementRefused { sqlstate: refused.sqlstate })
+            .map_err(|failed| PaymentError::StatementFailed { detail: failed.to_string() })?;
+        Ok(answer.row_count.unwrap_or(0))
     }
 }
 ```
 
-- `tx.connection()` has two methods. `execute(sql, params)` gives the number of changed rows. `query(sql, params)` gives the rows, each column as `Option<String>`. Every parameter goes as text: cast it in the SQL (`$1::bigint`). Cast a column that is not a boolean, an integer, a text, a `bytea`, a `uuid` or a `timestamptz` to `text`.
+- `tx.connection()` has one method, `execute(sql, params)`. It gives a `StatementAnswer`: `rows` holds the values of each row in column order, and `row_count` is the number of rows that the command read or wrote. `row_count` is `None` for a command that has no count, such as `SET`.
+- A parameter and an answered value are an `SqlValue`: `Null`, `Text`, `Bytes`, `Int64`, `Float64`, `Bool`, `Json`, `Timestamp` or `Uuid`. `input.cents.into()` makes one, and `None` makes `Null`. Cast a value of another type in the SQL (`$1::numeric`, `amount::text`), also an array (`ids::text`). `Null` goes as `text`: cast it for a column of another type (`$1::bigint`). A function that returns nothing (the type `void`, as `pg_notify`) answers `Null`. One statement answers at most 10,000 rows.
+- A body returns `Result<T, DatabaseStepStop<E>>`. `?` gives back a declared error, and also the refusal of a call of `tx`: after `tx.now().send(call).await?` the step ends with `FAILED_OUTCOME_RETURNED`.
 - `tx` is a [caller transaction](/horsies/rust/operations/send-in-your-transaction/). A call of `tx.now()` makes a new run with no key (a send, a start, a batch of each, a rerun), and it is written with the step: the run exists if and only if the step commits. Every other call is in `tx.after_commit()` (a keyed call, a signal), and it is held: horsies applies it after the commit.
 - `Ok(value)` commits your writes and the record of the step. A returned error, a panic, or a `timeout` that passes rolls your writes back, and the step ends with that error. When the policy of `.retry(..)` lists the code, the body runs again in a new transaction.
 - A lost connection, a deadlock, a serialization failure (SQLSTATE class 40), or the time limit of the wake-up records nothing and uses no attempt of the policy. The next wake-up runs the body again. So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
 - When the run is told to stop while the body runs (a cancel or a fail that includes the running steps, or the deadline of the run), horsies cancels the statement that runs and rolls your writes back. This attempt is not recorded, and the run ends. An end hook of the step runs only when an earlier attempt of the step is recorded.
-- PostgreSQL refuses each statement after a failed one, and nothing of the transaction can commit. Return an error after a failed statement: an `Ok` after it ends the step with `STEP_TRANSACTION_ABORTED`.
+- A failed statement gives `DatabaseStatementFailed`. Its `cause` is one of three:
+  - `RefusedByDatabase { sqlstate }`: PostgreSQL refused the statement. Nothing of the transaction can commit. Return an error: an `Ok` after it ends the step with `STEP_TRANSACTION_ABORTED`.
+  - `ConnectionLost`: the connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next, and the next wake-up runs the body again.
+  - `RefusedByHorsies { code }`: horsies refused the statement or its answer. The code is `TransactionControl`, `TransactionAborted` (an earlier statement or call failed), `AnswerTooLarge` or `ColumnTypeNotSupported`.
 - A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused.
 - `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only.
 - The tables are in the horsies database, and the database role of the worker has the rights to write them.

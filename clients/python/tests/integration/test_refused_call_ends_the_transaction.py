@@ -56,7 +56,7 @@ async def _refused_send(tx: horsies.AsyncCallerTransaction[Any], *, by_the_core:
 
 
 @horsies.database_step_task('rc_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _step(tx: horsies.AsyncCallerTransaction, how: RefusedStep) -> horsies.TaskResult[list[str], StepGaveUp]:
+async def _step(tx: horsies.AsyncCallerTransaction, how: RefusedStep) -> horsies.DatabaseStepResult[list[str], StepGaveUp]:
     await tx.connection.execute("INSERT INTO app_orders (id) VALUES ('before')", ())
     seen = [await _refused_send(tx, by_the_core=how.by_the_core)]
     try:
