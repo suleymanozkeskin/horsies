@@ -720,9 +720,14 @@ jobs:
           - part: workflow engine
             threads: 4
             tests: "workflow_engine:: --skip worker::"
+          # Every order of two calls that run at once. One test of this module
+          # runs all the others in a process of its own.
+          - part: race walks
+            threads: 4
+            tests: "sql_tests::v57::races::explore::"
           - part: broker and SQL
             threads: 4
-            tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine::"
+            tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
           - part: the other modules
             threads: 4
             tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
