@@ -113,7 +113,7 @@ fn queue_rows_read(node: &Value) -> f64 {
 /// The values of the claim of [`TAKEN`] entries by `worker_id` from the ten routes. Each
 /// route has a queue of its own. Every queue and the cluster have a limit with one place
 /// for each entry; the places of queue `9001 + n` are on stripe `n`.
-fn claim_values(worker_id: i32) -> String {
+pub(super) fn claim_values(worker_id: i32) -> String {
     let list = |values: &mut dyn Iterator<Item = usize>| {
         let values: Vec<String> = values.map(|value| value.to_string()).collect();
         format!("'{{{}}}'", values.join(","))

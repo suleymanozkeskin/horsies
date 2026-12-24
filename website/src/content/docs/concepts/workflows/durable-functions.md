@@ -468,7 +468,7 @@ This is not the connection of your own transaction. In [Send in Your Transaction
 | Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. |
 | Rows of an answer | At most 10,000 for each statement. |
 | Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
-| Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
+| Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
 | A failed statement | `execute` raises an exception with the attribute `sqlstate`. PostgreSQL refuses each later statement of the transaction, and nothing of it can commit. Let the exception leave the body, or return an error. **Do not catch it and return a value.** |
 
 ## Open Steps When the Body Returns
