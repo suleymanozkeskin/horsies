@@ -15,11 +15,10 @@ use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
     BATCH_ITEM_MAXIMUM, ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer,
     ContextReply, DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
-    DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
-    DurableSleepRequest, DurableStepOutcome, DurableTaskBatch, DurableTaskBatchItem,
-    DurableTaskRequest, GraphTimerTarget, InlineStepCall as CoreInlineStepCall, InlineStepConfig,
-    InvalidDurableCall, NewSegmentError, QuarantineDetail, RecordBegun, RecordComputed,
-    UnreadableRecord, render_quarantine_detail,
+    DurableBodyResult, DurableChildRequest, DurableHandle, DurableSleepRequest, DurableStepOutcome,
+    DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest, GraphTimerTarget,
+    InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
+    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
 };
 use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -70,9 +69,16 @@ pub(crate) enum SuspendMode {
     BlockingUnwind,
 }
 
+/// The context of the core that the calls below go to. The unit tests can put recorded answers in its place.
+#[cfg(not(test))]
+pub(crate) use horsies_core::host::DurableContextHandle as CoreContext;
+
+#[cfg(test)]
+pub(crate) use crate::recorded_answer_tests::core_context::CoreContext;
+
 /// The state that the async context and the blocking context share.
 pub struct DurableInner {
-    pub(crate) handle: DurableContextHandle,
+    pub(crate) handle: CoreContext,
     pub(crate) specs: Arc<CallSpecs>,
     pub(crate) codec: Arc<dyn CoreValueCodec>,
     pub(crate) origin: Origin,
@@ -95,12 +101,13 @@ impl std::fmt::Debug for DurableInner {
 
 impl DurableInner {
     pub(crate) fn new(
-        handle: DurableContextHandle,
+        handle: impl Into<CoreContext>,
         specs: Arc<CallSpecs>,
         codec: Arc<dyn CoreValueCodec>,
         workflow_name: &'static str,
         suspend_mode: SuspendMode,
     ) -> DurableInner {
+        let handle = handle.into();
         let origin = crate::graph_build::workflow_run_origin_of(&handle.facts().origin);
         let root_origin = crate::graph_build::workflow_run_origin_of(&handle.facts().root_origin);
         DurableInner {

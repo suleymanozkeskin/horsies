@@ -21,7 +21,7 @@ import json
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
-from typing import Final, TypeAliasType, get_args
+from typing import Final
 
 import horsies
 from tests.answer_record import OutcomeKinds, RecordWriter, compact, kinds_of, print_never_read, write_record
@@ -39,6 +39,7 @@ from tests.json_values import (
     whole_number_of,
 )
 from tests.neutral_outcomes import kind_of_class, neutral
+from tests.run_ends import CHILD_ENDS, MESSAGE, NODE_ENDS, RETURNED_CODE, WORKFLOW_ENDS, EndCodes, settle_task_end
 from tests.spec_call_outcomes import LOST_REPLY_REASONS, outcomes_of_calls
 from tests.wire_answer_calls import CALLS, WORKFLOW_UUID, Call, CoreStandIn, outcome_on, surface_over
 from tests.wire_answer_samples import (
@@ -233,13 +234,13 @@ def _error_data_fits(part: JsonObject, area: bytes) -> bool:
     """Whether an end with error data has the data of its code: only an end whose body returned a failed outcome holds a
     stored outcome, and it always does. An object that is no failed end fits."""
     code = _end_code_of(part)
-    if code is None or not ('data' in part or 'error_data' in part or code == _RETURNED_CODE):
+    if code is None or not ('data' in part or 'error_data' in part or code == RETURNED_CODE):
         return True
     held = part.get('data', part.get('error_data'))
     data = None if held is None else object_of(held)
     slot = object_of(data['value']) if data is not None and data['kind'] == 'decoded' else None
     is_erased = data is not None and slot is None
-    return is_erased or (_bytes_of(slot, area) == _RETURNED_OUTCOME) == (code == _RETURNED_CODE)
+    return is_erased or (_bytes_of(slot, area) == _RETURNED_OUTCOME) == (code == RETURNED_CODE)
 
 
 def _bytes_of(slot: JsonObject | None, area: bytes) -> bytes | None:
@@ -249,8 +250,6 @@ def _bytes_of(slot: JsonObject | None, area: bytes) -> bytes | None:
     return area[offset : offset + whole_number_of(slot['length'])]
 
 
-_RETURNED_CODE: Final[str] = 'FAILED_OUTCOME_RETURNED'
-_MESSAGE: Final[str] = 'sample message'
 
 
 def _end_code_of(part: JsonObject) -> str | None:
@@ -318,10 +317,10 @@ def _settle_workflow_detail(detail: JsonObject) -> bool:
     end = object_of(end)
     if text_of(end['kind']).startswith('end_join_not_met'):
         object_of(detail['run'])['form'] = 'GRAPH'
-    return _end_fits(end, _WORKFLOW_ENDS)
+    return _end_fits(end, WORKFLOW_ENDS)
 
 
-def _end_fits(end: JsonObject, codes: _EndCodes) -> bool:
+def _end_fits(end: JsonObject, codes: EndCodes) -> bool:
     """Whether the end of a workflow run or of a step has a code of `codes`. A returned failed outcome has its message."""
     match text_of(end['kind']):
         case 'system_failure':
@@ -333,8 +332,8 @@ def _end_fits(end: JsonObject, codes: _EndCodes) -> bool:
         case 'deadline_passed':
             return text_of(end['cause']) in codes.deadlines
         case 'failed':
-            if end['code'] == _RETURNED_CODE:
-                end['message'] = _MESSAGE
+            if end['code'] == RETURNED_CODE:
+                end['message'] = MESSAGE
             return True
         case 'completed' | 'succeeded' | 'signal_consumed' | 'node_skipped' | 'child_step_released':
             return True
@@ -376,75 +375,9 @@ def _settle_receiver(answer: JsonObject) -> bool:
     return True
 
 
-def _codes_of(code_set: TypeAliasType) -> frozenset[str]:
-    """The texts of the codes in an exact set of the client."""
-    return frozenset(str(code.value) for code in get_args(code_set.__value__))
-
-
-@dataclass(frozen=True, slots=True)
-class _EndCodes:
-    """The codes that the end of one kind of run or of step can have."""
-
-    failures: frozenset[str]
-    cancels: frozenset[str]
-    deadlines: frozenset[str]
-
-
-_TASK_ENDS: Final = _EndCodes(
-    failures=_codes_of(horsies.TaskRunEndFailure),
-    cancels=_codes_of(horsies.TaskRunEndCancel),
-    deadlines=_codes_of(horsies.TaskRunEndDeadline),
-)
-_WORKFLOW_ENDS: Final = _EndCodes(
-    failures=_codes_of(horsies.WorkflowRunEndFailure),
-    cancels=_codes_of(horsies.WorkflowRunEndCancel),
-    deadlines=_codes_of(horsies.WorkflowRunEndDeadline),
-)
-_CHILD_ENDS: Final = _EndCodes(
-    failures=_codes_of(horsies.ChildEndFailure),
-    cancels=_codes_of(horsies.ChildEndCancel),
-    deadlines=_codes_of(horsies.ChildEndDeadline),
-)
-_TASK_STEP_ENDS: Final = _EndCodes(
-    failures=_codes_of(horsies.NodeEndFailure),
-    cancels=_codes_of(horsies.NodeEndCancel),
-    deadlines=_codes_of(horsies.NodeEndDeadline),
-)
-
-
-def _settle_task_end(end: JsonObject) -> bool:
-    """The kind of the end of a task run follows from its cause, and the code of the cause is one of a task run."""
-    cause = object_of(end['cause'])
-    match text_of(cause['kind']):
-        case 'no_cause':
-            end['outcome'] = 'COMPLETED'
-            return end.get('result') is not None
-        case 'cancel':
-            end['outcome'] = 'CANCELLED'
-            return text_of(cause['cause']) in _TASK_ENDS.cancels
-        case 'deadline':
-            end['outcome'] = 'DEADLINE_PASSED'
-            return text_of(cause['cause']) in _TASK_ENDS.deadlines
-        case 'stopped_at_stop_request':
-            return False
-        case 'built_in':
-            end['outcome'] = 'FAILED'
-            if cause['code'] == _RETURNED_CODE:
-                end['error_message'] = _MESSAGE
-            return text_of(cause['code']) in _TASK_ENDS.failures | {_RETURNED_CODE}
-        case 'declared_error':
-            end['outcome'] = 'FAILED'
-            if object_of(cause['error'])['code'] == _RETURNED_CODE:
-                # The core reads the code of a returned failed outcome as a built-in code, not as a declared error.
-                end.update(cause={'kind': 'built_in', 'code': _RETURNED_CODE}, error_message=_MESSAGE)
-            return True
-        case other:
-            raise AssertionError(f'a task run has a cause of the unknown kind {other!r}')
-
-
 def _settle_task_answer(answer: JsonObject) -> bool:
     end = answer.get('end')
-    return end is None or _settle_task_end(object_of(end))
+    return end is None or settle_task_end(object_of(end))
 
 
 def _settle_problems(answer: JsonObject) -> bool:
@@ -510,9 +443,9 @@ def _step_reads(call: str, step: JsonObject) -> bool:
     kind = text_of(outcome['kind'])
     if kind.startswith('end_join_not_met'):
         return call == 'app.step.graph (graph)'
-    if kind == 'failed' and outcome['code'] != _RETURNED_CODE and call == 'app.step.graph (graph)':
+    if kind == 'failed' and outcome['code'] != RETURNED_CODE and call == 'app.step.graph (graph)':
         return False
-    return _end_fits(outcome, _CHILD_ENDS if is_child else _TASK_STEP_ENDS)
+    return _end_fits(outcome, CHILD_ENDS if is_child else NODE_ENDS)
 
 
 def can_read(operation: str, call: str, answer: Json) -> bool:
