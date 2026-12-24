@@ -297,7 +297,7 @@ The call replays the open runs of each durable function on this build. The repla
 
 ## `app.ops.drainWorker(worker, { reason })`
 
-The call asks the worker to drain. `reason` is a text of 1 to 1,024 UTF-8 bytes. It answers `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. After `MAYBE_APPLIED`, make the same call again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). `NOT_APPLIED` has the reason `WORKER_NOT_FOUND`, `WORKER_ALREADY_DECLARED_DEAD`, `COMMAND_ID_REUSED` or a call fault.
+The call asks the worker to drain. `reason` is a text of 1 to 1,024 UTF-8 bytes. It answers `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. After `MAYBE_APPLIED`, make the same call again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). `NOT_APPLIED` has the reason `WORKER_NOT_FOUND`, `WORKER_ALREADY_DECLARED_DEAD` or a call fault.
 
 ## `app.ops.checkLive()`
 

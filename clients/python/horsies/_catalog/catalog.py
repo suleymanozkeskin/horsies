@@ -1433,6 +1433,9 @@ class CheckProblemCode(Enum):
     WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = 'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS'
     """The worker of the config disables database steps for a shared group (`database_step_connections` is 0), and a workflow version of the mode of the group runs one."""
 
+    WORKER_HAS_NO_SCHEDULER = 'WORKER_HAS_NO_SCHEDULER'
+    """The definitions list a schedule, and the app has a worker and no scheduler: a finding, because another worker can fire the schedules."""
+
     TIME_ZONE_UNKNOWN = 'TIME_ZONE_UNKNOWN'
     """The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it)."""
 

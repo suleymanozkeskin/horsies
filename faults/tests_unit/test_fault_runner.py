@@ -6,6 +6,7 @@ import importlib
 import json
 import re
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -783,6 +784,41 @@ def test_resolve_only_fails_closed_on_missing_targets(tmp_path: Path) -> None:
         env={},
     )
     assert exit_code == EXIT_FAILED
+
+
+def test_resolve_only_checks_cargo_entries_without_cargo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A changed copy of the real manifest is refused, with the entry, the file and the cause, and no process starts."""
+
+    def refuse_process(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError('the resolver started a process for a cargo entry')
+
+    monkeypatch.setattr('faults.runner.resolve.subprocess.run', refuse_process)
+    loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
+    assert isinstance(loaded, Ok)
+    entries = [entry for entry in loaded.value.entries if entry.runner is RunnerKind.CARGO]
+    assert entries
+    assert resolve_entries(REPO_ROOT, entries).unresolved == ()
+
+    changed = [replace(entry, id=f'{entry.id}_gone') for entry in entries]
+    report = resolve_entries(REPO_ROOT, changed)
+    assert [entry.id for entry in report.unresolved] == [entry.id for entry in changed]
+    assert all('.rs: ' in entry.reason for entry in report.unresolved)
+
+    entry = entries[0]
+    broken_manifest = tmp_path / 'broken.toml'
+    broken_manifest.write_text(
+        f'version = 1\nguarantees = ["g1"]\n\n[[entry]]\ncell = "g1/core"\nguarantee = "g1"\n'
+        f'client = "core"\nrunner = "cargo"\nid = "{entry.id}_gone"\ncargo_target = "lib"\n'
+        'requires = []\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+    exit_code = run_cli(['--resolve-only', '--manifest', str(broken_manifest)], repo_root=REPO_ROOT, env={})
+    assert exit_code == EXIT_FAILED
+    output = ''.join(capsys.readouterr())
+    assert f'{entry.id}_gone' in output
+    assert 'function missing: core/src/' in output
 
 
 def test_cli_refuses_execution_without_opt_in_and_allows_resolve_only_with_empty_env(

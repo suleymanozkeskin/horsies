@@ -407,8 +407,18 @@ faults/run --all --i-understand-this-drops-databases
 | Runner | `id` | Notes |
 | --- | --- | --- |
 | `pytest` | `<repo-relative file>::<node id>` | A parametrized test matches by prefix. |
-| `cargo` | `<crate> --exact <test path>` | `cargo_target` is `lib` or a test file name. A crate of the root workspace is selected with `-p`. A crate outside it (`clients/rust/tests/worker`, `clients/rust/tests/e2e`) names `cargo_manifest`, the repo-relative path of its `Cargo.toml`, and is selected with `--manifest-path`. |
+| `cargo` | `<crate> --exact <test path>` | `cargo_target` is `lib` or a test file name. A crate of the root workspace is selected with `-p`. A crate outside it (`clients/rust/tests/worker`, `clients/rust/tests/e2e`) names `cargo_manifest`, the repo-relative path of its `Cargo.toml`, and is selected with `--manifest-path`. `cargo_target` is required to resolve. |
 | `ts-e2e`, `ts-unit` | `<repo-relative *.test.ts file>::<test title>` | The title is the string or template literal of the `test(` call. A template title may be written as in the source (its `${...}` holes match anything) or as its static text before the first hole (a test made once per mode). `--ts-runtime bun` runs `bun test`; `--ts-runtime node` runs `node --test` and reports `NOT_EXERCISED` for a file that imports `bun:test`. |
+
+### Resolving Cargo Entries
+
+`--resolve-only` finds the test of a `cargo` entry in the Rust source text (`faults/runner/cargo_names.py`). It calls no `cargo` and builds nothing. `faults/tests_unit/test_manifest_links.py` uses the same function. It refuses an entry, with the file and the cause, when:
+
+- the crate, the target or a feature of the entry does not exist, or the target has `harness = false`;
+- a module of the test path is not declared or has no file;
+- the function is not there, or has no `#[test]` and no `#[tokio::test]`. A name in a call of one of the `TEST_MACROS` is a test.
+
+It does not evaluate `cfg` and does not compile. A name that passes and is no test of the build gives `SETUP_FAILED` when the entry runs.
 
 ### Safety Rules
 
