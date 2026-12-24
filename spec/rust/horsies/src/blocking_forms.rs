@@ -1056,6 +1056,22 @@ impl WorkflowContext {
     ) -> Pending<StepOutcome<T, E>> {
         unimplemented!("API design crate")
     }
+    /// Starts one queued step for each of `calls` (1 to 10,000 calls of one task) and does not wait. Gives their
+    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses
+    /// is a step that failed; the other calls start.
+    pub fn start_steps<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Vec<Pending<StepOutcome<T, E>>> {
+        unimplemented!("API design crate")
+    }
+    /// As `start_steps`, with 0 to 8 end hooks for each call.
+    pub fn start_steps_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        calls: Vec<CallWithEndHooks<In, T, E>>,
+    ) -> Vec<Pending<StepOutcome<T, E>>> {
+        unimplemented!("API design crate")
+    }
     /// Runs a short task in the wake-up's own seat, with no queue round trip (an isolated or limited task is a check
     /// problem). Its call (`Task::inline_call`) has no deadline and no priority.
     pub fn run_inline_step<In: Value, T: Value, E: HorsiesError>(

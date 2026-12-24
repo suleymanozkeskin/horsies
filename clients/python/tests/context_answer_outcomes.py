@@ -90,6 +90,7 @@ _COMMAND_STATES: Final[Mapping[str, frozenset[str]]] = {
 
 _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
     'start_step': {'kind': ('QUEUED_TASK',)},
+    'start_steps': {'kind': ('QUEUED_TASK',)},
     'start_child': {'kind': ('CHILD_WORKFLOW',)},
 }
 """The members of an answer that hold fewer options for one operation than their shape has."""
@@ -211,15 +212,21 @@ def _step_outcomes_in(operation: str, answer: JsonObject) -> Iterator[JsonObject
                 yield outcome
 
 
-def _started_step_fits(operation: str, answer: JsonObject) -> bool:
+def _started_step_fits(operation: str, answer: Json) -> bool:
     """A started step has the run of its kind. A member with no value is left out."""
-    if operation not in ('start_step', 'start_child'):
+    if operation not in ('start_step', 'start_steps', 'start_child'):
         return True
     of_child = operation == 'start_child'
-    return (
-        (answer.get('child_workflow_run_id') is not None) == of_child
-        and (answer.get('task_run_id') is None) == of_child
+    steps = _started_steps(answer)
+    return bool(steps) and all(
+        (step.get('child_workflow_run_id') is not None) == of_child and (step.get('task_run_id') is None) == of_child
+        for step in steps
     )
+
+
+def _started_steps(answer: Json) -> list[JsonObject]:
+    """The steps of the answer of a start: one, or the list of `start_steps`."""
+    return [object_of(step) for step in answer] if isinstance(answer, list) else [object_of(answer)]
 
 
 def _states_fit(answer: Json) -> bool:

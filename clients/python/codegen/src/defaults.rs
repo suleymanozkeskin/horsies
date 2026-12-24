@@ -15,7 +15,9 @@ use horsies_core::check::{
     CHECK_TEXT_MAXIMUM_BYTES, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
 };
 use horsies_core::client::CLIENT_DEFAULTS;
-use horsies_core::host::{GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM, GRAPH_BLUEPRINT_DATA_VERSION};
+use horsies_core::host::{
+    BATCH_ITEM_MAXIMUM, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM, GRAPH_BLUEPRINT_DATA_VERSION,
+};
 use horsies_core::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
 use horsies_core::operations::wire::WIRE_META_MAXIMUM;
 use horsies_core::testing::wire::TEST_WIRE_META_MAXIMUM;
@@ -125,6 +127,7 @@ fn wire_bound_entries() -> Vec<ConstEntry> {
         int_const("MAX_VALUE_JSON_DEPTH", MAX_VALUE_JSON_DEPTH),
         int_const("KEY_TEXT_PLAIN_MAXIMUM", KEY_TEXT_PLAIN_MAXIMUM),
         int_const("MATCH_KEY_PLAIN_MAXIMUM", MATCH_KEY_PLAIN_MAXIMUM),
+        int_const("BATCH_ITEM_MAXIMUM", BATCH_ITEM_MAXIMUM),
         int_const("GRAPH_BLUEPRINT_DATA_VERSION", GRAPH_BLUEPRINT_DATA_VERSION),
         int_const(
             "GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM",

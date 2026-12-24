@@ -16,8 +16,8 @@ from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
 )
 from ._context import (
-    ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalArrival, SignalReceived, TimeReached, WaitAllMember,
-    WaitMember,
+    ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalArrival, SignalReceived, StepItem, TimeReached,
+    WaitAllMember, WaitMember,
 )
 from ._definitions import (
     DatabaseStepTask, Deadline, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue,
@@ -1016,6 +1016,12 @@ class WorkflowContext:
         end_hooks: Sequence[EndHook] = (),
     ) -> Pending[StepOutcome[T, E]]:
         """Starts a queued task step with no wait (`end_hooks` 0 to 8)."""
+    def start_steps[In, T, E](
+        self, task: Task[In, T, E], items: Sequence[StepItem[In]]
+    ) -> tuple[Pending[StepOutcome[T, E]], ...]:
+        """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
+        order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+        failed; the other items start."""
     def run_inline_step[In, T, E](
         self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
     ) -> StepOutcome[T, E]:
