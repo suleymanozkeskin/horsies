@@ -139,6 +139,19 @@ async fn insert_task_run(
     covered: &CoveredTaskRange,
     task_run_id: Uuid,
 ) {
+    let _inserted = try_insert_task_run(client, covered, task_run_id)
+        .await
+        .expect("insert task run into covered task range");
+}
+
+/// Tries to write the task run `task_run_id` of the class of `covered` into the
+/// table of the task runs. Gives the count of the written rows, or the refusal
+/// of the server.
+async fn try_insert_task_run(
+    client: &tokio_postgres::Client,
+    covered: &CoveredTaskRange,
+    task_run_id: Uuid,
+) -> Result<u64, tokio_postgres::Error> {
     client
         .execute(
             "INSERT INTO horsies.horsies_task_runs \
@@ -158,7 +171,54 @@ async fn insert_task_run(
             &[&task_run_id, &covered.retention_class_id],
         )
         .await
-        .expect("insert task run into covered task range");
+}
+
+/// The leaf of the task runs of retention class 1 for the day 2001-01-01, which
+/// the test of the leaf bounds covers
+/// ([`a_row_outside_its_range_is_refused_by_the_leaf_and_by_the_table`]). The day
+/// is fixed, so the name of the leaf is a constant: the scan of the partition
+/// seeds (`tests/partition_seed_guard.rs`) then reads the statement that names
+/// the leaf, and asks for its guard.
+const TASK_RUNS_LEAF_OF_THE_BOUND_TEST: &str = "horsies_task_runs_c1_20010101";
+
+/// An instant of the day of [`TASK_RUNS_LEAF_OF_THE_BOUND_TEST`].
+fn noon_of_the_bound_test_day() -> chrono::DateTime<Utc> {
+    NaiveDate::from_ymd_opt(2001, 1, 1)
+        .and_then(|day| day.and_hms_opt(12, 0, 0))
+        .expect("2001-01-01 12:00:00 is a time")
+        .and_utc()
+}
+
+/// Tries to write the task run `task_run_id` of the class of `covered` into the
+/// leaf [`TASK_RUNS_LEAF_OF_THE_BOUND_TEST`] by the name of the leaf, as a
+/// statement of the engine that names a leaf does. Gives the count of the
+/// written rows, or the refusal of the server.
+async fn try_insert_task_run_into_its_leaf(
+    client: &tokio_postgres::Client,
+    covered: &CoveredTaskRange,
+    task_run_id: Uuid,
+) -> Result<u64, tokio_postgres::Error> {
+    client
+        .execute(
+            &format!(
+                "INSERT INTO horsies.{TASK_RUNS_LEAF_OF_THE_BOUND_TEST} \
+                     (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
+                      key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
+                      trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
+                      step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, skipped_before, \
+                      priority, max_attempts, retention_class_id, origin, hook_index, fired_by, \
+                      deadline_scope, invocation, input, trace_carrier, key_text) \
+                 VALUES \
+                     ($1, NULL, NULL, NULL, $1, \
+                      NULL, NULL, NULL, NULL, \
+                      NULL, horsies.horsies_now(), horsies.horsies_now(), NULL, 1, 1, 1, \
+                      NULL, NULL, NULL, NULL, NULL, \
+                      50, 3, $2, 1, NULL, NULL, \
+                      NULL, 1, '\\x00'::bytea, NULL, NULL)"
+            ),
+            &[&task_run_id, &covered.retention_class_id],
+        )
+        .await
 }
 
 async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRange, run_id: Uuid) {
@@ -997,28 +1057,29 @@ async fn a_row_outside_its_range_is_refused_by_the_leaf_and_by_the_table() {
     let core = session_core_pool_for_test_url(pool.url(), 4);
     register_period_class(&pool, 1, 1, 14, 1).await;
 
-    let covered = covered_task_range(&core, 1, Utc::now()).await;
+    let covered = covered_task_range(&core, 1, noon_of_the_bound_test_day()).await;
     let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, 1, covered.lower_date).unwrap();
+    assert_eq!(
+        leaf.as_str(),
+        TASK_RUNS_LEAF_OF_THE_BOUND_TEST,
+        "the leaf of the covered day"
+    );
     assert_eq!(own_check_count(&pool, leaf.as_str()).await, 0, "{leaf}");
 
-    // A row inside the range: the leaf takes it.
+    // Rows inside the range: the table takes one, and the leaf takes one by its name.
     let client = crate::test_support::connect(pool.url()).await;
-    let inside = uuid_in_range(covered.lower_id, 1);
-    insert_task_run(&client, &covered, inside).await;
+    insert_task_run(&client, &covered, uuid_in_range(covered.lower_id, 1)).await;
+    let by_the_name_of_the_leaf =
+        try_insert_task_run_into_its_leaf(&client, &covered, uuid_in_range(covered.lower_id, 2))
+            .await
+            .expect("the leaf takes a row of its range");
+    assert_eq!(by_the_name_of_the_leaf, 1);
 
     // The same row under the first id above the range, written into the leaf itself.
-    let first_above = covered.upper_id.to_string();
-    let refused_by_the_leaf = client
-        .execute(
-            &format!(
-                "INSERT INTO horsies.{leaf} \
-                 SELECT (jsonb_populate_record(stored, jsonb_build_object('id', $2::text))).* \
-                 FROM horsies.{leaf} AS stored WHERE stored.id = $1"
-            ),
-            &[&inside, &first_above],
-        )
-        .await
-        .expect_err("the leaf takes no row above its range");
+    let refused_by_the_leaf =
+        try_insert_task_run_into_its_leaf(&client, &covered, covered.upper_id)
+            .await
+            .expect_err("the leaf takes no row above its range");
     let message = check_violation_message(&refused_by_the_leaf);
     assert!(
         message.contains("violates partition constraint"),
@@ -1026,17 +1087,8 @@ async fn a_row_outside_its_range_is_refused_by_the_leaf_and_by_the_table() {
     );
 
     // The same row under an id above every range, written into the table.
-    let above_every_range =
-        boundary_uuid(covered.upper_date + ChronoDuration::days(36_500)).to_string();
-    let refused_by_the_table = client
-        .execute(
-            &format!(
-                "INSERT INTO horsies.horsies_task_runs \
-                 SELECT (jsonb_populate_record(stored, jsonb_build_object('id', $2::text))).* \
-                 FROM horsies.{leaf} AS stored WHERE stored.id = $1"
-            ),
-            &[&inside, &above_every_range],
-        )
+    let above_every_range = boundary_uuid(covered.upper_date + ChronoDuration::days(36_500));
+    let refused_by_the_table = try_insert_task_run(&client, &covered, above_every_range)
         .await
         .expect_err("the table takes no row above every range");
     let message = check_violation_message(&refused_by_the_table);
@@ -1044,6 +1096,11 @@ async fn a_row_outside_its_range_is_refused_by_the_leaf_and_by_the_table() {
 
     core.close();
 }
+
+/// The feed leaf that covers position 1: the first leaf of the feed. Its name is
+/// a constant, so the scan of the partition seeds
+/// (`tests/partition_seed_guard.rs`) reads the statement that names it.
+const FIRST_FEED_LEAF: &str = "horsies_feed_events_p1";
 
 /// A new feed leaf has no CHECK of its own: `horsies_feed_make_leaf` drops
 /// the range CHECK after the attach. The partition bound holds the range,
@@ -1055,6 +1112,7 @@ async fn a_new_feed_leaf_keeps_no_check_and_refuses_a_position_outside_its_range
     let covered = covered_feed_leaf(&core, 1, 1_000).await;
     let leaf = covered.leaf_name.as_str();
 
+    assert_eq!(leaf, FIRST_FEED_LEAF, "the leaf that covers position 1");
     assert_eq!(own_check_count(&pool, leaf).await, 0, "{leaf}");
     assert_eq!(
         partition_bound_of(&pool, leaf).await,
@@ -1068,7 +1126,8 @@ async fn a_new_feed_leaf_keeps_no_check_and_refuses_a_position_outside_its_range
     let refused = client
         .execute(
             &format!(
-                "INSERT INTO horsies.{leaf} (position, xact_id, sequenced_at, event_count, events) \
+                "INSERT INTO horsies.{FIRST_FEED_LEAF} \
+                     (position, xact_id, sequenced_at, event_count, events) \
                  VALUES ($1, 1, horsies.horsies_now(), 1, '\\x00'::bytea)"
             ),
             &[&covered.upper_position],
