@@ -3170,26 +3170,6 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
         "app.repeat",
       );
     }
-
-    case "cancel_task_run":
-    case "cancel_workflow_run":
-    case "change_schedule":
-    case "create_schedule":
-    case "drain_worker":
-    case "fail_workflow_run":
-    case "fire_schedule":
-    case "move_workflow_to_version":
-    case "pause_queue":
-    case "pause_schedule":
-    case "pause_workflow_run":
-    case "remove_schedule":
-    case "request_workflow_end":
-    case "resume_queue":
-    case "resume_schedule":
-    case "resume_workflow_run":
-    case "set_max_open":
-    case "unblock_workflow_run":
-      throw new HorsiesDefect("app.repeat", `the repeat of ${repaired.call} is not a write that app.repeat takes`);
   }
 }
 
