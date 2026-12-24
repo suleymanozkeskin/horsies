@@ -4352,6 +4352,10 @@ export interface StepOptions<I, O, E> {
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
 }
+/** One item of `ctx.startSteps`: an input with the options of `ctx.startStep`. */
+export interface StepItem<I, O, E> extends StepOptions<I, O, E> {
+  readonly input: NoInfer<I>;
+}
 /** The options of a child step. */
 export interface ChildOptions<I, O, E, N extends RunEndReason> {
   readonly deadline?: Duration | undefined;
@@ -4382,6 +4386,13 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E>,
   ): Promise<Pending<StepOutcome<O, E>>>;
+  /** Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item order:
+   * pass them to `waitAllList`. An item that a full run limit or a passed deadline refuses is a step that failed; the
+   * other items start. */
+  startSteps<I, O, E>(
+    task: TaskDefinition<I, O, E>,
+    items: readonly StepItem<I, O, E>[],
+  ): Promise<readonly Pending<StepOutcome<O, E>>[]>;
   /** Runs a short task in the seat of the wake-up, with no queue round trip. It takes no deadline and no priority. */
   runInlineStep<I, O, E>(
     task: TaskDefinition<I, O, E>,

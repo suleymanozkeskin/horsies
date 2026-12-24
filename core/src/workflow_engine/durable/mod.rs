@@ -94,6 +94,10 @@ mod started_step_tests;
 #[cfg(test)]
 mod step_attempt_tests;
 #[cfg(test)]
+mod step_batch_count_tests;
+#[cfg(test)]
+mod step_batch_tests;
+#[cfg(test)]
 mod step_cancel_tests;
 #[cfg(test)]
 mod step_change_tests;
@@ -157,6 +161,7 @@ pub(crate) use database_step::{
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
 };
+pub use frontier::step_batch::{DurableTaskBatch, DurableTaskBatchItem};
 pub(crate) use frontier::{
     drive_hosted_wake_up, run_durable_wake_up, run_hosted_wake_up, DurableContext,
     DurableRunOptions, DurableTurnEnd, KeptFront, RunEndNote,

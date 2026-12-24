@@ -353,6 +353,30 @@ class Pending[A](WaitAllMember[A]):
 
 
 @final
+class StepItem[In]:
+    """One item of `ctx.start_steps`: an input with the options of `ctx.start_step` (`end_hooks` 0 to 8)."""
+
+    __slots__ = ('_input', '_deadline', '_priority', '_end_hooks')
+    _input: In
+    _deadline: Deadline | None
+    _priority: int | None
+    _end_hooks: tuple[EndHook, ...]
+
+    def __init__(
+        self,
+        input: In,
+        *,
+        deadline: Deadline | None = None,
+        priority: int | None = None,
+        end_hooks: Sequence[EndHook] = (),
+    ) -> None:
+        self._input = input
+        self._deadline = deadline
+        self._priority = priority
+        self._end_hooks = tuple(end_hooks)
+
+
+@final
 class ChildPending[A, R](Pending[A]):
     """A started child workflow run that is not waited for yet; `run` is the child's typed run ref. Pass it to
     `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`.

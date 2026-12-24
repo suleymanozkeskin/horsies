@@ -108,10 +108,15 @@ class _PreFaultSetupError(RuntimeError):
 
 
 def _acquire_tasks_exclusive_lock(db_url: str) -> psycopg.Connection[Any]:
-    """Open a dedicated transaction holding ``ACCESS EXCLUSIVE`` on ``horsies.horsies_task_runs``."""
+    """Open a dedicated transaction holding ``ACCESS EXCLUSIVE`` on ``horsies.horsies_task_runs``.
+
+    The transaction stays idle for longer than the deadline of a send, so it turns off the
+    ``idle_in_transaction_session_timeout`` that the fault database sets for every session.
+    """
     conn = psycopg.connect(db_url, autocommit=False, connect_timeout=5)
     try:
         with conn.cursor() as cur:
+            cur.execute('SET LOCAL idle_in_transaction_session_timeout = 0')
             cur.execute('LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE')
     except BaseException:
         conn.close()
