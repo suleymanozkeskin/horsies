@@ -227,6 +227,12 @@ fn each_registry_conflict_with_the_stored_definitions_has_its_own_deploy_code() 
             DeployCode::TaskRunLimitConflict,
         ),
         (
+            RegistrationError::RunLimitWaitCycle {
+                cycle: "l1 -> l2; l2 -> l1".to_owned(),
+            },
+            DeployCode::RunLimitWaitCycleWithAnotherBuild,
+        ),
+        (
             RegistrationError::WorkflowFormConflict {
                 workflow_name: "w".to_owned(),
                 stored: crate::broker::registries::WorkflowForm::Graph,

@@ -230,6 +230,9 @@ pub struct WorkerClaimTurn {
     pub moved_to_isolated_route: usize,
     pub missing_body_task_name_ids: Vec<i32>,
     pub codec_refused_task_run_ids: Vec<Uuid>,
+    /// The task runs whose stored record cannot be read
+    /// ([`ClaimPassOutcome::unreadable_task_run_ids`]).
+    pub unreadable_task_run_ids: Vec<Uuid>,
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
     /// The claims that the turn settled with nothing to run and nothing that is
     /// due again at once ([`ClaimPassOutcome::settled_without_dispatch`]).
@@ -1009,6 +1012,7 @@ impl WorkerCoordinator {
             moved_to_isolated_route: pass.moved_to_isolated_route,
             missing_body_task_name_ids: pass.missing_body_task_name_ids,
             codec_refused_task_run_ids: pass.codec_refused_task_run_ids,
+            unreadable_task_run_ids: pass.unreadable_task_run_ids,
             missing_leaf_task_run_ids: pass.missing_leaf_task_run_ids,
             settled_without_dispatch: pass.settled_without_dispatch,
             worker_live: pass.worker_live,
