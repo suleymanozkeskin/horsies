@@ -979,7 +979,7 @@ mod tests {
         let definitions = crate::Definitions::new()
             .durable_function::<crate::workflow_attribute_tests::DeepBody>();
         let (status, _, stderr) = ran(&app(crate::check(&definitions)), "check");
-        assert_eq!(status, 2, "{stderr}");
+        assert_eq!(status, 8, "{stderr}");
         assert!(
             stderr.contains("BODY_SCAN_BOUND_REACHED (workflow deep_body version 1): the scan stopped at a group nested deeper than 128; the rest of the body is not scanned\n"),
             "{stderr}"
