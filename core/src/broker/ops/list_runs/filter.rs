@@ -267,8 +267,9 @@ fn validate_workflow_target(target: &WorkflowTarget) -> Result<(), RunFilterErro
 pub enum RunListCursor {
     /// After a run of an id-ordered list.
     RunId { run_id: Uuid, class: i16 },
-    /// After a run of a list of ended runs: by end position.
+    /// After a run of a list of ended runs: by end time, then by end position.
     EndedRun {
+        ended_at: DateTime<Utc>,
         end_position: i64,
         run_id: Uuid,
         class: i16,
@@ -296,11 +297,13 @@ impl RunListCursor {
         match self {
             Self::RunId { run_id, class } => push_id(&mut payload, CursorTag::Id, run_id, class),
             Self::EndedRun {
+                ended_at,
                 end_position,
                 run_id,
                 class,
             } => {
                 payload.push(CursorTag::End as u8);
+                payload.extend_from_slice(&ended_at.timestamp_micros().to_be_bytes());
                 payload.extend_from_slice(&end_position.to_be_bytes());
                 payload.extend_from_slice(run_id.as_bytes());
                 payload.extend_from_slice(&class.to_be_bytes());
@@ -344,6 +347,12 @@ impl RunListCursor {
                 class: reader.read_i16()?,
             },
             tag if tag == CursorTag::End as u8 => Self::EndedRun {
+                ended_at: DateTime::<Utc>::from_timestamp_micros(reader.read_i64()?).ok_or(
+                    TextFormError::Malformed {
+                        expected: TextFormKind::PageCursor,
+                        reason: "the end time of a run list cursor is out of range",
+                    },
+                )?,
                 end_position: reader.read_i64()?,
                 run_id: reader.read_uuid()?,
                 class: reader.read_i16()?,

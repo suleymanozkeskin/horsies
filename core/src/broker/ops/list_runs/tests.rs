@@ -469,6 +469,8 @@ fn every_cursor_round_trips_through_its_text_form() {
     for cursor in [
         RunListCursor::RunId { run_id, class: 3 },
         RunListCursor::EndedRun {
+            ended_at: chrono::DateTime::from_timestamp_micros(1_750_000_000_123_456)
+                .expect("a time"),
             end_position: 9_000_000_000,
             run_id,
             class: 5,
@@ -604,13 +606,13 @@ async fn ids_page_by_page(pool: &crate::db::CorePool, filter: &RunFilter) -> Vec
 /// The highest place of a list by id, as SQL values: the run and the class.
 const TOP: &str = "'ffffffff-ffff-ffff-ffff-ffffffffffff', 32767::int2";
 
-/// The rows that one run of `statement` with `values` reads and then leaves out,
-/// by the generic plan that every statement of a pool gets.
-async fn rows_left_out(
+/// The plan of one run of `statement` with `values`, line by line, by the generic
+/// plan that every statement of a pool gets.
+async fn plan_of_page(
     client: &tokio_postgres::Client,
     statement: &TypedStatement,
     values: &str,
-) -> i64 {
+) -> Vec<String> {
     let types: Vec<&str> = statement
         .parameter_types()
         .iter()
@@ -627,7 +629,9 @@ async fn rows_left_out(
         .expect("prepare the list");
     let plan = client
         .query(
-            &format!("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE list_page ({values})"),
+            &format!(
+                "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE list_page ({values})"
+            ),
             &[],
         )
         .await
@@ -636,12 +640,39 @@ async fn rows_left_out(
         .batch_execute("DEALLOCATE list_page")
         .await
         .expect("forget the list");
-    plan.iter()
-        .filter_map(|row| {
-            let line: &str = row.get(0);
-            line.trim().strip_prefix("Rows Removed by Filter: ")
-        })
+    plan.iter().map(|row| row.get(0)).collect()
+}
+
+/// The rows that a page reads and then leaves out.
+async fn rows_left_out(
+    client: &tokio_postgres::Client,
+    statement: &TypedStatement,
+    values: &str,
+) -> i64 {
+    plan_of_page(client, statement, values)
+        .await
+        .iter()
+        .filter_map(|line| line.trim().strip_prefix("Rows Removed by Filter: "))
         .map(|rows| rows.parse::<i64>().expect("a count of rows"))
+        .sum()
+}
+
+/// The shared buffers that a page reads: the entries that an index scan passes
+/// over show here, and in no count of rows.
+async fn buffers_read(
+    client: &tokio_postgres::Client,
+    statement: &TypedStatement,
+    values: &str,
+) -> i64 {
+    let plan = plan_of_page(client, statement, values).await;
+    let of_the_page = plan
+        .iter()
+        .find_map(|line| line.trim().strip_prefix("Buffers: shared "))
+        .expect("the buffers of the whole plan");
+    of_the_page
+        .split([' ', ','])
+        .filter_map(|part| part.strip_prefix("hit=").or(part.strip_prefix("read=")))
+        .map(|count| count.parse::<i64>().expect("a count of buffers"))
         .sum()
 }
 

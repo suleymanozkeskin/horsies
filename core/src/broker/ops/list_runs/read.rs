@@ -74,6 +74,7 @@ struct PageRows {
 
 struct KeyedSummary {
     summary: RunSummary,
+    key_time: Option<DateTime<Utc>>,
     key_xact: Option<i64>,
     key_seq: Option<i32>,
 }
@@ -155,13 +156,6 @@ fn name_of_workflow(target: &WorkflowTarget) -> (Option<String>, Option<i16>) {
     }
 }
 
-fn before_of(before: RunsBefore) -> Option<DateTime<Utc>> {
-    match before {
-        RunsBefore::NoBound => None,
-        RunsBefore::Before(at) => Some(at),
-    }
-}
-
 /// A place in a list that is ordered by the run id and the retention class,
 /// newest first. A page holds the runs below its place.
 type RunPlace = (Uuid, i16);
@@ -197,6 +191,7 @@ async fn fetch(
         if let Some(summary) = decode_summary(statement, row)? {
             decoded.push(KeyedSummary {
                 summary,
+                key_time: column(row, statement, "key_time")?,
                 key_xact: column(row, statement, "key_xact")?,
                 key_seq: column(row, statement, "key_seq")?,
             });
@@ -257,6 +252,12 @@ fn after_id(keyed: &KeyedSummary) -> RunListCursor {
 
 fn after_end(keyed: &KeyedSummary) -> RunListCursor {
     RunListCursor::EndedRun {
+        ended_at: keyed.key_time.unwrap_or_else(|| {
+            panic!(
+                "run {} of a list of ended runs has no end time",
+                subject_id(keyed)
+            )
+        }),
         end_position: keyed.key_xact.unwrap_or_else(|| {
             panic!(
                 "run {} of a list of ended runs has no end position",
@@ -405,18 +406,31 @@ async fn open_workflow_runs(
     ))
 }
 
-/// The end position, the run and the class below which a page of an ended list
-/// starts.
+/// A place in a list of ended runs: the end time, the end position, the run and
+/// the class. A page holds the runs below its place.
+type EndPlace = (DateTime<Utc>, i64, Uuid, i16);
+
+/// The place below which a page of an ended list starts: after its cursor, and
+/// before its time bound.
 ///
 /// Errors: a cursor of another list.
-fn ended_place(after: Option<RunListCursor>) -> Result<(i64, Uuid, i16), ListRunsError> {
+fn ended_place(
+    after: Option<RunListCursor>,
+    before: RunsBefore,
+) -> Result<EndPlace, ListRunsError> {
+    let above_every_end = (DateTime::<Utc>::MAX_UTC, i64::MAX, Uuid::max(), i16::MAX);
+    let bound = match before {
+        RunsBefore::NoBound => above_every_end,
+        RunsBefore::Before(at) => (at, i64::MIN, Uuid::nil(), i16::MIN),
+    };
     match after {
-        None => Ok((i64::MAX, Uuid::max(), i16::MAX)),
+        None => Ok(bound),
         Some(RunListCursor::EndedRun {
+            ended_at,
             end_position,
             run_id,
             class,
-        }) => Ok((end_position, run_id, class)),
+        }) => Ok(bound.min((ended_at, end_position, run_id, class))),
         Some(
             RunListCursor::RunId { .. }
             | RunListCursor::Step { .. }
@@ -433,15 +447,14 @@ async fn ended_task_runs(
     ends: &Wanted<RunEndKind>,
     before: RunsBefore,
 ) -> Result<RunPage, ListRunsError> {
-    let (end_position, run, class) = ended_place(request.after)?;
+    let (ended_at, end_position, run, class) = ended_place(request.after, before)?;
     let outcomes: Vec<i16> = ends.as_slice().iter().map(|end| end.to_db_code()).collect();
-    let (name, before) = (name_of_task(target), before_of(before));
-    let limit = fetch_rows(request);
+    let (name, limit) = (name_of_task(target), fetch_rows(request));
     let bound = ENDED_TASK_RUNS
         .bind()
         .value(&name)
         .value(&outcomes)
-        .value(&before)
+        .value(&ended_at)
         .value(&end_position)
         .value(&run)
         .value(&class)
@@ -472,21 +485,21 @@ async fn ended_workflow_runs(
     target: &WorkflowTarget,
     wanted: EndedWorkflows<'_>,
 ) -> Result<RunPage, ListRunsError> {
-    let (end_position, run, class) = ended_place(request.after)?;
+    let (ended_at, end_position, run, class) = ended_place(request.after, wanted.before)?;
     let states = ended_state_codes(|end| wanted.ends.as_slice().contains(&end));
     let children = match wanted.children {
         ChildRuns::Included => true,
         ChildRuns::LeftOut => false,
     };
     let (name, version) = name_of_workflow(target);
-    let (before, limit) = (before_of(wanted.before), fetch_rows(request));
+    let limit = fetch_rows(request);
     let bound = ENDED_WORKFLOW_RUNS
         .bind()
         .value(&name)
         .value(&version)
         .value(&states)
         .value(&children)
-        .value(&before)
+        .value(&ended_at)
         .value(&end_position)
         .value(&run)
         .value(&class)

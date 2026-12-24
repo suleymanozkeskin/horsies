@@ -1166,7 +1166,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 20.
 
 Indexes:
 
-- `horsies_task_run_ends_not_completed`: `(task_name_id, outcome, xact_id, task_run_id)` where `((error_code_id IS NOT NULL) AND (origin <> 4))`
+- `horsies_task_run_ends_by_end_time`: `(task_name_id, outcome, ended_at, xact_id, task_run_id)` where `(origin <> 4)`
 
 #### `horsies_task_run_output`
 
@@ -1334,7 +1334,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 
 Indexes:
 
-- `horsies_workflow_runs_ended`: `(workflow_version_id, state, ended_xact_id, id)` where `((ended_xact_id IS NOT NULL) AND (origin <> 3))`
+- `horsies_workflow_runs_ended`: `(workflow_version_id, state, ((origin = 3)), ended_at, ended_xact_id, id)` where `(ended_xact_id IS NOT NULL)`
 - `horsies_workflow_runs_fires`: `(schedule_name_id, id)` where `(origin = 2)`
 - `horsies_workflow_runs_open`: `(workflow_version_id, id)` where `(ended_at IS NULL)`
 - `horsies_workflow_runs_reruns`: `(rerun_of_workflow_run_id)` where `(rerun_of_workflow_run_id IS NOT NULL)`

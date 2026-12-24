@@ -6,7 +6,7 @@
 //! or, for an empty page, one row of NULLs beside the feed position. Every
 //! row carries the same columns, so one decoder reads every list.
 //!
-//! The columns after `feed_position`: `phase`, `key_xact`, `key_seq` (the
+//! The columns after `feed_position`: `key_time`, `key_xact`, `key_seq` (the
 //! keyset of the driver; NULL where a list has none), `kind` (1 task run, 2
 //! workflow run), `run_id`, `class`, `name`, `version`, `sent_at`,
 //! `task_live_state`, `task_end_outcome`, `wf_state`, `form` (the stored form
@@ -26,7 +26,7 @@ macro_rules! position {
 macro_rules! task_tail {
     () => {
         ", page AS ( \
-             SELECT d.phase, d.key_xact, d.key_seq, 1::smallint AS kind, t.id AS run_id, \
+             SELECT d.key_time, d.key_xact, d.key_seq, 1::smallint AS kind, t.id AS run_id, \
                     t.retention_class_id AS class, tn.name AS name, NULL::smallint AS version, \
                     t.sent_at AS sent_at, q.state AS task_live_state, \
                     e.outcome AS task_end_outcome, NULL::smallint AS wf_state, \
@@ -47,7 +47,7 @@ macro_rules! task_tail {
 macro_rules! workflow_tail {
     () => {
         ", page AS ( \
-             SELECT d.phase, d.key_xact, d.key_seq, 2::smallint AS kind, w.id AS run_id, \
+             SELECT d.key_time, d.key_xact, d.key_seq, 2::smallint AS kind, w.id AS run_id, \
                     w.retention_class_id AS class, wf.name AS name, v.version AS version, \
                     w.started_at AS sent_at, NULL::smallint AS task_live_state, \
                     NULL::smallint AS task_end_outcome, w.state AS wf_state, \
@@ -67,8 +67,8 @@ macro_rules! workflow_tail {
 macro_rules! finish {
     () => {
         " SELECT pos.feed_position, page.* FROM pos LEFT JOIN page ON true \
-          ORDER BY page.phase, page.key_xact DESC NULLS LAST, page.key_seq, \
-                   page.run_id DESC, page.class DESC"
+          ORDER BY page.key_time DESC NULLS LAST, page.key_xact DESC NULLS LAST, \
+                   page.key_seq, page.run_id DESC, page.class DESC"
     };
 }
 
@@ -109,7 +109,7 @@ pub(super) static OPEN_TASK_RUNS: TypedStatement = TypedStatement::new(
     concat!(
         position!(),
         "d AS ( \
-           SELECT NULL::smallint AS phase, u.run_id, u.class, NULL::bigint AS key_xact, \
+           SELECT NULL::timestamptz AS key_time, u.run_id, u.class, NULL::bigint AS key_xact, \
                   NULL::integer AS key_seq \
            FROM (",
         open_entries!("true", "$2"),
@@ -135,34 +135,37 @@ pub(super) static OPEN_TASK_RUNS: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The ended task runs that are not the runs of steps, by end position, the
-/// last end first. `$1` name, `$2` outcomes (stored codes), `$3` the time before
-/// which a run ended, `$4` to `$6` the end position, the run and the class below
-/// which the page starts, `$7` rows. Each outcome of each task is one range by
-/// end position.
+/// The ended task runs that are not the runs of steps, by end time, the last
+/// end first; the end position and the run part equal times. `$1` name, `$2`
+/// outcomes (stored codes), `$3` to `$6` the end time, the end position, the run
+/// and the class below which the page starts, `$7` rows. Each outcome of each
+/// task is one range of `horsies_task_run_ends_by_end_time`. The start is always
+/// given, because the planner takes no index range from a parameter that can be
+/// NULL; a time bound of the caller is a start too.
 pub(super) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_ended_task_runs",
     concat!(
         position!(),
         "d AS ( \
-           SELECT NULL::smallint AS phase, ended.task_run_id AS run_id, \
+           SELECT ended.ended_at AS key_time, ended.task_run_id AS run_id, \
                   ended.retention_class_id AS class, ended.xact_id AS key_xact, \
                   NULL::integer AS key_seq \
            FROM horsies.horsies_task_names n \
            CROSS JOIN unnest($2::smallint[]) AS o(outcome) \
            CROSS JOIN LATERAL ( \
-             SELECT e.task_run_id, e.retention_class_id, e.xact_id \
+             SELECT e.task_run_id, e.retention_class_id, e.xact_id, e.ended_at \
              FROM horsies.horsies_task_run_ends e \
              WHERE e.task_name_id = n.task_name_id AND e.outcome = o.outcome \
                AND e.origin <> 4 \
-               AND ($3::timestamptz IS NULL OR e.ended_at < $3) \
-               AND (e.xact_id, e.task_run_id, e.retention_class_id) \
-                   < ($4::bigint, $5::uuid, $6::smallint) \
-             ORDER BY e.xact_id DESC, e.task_run_id DESC, e.retention_class_id DESC \
+               AND (e.ended_at, e.xact_id, e.task_run_id, e.retention_class_id) \
+                   < ($3::timestamptz, $4::bigint, $5::uuid, $6::smallint) \
+             ORDER BY e.ended_at DESC, e.xact_id DESC, e.task_run_id DESC, \
+                      e.retention_class_id DESC \
              LIMIT $7::bigint \
            ) ended \
            WHERE ($1::text IS NULL OR n.name = $1) \
-           ORDER BY ended.xact_id DESC, ended.task_run_id DESC, ended.retention_class_id DESC \
+           ORDER BY ended.ended_at DESC, ended.xact_id DESC, ended.task_run_id DESC, \
+                    ended.retention_class_id DESC \
            LIMIT $7::bigint \
          )",
         task_tail!(),
@@ -179,17 +182,17 @@ pub(super) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The ended workflow runs, by end position, the last end first. `$1` name,
-/// `$2` version, `$3` ended states (stored codes), `$4` whether the child runs
-/// are in the list, `$5` the time before which a run ended, `$6` to `$8` the end
-/// position, the run and the class below which the page starts, `$9` rows. The
-/// child runs and the other runs of a state are one range each.
+/// The ended workflow runs, ordered as [`ENDED_TASK_RUNS`]. `$1` name, `$2`
+/// version, `$3` ended states (stored codes), `$4` whether the child runs are in
+/// the list, `$5` to `$8` the end time, the end position, the run and the class
+/// below which the page starts, `$9` rows. The child runs and the other runs of a
+/// state are one range each of `horsies_workflow_runs_ended`.
 pub(super) static ENDED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_ended_workflow_runs",
     concat!(
         position!(),
         "d AS ( \
-           SELECT NULL::smallint AS phase, ended.id AS run_id, \
+           SELECT ended.ended_at AS key_time, ended.id AS run_id, \
                   ended.retention_class_id AS class, ended.ended_xact_id AS key_xact, \
                   NULL::integer AS key_seq \
            FROM horsies.horsies_workflow_versions v \
@@ -197,20 +200,21 @@ pub(super) static ENDED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
            CROSS JOIN unnest($3::smallint[]) AS o(state) \
            CROSS JOIN (VALUES (false), (true)) AS c(is_child) \
            CROSS JOIN LATERAL ( \
-             SELECT w.id, w.retention_class_id, w.ended_xact_id \
+             SELECT w.id, w.retention_class_id, w.ended_xact_id, w.ended_at \
              FROM horsies.horsies_workflow_runs w \
              WHERE w.workflow_version_id = v.workflow_version_id AND w.state = o.state \
                AND w.ended_xact_id IS NOT NULL AND (w.origin = 3) = c.is_child \
-               AND ($5::timestamptz IS NULL OR w.ended_at < $5) \
-               AND (w.ended_xact_id, w.id, w.retention_class_id) \
-                   < ($6::bigint, $7::uuid, $8::smallint) \
-             ORDER BY w.ended_xact_id DESC, w.id DESC, w.retention_class_id DESC \
+               AND (w.ended_at, w.ended_xact_id, w.id, w.retention_class_id) \
+                   < ($5::timestamptz, $6::bigint, $7::uuid, $8::smallint) \
+             ORDER BY w.ended_at DESC, w.ended_xact_id DESC, w.id DESC, \
+                      w.retention_class_id DESC \
              LIMIT $9::bigint \
            ) ended \
            WHERE ($1::text IS NULL OR f.name = $1) \
              AND ($2::smallint IS NULL OR v.version = $2) \
              AND ($4::boolean OR NOT c.is_child) \
-           ORDER BY ended.ended_xact_id DESC, ended.id DESC, ended.retention_class_id DESC \
+           ORDER BY ended.ended_at DESC, ended.ended_xact_id DESC, ended.id DESC, \
+                    ended.retention_class_id DESC \
            LIMIT $9::bigint \
          )",
         workflow_tail!(),
@@ -242,7 +246,7 @@ pub(super) static STEPS_OF: TypedStatement = TypedStatement::new(
     concat!(
         position!(),
         "d AS ( \
-           SELECT NULL::smallint AS phase, s.task_run_id AS run_id, \
+           SELECT NULL::timestamptz AS key_time, s.task_run_id AS run_id, \
                   s.retention_class_id AS class, NULL::bigint AS key_xact, \
                   s.step_seq AS key_seq \
            FROM horsies.horsies_workflow_run_steps s \
@@ -270,7 +274,7 @@ pub(super) static CHILDREN_OF: TypedStatement = TypedStatement::new(
     concat!(
         position!(),
         "d AS ( \
-           SELECT NULL::smallint AS phase, s.child_workflow_run_id AS run_id, \
+           SELECT NULL::timestamptz AS key_time, s.child_workflow_run_id AS run_id, \
                   s.retention_class_id AS class, NULL::bigint AS key_xact, \
                   s.step_seq AS key_seq \
            FROM horsies.horsies_workflow_run_steps s \
@@ -296,7 +300,7 @@ pub(super) static TASK_RERUNS: TypedStatement = TypedStatement::new(
     concat!(
         position!(),
         "d AS ( \
-           SELECT NULL::smallint AS phase, t.id AS run_id, t.retention_class_id AS class, \
+           SELECT NULL::timestamptz AS key_time, t.id AS run_id, t.retention_class_id AS class, \
                   NULL::bigint AS key_xact, NULL::integer AS key_seq \
            FROM horsies.horsies_task_runs t \
            WHERE t.rerun_of_task_run_id = $1 \
@@ -322,7 +326,7 @@ pub(super) static WORKFLOW_RERUNS: TypedStatement = TypedStatement::new(
     concat!(
         position!(),
         "d AS ( \
-           SELECT NULL::smallint AS phase, w.id AS run_id, w.retention_class_id AS class, \
+           SELECT NULL::timestamptz AS key_time, w.id AS run_id, w.retention_class_id AS class, \
                   NULL::bigint AS key_xact, NULL::integer AS key_seq \
            FROM horsies.horsies_workflow_runs w \
            WHERE w.rerun_of_workflow_run_id = $1 \
@@ -373,7 +377,7 @@ pub(super) static OPEN_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
     concat!(
         position!(),
         "d AS ( \
-           SELECT NULL::smallint AS phase, newest.id AS run_id, \
+           SELECT NULL::timestamptz AS key_time, newest.id AS run_id, \
                   newest.retention_class_id AS class, NULL::bigint AS key_xact, \
                   NULL::integer AS key_seq \
            FROM horsies.horsies_workflow_versions v \
