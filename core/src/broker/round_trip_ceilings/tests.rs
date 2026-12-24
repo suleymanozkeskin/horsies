@@ -396,6 +396,49 @@ async fn the_input_read_of_a_plain_attempt_stays_within_its_ceiling() {
     within("input read, plain", count, INPUT_READ_PLAIN);
 }
 
+/// The input reads of one connection in a test that counts its prepares.
+const INPUT_READS: usize = 5;
+
+/// Sends, claims and reads the input of [`INPUT_READS`] plain attempts, one
+/// after the other, with the reads on `reader`. The id of each run is of the
+/// clock of the database, which the test moves: so the run is in the leaf of
+/// that clock.
+async fn read_plain_inputs_on(fx: &TaskSendFixture, reader: &CorePool) {
+    for _ in 0..INPUT_READS {
+        let route = route_of(fx, "default", 50).await;
+        let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let sent = send_item(fx, &item).await;
+        let attempt = claim_one_of(fx, route).await;
+        assert_eq!(attempt.task_run_id, sent);
+        let read = read_task_run_inputs(reader, LOG, &[TaskRunInputKey::of_claimed(&attempt)])
+            .await
+            .expect("read");
+        assert!(read.found.contains_key(&attempt.task_run_id));
+    }
+}
+
+/// The input read names the leaf of its task runs, and a connection holds it
+/// prepared for the leaf. The reads of five jobs on one leaf send one Parse:
+/// the first one, as a round trip of its own. The first read on the leaf of
+/// the next day sends one more. A count of Parse messages: an automatic
+/// ANALYZE makes a session plan again, and it sends no Parse.
+#[tokio::test]
+async fn the_input_read_is_prepared_once_for_a_connection_and_a_leaf() {
+    let fx = TaskSendFixture::new().await;
+    let one_connection = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 1);
+
+    read_plain_inputs_on(&fx, &one_connection).await;
+    assert_eq!(one_connection.leaf_statements_prepared(), 1);
+
+    let _next_day = fx.advance_clock(Duration::from_secs(24 * 60 * 60)).await;
+    fx.ensure_coverage_now().await;
+    read_plain_inputs_on(&fx, &one_connection).await;
+    assert_eq!(one_connection.leaf_statements_prepared(), 2);
+
+    one_connection.close();
+}
+
 #[tokio::test]
 async fn the_begin_of_a_plain_attempt_stays_within_its_ceiling() {
     let fx = TaskSendFixture::new().await;
