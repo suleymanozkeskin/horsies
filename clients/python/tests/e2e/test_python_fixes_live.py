@@ -318,7 +318,9 @@ async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refus
     # guarantee: K4
     assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), f'refusal of the member that the type does not name: {refused}'
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
-    assert 'note' in refused.reason.detail, refused.reason.detail
+    # The text names the place of the member and not its name, which is a part of the value.
+    assert '[entry 1]: the member is not named by its type' in refused.reason.detail, refused.reason.detail
+    assert 'note' not in refused.reason.detail, refused.reason.detail
     assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
     assert isinstance(ended_before, horsies.Found) and ended_before.value.items == (), ended_before
     assert ended == horsies.Completed('seat:4'), ended
@@ -344,7 +346,8 @@ async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refuse
     # guarantee: K4
     assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
-    assert 'line.note' in refused.reason.detail, refused.reason.detail
+    assert 'line[entry 1]: the member is not named by its type' in refused.reason.detail, refused.reason.detail
+    assert 'note' not in refused.reason.detail, refused.reason.detail
     assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
     assert isinstance(ended_before, horsies.Found) and ended_before.value.items == (), ended_before
     assert isinstance(ended, horsies.Completed), ended
