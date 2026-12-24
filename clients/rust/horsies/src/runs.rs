@@ -431,7 +431,7 @@ pub trait RunRef:
         OpsFail = <Self as RunRef>::Error,
         OpsEnd = <Self as RunRef>::EndReason,
         OpsCode = <Self as RunRef>::StateCode,
-        OpsFacts = <Self as RunRef>::State,
+        OpsFacts = <Self as RunRef>::Facts,
         OpsHow = <Self as RunRef>::CancelHow,
         OpsCancel = <Self as RunRef>::CancelReason,
         OpsChangeEnd = <Self as RunRef>::ChangeOfEndReason,
