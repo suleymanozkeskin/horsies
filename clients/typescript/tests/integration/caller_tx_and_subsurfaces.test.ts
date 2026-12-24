@@ -1116,7 +1116,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(fTaskRuns.items.length >= 1);
 
         const fWfRuns = assertOk(
-          await rt.app.ops.listRuns(RunFilter.workflowRuns({ workflow: parentWf }), { pageSize: 20 }),
+          await rt.app.ops.listRuns(RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: parentWf }), { pageSize: 20 }),
         );
 
         assert.ok(fWfRuns.items.length >= 2);

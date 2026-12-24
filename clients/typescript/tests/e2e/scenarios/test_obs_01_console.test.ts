@@ -855,7 +855,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         return row.run;
       };
 
-      const every = await listed(H.RunFilter.workflowRuns(), 2);
+      const every = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED" }), 2);
 
       assert.equal(every.length, workflowIds.length, JSON.stringify(every));
       assert.ok(
@@ -870,21 +870,19 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       ]);
 
       for (const [kind, expected] of byEnd) {
-        const rows = await listed(H.RunFilter.workflowRuns({ end: kind }));
+        const rows = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", ends: [kind] }));
 
         assert.ok(helpersH.sameIdSet(rows.map(workflowIdOf), expected), `${kind}: ${JSON.stringify(rows)}`);
       }
 
-      for (const state of ["ACTIVE", "PAUSED", "QUARANTINED"] as const) {
-        assert.deepEqual(await listed(H.RunFilter.workflowRuns({ state })), [], state);
-      }
+      assert.deepEqual(await listed(H.RunFilter.openWorkflowRuns()), []);
 
       for (const [definition, expected] of [
         [prog.fulfilOrder, [...[...orders.values()].map((run) => run.id), topOrder.id]],
         [prog.packOrder, [...[...packGraphs.values()].map((run) => run.id), topGraph.id]],
         [prog.fulfilBatch, [root.id]],
       ] as const) {
-        const rows = await listed(H.RunFilter.workflowRuns({ workflow: definition as never }));
+        const rows = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: definition as never }));
 
         assert.ok(helpersH.sameIdSet(rows.map(workflowIdOf), expected), JSON.stringify(rows));
       }
@@ -923,7 +921,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       assert.deepEqual(stepsOfO1.map((row) => row.name), ["cmp01_reserve_stock", "cmp01_ship_order"], JSON.stringify(stepsOfO1));
       assert.deepEqual(await listed(H.RunFilter.rerunsOf(root)), []);
       // `before` cuts at a database time between the batch and the two runs that the caller made after it.
-      const older = (await listed(H.RunFilter.workflowRuns({ before: betweenTheGroups }))).map(workflowIdOf);
+      const older = (await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", before: betweenTheGroups }))).map(workflowIdOf);
       const batchIds = workflowIds.filter((id) => !invariants.isSameId(id, topOrder.id) && !invariants.isSameId(id, topGraph.id));
 
       // guarantee: E01p
@@ -933,7 +931,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       const later = await databaseTime(app);
 
       // guarantee: E01p
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.workflowRuns({ before: later }))).map(workflowIdOf), workflowIds), "run list before a time");
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", before: later }))).map(workflowIdOf), workflowIds), "run list before a time");
       // guarantee: E01p
       assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, before: later }))).map(taskIdOf), [topTask.id]), "run list before a time");
 

@@ -230,20 +230,18 @@ async function waitHookRuns(
 }
 
 async function noOpenWorkflowRun(app: H.Horsies): Promise<true | undefined> {
-  for (const code of ["ACTIVE", "ENDING"] as const) {
-    const found = await app.ops.listRuns(H.RunFilter.workflowRuns({ state: code }), {
-      pageSize: invariants.PAGE_SIZE,
-    });
+  const found = await app.ops.listRuns(H.RunFilter.openWorkflowRuns({ states: ["ACTIVE", "ENDING"] }), {
+    pageSize: invariants.PAGE_SIZE,
+  });
 
-    assert.equal(found.kind, "FOUND", JSON.stringify(found));
+  assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
-    if (found.kind !== "FOUND") {
-      throw new Error(JSON.stringify(found));
-    }
+  if (found.kind !== "FOUND") {
+    throw new Error(JSON.stringify(found));
+  }
 
-    if (found.value.items.length > 0) {
-      return undefined;
-    }
+  if (found.value.items.length > 0) {
+    return undefined;
   }
 
   return true;

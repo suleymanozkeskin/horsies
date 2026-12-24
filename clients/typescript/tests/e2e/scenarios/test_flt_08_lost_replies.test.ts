@@ -111,25 +111,27 @@ async function listedTaskRuns(app: H.Horsies): Promise<H.TaskRunId[]> {
 }
 
 async function listedWorkflowRuns(app: H.Horsies): Promise<H.WorkflowRunId[]> {
-  const found = await app.ops.listRuns(H.RunFilter.workflowRuns(), { pageSize: LIST_PAGE });
+  const ids = new Map<string, H.WorkflowRunId>();
 
-  assert.equal(found.kind, "FOUND", JSON.stringify(found));
+  for (const filter of [H.RunFilter.openWorkflowRuns(), H.RunFilter.endedWorkflowRuns({ children: "INCLUDED" })]) {
+    const found = await app.ops.listRuns(filter, { pageSize: LIST_PAGE });
 
-  if (found.kind !== "FOUND") {
-    throw new Error(JSON.stringify(found));
-  }
+    assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
-  const ids: H.WorkflowRunId[] = [];
+    if (found.kind !== "FOUND") {
+      throw new Error(JSON.stringify(found));
+    }
 
-  for (const row of found.value.items) {
-    assert.equal(row.kind, "WORKFLOW", JSON.stringify(row));
+    for (const row of found.value.items) {
+      assert.equal(row.kind, "WORKFLOW", JSON.stringify(row));
 
-    if (row.kind === "WORKFLOW") {
-      ids.push(row.run);
+      if (row.kind === "WORKFLOW") {
+        ids.set(row.run.toText(), row.run);
+      }
     }
   }
 
-  return ids;
+  return [...ids.values()];
 }
 
 function assertUniqueIds(ids: readonly H.TaskRunId[]): void {

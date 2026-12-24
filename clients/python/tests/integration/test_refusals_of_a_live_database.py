@@ -655,14 +655,14 @@ async def test_a_time_of_a_list_or_a_fire_that_the_wire_does_not_hold_is_refused
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_page_cursor_of_a_newer_horsies_is_refused_for_its_format_by_the_list_of_runs(db_url: str) -> None:
-    every_run = horsies.RunFilter.workflow_runs()
+    open_runs = horsies.RunFilter.open_workflow_runs()
     async with await _open(db_url) as rt:
         for _ in range(2):
             _run = await _waiting_stages(rt)
-        first = await rt.app.ops.list_runs(every_run, page_size=1)
+        first = await rt.app.ops.list_runs(open_runs, page_size=1)
         assert isinstance(first, horsies.Found) and first.value.next_page is not None, first
         newer = _as_a_newer_horsies_writes_it(first.value.next_page)
-        refused = await rt.app.ops.list_runs(every_run, page_size=1, after=newer)
+        refused = await rt.app.ops.list_runs(open_runs, page_size=1, after=newer)
     match refused:
         case horsies.NotRead(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_FROM_NEWER_FORMAT)):
             pass

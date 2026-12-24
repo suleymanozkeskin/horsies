@@ -228,11 +228,8 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
             (prog.orchestrate, {orchestrated.run.id}),
             (prog.vendor_graph, {graphed.run.id}),
         ):
-            found_runs = await app.ops.list_runs(
-                horsies.RunFilter.workflow_runs(workflow=workflow), page_size=inv.PAGE_SIZE
-            )
-            assert isinstance(found_runs, horsies.Found), found_runs
-            assert {item.run for item in found_runs.value.items} == wanted_runs, (workflow, found_runs.value.items)
+            found_runs = await inv.every_workflow_run(app, workflow)
+            assert {item.run for item in found_runs} == wanted_runs, (workflow, found_runs)
         refused_tasks = await app.ops.list_runs(
             horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.call_vendor), page_size=inv.PAGE_SIZE
         )

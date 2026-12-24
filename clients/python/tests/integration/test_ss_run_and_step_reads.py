@@ -310,9 +310,9 @@ async def test_a_workflow_list_filtered_by_one_name_and_the_failed_end_holds_onl
         other_failed = await start_graph(runtime, _other_name, Num(n=1))
         await run_idle(runtime)
         listed = await _run_list(
-            runtime, horsies.RunFilter.workflow_runs(workflow='ss3_by_sign', end=horsies.RunEndKind.FAILED)
+            runtime, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow='ss3_by_sign', ends=frozenset({horsies.RunEndKind.FAILED}))
         )
-        by_name = await _run_list(runtime, horsies.RunFilter.workflow_runs(workflow='ss3_by_sign'))
+        by_name = await _run_list(runtime, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow='ss3_by_sign'))
     assert [item.run for item in listed] == [failed.id]
     assert {item.run for item in by_name} == {completed.id, failed.id}
     assert other_failed.id not in {item.run for item in by_name}

@@ -115,9 +115,7 @@ async function assertCompleted(
 }
 
 async function graphsDescription(app: H.Horsies, prog: Program): Promise<string> {
-  const graphs = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.reportGraph }), {
-    pageSize: invariants.PAGE_SIZE,
-  });
+  const graphs = await invariants.everyWorkflowRun(app, prog.reportGraph);
 
   assert.equal(graphs.kind, "FOUND", JSON.stringify(graphs));
 
@@ -174,9 +172,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
       return undefined;
     }
 
-    const graphs = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.reportGraph }), {
-      pageSize: invariants.PAGE_SIZE,
-    });
+    const graphs = await invariants.everyWorkflowRun(app, prog.reportGraph);
 
     assert.equal(graphs.kind, "FOUND", JSON.stringify(graphs));
 
@@ -267,9 +263,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
     assert.equal(await queueOf(app, rush.run, number, prog.tasks.urgent_step), URGENT_QUEUE);
   }
 
-  const graphs = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.reportGraph }), {
-    pageSize: invariants.PAGE_SIZE,
-  });
+  const graphs = await invariants.everyWorkflowRun(app, prog.reportGraph);
 
   assert.equal(graphs.kind, "FOUND", JSON.stringify(graphs));
   assert.equal(graphs.kind === "FOUND" ? graphs.value.items.length : -1, 1, JSON.stringify(graphs));

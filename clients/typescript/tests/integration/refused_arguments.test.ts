@@ -256,7 +256,7 @@ describe("an argument that the wire cannot carry", () => {
         "listRuns, live": [() => app.ops.listRuns(RunFilter.openTaskRuns({ task: LONE, states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize }), ...filter],
         // @ts-expect-error -- SAFETY: the type takes no empty list; a program with no type check gets the refusal.
         "listRuns, no state": [() => app.ops.listRuns(RunFilter.openTaskRuns({ states: [] }), { pageSize }), "NOT_READ", "COUNT_OUT_OF_RANGE", "filter"],
-        "listRuns, a workflow": [() => app.ops.listRuns(RunFilter.workflowRuns({ workflow: LONE }), { pageSize }), ...filter],
+        "listRuns, a workflow": [() => app.ops.listRuns(RunFilter.openWorkflowRuns({ workflow: LONE }), { pageSize }), ...filter],
         "listRuns, quarantined": [() => app.ops.listRuns(RunFilter.quarantinedWorkflowRuns({ workflow: LONE }), { pageSize }), ...filter],
       });
 

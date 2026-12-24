@@ -1501,7 +1501,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
 
         assert.deepEqual(statusFacts(pausedState.state), ["PAUSED", "OPERATOR"], JSON.stringify(pausedState));
         assert.deepEqual([...pausedState.allowedCommands].sort(), ["CANCEL", "FAIL", "MOVE_TO_VERSION", "RESUME"]);
-        const rows = await listRunRows(app, H.RunFilter.workflowRuns({ workflow: prog.waitGo }));
+        const rows = await listRunRows(app, H.RunFilter.openWorkflowRuns({ workflow: prog.waitGo }));
         const pausedRows = rows.filter((row) => invariants.isSameId(row.run, pausedRun.id));
 
         assert.equal(pausedRows.length, 1, JSON.stringify(pausedRows));
@@ -1657,7 +1657,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const graphState = await workflowState(app, graphRun);
 
         assert.equal(graphState.form, "GRAPH", JSON.stringify(graphState));
-        const graphRows = await listRunRows(app, H.RunFilter.workflowRuns({ workflow: prog.graph }));
+        const graphRows = await listRunRows(app, H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: prog.graph }));
         const graphSummary = graphRows.filter((row) => invariants.isSameId(row.run, graphRun.id));
 
         assert.equal(graphSummary.length, 1, JSON.stringify(graphSummary));

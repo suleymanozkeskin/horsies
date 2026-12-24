@@ -288,7 +288,7 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
 
         async def held_child() -> horsies.AnyDurableRunRef | None:
             listed = await app.ops.list_runs(
-                horsies.RunFilter.workflow_runs(workflow=prog.hold), page_size=10
+                horsies.RunFilter.open_workflow_runs(workflow=prog.hold), page_size=10
             )
             if not isinstance(listed, horsies.Found) or not listed.value.items:
                 return None

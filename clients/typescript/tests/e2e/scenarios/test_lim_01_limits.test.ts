@@ -396,9 +396,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   ];
 
   for (const [workflow, wantedRuns] of workflows) {
-    const foundRuns = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow }), {
-      pageSize: invariants.PAGE_SIZE,
-    });
+    const foundRuns = await invariants.everyWorkflowRun(app, workflow);
 
     assert.equal(foundRuns.kind, "FOUND", JSON.stringify(foundRuns));
 

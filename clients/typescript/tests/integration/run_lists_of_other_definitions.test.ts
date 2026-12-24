@@ -96,15 +96,26 @@ test("the run lists show a workflow run that the app does not define", { timeout
       const app = operator.value;
 
       try {
-        const listed = await app.ops.listRuns(RunFilter.workflowRuns({}), { pageSize: 10 });
+        const forms = new Map<string, string>();
 
-        assert.ok(listed.kind === "FOUND", listed.kind);
+        for (const filter of [RunFilter.openWorkflowRuns(), RunFilter.endedWorkflowRuns({ children: "INCLUDED" })]) {
+          const listed = await app.ops.listRuns(filter, { pageSize: 10 });
+
+          assert.ok(listed.kind === "FOUND", listed.kind);
+
+          for (const item of listed.value.items) {
+            forms.set(item.run.toText(), item.form);
+          }
+        }
+
         assert.deepEqual(
-          new Map(listed.value.items.map((item) => [item.run.toText(), item.form])),
-          new Map([
-            [durable.run.id.toText(), "DURABLE_FUNCTION"],
-            [graph.run.id.toText(), "GRAPH"],
-          ]),
+          new Map([...forms].sort()),
+          new Map(
+            [
+              [durable.run.id.toText(), "DURABLE_FUNCTION"] as const,
+              [graph.run.id.toText(), "GRAPH"] as const,
+            ].sort(),
+          ),
         );
 
         const holders = await app.limits.listRuns("list_other_limit", { pageSize: 10 });

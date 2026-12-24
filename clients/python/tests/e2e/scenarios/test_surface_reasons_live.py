@@ -1203,7 +1203,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
             horsies.WorkflowCommand.CANCEL,
             horsies.WorkflowCommand.MOVE_TO_VERSION,
         }), paused_state.allowed_commands
-        rows = await list_run_rows(app, horsies.RunFilter.workflow_runs(workflow=prog.sr_wait_go))
+        rows = await list_run_rows(app, horsies.RunFilter.open_workflow_runs(workflow=prog.sr_wait_go))
         paused_rows = [row for row in rows if row.run == paused_run.id]
         assert len(paused_rows) == 1, paused_rows
         paused_row = paused_rows[0]
@@ -1334,7 +1334,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         graph_state_read = await app.state(graph_run)
         assert isinstance(graph_state_read, horsies.Found), graph_state_read
         assert graph_state_read.value.form is horsies.RunForm.GRAPH, graph_state_read
-        graph_rows = await list_run_rows(app, horsies.RunFilter.workflow_runs(workflow=prog.sr_graph))
+        graph_rows = await list_run_rows(app, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow=prog.sr_graph))
         graph_summary = [row for row in graph_rows if row.run == graph_run.id]
         assert len(graph_summary) == 1, graph_summary
         row = graph_summary[0]

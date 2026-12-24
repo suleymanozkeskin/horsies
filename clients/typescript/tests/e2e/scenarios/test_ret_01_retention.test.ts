@@ -460,7 +460,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
 
       const heldChild = await harness.waitUntil(
         async () => {
-          const listed = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.hold }), { pageSize: 10 });
+          const listed = await app.ops.listRuns(H.RunFilter.openWorkflowRuns({ workflow: prog.hold }), { pageSize: 10 });
 
           if (listed.kind !== "FOUND" || listed.value.items.length === 0) {
             return undefined;
