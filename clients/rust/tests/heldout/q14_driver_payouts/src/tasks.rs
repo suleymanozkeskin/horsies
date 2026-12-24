@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Attempt, AttemptStop, BuiltInCode, Execution, HorsiesError, KeyedSendOutcome, NoWaitApp, Once,
+    Attempt, AttemptStop, BuiltInCode, Execution, HorsiesError, KeyedSendOutcome, NoWaitApp, NoWaitKeyedSendReason, Once,
     Origin, PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskRunRef, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -69,7 +69,7 @@ async fn send_driver_payout(
     app: &NoWaitApp,
     input: &DriverPayoutInput,
     key: &Once,
-) -> KeyedSendOutcome<PayDriverRun> {
+) -> KeyedSendOutcome<PayDriverRun, NoWaitKeyedSendReason> {
     let first = app
         .send_keyed(PayDriver::call(input.clone()), key.clone())
         .await;
