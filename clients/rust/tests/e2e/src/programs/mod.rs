@@ -153,6 +153,7 @@ pub mod reviews;
 pub mod rolling_restart;
 pub mod sch_fire;
 pub mod sched_ops;
+pub mod schedule_sets;
 pub mod settlement;
 pub mod siblings;
 pub mod signal_window;
@@ -571,6 +572,9 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             deploy_refusals::conflict_definitions(),
             deploy_refusals::worker(),
         ),
+        Program::ScheduleSets(build) => {
+            (schedule_sets::definitions(build), schedule_sets::worker())
+        }
         Program::SurfaceCodes => (surface_codes::definitions(), surface_codes::worker()),
         Program::SurfaceCodesInline => {
             (surface_codes::definitions(), surface_codes::inline_worker())
