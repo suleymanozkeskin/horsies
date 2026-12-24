@@ -53,7 +53,7 @@ pub(crate) mod refresh;
 mod worker_configuration;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Advisory lock namespace key 1 for the exclusive registry order lock
 /// (`0x4852534D`).
@@ -1283,7 +1283,10 @@ pub enum RegistrationError {
     )]
     SignalOnGraphWorkflow { workflow_name: String },
 
-    #[error("run limit wait cycle detected: {cycle}")]
+    #[error(
+        "the run limits of these definitions wait for each other, together with the workflow \
+         versions that another live worker serves: {cycle}"
+    )]
     RunLimitWaitCycle { cycle: String },
 
     #[error("code schedule `{name}` conflicts with a data-owned schedule of the same name")]

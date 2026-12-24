@@ -285,6 +285,7 @@ async fn a_re_arm_to_a_timer_is_due_at_once_when_work_arrived_while_the_wake_up_
         claim_generation: begun.claim_generation,
         steps_recorded: 0,
         next_due_at: Utc::now() + TimeDelta::hours(1),
+        owed_work: crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
         next_route_id: None,
     };
     let released = rearm_wake_up(&h.pool, StatementLog::Off, &request)

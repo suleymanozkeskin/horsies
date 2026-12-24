@@ -64,6 +64,7 @@ use crate::db::{
     Transaction, TypedStatement, WorkDeadline,
 };
 
+mod failed_begin;
 mod fresh_rule_walk;
 mod left;
 mod lineage;
@@ -74,6 +75,7 @@ mod take_sql;
 mod tests;
 mod waiting_isolated;
 
+pub(crate) use failed_begin::{count_failed_begin, FailedBeginOutcome, FailedRead};
 pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
 use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
 pub use left::{LeftInRoutes, NextDue};
@@ -1406,7 +1408,8 @@ fn input_keys_by_leaf(
 
 /// The statement of the pre-begin read of one leaf: the task run rows of the
 /// claimed attempts, with the root of each owning workflow run when `owned`
-/// (the owners of the same period are in the leaf `leaf.workflow_runs`).
+/// (the owners of the same period are in the leaf `leaf.workflow_runs`). A run
+/// whose options row is missing has a row with no options.
 fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
     let (owner_column, owner_join) = match owned {
         true => (
@@ -1444,7 +1447,7 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
              p.seat_ends AS replaced_seat_ends \
          FROM horsies.{task_runs} t \
          JOIN unnest($1::uuid[], $3::int2[]) AS c(id, attempt) ON c.id = t.id \
-         JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+         LEFT JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
          {owner_join}\
          LEFT JOIN LATERAL ( \
              SELECT array_agg(s.attempt ORDER BY s.attempt DESC) AS attempts, \
@@ -1604,6 +1607,14 @@ fn decode_task_run_input_row(
     let replaced_seat_ends: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_seat_ends")?;
     let step_seq: Option<i32> = decode_unnamed_col(row, "step_seq")?;
     let schedule_name: Option<String> = decode_unnamed_col(row, "schedule_name")?;
+    let options_id: i32 = decode_unnamed_col(row, "options_id")?;
+    let options_encoded: Option<Vec<u8>> = decode_unnamed_col(row, "options_encoded")?;
+    let options_encoded = options_encoded.ok_or_else(|| {
+        ContractBreach::row_missing(
+            format!("the options {options_id} of task run {task_run_id}"),
+            "horsies_task_options",
+        )
+    })?;
     let read = lineage::read_lineage(
         row,
         task_run_id,
@@ -1622,8 +1633,8 @@ fn decode_task_run_input_row(
         )?,
         retention_class_id: decode_unnamed_col(row, "retention_class_id")?,
         input: decode_unnamed_col(row, "input")?,
-        options_id: decode_unnamed_col(row, "options_id")?,
-        options_encoded: decode_unnamed_col(row, "options_encoded")?,
+        options_id,
+        options_encoded,
         max_attempts: decode_unnamed_col(row, "max_attempts")?,
         deadline_scope: decode_unnamed_col(row, "deadline_scope")?,
         trace_id: decode_unnamed_col(row, "trace_id")?,

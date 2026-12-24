@@ -246,17 +246,48 @@ pub(crate) enum StoredRecordedWaitAnswer {
 // Public decoding with ValueCodec + ValueErased
 // ---------------------------------------------------------------------------
 
+/// Why a stored value of the record was not decoded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum StoredValueNotDecoded {
+    /// The codec of this worker failed or is not configured. The stored value
+    /// says nothing about it: it can decode when the codec works again.
+    #[error("{0}")]
+    CodecFailed(ValueCodecError),
+    /// The stored value does not read, with any codec.
+    #[error("{0}")]
+    Unreadable(String),
+}
+
+impl StoredValueNotDecoded {
+    /// The class of `cause`, which stopped the decode of `what`. Pure.
+    pub(crate) fn of(what: &str, cause: ValueCodecError) -> Self {
+        match cause.is_failure_of_the_codec() {
+            true => Self::CodecFailed(cause),
+            false => Self::Unreadable(format!("{what} did not decode: {cause}")),
+        }
+    }
+}
+
+impl From<String> for StoredValueNotDecoded {
+    fn from(cause: String) -> Self {
+        Self::Unreadable(cause)
+    }
+}
+
 fn decode_value_with_erasure(
     codec: Option<&dyn ValueCodec>,
     stored: &[u8],
     role: CodecRole,
     root: CodecRoot,
-) -> Result<DecodedValue, String> {
+) -> Result<DecodedValue, StoredValueNotDecoded> {
     let ctx = CodecContext::new(role, root);
     match decode_stored_bytes(codec, stored, &ctx) {
         Ok(plain) => Ok(DecodedValue::Decoded(plain)),
         Err(ValueCodecError::Erased(erased)) => Ok(DecodedValue::Erased(erased)),
-        Err(other) => Err(format!("stored {role} value did not decode: {other}")),
+        Err(other) => Err(StoredValueNotDecoded::of(
+            &format!("stored {role} value"),
+            other,
+        )),
     }
 }
 
@@ -264,11 +295,11 @@ fn decode_key_with_erasure(
     codec: Option<&dyn ValueCodec>,
     stored: &[u8],
     root: CodecRoot,
-) -> Result<RunKeyText, String> {
+) -> Result<RunKeyText, StoredValueNotDecoded> {
     match decode_value_with_erasure(codec, stored, CodecRole::KeyText, root)? {
         DecodedValue::Decoded(plain) => String::from_utf8(plain)
             .map(RunKeyText::Decoded)
-            .map_err(|_| "stored idempotency key is not UTF-8".to_owned()),
+            .map_err(|_| "stored idempotency key is not UTF-8".to_owned().into()),
         DecodedValue::Erased(erased) => Ok(RunKeyText::Erased(erased)),
     }
 }
@@ -278,7 +309,7 @@ impl StoredWorkflowRunState {
     pub(crate) fn decode_public(
         &self,
         codec: Option<&dyn ValueCodec>,
-    ) -> Result<PublicWorkflowRunState, String> {
+    ) -> Result<PublicWorkflowRunState, StoredValueNotDecoded> {
         let mut run = self.run.clone();
         run.idempotency_key = match self.stored_key_text.as_deref() {
             Some(raw) => Some(decode_key_with_erasure(
@@ -311,7 +342,7 @@ fn decode_workflow_end(
     raw_value: Option<&[u8]>,
     codec: Option<&dyn ValueCodec>,
     root: CodecRoot,
-) -> Result<PublicWorkflowRunEnd, String> {
+) -> Result<PublicWorkflowRunEnd, StoredValueNotDecoded> {
     Ok(match end {
         StoredWorkflowRunEnd::Completed { ended_at } => PublicWorkflowRunEnd::Completed {
             value: match raw_value {
@@ -373,7 +404,7 @@ fn decode_end_join_not_met(
     ended_at: DateTime<Utc>,
     codec: Option<&dyn ValueCodec>,
     root: CodecRoot,
-) -> Result<PublicWorkflowRunEnd, String> {
+) -> Result<PublicWorkflowRunEnd, StoredValueNotDecoded> {
     let raw = raw_value.ok_or_else(|| "an unmet end join stores no detail".to_owned())?;
     match decode_value_with_erasure(codec, raw, CodecRole::ErrorData, root)? {
         DecodedValue::Decoded(json) => {
@@ -398,7 +429,7 @@ impl StoredTaskRunState {
     pub(crate) fn decode_public(
         &self,
         codec: Option<&dyn ValueCodec>,
-    ) -> Result<PublicTaskRunState, String> {
+    ) -> Result<PublicTaskRunState, StoredValueNotDecoded> {
         let mut run = self.run.clone();
         run.idempotency_key = match self.stored_key_text.as_deref() {
             Some(raw) => Some(decode_key_with_erasure(codec, raw, self.key_codec_root)?),
@@ -442,7 +473,7 @@ impl StoredObservedFact {
     pub(crate) fn decode_public(
         &self,
         codec: Option<&dyn ValueCodec>,
-    ) -> Result<ObservedFact, String> {
+    ) -> Result<ObservedFact, StoredValueNotDecoded> {
         Ok(match self {
             Self::WorkflowEnded {
                 state,
@@ -520,7 +551,7 @@ impl StoredChangeAnswer {
     pub(crate) fn decode_public(
         &self,
         codec: Option<&dyn ValueCodec>,
-    ) -> Result<ChangeAnswer, String> {
+    ) -> Result<ChangeAnswer, StoredValueNotDecoded> {
         Ok(match self {
             Self::Observed(fact) => ChangeAnswer::Observed(fact.decode_public(codec)?),
             Self::Refused(refusal) => ChangeAnswer::Refused(refusal.clone()),
@@ -552,7 +583,7 @@ impl StoredRecordedRead {
     pub(crate) fn decode_public(
         &self,
         codec: Option<&dyn ValueCodec>,
-    ) -> Result<RecordedRead, String> {
+    ) -> Result<RecordedRead, StoredValueNotDecoded> {
         Ok(match self {
             Self::WorkflowState { state } => RecordedRead::WorkflowState {
                 state: Box::new(state.decode_public(codec)?),
@@ -585,10 +616,10 @@ impl StoredRecordedRead {
                 value_name,
                 definition,
             } => {
-                return Err(format!(
+                return Err(StoredValueNotDecoded::Unreadable(format!(
                     "the read of the published value {value_name:?} of {definition:?} was refused: \
                      it has no answer"
-                ))
+                )))
             }
             Self::Refused(refusal) => RecordedRead::Refused(refusal.clone()),
         })
