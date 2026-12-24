@@ -4,7 +4,7 @@
 //! wake-up that lost its claim writes nothing; a wake-up that ends before
 //! it loads a segment reports no segment; a new segment that meets a
 //! pause or an ending writes nothing of the segment, each for its own cause;
-//! and a returned value that the value codec refuses quarantines the run.
+//! and a returned value that the value codec fails on makes the run due again later.
 //! Each test runs the engine's
 //! production path (`run_durable_wake_up`) on PostgreSQL; the command is the
 //! operator's command (`run_workflow_run_command`), issued from the body while
@@ -25,7 +25,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::claim_fence_tests::steal_the_claim;
-use super::semantics_tests::unblock;
 use super::step_attempt_tests::turn;
 use super::tests::DurableFixture;
 use super::*;
@@ -523,44 +522,60 @@ impl ReturnedValue {
     }
 }
 
-/// A result, or the data of a declared failure, that the codec refuses quarantines the run
-/// at once, and the detail has the cause. When the codec takes the value, an unblock
-/// replays the body, and the run ends with it.
+/// Asserts that `outcome` released its run with a due time, after `steps` recorded steps.
+fn assert_due_again(outcome: &DurableTurnOutcome, steps: i32) {
+    assert!(
+        matches!(
+            outcome,
+            DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                steps_recorded,
+            } if *steps_recorded == steps
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// Advances the test clock past the delay of a call that is made again.
+async fn after_the_release_delay(fx: &DurableFixture) {
+    fx.db
+        .client()
+        .execute(
+            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            &[],
+        )
+        .await
+        .expect("advance the test clock");
+}
+
+/// A result, or the data of a declared failure, that the codec fails on: the run is due
+/// again and is not quarantined. The next wake-up replays the body, and with a codec that
+/// works the run ends with the value.
 #[tokio::test]
-async fn a_returned_value_that_the_codec_refuses_quarantines_the_run_and_an_unblock_ends_it() {
-    let fx = DurableFixture::new().await;
+async fn a_run_whose_returned_value_the_codec_fails_on_is_due_again_and_then_ends_with_it() {
     for value in ReturnedValue::ALL {
-        let role = value.role();
+        // Each case moves the clock of its database, so it has its own.
+        let fx = DurableFixture::new().await;
         let run = fx.start_parent(b"{}").await;
-        let refused = turn(&fx, &refusing(&fx, role), move |_ctx| {
+        let refused = turn(&fx, &refusing(&fx, value.role()), move |_ctx| {
             Box::pin(async move { value.end_of_body() })
         })
         .await
-        .expect("the turn that the codec refuses runs");
+        .expect("the turn that the codec fails in runs");
+        assert_due_again(&refused, 0);
         assert_eq!(
-            refused,
-            DurableTurnOutcome::Quarantined {
-                reason: QuarantineReason::RecordUnreadable,
-                steps_recorded: 0,
-            },
+            end_of(&fx, run).await,
+            (WorkflowRunState::Active.to_db_code(), None, None),
             "{value:?}"
         );
-        let stored = fx.quarantine_text(run).await;
-        let detail = QuarantineDetail::decode(stored.as_bytes()).expect("the detail reads");
-        let QuarantineDetail::RecordUnreadable { record, cause } = detail else {
-            panic!("{value:?}: {stored}");
-        };
-        assert_eq!(record, UnreadableRecord::ValueToStore, "{value:?}");
-        let expected = format!("value codec panicked during encode for role {role}");
-        assert!(cause.as_str().contains(&expected), "{value:?}: {stored}");
 
-        unblock(&fx, run).await;
+        after_the_release_delay(&fx).await;
         let takes_each_value = DurableRunOptions::for_test_url(fx.db.url());
         let _ended = turn(&fx, &takes_each_value, move |_ctx| {
             Box::pin(async move { value.end_of_body() })
         })
         .await
-        .expect("the turn after the unblock runs");
+        .expect("the turn with a codec that works runs");
         let (_state, end, _cause) = end_of(&fx, run).await;
         let stored = value.stored_in(end.expect("the run ended with a value"));
         assert_eq!(
@@ -571,8 +586,81 @@ async fn a_returned_value_that_the_codec_refuses_quarantines_the_run_and_an_unbl
     }
 }
 
+/// A codec that stores each value as it is, and raises when it opens a value of this role.
+struct UnopeningCodec(CodecRole);
+
+impl ValueCodec for UnopeningCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        assert_ne!(context.role, self.0, "the codec does not open the value");
+        Some(data.to_vec())
+    }
+}
+
+/// The codec fails on a stored outcome that the replay reads: the run is due again and is
+/// not quarantined, and the body goes on when the codec works.
+#[tokio::test]
+async fn a_run_whose_stored_outcome_the_codec_fails_on_is_due_again_and_then_goes_on() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let options_with = |codec: Arc<dyn ValueCodec>| DurableRunOptions {
+        codec,
+        ..DurableRunOptions::for_test_url(fx.db.url())
+    };
+    let works = options_with(Arc::new(RefusingCodec(CodecRole::Output)));
+    let does_not_open = options_with(Arc::new(UnopeningCodec(CodecRole::RecordedValue)));
+
+    let recorded = turn(&fx, &works, |ctx| {
+        Box::pin(async move {
+            let _id = ctx.new_id().await?;
+            Ok(DurableBodyResult::Yield)
+        })
+    })
+    .await
+    .expect("the turn that records the id runs");
+    assert!(
+        matches!(recorded, DurableTurnOutcome::Yield { .. }),
+        "{recorded:?}"
+    );
+
+    let refused = turn(&fx, &does_not_open, |ctx| {
+        Box::pin(async move {
+            let _id = ctx.new_id().await?;
+            Ok(DurableBodyResult::Completed(BODY_OUTPUT.to_vec()))
+        })
+    })
+    .await
+    .expect("the turn that the codec fails in runs");
+    assert_due_again(&refused, 0);
+    assert_eq!(
+        end_of(&fx, run).await,
+        (WorkflowRunState::Active.to_db_code(), None, None)
+    );
+
+    after_the_release_delay(&fx).await;
+    let ended = turn(
+        &fx,
+        &options_with(Arc::new(UnopeningCodec(CodecRole::Input))),
+        |ctx| {
+            Box::pin(async move {
+                let _id = ctx.new_id().await?;
+                Ok(DurableBodyResult::Completed(BODY_OUTPUT.to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the turn with a codec that works runs");
+    assert!(
+        matches!(ended, DurableTurnOutcome::Completed { .. }),
+        "{ended:?}"
+    );
+}
+
 /// A refused result beside an open step starts no ending: an ending would cancel the step,
-/// and the replay after an unblock could not return the result again.
+/// and the replay in the next wake-up could not return the result again.
 #[tokio::test]
 async fn a_refused_result_beside_an_open_step_leaves_the_step_in_the_queue() {
     let fx = DurableFixture::new().await;
@@ -589,16 +677,10 @@ async fn a_refused_result_beside_an_open_step_leaves_the_step_in_the_queue() {
     .await
     .expect("the turn runs");
 
-    assert_eq!(
-        outcome,
-        DurableTurnOutcome::Quarantined {
-            reason: QuarantineReason::RecordUnreadable,
-            steps_recorded: 1,
-        }
-    );
+    assert_due_again(&outcome, 1);
     assert_eq!(
         end_of(&fx, run).await,
-        (WorkflowRunState::Quarantined.to_db_code(), None, None)
+        (WorkflowRunState::Active.to_db_code(), None, None)
     );
     assert_eq!(queued_step_tasks_of(&fx, run).await, 1);
 }
@@ -606,7 +688,7 @@ async fn a_refused_result_beside_an_open_step_leaves_the_step_in_the_queue() {
 /// A body whose result the codec refuses after an operator's cancel: the run drops the
 /// return, so it ends cancelled and waits for no repair of the codec.
 #[tokio::test]
-async fn a_refused_result_after_an_operator_cancel_does_not_quarantine_the_run() {
+async fn a_refused_result_after_an_operator_cancel_ends_the_run_cancelled() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let (pool, class) = (Arc::clone(&fx.pool), fx.wf_rc_id);

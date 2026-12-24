@@ -260,8 +260,8 @@ fn assert_only_the_refused_is_given_back(turn: &WorkerClaimTurn, good: Uuid, ref
     );
 }
 
-/// No read can decode the stored row of one claimed run. The task that was
-/// claimed with it begins in the same turn.
+/// No read can decode the stored row of one claimed run, which has one attempt:
+/// it ends. The task that was claimed with it begins in the same turn.
 #[tokio::test]
 async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_with_it() {
     let fx = TaskSendFixture::new().await;
@@ -286,9 +286,23 @@ async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_wit
 
     let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
 
-    assert_only_the_refused_is_given_back(&turn, good, unreadable);
+    assert_eq!(dispatched(&turn), vec![good]);
+    assert!(turn.unbegun.is_empty());
+    assert_eq!(turn.unreadable_task_run_ids, vec![unreadable]);
+    assert_eq!(turn.end, ClaimPassEnd::Complete);
     assert_eq!(entry_state(&client, good).await, BEGUN);
-    assert_eq!(entry_state(&client, unreadable).await, CLAIMED);
+    let ended_by: i16 = client
+        .query_one(
+            "SELECT ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            &[&unreadable],
+        )
+        .await
+        .expect("the unreadable run ended")
+        .get(0);
+    assert_eq!(
+        ended_by,
+        crate::catalog::AttemptEndedBy::TaskRunRecordUnreadable.to_db_code()
+    );
 }
 
 /// Refuses each begin of the attempt of `run` with the SQLSTATE `sqlstate`.

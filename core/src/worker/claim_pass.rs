@@ -14,9 +14,13 @@
 //!    with no body ([`Hosting`]).
 //! 3. Read `horsies_task_runs` input bytes and options from exact leaf tables
 //!    via [`read_task_run_inputs`] and decode with [`ValueCodec`] BEFORE `begin`:
-//!    - Codec refusal (`CodecMissingForEncodedValue` / `CodecPanicked` /
-//!      `MalformedHeader`): do NOT begin; release unstarted with backoff delay
-//!      so zero attempt is charged.
+//!    - Codec refusal (`CodecMissingForEncodedValue` / `CodecPanicked`): do NOT
+//!      begin; release unstarted with backoff delay so zero attempt is charged.
+//!    - A stored record that cannot be read (its row, its options, its input,
+//!      also with a `MalformedHeader`, or a row that it names): do NOT begin;
+//!      count the failed begin ([`count_failed_begin`]). At the `max_attempts` of the run the count ends
+//!      it `FAILED` with `TASK_RUN_RECORD_UNREADABLE`. Until then the attempt is
+//!      released with the same delay.
 //!    - [`ValueCodecError::Erased`]: mark `erased_input = true`, proceed through
 //!      `begin`, and return in `erased_input_begun` for immediate finalization
 //!      with `ended_how = 23` (`STORED_INPUT_UNREADABLE`) without launching a child.
@@ -50,11 +54,12 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, claim_wake_ups, read_replaced_wake_ups,
-    read_task_run_inputs, release_attempt, release_attempt_to_isolated_route, BeginAttemptItem,
-    BeginAttemptOutcome, BeginBatchResult, ClaimAttemptsRequest, ClaimWakeUpsRequest,
-    ClaimedAttempt, ClaimedWakeUp, LeftInRoutes, ReleaseAttemptOutcome, ReleaseDue,
-    ReplacedAttempt, ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey,
+    begin_attempt_batch, claim_attempts, claim_wake_ups, count_failed_begin,
+    read_replaced_wake_ups, read_task_run_inputs, release_attempt,
+    release_attempt_to_isolated_route, BeginAttemptItem, BeginAttemptOutcome, BeginBatchResult,
+    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, FailedBeginOutcome,
+    FailedRead, LeftInRoutes, ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt,
+    ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey,
     TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification, UnbegunClassificationFailure,
 };
 use crate::broker::contract_breach::ContractBreach;
@@ -62,7 +67,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
-use crate::catalog::WorkflowRunState;
+use crate::catalog::{BuiltInCode, WorkflowRunState};
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::{
@@ -74,7 +79,7 @@ use crate::telemetry::logged_step::LoggedStep;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::claim_release::{log_claim_release, ClaimRelease};
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
-use crate::worker::executor::slots::AttemptLog;
+use crate::worker::executor::slots::{AttemptLog, Settlement, TerminalState, WrittenEnd};
 use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
@@ -91,6 +96,8 @@ mod broken_row_tests;
 mod locked_run_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unreadable_record_tests;
 
 /// Delay applied when releasing an attempt whose task body is absent, whose
 /// value codec temporarily refused decoding before `begin`, or whose claim pass
@@ -545,6 +552,11 @@ pub struct ClaimPassOutcome {
     pub moved_to_isolated_route: usize,
     /// `task_run_id`s released unstarted because `ValueCodec` refused decoding.
     pub codec_refused_task_run_ids: Vec<Uuid>,
+    /// The task runs whose stored record cannot be read, whose failed begin is
+    /// counted: each waits again, or ended with
+    /// [`BuiltInCode::TaskRunRecordUnreadable`]. An ended one is also counted in
+    /// `settled_without_dispatch`.
+    pub unreadable_task_run_ids: Vec<Uuid>,
     /// `(task_run_id, leaf_name)` entries whose partitioned leaf table was missing.
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
     /// Entries reconciled cleanly without dispatch (lost claim, expired, paused, etc.).
@@ -864,10 +876,10 @@ impl ClaimPass<'_> {
     }
 
     /// Reads the task runs of `hosted` from their exact leaves, before the
-    /// begin; gives each claim with its row ([`with_rows`]). When the read of
+    /// begin; gives each claim with its row ([`Self::found_rows`]). When the read of
     /// several runs is refused for good, one of them can be the only cause, so
-    /// each is read alone. A claim whose read failed goes to `unbegun` (each
-    /// failure is logged).
+    /// each is read alone. A claim whose read alone failed is settled by
+    /// [`Self::settle_failed_read`].
     async fn read_hosted(
         &self,
         hosted: Vec<ClaimInPass>,
@@ -882,7 +894,7 @@ impl ClaimPass<'_> {
         }
         let sent = Instant::now();
         let error = match self.read_rows(&claims).await {
-            Ok(read) => return with_rows(claims, read, outcome),
+            Ok(read) => return self.found_rows(claims, read, outcome).await,
             Err(error) => error,
         };
         tracing::warn!(
@@ -892,8 +904,15 @@ impl ClaimPass<'_> {
             "the read of the task runs of {} claimed attempts failed ({error})",
             claims.len()
         );
-        if error.is_retryable() || claims.len() == 1 {
+        if error.is_retryable() {
             outcome.failed(claims, &error, sent.elapsed());
+            return Vec::new();
+        }
+        if claims.len() == 1 {
+            for claim in claims {
+                self.settle_failed_read(claim, &error, sent.elapsed(), outcome)
+                    .await;
+            }
             return Vec::new();
         }
         let mut read = Vec::with_capacity(claims.len());
@@ -904,8 +923,8 @@ impl ClaimPass<'_> {
     }
 
     /// `claim` with its row, from a read of its task run alone. `None` when the
-    /// pass is closed, when the read failed (logged), or when the run has no
-    /// row to read ([`with_rows`]).
+    /// pass is closed, when the read failed ([`Self::settle_failed_read`]), or
+    /// when the run has no row to read ([`Self::found_rows`]).
     async fn read_alone(
         &self,
         claim: ClaimInPass,
@@ -914,8 +933,53 @@ impl ClaimPass<'_> {
         let claim = self.go_on_with(claim, outcome)?;
         let sent = Instant::now();
         match self.read_rows(std::slice::from_ref(&claim)).await {
-            Ok(row) => with_rows(vec![claim], row, outcome).pop(),
+            Ok(row) => self.found_rows(vec![claim], row, outcome).await.pop(),
             Err(error) => {
+                self.settle_failed_read(claim, &error, sent.elapsed(), outcome)
+                    .await;
+                None
+            }
+        }
+    }
+
+    /// Each claim of `claims` with its row of `read` ([`with_rows`]). The begin of
+    /// a claim whose task run has no row is counted as failed.
+    async fn found_rows(
+        &self,
+        claims: Vec<ClaimInPass>,
+        read: TaskRunInputReadOutcome,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Vec<(ClaimInPass, TaskRunInputRow)> {
+        let ReadClaims { with_row, absent } = with_rows(claims, read, outcome);
+        for claim in absent {
+            let Some(claim) = self.go_on_with(claim, outcome) else {
+                continue;
+            };
+            let subject = format!("task run {}", claim.claimed.task_run_id);
+            let breach = ContractBreach::row_missing(subject, "horsies_task_runs");
+            self.count_unreadable(claim, &breach.to_string(), outcome)
+                .await;
+        }
+        with_row
+    }
+
+    /// Settles `claim`, whose stored record a read of its task run alone did not
+    /// give: `error` came after `waited`. The begin of a record that cannot be read
+    /// is counted as failed; after another failure, which is logged, the claim goes
+    /// to `unbegun`.
+    async fn settle_failed_read(
+        &self,
+        claim: ClaimInPass,
+        error: &BrokerError,
+        waited: Duration,
+        outcome: &mut ClaimPassOutcome,
+    ) {
+        match FailedRead::of(error) {
+            FailedRead::RecordUnreadable => {
+                self.count_unreadable(claim, &error.to_string(), outcome)
+                    .await;
+            }
+            FailedRead::OtherCause => {
                 let named = AttemptLog::of_claim(&claim.claimed);
                 tracing::warn!(
                     task_run_id = %claim.claimed.task_run_id,
@@ -926,10 +990,62 @@ impl ClaimPass<'_> {
                     "the read of the task run of a claimed attempt failed ({error}); the worker \
                      releases its claim"
                 );
-                outcome.failed([claim], &error, sent.elapsed());
-                None
+                outcome.failed([claim], error, waited);
             }
         }
+    }
+
+    /// Counts the failed begin of `claim`, whose stored record cannot be read for
+    /// `cause` ([`count_failed_begin`]), and logs the cause and what came of it. A
+    /// count that was not written is handled as a release that failed
+    /// ([`Self::settle_release`]).
+    async fn count_unreadable(
+        &self,
+        claim: ClaimInPass,
+        cause: &str,
+        outcome: &mut ClaimPassOutcome,
+    ) {
+        let named = AttemptLog::of_claim(&claim.claimed);
+        tracing::error!(
+            task_run_id = %claim.claimed.task_run_id,
+            attempt = named.attempt.get(),
+            workflow_run_id = named.step.run_field(),
+            step_seq = named.step.seq_field(),
+            cause,
+            "the stored record of a claimed task run cannot be read ({cause}); its attempt does \
+             not begin"
+        );
+        let sent = Instant::now();
+        let counted = count_failed_begin(
+            self.pool,
+            self.log,
+            &claim.claimed,
+            self.worker_id,
+            &format!("the stored record of the task run cannot be read: {cause}"),
+            UNHOSTED_OR_CODEC_RELEASE_DELAY,
+            self.drain,
+        )
+        .await;
+        let release = match counted {
+            Ok(FailedBeginOutcome::Ended) => {
+                outcome.ended_unreadable(&claim);
+                return;
+            }
+            Ok(FailedBeginOutcome::Counted) => {
+                outcome
+                    .unreadable_task_run_ids
+                    .push(claim.claimed.task_run_id);
+                Ok(ReleaseAttemptOutcome::Released)
+            }
+            Ok(FailedBeginOutcome::NotCounted) => Ok(ReleaseAttemptOutcome::Released),
+            Ok(FailedBeginOutcome::LostClaim) => Ok(ReleaseAttemptOutcome::LostClaim),
+            Ok(FailedBeginOutcome::TaskAbsent) => Ok(ReleaseAttemptOutcome::TaskAbsent),
+            Ok(FailedBeginOutcome::SourceStateConflict) => {
+                Ok(ReleaseAttemptOutcome::SourceStateConflict)
+            }
+            Err(error) => Err(error),
+        };
+        Self::settle_release(claim, release, sent.elapsed(), outcome);
     }
 
     /// The rows of the task runs of `claims`, in one read.
@@ -945,8 +1061,10 @@ impl ClaimPass<'_> {
     }
 
     /// Decodes the input of `claim` from its row `input_row`: the attempt as a
-    /// begin takes it. `None` when the input does not decode now or its read
-    /// failed (logged): the claim is released with the release delay.
+    /// begin takes it. `None` when the codec does not decode the input now
+    /// (logged): the claim is released with the release delay. `None` also when the
+    /// stored input is in no stored form, or its read failed
+    /// ([`Self::settle_failed_read`]).
     async fn decode(
         &self,
         claim: ClaimInPass,
@@ -975,18 +1093,13 @@ impl ClaimPass<'_> {
                 self.release_later(claim, outcome).await;
                 return None;
             }
+            Ok(ClaimedInput::NoStoredForm(cause)) => {
+                self.count_unreadable(claim, &cause, outcome).await;
+                return None;
+            }
             Err(error) => {
-                tracing::warn!(
-                    task_run_id = %claimed.task_run_id,
-                    attempt = named.attempt.get(),
-                    workflow_run_id = named.step.run_field(),
-                    step_seq = named.step.seq_field(),
-                    trace_id = named.trace_id.log_field(),
-                    %error,
-                    "the read of the input of a claimed attempt failed ({error}); the worker \
-                     releases its claim"
-                );
-                outcome.failed([claim], &error, sent.elapsed());
+                self.settle_failed_read(claim, &error, sent.elapsed(), outcome)
+                    .await;
                 return None;
             }
         };
@@ -1055,19 +1168,27 @@ impl ClaimPass<'_> {
     }
 }
 
-/// Each claim of `claims` with its row of `read`. A claim whose leaf is
-/// missing or whose row is absent is noted in `outcome`.
+/// The claims that one read of their task runs answered.
+struct ReadClaims {
+    with_row: Vec<(ClaimInPass, TaskRunInputRow)>,
+    /// The claims whose task run has no row in its leaf.
+    absent: Vec<ClaimInPass>,
+}
+
+/// The claims of `claims` by what `read` gave them. A claim whose leaf is
+/// missing is noted in `outcome`.
 fn with_rows(
     claims: Vec<ClaimInPass>,
     read: TaskRunInputReadOutcome,
     outcome: &mut ClaimPassOutcome,
-) -> Vec<(ClaimInPass, TaskRunInputRow)> {
+) -> ReadClaims {
     let TaskRunInputReadOutcome {
         mut found,
         missing_leaves,
         absent: _,
     } = read;
     let mut with_row = Vec::with_capacity(claims.len());
+    let mut without_row = Vec::new();
     for claim in claims {
         let id = claim.claimed.task_run_id;
         match (missing_leaves.get(&id), found.remove(&id)) {
@@ -1078,10 +1199,13 @@ fn with_rows(
                 outcome.reconciled_without_dispatch += 1;
             }
             (None, Some(row)) => with_row.push((claim, row)),
-            (None, None) => outcome.reconciled_without_dispatch += 1,
+            (None, None) => without_row.push(claim),
         }
     }
-    with_row
+    ReadClaims {
+        with_row,
+        absent: without_row,
+    }
 }
 
 /// The claimed attempt `claim` with the facts of its task run row
@@ -1195,6 +1319,27 @@ impl ClaimPassOutcome {
             (false, true) => self.erased_input_begun.push(prepared),
             (false, false) => self.ready_to_dispatch.push(prepared),
         }
+    }
+
+    /// Notes that the task run of `claim` ended, because its stored record cannot
+    /// be read, and logs its end. No attempt began.
+    fn ended_unreadable(&mut self, claim: &ClaimInPass) {
+        let named = AttemptLog::of_claim(&claim.claimed);
+        let code = BuiltInCode::TaskRunRecordUnreadable.as_str();
+        tracing::error!(
+            task_run_id = %claim.claimed.task_run_id,
+            attempt = named.attempt.get(),
+            workflow_run_id = named.step.run_field(),
+            step_seq = named.step.seq_field(),
+            code,
+            "a task run ended FAILED with {code}: its stored record could not be read at the last \
+             claim of its attempts"
+        );
+        self.unreadable_task_run_ids.push(claim.claimed.task_run_id);
+        self.reconciled_without_dispatch += 1;
+        self.settled_without_dispatch += 1;
+        let ended = WrittenEnd::Terminal(TerminalState::Failed);
+        claim.hold.settled_as(Settlement::Written(ended));
     }
 
     /// Counts the attempt `item`, whose claim the worker dropped at its begin
@@ -1563,6 +1708,32 @@ enum ClaimedInput {
     Erased,
     /// The codec cannot decode the input now; the cause, for the log.
     NotDecoded(String),
+    /// A stored value is in no form that this build knows: it has no bytes, or
+    /// its header names no form; the cause. A newer build can know the form only
+    /// on a database of a newer schema version, where [`count_failed_begin`]
+    /// counts nothing.
+    NoStoredForm(String),
+}
+
+impl ClaimedInput {
+    /// The input whose stored value `refused` does not give; `text` is the
+    /// refusal in words. Pure.
+    fn refused(refused: &ValueCodecError, text: String) -> Self {
+        match refused {
+            ValueCodecError::Erased(_) => Self::Erased,
+            ValueCodecError::MalformedHeader { header: None } => {
+                Self::NoStoredForm(format!("a stored value of its input has no bytes ({text})"))
+            }
+            ValueCodecError::MalformedHeader { header: Some(_) } => Self::NoStoredForm(format!(
+                "a stored value of its input has the header of no known form ({text})"
+            )),
+            ValueCodecError::StoredSizeExceeded { .. }
+            | ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. } => Self::NotDecoded(text),
+        }
+    }
 }
 
 /// The input of `entry` from its stored input, by the one rule of
@@ -1603,9 +1774,14 @@ async fn claimed_input(
             let text = resolve_end_hook_input_text(pool, log, input, codec).await?;
             Ok(match text {
                 Ok(text) => ClaimedInput::Decoded(text),
-                Err(EndHookInputTextError::ValueErased { .. }) => ClaimedInput::Erased,
-                Err(cause @ EndHookInputTextError::ValueNotDecoded { .. }) => {
-                    ClaimedInput::NotDecoded(cause.to_string())
+                Err(refused) => {
+                    let text = refused.to_string();
+                    match refused {
+                        EndHookInputTextError::ValueErased { .. } => ClaimedInput::Erased,
+                        EndHookInputTextError::ValueNotDecoded { cause, .. } => {
+                            ClaimedInput::refused(&cause, text)
+                        }
+                    }
                 }
             })
         }
@@ -1621,8 +1797,7 @@ fn decoded_claimed_input(
 ) -> ClaimedInput {
     match decode_stored_bytes(codec, stored, ctx) {
         Ok(plain) => ClaimedInput::Decoded(plain),
-        Err(ValueCodecError::Erased(_)) => ClaimedInput::Erased,
-        Err(err) => ClaimedInput::NotDecoded(err.to_string()),
+        Err(refused) => ClaimedInput::refused(&refused, refused.to_string()),
     }
 }
 

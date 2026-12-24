@@ -282,6 +282,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
             horsies_core::catalog::DeployCode::RunLimitDefinitionConflict
         }
         DeployCode::TaskRunLimitConflict => horsies_core::catalog::DeployCode::TaskRunLimitConflict,
+        DeployCode::RunLimitWaitCycleWithAnotherBuild => {
+            horsies_core::catalog::DeployCode::RunLimitWaitCycleWithAnotherBuild
+        }
         DeployCode::WorkflowFormConflict => horsies_core::catalog::DeployCode::WorkflowFormConflict,
         DeployCode::VersionDefinitionConflict => {
             horsies_core::catalog::DeployCode::VersionDefinitionConflict
@@ -475,6 +478,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
             DeployCode::RunLimitDefinitionConflict
         }
         horsies_core::catalog::DeployCode::TaskRunLimitConflict => DeployCode::TaskRunLimitConflict,
+        horsies_core::catalog::DeployCode::RunLimitWaitCycleWithAnotherBuild => {
+            DeployCode::RunLimitWaitCycleWithAnotherBuild
+        }
         horsies_core::catalog::DeployCode::WorkflowFormConflict => DeployCode::WorkflowFormConflict,
         horsies_core::catalog::DeployCode::VersionDefinitionConflict => {
             DeployCode::VersionDefinitionConflict
@@ -859,6 +865,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::StoredInputUnreadable => {
             horsies_core::catalog::BuiltInCode::StoredInputUnreadable
         }
+        BuiltInCode::TaskRunRecordUnreadable => {
+            horsies_core::catalog::BuiltInCode::TaskRunRecordUnreadable
+        }
         BuiltInCode::ResultTooLarge => horsies_core::catalog::BuiltInCode::ResultTooLarge,
         BuiltInCode::TaskTimeout => horsies_core::catalog::BuiltInCode::TaskTimeout,
         BuiltInCode::TaskStuck => horsies_core::catalog::BuiltInCode::TaskStuck,
@@ -939,6 +948,9 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         }
         horsies_core::catalog::BuiltInCode::StoredInputUnreadable => {
             BuiltInCode::StoredInputUnreadable
+        }
+        horsies_core::catalog::BuiltInCode::TaskRunRecordUnreadable => {
+            BuiltInCode::TaskRunRecordUnreadable
         }
         horsies_core::catalog::BuiltInCode::ResultTooLarge => BuiltInCode::ResultTooLarge,
         horsies_core::catalog::BuiltInCode::TaskTimeout => BuiltInCode::TaskTimeout,
@@ -2750,6 +2762,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::TaskRunLimitConflict => {
             Some(horsies_core::refusal::RefusalCode::TaskRunLimitConflict)
         }
+        ReasonCode::RunLimitWaitCycleWithAnotherBuild => {
+            Some(horsies_core::refusal::RefusalCode::RunLimitWaitCycleWithAnotherBuild)
+        }
         ReasonCode::WorkflowFormConflict => {
             Some(horsies_core::refusal::RefusalCode::WorkflowFormConflict)
         }
@@ -2983,6 +2998,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
         ReasonCode::StoredInputUnreadable => None,
+        ReasonCode::TaskRunRecordUnreadable => None,
         ReasonCode::ResultTooLarge => None,
         ReasonCode::TaskTimeout => None,
         ReasonCode::TaskStuck => None,
@@ -3231,6 +3247,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::TaskRunLimitConflict => {
             Some(ReasonCode::TaskRunLimitConflict)
+        }
+        horsies_core::refusal::RefusalCode::RunLimitWaitCycleWithAnotherBuild => {
+            Some(ReasonCode::RunLimitWaitCycleWithAnotherBuild)
         }
         horsies_core::refusal::RefusalCode::WorkflowFormConflict => {
             Some(ReasonCode::WorkflowFormConflict)

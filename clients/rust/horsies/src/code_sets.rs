@@ -142,6 +142,7 @@ pub enum ReasonCode {
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
     TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild,
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
@@ -231,6 +232,7 @@ pub enum ReasonCode {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -403,6 +405,7 @@ impl ReasonCode {
         ReasonCode::DatabaseConnectionSettingsUnreadable,
         ReasonCode::RunLimitDefinitionConflict,
         ReasonCode::TaskRunLimitConflict,
+        ReasonCode::RunLimitWaitCycleWithAnotherBuild,
         ReasonCode::WorkflowFormConflict,
         ReasonCode::VersionDefinitionConflict,
         ReasonCode::ScheduleNameOwnedByData,
@@ -492,6 +495,7 @@ impl ReasonCode {
         ReasonCode::ReturnTypeMismatch,
         ReasonCode::ReturnNotATaskResult,
         ReasonCode::StoredInputUnreadable,
+        ReasonCode::TaskRunRecordUnreadable,
         ReasonCode::ResultTooLarge,
         ReasonCode::TaskTimeout,
         ReasonCode::TaskStuck,
@@ -682,6 +686,9 @@ impl ReasonCode {
             }
             ReasonCode::RunLimitDefinitionConflict => "RUN_LIMIT_DEFINITION_CONFLICT",
             ReasonCode::TaskRunLimitConflict => "TASK_RUN_LIMIT_CONFLICT",
+            ReasonCode::RunLimitWaitCycleWithAnotherBuild => {
+                "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD"
+            }
             ReasonCode::WorkflowFormConflict => "WORKFLOW_FORM_CONFLICT",
             ReasonCode::VersionDefinitionConflict => "VERSION_DEFINITION_CONFLICT",
             ReasonCode::ScheduleNameOwnedByData => "SCHEDULE_NAME_OWNED_BY_DATA",
@@ -777,6 +784,7 @@ impl ReasonCode {
             ReasonCode::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             ReasonCode::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             ReasonCode::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
+            ReasonCode::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
             ReasonCode::ResultTooLarge => "RESULT_TOO_LARGE",
             ReasonCode::TaskTimeout => "TASK_TIMEOUT",
             ReasonCode::TaskStuck => "TASK_STUCK",
@@ -857,6 +865,7 @@ pub enum FailureCause {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -970,6 +979,7 @@ pub enum CallerStatementCause {
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
     TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild,
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
@@ -1080,6 +1090,7 @@ into_reason_code!(DeployCode {
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
     TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild,
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
@@ -1173,6 +1184,7 @@ into_reason_code!(BuiltInCode {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -1212,6 +1224,7 @@ into_reason_code!(FailureCause {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -1315,6 +1328,7 @@ into_reason_code!(CallerStatementCause {
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
     TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild,
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
@@ -1422,13 +1436,14 @@ catalog_codes!(
 );
 
 code_parts!(BuiltInCode => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
-    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
-    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
-    SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError,
-    WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, TaskRunRecordUnreadable,
+    ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
+    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
+    FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled,
+    ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -1454,11 +1469,11 @@ code_parts!(DeployCode => CallerStatementCause {
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
     BatchTooLarge, CallerConnectionOtherDatabase, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown,
     ValueCodecRefused, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict,
-    TaskRunLimitConflict, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
-    WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable,
-    WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
-    WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
-    ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
+    TaskRunLimitConflict, RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict,
+    ScheduleNameOwnedByData, WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux,
+    WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted,
+    WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted,
+    ChildSlotDefectsRepeated, ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
     AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
@@ -2695,6 +2710,7 @@ pub enum NodeEndFailure {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -2727,13 +2743,14 @@ pub enum NodeEndFailure {
 }
 
 code_set!(NodeEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
-    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
-    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
-    SignalWaitTimedOut, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError,
-    TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator, FailedByRun,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, TaskRunRecordUnreadable,
+    ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
+    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
+    UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord,
+    ValueTooLargeToPublish, FailedByOperator, FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_drain`.
@@ -6202,6 +6219,7 @@ pub enum ServeDeploy {
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
     TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild,
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
@@ -6242,16 +6260,17 @@ code_set!(ServeDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, EndHookTargetMaximumReached,
-    DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict, WorkflowFormConflict,
-    VersionDefinitionConflict, ScheduleNameOwnedByData, WorkerHostNameInvalid, RegistryIdRangeExhausted,
-    WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable,
-    WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed,
-    ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit, SessionUrlKeepsNoSessionState,
-    AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
-    AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld, AppDatabaseOutboxOfAnotherInstallation,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
-    DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
+    DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
+    WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable,
+    WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
+    WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
+    ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
+    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
+    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.
@@ -7069,6 +7088,7 @@ pub enum StepEndFailure {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -7097,13 +7117,13 @@ pub enum StepEndFailure {
 }
 
 code_set!(StepEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
-    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
-    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord,
-    ValueTooLargeToPublish,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, TaskRunRecordUnreadable,
+    ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
+    StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError,
+    WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
 /// The `Cancelled` codes of the calls of profile `task_run_end`.
@@ -7139,6 +7159,7 @@ pub enum TaskRunEndFailure {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -7165,12 +7186,13 @@ pub enum TaskRunEndFailure {
 }
 
 code_set!(TaskRunEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
-    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
-    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome,
-    WorkerResolutionError, WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, TaskRunRecordUnreadable,
+    ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled,
+    ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.
@@ -7363,6 +7385,7 @@ pub enum TestCreateDeploy {
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
     TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild,
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
@@ -7384,11 +7407,11 @@ code_set!(TestCreateDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, EndHookTargetMaximumReached,
-    DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict, WorkflowFormConflict,
-    VersionDefinitionConflict, ScheduleNameOwnedByData, RegistryIdRangeExhausted, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
+    DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
+    RegistryIdRangeExhausted, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
+    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_create`.

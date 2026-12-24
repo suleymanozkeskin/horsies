@@ -90,8 +90,9 @@ pub enum EndHookInputValue {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EndHookInputTextError {
     /// The codec cannot decode a value now: no codec for a value with the
-    /// custom header, the codec panicked, or the stored header is unknown.
-    /// It can clear after a deployment change.
+    /// custom header, or the codec panicked: it can clear after a deployment
+    /// change. Or the stored value has no header that this build knows: only a
+    /// newer build can read it, and when there is none, the value is broken.
     #[error("end hook input: the {value:?} value cannot be decoded: {cause}")]
     ValueNotDecoded {
         value: EndHookInputValue,

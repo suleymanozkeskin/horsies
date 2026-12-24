@@ -82,6 +82,7 @@ async fn read_after(
         name: reader,
         after,
         max_wait: Duration::ZERO,
+        good_reads: crate::broker::good_reads::GoodReads::default(),
     };
     read_feed(&context, &request).await
 }
@@ -712,6 +713,7 @@ async fn a_waiting_read_returns_after_the_wait_when_nothing_comes_and_soon_when_
             name: &reader,
             after,
             max_wait: Duration::from_millis(300),
+            good_reads: crate::broker::good_reads::GoodReads::default(),
         },
     )
     .await
@@ -723,6 +725,7 @@ async fn a_waiting_read_returns_after_the_wait_when_nothing_comes_and_soon_when_
         name: &reader,
         after,
         max_wait: Duration::from_secs(20),
+        good_reads: crate::broker::good_reads::GoodReads::default(),
     };
     let (read, ()) = tokio::join!(read_feed(&context, &wait), async {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -779,6 +782,7 @@ async fn a_read_wakes_at_the_doorbell_notice_of_a_sequencer_before_its_next_poll
         name: &reader,
         after: FeedPosition::BEFORE_THE_FIRST,
         max_wait: Duration::from_secs(20),
+        good_reads: crate::broker::good_reads::GoodReads::default(),
     };
     let started = Instant::now();
     // The poll interval is longer than the wait: only the notice can wake the
@@ -833,6 +837,7 @@ async fn a_read_with_no_listener_still_advances_at_its_poll_interval() {
         name: &reader,
         after: FeedPosition::BEFORE_THE_FIRST,
         max_wait: Duration::from_secs(20),
+        good_reads: crate::broker::good_reads::GoodReads::default(),
     };
     let started = Instant::now();
     // The listener refuses every subscription and no notice is sent: only the

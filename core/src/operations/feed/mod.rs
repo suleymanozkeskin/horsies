@@ -25,6 +25,7 @@ use std::time::Duration;
 
 pub use self::window::{FeedEventRead, FeedWindow};
 // The name of a feed reader and its lag bound.
+use crate::broker::good_reads::GoodReads;
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::InvalidCallCode;
 use crate::client::{Connected, ListenerAccess};
@@ -36,6 +37,7 @@ use crate::feed::reader::{
 pub use crate::feed::reader::{FeedMaxLag, FeedMaxLagError, FeedReaderName, FeedReaderNameError};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
 use crate::operations::commands::support::{call_again_site, invalid_call, open_pools, read_site};
+use crate::operations::operation::{OutsideWait, WaitTry};
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{
     sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
@@ -226,13 +228,29 @@ impl CoreOperation for ReadFeed {
         LostReplyRepair::CallAgain
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, FeedReadAnswer> {
-        Box::pin(self.read(on))
+    fn outside_wait(&self) -> OutsideWait {
+        OutsideWait::AtMost(self.max_wait.get())
+    }
+
+    fn apply_try_of_wait<'a>(
+        mut self,
+        on: &'a Connected,
+        _mode: CallMode,
+        wait_try: WaitTry,
+    ) -> OperationFuture<'a, FeedReadAnswer> {
+        self.max_wait = MaxWait(wait_try.left);
+        Box::pin(self.read(on, wait_try.good_reads))
+    }
+
+    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, FeedReadAnswer> {
+        let wait_try = WaitTry::alone(self.max_wait.get());
+        self.apply_try_of_wait(on, mode, wait_try)
     }
 }
 
 impl ReadFeed {
-    async fn read(self, on: &Connected) -> Result<FeedReadAnswer, Failure> {
+    /// One try of the read, which notes each look that answered in `good_reads`.
+    async fn read(self, on: &Connected, good_reads: GoodReads) -> Result<FeedReadAnswer, Failure> {
         let site = feed_read_site();
         let pools = open_pools(on, &site)?;
         let after = position_of(self.after, CallField::After)?;
@@ -250,6 +268,7 @@ impl ReadFeed {
             name: &self.name,
             after,
             max_wait: self.max_wait.get(),
+            good_reads,
         };
         let read = tokio::select! {
             () = on.calls().cancelled() => return Err(closed_during_call()),
