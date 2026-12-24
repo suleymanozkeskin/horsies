@@ -73,7 +73,7 @@ Then the reaper settles the work of the dead worker:
 settle span = beat_interval + 5 s
 ```
 
-A worker that stood still, for example in a paused virtual machine, can wake up after it was declared dead. The settle span is the time that this worker needs to learn it at its next beat and to end its child processes. So the retry of a lost attempt does not begin beside the earlier attempt. The worker writes the span into its row when it starts. With the defaults it is 35 s, so the running work of a dead worker is recovered 220 s after its last beat, plus up to about two beat intervals.
+A worker that stood still, for example in a paused virtual machine, can wake up after it was declared dead. The settle span is the time that this worker needs to learn it at its next beat and to end its child processes. So the retry of a lost attempt does not begin beside the earlier attempt. The worker writes the span into its row when it starts. With the defaults it is 35 s, so the running work of a dead worker is recovered 220 s after its last beat, plus up to about two beat intervals. `horsies check` prints both times for the `Worker` of an app.
 
 A machine that stood still longer than both spans, and whose clocks did not show it, can still run the earlier attempt up to its next beat: the [fencing token](/horsies/concepts/fencing-token/) then protects your store.
 
