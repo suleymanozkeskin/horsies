@@ -1867,8 +1867,34 @@ fn the_clock_forgets_a_worker_that_a_whole_pass_did_not_find() {
     let _waits = clock.begun_work_at(dead(1, Duration::from_secs(5)), first);
     let _waits = clock.begun_work_at(dead(2, Duration::from_secs(5)), first);
     clock.keep_only(&HashSet::from([2]));
-    let known: Vec<i32> = clock.first_read_dead_at.keys().copied().collect();
+    let known: Vec<i32> = clock.known.keys().copied().collect();
     assert_eq!(known, [2]);
+}
+
+/// The clock names the earliest open settle span, and no span that ended: a pass
+/// that failed at the end of a span does not make the reaper pass again at once.
+#[test]
+fn the_clock_names_the_earliest_open_settle_span() {
+    let mut clock = DeadWorkerClock::new();
+    let first = Instant::now();
+    let second = Duration::from_secs(1);
+    assert_eq!(clock.next_settlement_after(first), NextSettlement::NoneOpen);
+    let _waits = clock.begun_work_at(dead(1, second * 35), first);
+    let _waits = clock.begun_work_at(dead(2, second * 6), first);
+    let _waits = clock.begun_work_at(dead(3, Duration::MAX), first);
+    assert_eq!(
+        clock.next_settlement_after(first),
+        NextSettlement::At(first + second * 6)
+    );
+    assert_eq!(
+        clock.next_settlement_after(first + second * 6),
+        NextSettlement::At(first + second * 35)
+    );
+    assert_eq!(
+        clock.next_settlement_after(first + second * 35),
+        NextSettlement::NoneOpen,
+        "a span past the range of the clock never ends"
+    );
 }
 
 /// The clock starts after the declaration also when the pass that declares the

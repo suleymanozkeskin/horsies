@@ -386,7 +386,7 @@ SELECT ddl_case('B', 'end: a claim time after the begin', 'REFUSE horsies_task_r
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now() + interval '2 seconds', now() + interval '1 second', now(), 7, 1, NULL, NULL, 1, 1, 1, 19, NULL, 1, 1, 1, 1, NULL, '\x01', NULL)$q$);
 SELECT ddl_case('B', 'end: the code''s stop of a begun member (ended_by 6, stop_steps)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 1, NULL, 1, 1, 1, 19, NULL, 3, 6, 1, 1, NULL, NULL, NULL)$q$);
-SELECT ddl_case('B', 'end: an unknown ended_by code (9; 8 is the refusal at arrival of a REFUSE limit)', 'REFUSE horsies_task_run_ends_ended_by_known', $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 1, NULL, 1, NULL, NULL, NULL, NULL, 3, 9, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('B', 'end: an unknown ended_by code (10)', 'REFUSE horsies_task_run_ends_ended_by_known', $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 1, NULL, 1, NULL, NULL, NULL, NULL, 3, 10, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('B', 'superseded attempt: with its claim facts', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 4, NULL, 1, 1, 19, NULL, 1, 1, NULL, NULL)$q$);
 SELECT ddl_case('B', 'superseded attempt: claimed after its begin', 'REFUSE horsies_task_run_superseded_attempts_times',
@@ -2971,7 +2971,7 @@ SELECT ddl_case('K', 'end: a body stopped at the stop request of a run (seat end
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 32, NULL, 1, 1, 1, 20, NULL, 3, 7, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('K', 'end: seat end 20 with ended_by 1 (only a stopper)', 'REFUSE horsies_task_run_ends_stop_ends_cancelled',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 32, NULL, 1, 1, 1, 20, NULL, 3, 1, 1, 1, NULL, NULL, NULL)$q$);
-SELECT ddl_case('K', 'end: ended_by 9 (unknown; 8 is the refusal at arrival)', 'REFUSE horsies_task_run_ends_ended_by_known', $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 32, NULL, 1, NULL, NULL, NULL, NULL, 3, 9, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('K', 'end: ended_by 10 (unknown)', 'REFUSE horsies_task_run_ends_ended_by_known', $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 32, NULL, 1, NULL, NULL, NULL, NULL, 3, 10, 1, 1, NULL, NULL, NULL)$q$);
 
 -- (12): the recorded command step (kind 24) and the issuer of an operator command row
 SELECT ddl_case('K', 'step: a recorded cancel of a task run (kind 24, completed)', 'ACCEPT', k_step(7, 4, 'task_run_id', 'uuidv7()'));
@@ -3444,8 +3444,14 @@ SELECT ddl_case('L', 'L13 task run end: ended_by 8 that failed (a refusal at arr
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 2, 8, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('L', 'L13 task run end: ended_by 8 with a final attempt (a run refused at its arrival never began)', 'REFUSE horsies_task_run_ends_refused_never_began',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 34, NULL, 1, 1, 1, 19, NULL, 3, 8, 1, 1, NULL, NULL, NULL)$q$);
-SELECT ddl_case('L', 'L13 task run end: ended_by 9 (no such code in )', 'REFUSE horsies_task_run_ends_ended_by_known',
+SELECT ddl_case('L', 'task run end: ended_by 9, its stored record could not be read (failed, no attempt)', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 2, 9, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('L', 'task run end: ended_by 9 that is cancelled (a run with an unreadable record ends failed)', 'REFUSE horsies_task_run_ends_unreadable_never_began',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 3, 9, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('L', 'task run end: ended_by 9 with a final attempt (its last claim never began)', 'REFUSE horsies_task_run_ends_unreadable_never_began',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 34, NULL, 1, 1, 1, 19, NULL, 2, 9, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('L', 'L13 task run end: ended_by 10 (no such code)', 'REFUSE horsies_task_run_ends_ended_by_known',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 3, 10, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('L', 'L13 wake-up record: seat end 23 (an attempt code)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 23, NULL, 3, horsies_mint_span_id())$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 2, RUN_LIMIT_FULL', 'ACCEPT',
@@ -3679,6 +3685,9 @@ SELECT ddl_case('L', 'L20 attempt_queue: attempt 32,767', 'ACCEPT',
 SELECT ddl_case('L', 'L20 attempt_queue: attempt 0 refused', 'REFUSE horsies_attempt_queue_attempt_shape',
     $q$INSERT INTO horsies_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id)
        VALUES (uuidv7(), now(), 1, 1, 50, 1, 0, 0, 1, 0, 1)$q$);
+SELECT ddl_case('L', 'attempt_queue: a negative count of failed begins', 'REFUSE horsies_attempt_queue_failed_begins_range',
+    $q$INSERT INTO horsies_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, failed_begins, retention_class_id)
+       VALUES (uuidv7(), now(), 1, 1, 50, 1, 1, 0, 1, 0, -1, 1)$q$);
 SELECT ddl_case('L', 'L20 task_runs: max_attempts 32,767', 'ACCEPT',
     $q$INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input)
        VALUES (uuidv7(), uuidv7(), now(), now(), 1, 1, 1, 50, 32767, 1, 1, 1, '\x00')$q$);

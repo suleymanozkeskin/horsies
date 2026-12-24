@@ -89,6 +89,7 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseConnectionSettingsUnreadable,
     RefusalCode::RunLimitDefinitionConflict,
     RefusalCode::TaskRunLimitConflict,
+    RefusalCode::RunLimitWaitCycleWithAnotherBuild,
     RefusalCode::WorkflowFormConflict,
     RefusalCode::VersionDefinitionConflict,
     RefusalCode::ScheduleNameOwnedByData,

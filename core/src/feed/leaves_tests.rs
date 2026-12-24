@@ -101,6 +101,7 @@ async fn a_leaf_drops_after_keep_when_every_reader_passed_it_or_its_maximum_lag_
             name: &slow,
             after: FeedPosition::BEFORE_THE_FIRST,
             max_wait: Duration::ZERO,
+            good_reads: crate::broker::good_reads::GoodReads::default(),
         },
     )
     .await;
@@ -114,6 +115,7 @@ async fn a_leaf_drops_after_keep_when_every_reader_passed_it_or_its_maximum_lag_
             name: &fast,
             after: FeedPosition::end_of_group(10).expect("a position"),
             max_wait: Duration::ZERO,
+            good_reads: crate::broker::good_reads::GoodReads::default(),
         },
     )
     .await

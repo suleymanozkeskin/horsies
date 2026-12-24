@@ -2145,6 +2145,9 @@ type Dispatched<T> = { readonly answered: true; readonly answer: T } | { readonl
  * registered limit holds, as for a queued step. A smaller number here would be a second limit that no app declared. */
 const STEP_VALUE_LIMIT = STORED_VALUE_MAXIMUM;
 
+/** What `waitFirst` does with its other members when the call names nothing: they go on. */
+const DEFAULT_OTHER_MEMBERS: OtherMembers = "LET_RUN";
+
 /**
  * A `WorkflowContext` with the ledger of its body. Every failed outcome that a call of this context makes is
  * registered in `ledger`; reading its `kind` marks it as looked at. The host that runs the body reads
@@ -3305,7 +3308,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const call = encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
-      others: options.others ?? "LET_RUN",
+      others: options.others ?? DEFAULT_OTHER_MEMBERS,
     });
 
     const ans: CtxWaitFirstAns = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");

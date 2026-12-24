@@ -266,6 +266,10 @@ fn after_a_panic_in_the_drop(
 
 /// The meaning of the end `end` of a body, without its drop
 /// ([`settle_ended_body`]).
+///
+/// A database failure that a call showed to the body holds its text only. A
+/// body that passes it on ends as one that raised it: the seal of the context
+/// has the original, and the wake-up ends with that.
 async fn settle_raw_body_end(
     handle: &DurableContextHandle,
     end: RawBodyEnd,
@@ -274,6 +278,14 @@ async fn settle_raw_body_end(
     match end {
         RawBodyEnd::Finished(Ok(result)) => {
             handle.settle_body_end(HostBodyEnd::Returned(result)).await
+        }
+        RawBodyEnd::Finished(Err(DurableBodyError::DatabaseFailureOfCall { detail })) => {
+            handle
+                .settle_body_end(HostBodyEnd::Raised {
+                    error_type: BoundedText::new("the durable function body passed on"),
+                    message: detail,
+                })
+                .await
         }
         // A replay test shows a suspend to the body in place of what it found. A body
         // that passes it on ends as one that suspends, and the seal has the finding.

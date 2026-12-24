@@ -669,6 +669,7 @@ async fn read_all(
             name: &name,
             after,
             max_wait: std::time::Duration::ZERO,
+            good_reads: crate::broker::good_reads::GoodReads::default(),
         };
         match read_feed(&context, &request).await.expect("read") {
             FeedRead::Window {

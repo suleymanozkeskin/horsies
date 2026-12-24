@@ -1039,6 +1039,44 @@ async fn a_retryable_server_error_on_a_context_call_seals_for_retry_and_the_next
     assert_eq!(journal(&fx, run).await.len(), 1);
 }
 
+/// A body that passes the failure of a call on with `?` ends the wake-up with the
+/// original failure too: the run is due again, and it is not quarantined as code
+/// that raised.
+#[tokio::test]
+async fn a_body_that_passes_a_failure_of_a_call_on_ends_the_wake_up_with_the_original_failure() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    arm_one_shot_step_serialization_failure(&fx).await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _recorded = ctx.record(|| b"\"seed\"".to_vec()).await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    };
+
+    let first_begun = begin(&fx).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let failed = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first_begun,
+        &options,
+        hosted_without_steps(),
+        &body,
+    )
+    .await
+    .expect_err("the wake-up ends with the failure of the call");
+    assert!(failed.is_retryable(), "{failed:?}");
+
+    rearm_after_a_failure(&fx, &first_begun).await;
+    let second = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        second.outcome
+    );
+}
+
 /// A body that catches the failure of a call and goes on: the wake-up is over,
 /// so its later calls record nothing and give the same failure again. The step
 /// of the failed call has no record, so a record after it would be a hole that
@@ -1294,6 +1332,7 @@ async fn rearm_after_a_failure(fx: &DurableFixture, begun: &BegunWakeUp) {
             claim_generation: begun.claim_generation,
             steps_recorded: 0,
             next_due_at: chrono::Utc::now() - chrono::Duration::seconds(1),
+            owed_work: crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
             next_route_id: None,
         },
     )

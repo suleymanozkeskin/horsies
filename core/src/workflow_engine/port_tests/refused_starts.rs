@@ -20,18 +20,17 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepState;
 use crate::catalog::{EndingTaskPolicy, QuarantineReason, WorkflowRunState};
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
 use crate::db::BEGIN_STATEMENT_NAME;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
-    GraphTaskNodeSpec, GraphTimerTarget,
+    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::gated_wake_ups::{overtaken_before, with_commits_counted};
 use crate::workflow_engine::port_tests::run_end_support::{send_test_signal, step_of};
 use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, SealingCodec, TaskHandlerOutcome, WorkflowSpecConfig,
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
@@ -39,22 +38,22 @@ use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 const GRAPH: &str = "wf.refused_start";
 const GO: &str = "go";
 
-/// A codec that encodes no input: no task node can start under it. The runs of
-/// these tests store plain values, so a wake-up with no codec repairs the cause.
-struct ClosedCodec;
+/// The queue that a node names. A node cannot start while the registry holds the
+/// queue under [`ANOTHER_NAME`].
+const NAMED_QUEUE: &str = "default";
+const ANOTHER_NAME: &str = "renamed";
 
-impl ValueCodec for ClosedCodec {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
-        assert!(
-            context.role != CodecRole::Input,
-            "the codec encodes no input"
-        );
-        data.to_vec()
-    }
-
-    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
-        Some(data.to_vec())
-    }
+/// Gives the queue `from` the name `to`. Its id and its routes stay.
+async fn rename_the_queue(h: &GraphTestHarness, from: &str, to: &str) {
+    let renamed =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_queues SET name = $2 WHERE name = $1",
+                &[&from, &to],
+            )
+            .await
+            .expect("rename the queue");
+    assert_eq!(renamed, 1);
 }
 
 /// A harness with the graph [`GRAPH`], built by `graph`, and its signal [`GO`].
@@ -77,6 +76,7 @@ fn two_nodes_after_a_gate() -> GraphBlueprint {
         publish_as: None,
     };
     let mut takes_the_gate = GraphTaskNodeSpec::new("t.b");
+    takes_the_gate.queue_override = Some(NAMED_QUEUE.to_owned());
     takes_the_gate
         .input_bindings
         .push(NodeInputBinding::NodeValue {
@@ -96,37 +96,33 @@ fn two_nodes_after_a_gate() -> GraphBlueprint {
 }
 
 fn one_task() -> GraphBlueprint {
+    let mut only = GraphTaskNodeSpec::new("t.a");
+    only.queue_override = Some(NAMED_QUEUE.to_owned());
     GraphBlueprint {
-        nodes: vec![GraphNodeSpec::task(
-            1,
-            "only",
-            GraphTaskNodeSpec::new("t.a"),
-            vec![],
-        )],
+        nodes: vec![GraphNodeSpec::task(1, "only", only, vec![])],
         end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
     }
 }
 
 /// The quarantine of a wake-up that ended with `outcome`: a node could not start,
-/// because its input did not encode.
+/// because the registry does not hold its queue.
 fn quarantine_of(outcome: &GraphWakeUpOutcome) -> QuarantineId {
     let GraphWakeUpOutcome::Quarantined {
-        reason: QuarantineReason::RecordUnreadable,
+        reason: QuarantineReason::StepStartDeploymentProblem,
         quarantine_event_seq,
         ..
     } = outcome
     else {
-        panic!("expected the quarantine RECORD_UNREADABLE, got {outcome:?}");
+        panic!("expected the quarantine STEP_START_DEPLOYMENT_PROBLEM, got {outcome:?}");
     };
     QuarantineId::from_event_seq(*quarantine_event_seq)
 }
 
-/// Runs the due wake-up under [`ClosedCodec`]; answers the quarantine that it made.
+/// Runs the due wake-up while the registry does not hold the queue of its node;
+/// answers the quarantine that it made.
 async fn refused_wake_up(h: &GraphTestHarness) -> QuarantineId {
-    let (_run, outcome) = h
-        .pump_one_wake_up(Some(&ClosedCodec))
-        .await
-        .expect("a wake-up is due");
+    rename_the_queue(h, NAMED_QUEUE, ANOTHER_NAME).await;
+    let (_run, outcome) = h.pump_one_wake_up(None).await.expect("a wake-up is due");
     quarantine_of(&outcome)
 }
 
@@ -145,12 +141,13 @@ async fn run_until_the_gate_ended(h: &GraphTestHarness) -> Uuid {
     run
 }
 
-/// Unblocks `run` and runs it with no codec: the state that it reaches.
+/// Repairs the cause, unblocks `run` and runs it: the state that it reaches.
 async fn state_after_the_unblock(
     h: &GraphTestHarness,
     run: Uuid,
     quarantine: QuarantineId,
 ) -> WorkflowRunState {
+    rename_the_queue(h, ANOTHER_NAME, NAMED_QUEUE).await;
     h.command_applies(run, WorkflowRunCommandAction::Unblock { quarantine })
         .await;
     let _driven = h.drive_until_quiescent(None, 20).await;
@@ -194,11 +191,12 @@ async fn a_root_that_the_build_refuses_starts_after_the_unblock() {
 async fn a_refused_start_and_its_quarantine_are_one_commit() {
     let h = harness(two_nodes_after_a_gate).await;
     let _run = run_until_the_gate_ended(&h).await;
+    rename_the_queue(&h, NAMED_QUEUE, ANOTHER_NAME).await;
     let begun = h.begin_next_wake_up_of(GRAPH).await;
     let refused = execute_graph_wake_up(
         &h.pool,
         StatementLog::Off,
-        Some(&ClosedCodec),
+        None,
         &begun,
         &h.builders,
         h.wake_up_options.clone(),
@@ -210,14 +208,13 @@ async fn a_refused_start_and_its_quarantine_are_one_commit() {
     h.teardown().await;
 }
 
-/// The wake-up has no codec for the input of its run. It read the run active; the
+/// The code of the app refuses the build. The wake-up read the run active; the
 /// cancel commits before the first transaction of the wake-up, its quarantine.
 #[tokio::test]
 async fn a_cancel_before_the_quarantine_of_a_build_ends_the_run() {
-    let h = harness(one_task).await;
-    let run = h
-        .start_graph_with_codec(GRAPH, 1, b"{}", Some(&SealingCodec))
-        .await;
+    let mut h = harness(one_task).await;
+    h.register_builder(GRAPH, 1, |_| Err(GraphBuildUserError::new("no graph")));
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
     let begun = h.begin_next_wake_up_of(GRAPH).await;
     let build = execute_graph_wake_up(
         &h.pool,
@@ -239,7 +236,7 @@ async fn a_cancel_before_the_quarantine_of_a_build_ends_the_run() {
     );
     let _driven = h.drive_until_quiescent(None, 5).await;
     assert_eq!(
-        h.read_run(run, Some(&SealingCodec)).await.run.state,
+        h.read_run(run, None).await.run.state,
         WorkflowRunState::Cancelled
     );
     h.teardown().await;

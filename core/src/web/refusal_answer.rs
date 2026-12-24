@@ -256,6 +256,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::EndHookTargetMaximumReached
             | DeployCode::RunLimitDefinitionConflict
             | DeployCode::TaskRunLimitConflict
+            | DeployCode::RunLimitWaitCycleWithAnotherBuild
             | DeployCode::WorkflowFormConflict
             | DeployCode::VersionDefinitionConflict
             | DeployCode::ScheduleNameOwnedByData

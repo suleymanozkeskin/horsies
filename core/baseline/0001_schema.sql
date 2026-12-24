@@ -935,6 +935,11 @@ CREATE TABLE horsies_attempt_queue (
                                           -- straight to the ISOLATED route of its queue (no split); at 2 the run
                                           -- stays on the ISOLATED route for the rest of its life. A retry entry
                                           -- carries it from the entry it replaces
+    failed_begins smallint NOT NULL DEFAULT 0, -- the claims of this task run whose begin failed because the stored
+                                          -- record of the run could not be read. At the max_attempts of the run
+                                          -- the claim ends it (ended_by 9). No other release counts, and a begin
+                                          -- that works keeps the count. A retry entry carries it from the entry
+                                          -- it replaces
     stop_cause smallint NULL,             -- state 5 only: the ended_by code of the stopper, which its task run end
                                           -- takes: 3 task run cancel (origins 1, 2, 3, 5, 6, 7), 4 workflow run
                                           -- ending (origin 4), 6 stopped by its workflow's code; 7 task run cancel by
@@ -982,6 +987,7 @@ CREATE TABLE horsies_attempt_queue (
         AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1)
         AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
     ),
+    CONSTRAINT horsies_attempt_queue_failed_begins_range CHECK (failed_begins >= 0),
     CONSTRAINT horsies_attempt_queue_priority_range CHECK (priority BETWEEN 1 AND 100),
     CONSTRAINT horsies_attempt_queue_permits_only_when_claimed_or_begun CHECK (
         state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)
@@ -1558,10 +1564,11 @@ CREATE TABLE horsies_task_run_ends (
     ended_by smallint NOT NULL,           -- 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline
                                           -- attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6
                                           -- stopped by its workflow's code, 7 task run cancel by a run, 8 refused by
-                                          -- its run limit at its arrival. An attempt that a stop request reached
-                                          -- (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome
-                                          -- cancelled, whoever writes the end; its seat end code tells how its body
-                                          -- ended
+                                          -- its run limit at its arrival, 9 its stored record could not be read:
+                                          -- its last claim ended it before a begin. An attempt that a stop request
+                                          -- reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7),
+                                          -- outcome cancelled, whoever writes the end; its seat end code tells how
+                                          -- its body ended
     retention_class_id smallint NOT NULL,
     origin smallint NOT NULL,             -- the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5
                                           -- step hook, 6 run hook, 7 sent by a durable function)
@@ -1576,9 +1583,13 @@ CREATE TABLE horsies_task_run_ends (
                                           -- a feed column
     CONSTRAINT horsies_task_run_ends_pkey PRIMARY KEY (task_run_id, retention_class_id),
     CONSTRAINT horsies_task_run_ends_outcome_known CHECK (outcome IN (1, 2, 3, 4)),
-    CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 8),
+    CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 9),
     -- a refusal at the arrival names no attempt (the run never began)
     CONSTRAINT horsies_task_run_ends_refused_never_began CHECK (ended_by <> 8 OR final_attempt IS NULL),
+    -- a run whose stored record could not be read ends failed and names no attempt (its last claim never began)
+    CONSTRAINT horsies_task_run_ends_unreadable_never_began CHECK (
+        ended_by <> 9 OR (outcome = 2 AND final_attempt IS NULL)
+    ),
     CONSTRAINT horsies_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 8),
     CONSTRAINT horsies_task_run_ends_attempt_group CHECK (
         (final_attempt IS NULL) = (began_at IS NULL)
@@ -3163,7 +3174,8 @@ CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest 
 -- (horsies_workflow_version_waits), through any definitions; the edge is tree-safe when limit B has scope 3 (the
 -- creating run) and every wait edge of every path that makes it is of kind 1. the registration writes kind 1 for
 -- step_definitions and kind 2 for observed_definitions. A registration reads it under the registry order lock, after
--- it wrote its rows, and refuses a result that is not NULL (RUN_LIMIT_WAIT_CYCLE). The recursion is finite: reach is
+-- it wrote its rows, and refuses a result that is not NULL
+-- (RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD). The recursion is finite: reach is
 -- a set of (limit, definition, flag) rows and lreach of (limit, limit) rows, with UNION. It reads registry rows only.
 -- it follows the edges of the source versions only, the versions whose runs can make a wait now: the versions that a
 -- worker serves (a row of horsies_worker_workflow_versions, kept to the worker's stop or reap). A worker takes only the
