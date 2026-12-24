@@ -431,7 +431,7 @@ fn execute(
 ///   `run` starts; [`create_and_run`] reports it.
 /// - `check`: checks the definitions with no database. Exit 0 for no finding, 1 for findings only, 2 for a problem.
 ///   It prints `check passed: <definitions> definitions, <builders> builders` and each default that a definition uses
-///   (`[DEFAULT] <option> (<subject>): <value>`) and the time after which a lost worker is declared dead (`[WORKER]`,
+///   (`[DEFAULT] <option> (<subject>): <value>`) and the times of a lost worker (`[WORKER]`,
 ///   when the config has a worker) on standard output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 1 or 2 as
 ///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it. The warnings of the core

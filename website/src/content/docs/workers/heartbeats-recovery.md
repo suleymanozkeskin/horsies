@@ -56,7 +56,7 @@ death span = self_stop_after + beat_interval + 5 s + liveness_margin
 
 Each worker writes its own death span into its row when it starts, and every reaper judges the worker by it. So workers with different settings can run side by side: a worker with a `beat_interval` of 30 s is healthy beside a reaper with a `beat_interval` of 1 s.
 
-The 5 s are the time that the worker has to kill its children. With the defaults the death span is 185 s. `horsies check` prints the death span of the `Worker` of an app. `horsies check` refuses a `Worker` whose `self_stop_after` is not above `beat_interval` (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`).
+The 5 s are the time that the worker has to kill its children. With the defaults the death span is 185 s. `horsies check` refuses a `Worker` whose `self_stop_after` is not above `beat_interval` (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`).
 
 Because the death span is longer than the time after which a silent worker stops itself, a worker that is still alive and can reach the database is never declared dead. A worker that is declared dead stops at its next beat. The reaper also sends it a notice, so a worker that is awake sends that beat at once. A worker whose wall clock jumps ahead of its monotonic clock sends a beat at once too.
 
@@ -73,7 +73,7 @@ Then the reaper settles the work of the dead worker:
 settle span = beat_interval + 5 s
 ```
 
-A worker that stood still, for example in a paused virtual machine, can wake up after it was declared dead. The settle span is the time that this worker needs to learn it at its next beat and to end its child processes. So the retry of a lost attempt does not begin beside the earlier attempt. The worker writes the span into its row when it starts. With the defaults it is 35 s, so the running work of a dead worker is recovered 220 s after its last beat, plus up to about two beat intervals.
+A worker that stood still, for example in a paused virtual machine, can wake up after it was declared dead. The settle span is the time that this worker needs to learn it at its next beat and to end its child processes. So the retry of a lost attempt does not begin beside the earlier attempt. The worker writes the span into its row when it starts. With the defaults it is 35 s, so the running work of a dead worker is recovered 220 s after its last beat, plus up to about two beat intervals. `horsies check` prints both times for the `Worker` of an app.
 
 A machine that stood still longer than both spans, and whose clocks did not show it, can still run the earlier attempt up to its next beat: the [fencing token](/horsies/concepts/fencing-token/) then protects your store.
 

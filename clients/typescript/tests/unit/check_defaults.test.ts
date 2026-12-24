@@ -310,7 +310,7 @@ describe("`horsies check` prints the defaults", () => {
   });
 });
 
-describe("`horsies check` of an app says when a lost worker is declared dead", () => {
+describe("`horsies check` of an app says when a lost worker is declared dead and its running work is recovered", () => {
   const lastLineOf = (worker: string): string | undefined => {
     const folder = mkdtempSync(path.join(os.tmpdir(), "horsies-check-lost-worker-"));
 
@@ -341,11 +341,12 @@ describe("`horsies check` of an app says when a lost worker is declared dead", (
     }
   };
 
-  it("the death span and the times that make it, and no line for an app with no worker", () => {
+  it("both times with the settings that make them, and no line for an app with no worker", () => {
     assert.equal(
       lastLineOf(`, worker: { name: "w", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } }`),
       "[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s "
-        + "+ kill of the children 5 s + liveness_margin 30 s)",
+        + "+ kill of the children 5 s + liveness_margin 30 s); its running work is recovered after 220 s "
+        + "(+ beat_interval 30 s + kill of the children 5 s)",
     );
     assert.equal(lastLineOf(""), "[DEFAULT] cancel_grace (task plain_task): 5 s");
   });

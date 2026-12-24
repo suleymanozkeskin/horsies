@@ -122,10 +122,11 @@ const ALL_DEFAULTS: [&str; 4] = [
 
 /// The worker of the program keeps every default time.
 const LOST_WORKER: &str = "[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s \
-     + kill of the children 5 s + liveness_margin 30 s)";
+     + kill of the children 5 s + liveness_margin 30 s); its running work is recovered after 220 s \
+     (+ beat_interval 30 s + kill of the children 5 s)";
 
 #[test]
-fn check_prints_the_counts_every_default_and_the_time_of_a_lost_worker_and_exits_0() {
+fn check_prints_the_counts_every_default_and_the_times_of_a_lost_worker_and_exits_0() {
     let ran = run("check", UNREACHABLE_URL, "shared", &["check"]);
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     let mut expected = vec!["check passed: 1 definitions, 0 builders"];
