@@ -15,13 +15,15 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{
     RoundTrips, BEGIN_PLAIN, BEGIN_STEP, CLAIM_ONE_CAPPED_POOL, CLAIM_UNCAPPED, END_BATCH_ONE_ITEM,
-    INPUT_READ_PLAIN, INPUT_READ_STEP, PUBLISHED_WORKFLOW_VALUE_READ, SEND_ONE_KEYED,
-    SEND_ONE_UNKEYED, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED,
-    TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START,
+    INPUT_READ_PLAIN, INPUT_READ_STEP, PUBLISHED_WORKFLOW_VALUE_READ, SEND_BY_TRANSACTION_KEYED,
+    SEND_BY_TRANSACTION_UNKEYED, SEND_ONE_KEYED, SEND_ONE_UNKEYED, TYPED_WAIT_ENDED,
+    TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN,
+    WAKE_UP_CLAIM, WORKFLOW_START,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
@@ -36,6 +38,9 @@ use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
 use crate::broker::registries::ExecutionMode;
+use crate::broker::send_in_one_statement::{
+    send_in_one_statement, OneStatementRequest, OneStatementSend,
+};
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
@@ -47,7 +52,9 @@ use crate::broker::workflow_start::{
 use crate::catalog::{AttemptEndedBy, SeatEndCode};
 use crate::client::connected::ConnectedScope;
 use crate::client::{Connected, FaultSeam};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::enqueue::{
+    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{CodecRoot, NoValueCodec};
@@ -57,6 +64,8 @@ use crate::operations::commands::types::{CommandId, OperatorReason};
 use crate::operations::reads::{
     ExpectedDefinition, ExpectedForm, ReadRunEndHooks, WaitTaskRun, WaitWorkflowRun,
 };
+use crate::operations::wire::families::sends::test_support as wire;
+use crate::operations::wire::WireReply;
 use crate::operations::{dispatch, CallMode, CoreOperation};
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -166,16 +175,20 @@ async fn claim_one_of(fx: &TaskSendFixture, route: ClaimRouteInput) -> ClaimedAt
 }
 
 #[tokio::test]
-async fn a_send_of_one_unkeyed_item_stays_within_its_ceiling() {
+async fn a_send_of_one_unkeyed_item_by_the_transaction_stays_within_its_ceiling() {
     let fx = TaskSendFixture::new().await;
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
     let _warm = send_item(&fx, &item).await;
     let (count, _) = counted(&fx.core, send_item(&fx, &item)).await;
-    within("send, one unkeyed item", count, SEND_ONE_UNKEYED);
+    within(
+        "send by transaction, one unkeyed item",
+        count,
+        SEND_BY_TRANSACTION_UNKEYED,
+    );
 }
 
 #[tokio::test]
-async fn a_send_of_one_keyed_item_stays_within_its_ceiling() {
+async fn a_send_of_one_keyed_item_by_the_transaction_stays_within_its_ceiling() {
     let fx = TaskSendFixture::new().await;
     let keyed = |key: &str| {
         let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
@@ -184,7 +197,79 @@ async fn a_send_of_one_keyed_item_stays_within_its_ceiling() {
     };
     let _warm = send_item(&fx, &keyed("warm")).await;
     let (count, _) = counted(&fx.core, send_item(&fx, &keyed("measured"))).await;
+    within(
+        "send by transaction, one keyed item",
+        count,
+        SEND_BY_TRANSACTION_KEYED,
+    );
+}
+
+/// The statements that the one-statement send of `items` takes on a warm pool.
+async fn counted_short_send(fx: &TaskSendFixture, items: Vec<TaskSendItem>) -> RoundTrips {
+    let config = PrepareSendConfig::default();
+    let batch = prepare_task_send_batch(&TaskSendBatch::new(items), &config).expect("a send");
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with: None,
+        lineage: None,
+        mode: SendMode::Fresh,
+    };
+    let sent = send_in_one_statement(&fx.core, LOG, NoticeDrain::LeaveInOutbox, request);
+    let (count, answer) = counted(&fx.core, sent).await;
+    match answer.expect("the statement answers") {
+        OneStatementSend::Sent(answer) => assert_eq!(answer.items.len(), batch.items.len()),
+        OneStatementSend::NotWritten(why) => panic!("the statement writes a usual send: {why:?}"),
+    }
+    count
+}
+
+#[tokio::test]
+async fn a_send_of_one_item_or_of_a_thousand_takes_one_round_trip() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let _knows_the_class = send_item(&fx, &item).await;
+    for size in [1, 1_000] {
+        let count = counted_short_send(&fx, vec![item.clone(); size]).await;
+        within("send, unkeyed", count, SEND_ONE_UNKEYED);
+    }
+    let mut keyed = item;
+    keyed.once = Some(SendOnce::new("measured", 3600).expect("a key"));
+    let count = counted_short_send(&fx, vec![keyed]).await;
     within("send, one keyed item", count, SEND_ONE_KEYED);
+}
+
+/// The sends of a client, with the read of the defaults and the drains of the notices: a
+/// send that silently took the transaction would show as 11 more.
+#[tokio::test]
+async fn a_warm_client_sends_with_one_statement_and_at_most_one_drain() {
+    const SENDS: RoundTrips = 20;
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    let send = || async {
+        let args = json!({
+            "task": wire::task("plain_task"),
+            "item": { "input": wire::whole(b"1"), "due": { "kind": "now" } },
+        });
+        match wire::call(&client, "send_task", args, b"1").await {
+            WireReply::Answered { .. } => {}
+            WireReply::Refused { meta } => {
+                panic!("the send answers: {}", String::from_utf8_lossy(&meta))
+            }
+        }
+    };
+    for _warm in 0..2 {
+        send().await;
+    }
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let (count, ()) = counted(pools.main(), async {
+        for _send in 0..SENDS {
+            send().await;
+        }
+    })
+    .await;
+    assert!(count >= SENDS, "{count} statements for {SENDS} sends");
+    within("sends of a client with their drains", count, 2 * SENDS + 2);
 }
 
 #[tokio::test]

@@ -409,6 +409,8 @@ async fn task_send_defaults_in(
         let _earlier: Option<i16> = named_queues.insert((*queue).to_owned(), priority);
     }
     Ok(TaskSendDefaults {
+        options_id: column(&row, &TASK_DEFAULTS, "options_id")
+            .map_err(|error| error.failure(&site))?,
         max_attempts,
         task_queue_priority,
         named_queues,
