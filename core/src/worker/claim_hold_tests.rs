@@ -269,12 +269,13 @@ async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_wit
     let coordinator = direct_coordinator(&fx);
     let unreadable = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let good = sent(&fx.core, "plain_task", fx.period_14d_class).await;
-    client
-        .batch_execute(
-            "ALTER TABLE horsies.horsies_task_runs DROP CONSTRAINT horsies_task_runs_rerun_pair",
-        )
-        .await
-        .expect("allow a rerun epoch outside its CHECK");
+    // allow a rerun epoch outside its CHECK
+    crate::test_support::broken_rows::lift_checks(
+        &client,
+        "horsies_task_runs",
+        &["horsies_task_runs_rerun_pair"],
+    )
+    .await;
     let marked = client
         .execute(
             "UPDATE horsies.horsies_task_runs SET rerun_epoch = 0 WHERE id = $1",
