@@ -198,10 +198,7 @@ impl InvalidDurableCall {
                 InvalidCallCode::PublishedValueNotDeclared,
                 CallField::Published,
             ),
-            Self::SignalRefused(refusal) => {
-                let (code, field) = refusal.invalid_call();
-                coded(code, field)
-            }
+            Self::SignalRefused(refusal) => signal_code(refusal),
             Self::SignalMemberNotDeclared { .. } => {
                 coded(InvalidCallCode::SignalNotDeclared, CallField::Name)
             }
@@ -293,6 +290,12 @@ fn end_of_value_not_encoded(
             panic!("step {step_seq}: the encode of its value gave a cause of another operation: {error}")
         }
     }
+}
+
+/// The code of a recorded signal that the rules refuse. Pure.
+fn signal_code(refusal: &SignalValidationError) -> CodedArgument {
+    let (code, field) = refusal.invalid_call();
+    CodedArgument { code, field }
 }
 
 /// The code of a recorded end request that the rules refuse. A command id
