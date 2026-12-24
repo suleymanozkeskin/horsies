@@ -200,6 +200,12 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
     if matches!(selection.program, Program::BackOffice) {
         return back_office::create_worker_client(selection, database_url);
     }
+    if let Program::ScheduleSets(build) = selection.program {
+        return Client::create(
+            schedule_sets::definitions(build),
+            schedule_sets::config(build, database_url),
+        );
+    }
     if matches!(selection.program, Program::SchedOps) {
         return sched_ops::create_worker_client(selection, database_url);
     }

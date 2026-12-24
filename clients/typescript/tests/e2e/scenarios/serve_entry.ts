@@ -63,6 +63,7 @@ import { program as endingPoisonProgram, worker as endingPoisonWorker } from "./
 import {
   BUILDS as SCHEDULE_SET_BUILDS,
   definitionsOf as scheduleSetDefinitions,
+  schedulerOf as scheduleSetScheduler,
   worker as scheduleSetWorker,
 } from "./programs/schedule_sets.ts";
 import { program as deployRefusalsProgram, worker as deployRefusalsWorker } from "./programs/deploy_refusals.ts";
@@ -228,11 +229,17 @@ function build(locator: string): Built {
     return { definitions: workerFactsDefinitions(factsCase), worker: workerFactsWorker(factsCase) };
   }
 
-  // The builds of the schedule set scenario differ only in their schedule set, and give no scheduler option.
+  // The builds of the schedule set scenario differ in their schedule set and in the scheduler option.
   const scheduleSetBuild = SCHEDULE_SET_BUILDS.find((known) => name === `schedule_sets_${known}`);
 
   if (scheduleSetBuild !== undefined) {
-    return { definitions: scheduleSetDefinitions(scheduleSetBuild), worker: scheduleSetWorker() };
+    const setScheduler = scheduleSetScheduler(scheduleSetBuild);
+
+    return {
+      definitions: scheduleSetDefinitions(scheduleSetBuild),
+      worker: scheduleSetWorker(),
+      ...(setScheduler === undefined ? {} : { scheduler: setScheduler }),
+    };
   }
 
   switch (name) {
