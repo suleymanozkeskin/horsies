@@ -151,11 +151,11 @@ const orderFlowBody = implement(orderFlow, async (ctx, input): Promise<WorkflowR
     return child;
   }
 
-  const approval = await ctx.waitFirst([Approval.arrival()], { until: Duration.hours(4) });
+  const approval = await ctx.wait(Approval.arrival(), { until: Duration.hours(4) });
 
   switch (approval.kind) {
-    case "FIRST":
-      await ctx.reply(approval.value, `approved by ${approval.value.payload.by}`);
+    case "SIGNAL_RECEIVED":
+      await ctx.reply(approval, `approved by ${approval.payload.by}`);
       break;
     case "TIME_REACHED":
       return err(Rejected({ why: "no approval in 4 hours" }));
@@ -193,6 +193,7 @@ Rules of a durable function:
 | `await ctx.runDatabaseStep(dbTask, input)` | Run a `defineDatabaseStepTask` inside the step transaction. Its writes commit once, together with the record of the step. A group with `databaseStepConnections: 0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.runChild(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.startChild(workflow, input, { whenParentEnds: "CANCEL" })` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `"KEEP_RUNNING"` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
+| `await ctx.wait(member, { until })` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is the answer of the member itself, or `TIME_REACHED`. |
 | `await ctx.waitFirst([m1, m2, ...], { until })` | The first of 1 to 8 members, or `until`. The answer is `FIRST`, `SECOND`, ... (the member answer is in `value`), or `TIME_REACHED`. |
 | `await ctx.waitAll([p1, p2, ...])` | Every `Pending` member, 1 to 8. `await ctx.waitAll([...], { until, onSignal })` takes `Pending` and `ChangeOf` members (`ChangeOf.end(...)` needs the options) and can end early. |
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |

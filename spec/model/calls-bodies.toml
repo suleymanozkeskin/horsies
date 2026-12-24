@@ -357,6 +357,17 @@ blocking = true
 inputs = [{ name = "received", type = "SignalReceived of a Signal[R]" }, { name = "value", type = "R" }]
 
 [[call]]
+id = "workflow_context.wait"
+capability = ["DUR-10"]
+surfaces = ["workflow_context"]
+name = "wait"
+family = "durable_wait"
+blocking = true
+inputs = [{ name = "member", type = "one wait member" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }]
+outcomes = ["@member_answers", "TimeReached"]
+note = "the answer of the member itself, or TimeReached; Rust answers BoundedWaitAnswer<A> (Member, or TimeReached)"
+
+[[call]]
 id = "workflow_context.wait_first"
 capability = ["DUR-10"]
 surfaces = ["workflow_context"]
