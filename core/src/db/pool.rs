@@ -1583,11 +1583,24 @@ impl PooledConnection {
     /// ([`crate::broker::registries::register_worker`]). The caller bounds
     /// the work and discards the connection when the work was cut.
     ///
+    /// The driver prepares each statement by a name that it counts itself
+    /// (`s0`, `s1`), so the connection must keep its session.
+    ///
     /// # Panics
     ///
-    /// When the guard holds no connection: only its drop takes it, and no
-    /// method runs after the drop.
-    pub(crate) fn client_mut(&mut self) -> &mut tokio_postgres::Client {
+    /// - When the pool sends unnamed statements only: it can be behind PgBouncer
+    ///   in transaction mode, where another process can hold the same names on the
+    ///   same server connection (SQLSTATE 42P05). Such work takes the session pool.
+    /// - When the guard holds no connection: only its drop takes it, and no
+    ///   method runs after the drop.
+    pub(crate) fn session_client_mut(&mut self) -> &mut tokio_postgres::Client {
+        assert_eq!(
+            self.protocol,
+            StatementProtocol::PreparedPerConnection,
+            "the driver client of the pool {:?} was taken for named statements, and its \
+             connections may not keep their session",
+            self.plan.role,
+        );
         match &mut self.object {
             Some(object) => &mut object.client,
             None => panic!("a checkout guard ran a method after its drop took its connection"),
