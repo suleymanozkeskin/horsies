@@ -94,6 +94,7 @@ context_union! {
     pub enum StatementRefusalWire, tag "kind" {
         NoOpenStep = "no_open_step" {},
         TransactionControl = "transaction_control" { word: PostgresNameText },
+        TransactionAborted = "transaction_aborted" {},
         AnswerTooLarge = "answer_too_large" { rows: Count },
         ColumnTypeNotSupported = "column_type_not_supported" {
             column: Count,
@@ -109,6 +110,7 @@ impl From<StepStatementRefusal> for StatementRefusalWire {
             StepStatementRefusal::TransactionControl { word } => Self::TransactionControl {
                 word: Text(word.to_owned()),
             },
+            StepStatementRefusal::TransactionAborted { by: _ } => Self::TransactionAborted {},
             StepStatementRefusal::AnswerTooLarge { rows } => {
                 Self::AnswerTooLarge { rows: Count(rows) }
             }

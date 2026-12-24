@@ -33,8 +33,8 @@ use serde::de::DeserializeOwned;
 use crate::blocking_forms;
 use crate::client::{ChildProcessStart, CodecContext, CodecRole, CodecRoot, Decoded, ValueCodec};
 use crate::context::{
-    Attempt, AttemptCallFailure, AttemptStop, CallFailure, RunStop, StepNotCompleted,
-    WorkflowContext,
+    Attempt, AttemptCallFailure, AttemptStop, CallFailure, DatabaseStepStop, RunStop,
+    StepNotCompleted, WorkflowContext,
 };
 use crate::definitions::{
     BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, DatabaseStepTask,
@@ -106,6 +106,13 @@ fn returned_failed_outcome(
 /// The task error of a body that returned the failed outcome of one of its calls (`?` on the call): the built-in code
 /// `FailedOutcomeReturned`, with the message that the core makes.
 fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
+    returned_call_failure(failure).into_task_error()
+}
+
+/// The returned failed outcome of the call failure `failure`.
+fn returned_call_failure(
+    failure: &AttemptCallFailure,
+) -> horsies_core::host::ReturnedFailedOutcome {
     let (outcome, reason) = match failure {
         AttemptCallFailure::Not { outcome, reason }
         | AttemptCallFailure::Maybe {
@@ -122,7 +129,6 @@ fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
         reason.code.text(),
         &cause,
     )
-    .into_task_error()
 }
 
 /// The result of a body that stopped with `stop`. `AttemptStop::Stopped` is the clean end after a stop request: the
@@ -312,13 +318,25 @@ fn step_output_bytes<T: serde::Serialize>(output: &T) -> Result<Vec<u8>, Databas
     })
 }
 
-/// What a step body that returned `returned` gives the core: the bytes of its output, or its declared error.
+/// The failure of a step body that returned the refusal of a call of its transaction: the built-in code
+/// `FailedOutcomeReturned`, with the message and the data that a task body gives for it.
+fn step_call_failure(failure: &AttemptCallFailure) -> DatabaseStepBodyError {
+    let returned = returned_call_failure(failure);
+    DatabaseStepBodyError::Declared {
+        error_code: CoreBuiltInCode::FailedOutcomeReturned.as_str().to_owned(),
+        error_message: Some(returned.message()),
+        error_data: returned.error_data().map(<[u8]>::to_vec),
+    }
+}
+
+/// What a step body that returned `returned` gives the core: the bytes of its output, or its failure.
 fn step_result_of<T: serde::Serialize, E: HorsiesError>(
-    returned: Result<T, E>,
+    returned: Result<T, DatabaseStepStop<E>>,
 ) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match returned {
         Ok(output) => step_output_bytes(&output),
-        Err(error) => Err(step_declared_error(&error)),
+        Err(DatabaseStepStop::Failed(error)) => Err(step_declared_error(&error)),
+        Err(DatabaseStepStop::CallFailed(failure)) => Err(step_call_failure(&failure)),
     }
 }
 
@@ -350,8 +368,9 @@ where
     F: for<'c> FnOnce(
             &'c mut crate::CallerTransaction<'c>,
             In,
-        ) -> Pin<Box<dyn Future<Output = Result<Out, Err>> + Send + 'c>>
-        + Send
+        ) -> Pin<
+            Box<dyn Future<Output = Result<Out, DatabaseStepStop<Err>>> + Send + 'c>,
+        > + Send
         + 'a,
 {
     Box::pin(async move {
@@ -391,7 +410,9 @@ where
     In: DeserializeOwned + Send + 'static,
     Out: serde::Serialize + Send + 'static,
     Err: HorsiesError,
-    F: FnOnce(&mut blocking_forms::CallerTransaction<'_>, In) -> Result<Out, Err> + Send + 'static,
+    F: FnOnce(&mut blocking_forms::CallerTransaction<'_>, In) -> Result<Out, DatabaseStepStop<Err>>
+        + Send
+        + 'static,
 {
     Box::pin(async move {
         let mut tx = tx;
@@ -430,7 +451,7 @@ struct DatabaseStepBodyOf<D> {
 fn run_of_async_step<'c, D: DatabaseStepTask>(
     tx: &'c mut crate::CallerTransaction<'c>,
     input: D::Input,
-) -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>> {
+) -> Pin<Box<dyn Future<Output = Result<D::Output, DatabaseStepStop<D::Error>>> + Send + 'c>> {
     Box::pin(D::run(tx, input))
 }
 
@@ -511,9 +532,9 @@ where
     F: for<'c> Fn(
             &'c mut crate::CallerTransaction<'c>,
             D::Input,
-        )
-            -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
-        + Send
+        ) -> Pin<
+            Box<dyn Future<Output = Result<D::Output, DatabaseStepStop<D::Error>>> + Send + 'c>,
+        > + Send
         + Sync
         + 'static,
 {
@@ -551,7 +572,10 @@ impl<D, F> BlockingDatabaseStepStandInOf<D, F> {
 
 impl<D: BlockingDatabaseStepTask, F> DatabaseStepBody for BlockingDatabaseStepStandInOf<D, F>
 where
-    F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
+    F: Fn(
+            &mut blocking_forms::CallerTransaction<'_>,
+            D::Input,
+        ) -> Result<D::Output, DatabaseStepStop<D::Error>>
         + Send
         + Sync
         + 'static,

@@ -133,7 +133,7 @@ def program() -> Program:
         return horsies.Ok(report_of(value))
 
     @horsies.database_step_task('flt07_record_order_row', timeout=BODY_TIMEOUT, retry=horsies.Retry.none())
-    async def record_order_row(tx: horsies.AsyncCallerTransaction, value: RowIn) -> horsies.TaskResult[RowOut]:
+    async def record_order_row(tx: horsies.AsyncCallerTransaction, value: RowIn) -> horsies.DatabaseStepResult[RowOut]:
         await ledger.record_start_async('dbstep', value.order_id, DB_STEP_FACTS)
         await tx.connection.execute(f'INSERT INTO {DB_ROWS_TABLE} (key) VALUES ($1)', (value.order_id,))
         return horsies.Ok(RowOut(order_id=value.order_id))
