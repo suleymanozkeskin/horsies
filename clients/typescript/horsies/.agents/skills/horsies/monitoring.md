@@ -113,7 +113,7 @@ function runText(summary: RunSummary): string {
   `quarantinedWorkflowRuns({ workflow, reasons, before })`, `childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)`.
 - An option that you leave out is every state, end or reason; an empty list does not type-check. `NOT_COMPLETED_ENDS` holds `"FAILED"`, `"CANCELLED"` and `"DEADLINE_PASSED"`.
 - A name string matches every registered version of a workflow. A definition matches one version.
-- `pageSize` is 1 to 1,000. Page with `after: page.nextPage` until it is absent. A bounded scan can give a short or empty page while `nextPage` is set (`scanLimitReached`): keep paging.
+- `pageSize` is 1 to 1,000. Page with `after: page.nextPage` until it is absent.
 - No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before` from `app.ops.databaseTime()` to pin the end of a list while you page.
 - A row names the run and its form (`form`), so you can act on it with no read for each run. Make the ref of a workflow run from the definition: `definition.ref(id)`. `DurableRunRef.ofId(id)` and `GraphRunRef.ofId(id)` make a ref with encoded values for a tool that has no definition.
 

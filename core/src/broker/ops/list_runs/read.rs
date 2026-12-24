@@ -35,17 +35,6 @@ use crate::workflow_engine::quarantine::list::{
     VersionFilter,
 };
 
-/// Whether a page reached the bound of the live scan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunPageScan {
-    /// The page read what its list reads.
-    Complete,
-    /// The live scan read [`LIVE_SCAN_MAXIMUM`] open entries before it found
-    /// a full page. The page may be short or empty; when `next_after` is
-    /// set, the next page continues after the last scanned entry.
-    ScanLimitReached,
-}
-
 /// One page of a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunPage {
@@ -54,7 +43,6 @@ pub struct RunPage {
     pub next_after: Option<RunListCursor>,
     /// The feed position of the snapshot that read the page.
     pub position: FeedPositionText,
-    pub scan: RunPageScan,
 }
 
 /// Why a page cannot be read.
@@ -214,13 +202,11 @@ fn finish_page(
     position: i64,
     page: Vec<KeyedSummary>,
     next_after: Option<RunListCursor>,
-    scan: RunPageScan,
 ) -> RunPage {
     RunPage {
         items: page.into_iter().map(|keyed| keyed.summary).collect(),
         next_after,
         position: FeedPositionText::end_of_group(position),
-        scan,
     }
 }
 
@@ -358,12 +344,7 @@ async fn open_task_runs(
     let rows = fetch(pool, log, &OPEN_TASK_RUNS, bound).await?;
     let (page, more) = split_page(rows.rows, request.size());
     let next = next_cursor(&page, more, after_id);
-    Ok(finish_page(
-        rows.position,
-        page,
-        next,
-        RunPageScan::Complete,
-    ))
+    Ok(finish_page(rows.position, page, next))
 }
 
 async fn open_workflow_runs(
@@ -398,12 +379,7 @@ async fn open_workflow_runs(
     let rows = fetch(pool, log, &OPEN_WORKFLOW_RUNS, bound).await?;
     let (page, more) = split_page(rows.rows, request.size());
     let next = next_cursor(&page, more, after_id);
-    Ok(finish_page(
-        rows.position,
-        page,
-        next,
-        RunPageScan::Complete,
-    ))
+    Ok(finish_page(rows.position, page, next))
 }
 
 /// A place in a list of ended runs: the end time, the end position, the run and
@@ -463,12 +439,7 @@ async fn ended_task_runs(
     let rows = fetch(pool, log, &ENDED_TASK_RUNS, bound).await?;
     let (page, more) = split_page(rows.rows, request.size());
     let next = next_cursor(&page, more, after_end);
-    Ok(finish_page(
-        rows.position,
-        page,
-        next,
-        RunPageScan::Complete,
-    ))
+    Ok(finish_page(rows.position, page, next))
 }
 
 /// What a list of ended workflow runs wants of each version.
@@ -508,12 +479,7 @@ async fn ended_workflow_runs(
     let rows = fetch(pool, log, &ENDED_WORKFLOW_RUNS, bound).await?;
     let (page, more) = split_page(rows.rows, request.size());
     let next = next_cursor(&page, more, after_end);
-    Ok(finish_page(
-        rows.position,
-        page,
-        next,
-        RunPageScan::Complete,
-    ))
+    Ok(finish_page(rows.position, page, next))
 }
 
 /// The stored codes of the ended states whose end `wanted` takes. Pure.
@@ -565,12 +531,7 @@ async fn by_step(
     let rows = fetch(pool, log, statement, bound).await?;
     let (page, more) = split_page(rows.rows, request.size());
     let next = next_cursor(&page, more, after_step);
-    Ok(finish_page(
-        rows.position,
-        page,
-        next,
-        RunPageScan::Complete,
-    ))
+    Ok(finish_page(rows.position, page, next))
 }
 
 async fn reruns(
@@ -595,12 +556,7 @@ async fn reruns(
     let rows = fetch(pool, log, statement, bound).await?;
     let (page, more) = split_page(rows.rows, request.size());
     let next = next_cursor(&page, more, after_id);
-    Ok(finish_page(
-        rows.position,
-        page,
-        next,
-        RunPageScan::Complete,
-    ))
+    Ok(finish_page(rows.position, page, next))
 }
 
 async fn quarantined(
@@ -655,6 +611,5 @@ async fn quarantined(
         items,
         next_after: page.next.map(RunListCursor::Quarantined),
         position: FeedPositionText::end_of_group(page.position),
-        scan: RunPageScan::Complete,
     })
 }

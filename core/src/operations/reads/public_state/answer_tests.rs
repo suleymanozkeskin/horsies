@@ -20,7 +20,7 @@ use super::tests::{
 };
 use super::{PublicStepOutcome, PublicTaskAttempt, PublicTaskAttempts, PublicWorkflowStep};
 use crate::broker::ops::limits::{LimitRunsCursor, LimitStanding};
-use crate::broker::ops::list_runs::{RunForm, RunListCursor, RunPageScan, RunState, RunSubject};
+use crate::broker::ops::list_runs::{RunForm, RunListCursor, RunState, RunSubject};
 use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
 use crate::broker::repeat::FeedPositionText;
 use crate::broker::workflow_reads::StepFailureCode;
@@ -299,7 +299,6 @@ fn a_page_of_runs_reads_back_as_written() {
             ],
             next_after,
             position: FeedPositionText::end_of_group(42),
-            scan: RunPageScan::ScanLimitReached,
         };
         round_trip(&page);
     }

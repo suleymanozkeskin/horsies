@@ -1467,14 +1467,12 @@ export interface WorkflowRunSummary {
 /** One row of a run list: a task run or a workflow run. */
 export type RunSummary = TaskRunSummary | WorkflowRunSummary;
 /** A page of a run list (at most 1,000 items). `position`: the feed position of the page's snapshot (one per page, not
- * per row); read the feed from it after the list and no event is missed (some may be read twice). `scanLimitReached`
- * is `true` when a scan limit stopped the page early: `items` may be empty with `nextPage` still present; continue paging
- * until `nextPage` is absent. */
+ * per row); read the feed from it after the list and no event is missed (some may be read twice).
+ * `nextPage` is absent on the last page. */
 export interface RunPage {
   readonly items: readonly RunSummary[];
   readonly nextPage?: PageCursor | undefined;
   readonly position: FeedPosition;
-  readonly scanLimitReached: boolean;
 }
 /** The run that an idempotency key names, not ended. */
 export interface KeyedRunOpen<R> {

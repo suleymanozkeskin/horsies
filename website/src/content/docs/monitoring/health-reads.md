@@ -217,7 +217,7 @@ The order of the checks is not fixed.
 
 ## `app.ops.list_runs`
 
-`page_size` is 1 to 1,000. A page has `items`, `next_page` (a `PageCursor` or `None` on the last page), `position` (the feed position of the snapshot) and `scan_limit_reached`. Pass `next_page` as `after=` for the next page. Go on until `next_page` is `None`: a bounded scan can give a short or an empty page with `next_page` set (`scan_limit_reached`). A cursor of one list is refused by another list with `CURSOR_OF_ANOTHER_LIST`.
+`page_size` is 1 to 1,000. A page has `items`, `next_page` (a `PageCursor` or `None` on the last page) and `position` (the feed position of the snapshot). Pass `next_page` as `after=` for the next page. Go on until `next_page` is `None`. A cursor of one list is refused by another list with `CURSOR_OF_ANOTHER_LIST`.
 
 A `RunFilter` names the list. Each constructor is a static method.
 

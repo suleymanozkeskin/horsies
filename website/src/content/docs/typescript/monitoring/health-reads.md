@@ -212,7 +212,7 @@ first run: COMPLETED
 
 ## `app.ops.listRuns`
 
-`pageSize` is 1 to 1,000. A page has `items`, `nextPage` (absent on the last page), `position` (the feed position of the snapshot) and `scanLimitReached`. Pass `nextPage` as `after` for the next page. Go on until `nextPage` is absent: a bounded scan can give a short or an empty page with `nextPage` set (`scanLimitReached`). A cursor of one list is refused by another list.
+`pageSize` is 1 to 1,000. A page has `items`, `nextPage` (absent on the last page) and `position` (the feed position of the snapshot). Pass `nextPage` as `after` for the next page. Go on until `nextPage` is absent. A cursor of one list is refused by another list.
 
 `RunFilter` names the list. Each constructor takes one options object.
 

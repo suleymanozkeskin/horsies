@@ -353,7 +353,6 @@ async fn every_run_list_answers_a_page_with_the_feed_position() {
         let (status, body) = get(&handler, &format!("/api/runs?{list}")).await;
         assert_eq!(status, StatusCode::OK, "{list}: {body}");
         assert!(body["position"].is_string(), "{list}: {body}");
-        assert_eq!(body["scan_limit_reached"], false, "{list}: {body}");
     }
 }
 

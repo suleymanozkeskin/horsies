@@ -1013,8 +1013,6 @@ export interface RunSummary {
 export interface RunPage extends Page<RunSummary> {
   /** The feed position of the snapshot that read the page. */
   position: string;
-  /** The bounded scan of a live list stopped before it found a full page. */
-  scan_limit_reached: boolean;
 }
 
 export type LimitStanding =

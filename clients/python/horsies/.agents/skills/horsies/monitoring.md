@@ -91,7 +91,7 @@ def run_text(summary: RunSummary) -> str:
 - `states`, `ends` and `reasons` are frozen sets of the codes. A set that you leave out is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `FAILED`, `CANCELLED` and `DEADLINE_PASSED`.
 - A `str` name matches every registered version of a definition.
 - A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef.of_id(row.run)` for `RunForm.DURABLE_FUNCTION`, `GraphRunRef.of_id(row.run)` for `RunForm.GRAPH`, `TaskRunRef.of_id(row.run)` for a task row. These refs leave the values encoded; `definition.ref(row.run)` gives a typed ref.
-- `page_size` is 1 to 1,000. Page with `after=page.next_page` until it is `None`. A bounded scan can give a short or empty page while `next_page` is set: keep paging.
+- `page_size` is 1 to 1,000. Page with `after=page.next_page` until it is `None`.
 - No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before=` from `app.ops.database_time()` to pin the end of a list while you page.
 
 ## Event feed

@@ -125,7 +125,6 @@ pub fn run_text(summary: &RunSummary) -> String {
 - Each list has its own narrowings, and another one does not compile: `.states(&[..])` of an open list, `.ends(&[..])` of an ended list, `.reasons(&[..])` of the quarantined runs. Each of these lists takes `.definition(Definition::definition())` or `.name("x")`, and `.before(timestamp)`. `.name("x")` matches every registered version of a workflow; `.definition(..)` matches one version. A set that you do not give is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `Failed`, `Cancelled` and `DeadlinePassed`.
 - A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef::of_id(row.run)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run)` for `WorkflowForm::Graph`, `TaskRunRef::of_id(row.run)` for a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
-  A bounded scan can give a short or empty page while `next_page` is set (`RunPage::scan_limit_reached`): keep paging.
 - No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
 
 ## Event feed

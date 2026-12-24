@@ -15,7 +15,7 @@ use horsies_core::operations::commands::{
 use horsies_core::operations::ops::public_runs::PublicRunSummary;
 use horsies_core::operations::ops::{
     DrainWorker, ListRuns, ReadDatabaseTime, ReadRegisteredWorkflow, RunForm as CoreRunForm,
-    RunListCursor, RunPageScan, RunState, RunSubject,
+    RunListCursor, RunState, RunSubject,
 };
 use horsies_core::operations::wire::families::commands::{
     DefinitionArgs, FireArgs, FiresArgs, NameArgs, NamedCommandArgs,
@@ -693,7 +693,6 @@ pub(crate) async fn list_runs(
                 .next_after
                 .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
             position: FeedPosition::of_core(answer.position),
-            scan_limit_reached: matches!(answer.scan, RunPageScan::ScanLimitReached),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }

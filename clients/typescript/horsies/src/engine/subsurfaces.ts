@@ -1507,7 +1507,6 @@ export function createLimits(client: NativeCoreClient, ledger: LedgerSlot): Limi
         items,
         ...(ans.next !== null ? { nextPage: makePageCursor(ans.next) } : {}),
         position: parseFeedPositionTrusted(ans.position),
-        scanLimitReached: false,
       };
 
       return foundOutcome(page, ledger);
@@ -1902,7 +1901,6 @@ export function createOps(
         items,
         ...(ans.nextPage !== null ? { nextPage: makePageCursor(ans.nextPage) } : {}),
         position: parseFeedPositionTrusted(ans.position),
-        scanLimitReached: ans.scan === "SCAN_LIMIT_REACHED",
       };
 
       return foundOutcome(page, ledger);

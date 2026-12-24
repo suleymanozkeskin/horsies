@@ -1867,14 +1867,7 @@ def decode_list_runs_reply(answered: bool, meta: bytes, values: bytes) -> ListRu
     ans = wo.decode_list_runs_answer(meta, values)
     items = tuple(_decode_run_summary(it) for it in ans.items)
     nxt = None if ans.next_page is None else PageCursor._from_raw(ans.next_page)
-    match ans.scan:
-        case 'COMPLETE':
-            scan_limit_reached = False
-        case 'SCAN_LIMIT_REACHED':
-            scan_limit_reached = True
-        case _:
-            assert_never(ans.scan)
-    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position), scan_limit_reached))
+    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position)))
 
 
 def _parse_worker_id_trusted(text: str) -> WorkerId:

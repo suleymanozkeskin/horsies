@@ -20,8 +20,8 @@ use uuid::Uuid;
 
 use super::{
     list_runs, ChildRuns, OpenWorkflowState, RunFilter, RunForm, RunListCursor, RunListRequest,
-    RunListRequestError, RunPage, RunPageScan, RunState, RunSubject, RunsBefore, TaskTarget,
-    Wanted, WorkflowTarget,
+    RunListRequestError, RunPage, RunState, RunSubject, RunsBefore, TaskTarget, Wanted,
+    WorkflowTarget,
 };
 use crate::broker::claims::{
     claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
@@ -150,7 +150,6 @@ async fn list_runs_all_filter_variants() {
         every.position.group, head,
         "the page and the position share a snapshot"
     );
-    assert_eq!(every.scan, RunPageScan::Complete);
     assert_eq!(every.next_after, None);
 
     let by_name = page_of(&h.pool, open_runs_of(named("wf.main")), 10).await;

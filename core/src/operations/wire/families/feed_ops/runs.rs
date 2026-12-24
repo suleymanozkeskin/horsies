@@ -19,7 +19,7 @@ use super::kit::{
 };
 use crate::broker::ops::list_runs::{
     ChildRuns, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor, RunListRequest,
-    RunPageScan, RunSubject, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
+    RunSubject, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
 };
 use crate::catalog::{
     InvalidCallCode, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
@@ -129,14 +129,6 @@ closed_choice!(
     ChildRunsWire(ChildRuns) {
         ChildRuns::Included => "INCLUDED",
         ChildRuns::LeftOut => "LEFT_OUT",
-    }
-);
-
-closed_choice!(
-    /// Whether a page reached the bound of the live scan.
-    PageScanWire(RunPageScan) {
-        RunPageScan::Complete => "COMPLETE",
-        RunPageScan::ScanLimitReached => "SCAN_LIMIT_REACHED",
     }
 );
 
@@ -405,10 +397,8 @@ wire_answer_rw!(PublicRunPage {
     items: Items<PublicRunSummary, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
     next_page: Option<RunListCursor> = |page| page.next_after,
     position: crate::broker::repeat::FeedPositionText = |page| page.position,
-    scan: PageScanWire = |page| PageScanWire(page.scan),
 } reads PublicRunPage {
     items: items.0,
     next_after: next_page,
     position,
-    scan: scan.0,
 });

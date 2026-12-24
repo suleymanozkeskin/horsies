@@ -932,7 +932,7 @@ pub async fn queues_limits_feed(
         )
         .await
     {
-        let _: (horsies::FeedPosition, bool) = (page.position, page.scan_limit_reached);
+        let _: horsies::FeedPosition = page.position;
     }
     let _ = (
         app.limits()
@@ -1089,8 +1089,8 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
     ];
     for filter in filters {
         if let Ok(page) = ops.list_runs(filter, PageRequest::first(100)).await {
-            let _: (horsies::FeedPosition, Option<horsies::PageCursor>, bool) =
-                (page.position, page.next_page, page.scan_limit_reached);
+            let _: (horsies::FeedPosition, Option<horsies::PageCursor>) =
+                (page.position, page.next_page);
             for run in page.items {
                 let _ = (
                     run.run,

@@ -29,7 +29,7 @@ pub use filter::{
     ChildRuns, NothingWanted, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor,
     RunListRequest, RunSubject, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
 };
-pub use read::{list_runs, ListRunsError, RunPage, RunPageScan};
+pub use read::{list_runs, ListRunsError, RunPage};
 pub use summary::{RunForm, RunState, RunSummary};
 
 #[cfg(test)]
