@@ -44,7 +44,7 @@ def program() -> Program:
         return horsies.Ok(text)
 
     @horsies.database_step_task('large_echo_in_transaction', timeout=STEP_TIMEOUT)
-    async def echo_in_transaction(tx: horsies.AsyncCallerTransaction, text: str) -> horsies.TaskResult[str]:
+    async def echo_in_transaction(tx: horsies.AsyncCallerTransaction, text: str) -> horsies.DatabaseStepResult[str]:
         _ = tx
         return horsies.Ok(text)
 

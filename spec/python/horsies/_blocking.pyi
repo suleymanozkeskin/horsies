@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from ._app import (
     AppDatabase, AsgiApp, Database, InvalidConfig, KeyedSendItem, KeyedStartItem, RunFilter, Scheduler, SendItem,
-    StartItem, Telemetry, ValueCodec, Worker, WorkerStopped,
+    StartItem, StatementAnswer, Telemetry, ValueCodec, Worker, WorkerStopped,
 )
 from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
@@ -76,6 +76,12 @@ from ._runs import (
 class DbConnection(Protocol):
     """A blocking driver connection in an open transaction (`psycopg.Connection` and the like)."""
     def execute(self, query: LiteralString, params: Sequence[object], /) -> object: ...
+
+@final
+class StepConnection:
+    """The connection of a `def` body of a database step, as `AsyncStepConnection` for an `async def` body."""
+    def execute(self, query: str, params: Sequence[object], /) -> StatementAnswer:
+        """Runs one statement and answers its rows and the row count of its command."""
 
 
 @final
@@ -193,7 +199,7 @@ class CallsAfterCommit:
     ) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
 
 @final
-class CallerTransaction[C: DbConnection = DbConnection]:
+class CallerTransaction[C: DbConnection = StepConnection]:
     """An open caller transaction on the horsies database. Its two objects say when a call takes effect: `now` writes the
     call in the transaction, and `after_commit` holds the call, which horsies applies after the commit. A failed call
     leaves the transaction able only to roll back; the commit of the caller decides, so there is no `Maybe...`. Usable as

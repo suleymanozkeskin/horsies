@@ -409,6 +409,7 @@ fn native_step_outcome(outcome: StepStatementOutcome) -> NativeStepOutcome {
             let code = match refusal {
                 StepStatementRefusal::NoOpenStep => "NO_OPEN_STEP",
                 StepStatementRefusal::TransactionControl { .. } => "TRANSACTION_CONTROL",
+                StepStatementRefusal::TransactionAborted { .. } => "TRANSACTION_ABORTED",
                 StepStatementRefusal::AnswerTooLarge { .. } => "ANSWER_TOO_LARGE",
                 StepStatementRefusal::ColumnTypeNotSupported { .. } => "COLUMN_TYPE_NOT_SUPPORTED",
             };

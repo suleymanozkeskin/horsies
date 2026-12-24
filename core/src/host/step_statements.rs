@@ -25,7 +25,10 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use uuid::Uuid;
 
-use crate::db::{starts_with_words, CommandCount, FirstRows, ParameterType, StatementFailure};
+use crate::db::{
+    starts_with_words, AbortedBy, CommandCount, FirstRows, NotSentCause, ParameterType,
+    StatementFailure,
+};
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// The most rows that one statement answers over the wire. Reason: the
@@ -112,6 +115,11 @@ pub enum StepStatementRefusal {
     /// The first word of the statement controls the transaction: `word`.
     #[error("a database step statement does not control the transaction: it starts with {word}")]
     TransactionControl { word: &'static str },
+    /// The transaction of the step can only roll back, because an earlier
+    /// statement of it failed or an earlier call in it was refused. The core
+    /// does not send the statement.
+    #[error("the transaction is aborted: {by}")]
+    TransactionAborted { by: AbortedBy },
     /// The statement answered more than [`STEP_STATEMENT_ROWS_MAXIMUM`] rows.
     #[error("the statement answered {rows} rows, above {STEP_STATEMENT_ROWS_MAXIMUM}")]
     AnswerTooLarge { rows: usize },
@@ -286,6 +294,9 @@ fn value_of(row: &tokio_postgres::Row, column: usize) -> Result<StepValue, StepS
         Type::BYTEA => read!(Vec<u8>, Bytes),
         Type::UUID => read!(Uuid, Uuid),
         Type::TIMESTAMPTZ => read!(DateTime<Utc>, Timestamp),
+        // A function that returns nothing gives one `void` column, whose value
+        // is an empty text and no fact.
+        Type::VOID => Ok(StepValue::Null),
         Type::JSON | Type::JSONB => row
             .try_get::<_, Option<JsonColumnText>>(column)
             .map(|value| value.map_or(StepValue::Null, |json| StepValue::Json(json.0)))
@@ -346,8 +357,23 @@ pub async fn run_step_statement(
     tx: &mut DatabaseStepTx<'_, '_>,
     statement: &StepStatement,
 ) -> StepStatementOutcome {
+    match answer_step_statement(tx, statement).await {
+        Ok(outcome) => outcome,
+        Err(failure) => StepStatementOutcome::Failed(failure_of(&failure)),
+    }
+}
+
+/// Runs `statement` as [`run_step_statement`] does, for a host that ends the
+/// attempt of the step by the cause of a failure: a statement that failed is
+/// the [`StatementFailure`] itself, and never [`StepStatementOutcome::Failed`].
+pub async fn answer_step_statement(
+    tx: &mut DatabaseStepTx<'_, '_>,
+    statement: &StepStatement,
+) -> Result<StepStatementOutcome, StatementFailure> {
     if let Some(word) = transaction_control_word(&statement.sql) {
-        return StepStatementOutcome::Refused(StepStatementRefusal::TransactionControl { word });
+        return Ok(StepStatementOutcome::Refused(
+            StepStatementRefusal::TransactionControl { word },
+        ));
     }
     let (types, values) = bound_params(&statement.params);
     let parameters: Vec<(ParameterType, &(dyn ToSql + Sync))> = types
@@ -363,16 +389,25 @@ pub async fn run_step_statement(
             STEP_STATEMENT_ROWS_MAXIMUM,
         )
         .await;
-    match answer {
-        Ok(answer) => match step_rows(&answer.first) {
-            Ok(rows) => StepStatementOutcome::Rows {
-                rows,
-                count: answer.count,
-            },
-            Err(refusal) => StepStatementOutcome::Refused(refusal),
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::TransactionAborted { by },
+            ..
+        }) => {
+            return Ok(StepStatementOutcome::Refused(
+                StepStatementRefusal::TransactionAborted { by },
+            ));
+        }
+        Err(failure) => return Err(failure),
+    };
+    Ok(match step_rows(&answer.first) {
+        Ok(rows) => StepStatementOutcome::Rows {
+            rows,
+            count: answer.count,
         },
-        Err(failure) => StepStatementOutcome::Failed(failure_of(&failure)),
-    }
+        Err(refusal) => StepStatementOutcome::Refused(refusal),
+    })
 }
 
 #[cfg(test)]

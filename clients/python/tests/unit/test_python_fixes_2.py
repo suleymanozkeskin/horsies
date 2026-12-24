@@ -23,7 +23,6 @@ from horsies._outcomes import Completed, EncodedValue, MaybeSent
 from horsies._reasons import (
     CallName,
     DeadlineCause,
-    InvalidCallCode,
     LostReply,
     ReasonSubject,
     RetryCondition,
@@ -31,8 +30,10 @@ from horsies._reasons import (
 from horsies._runs import AttemptEndedByHorsies, EndedBy
 from horsies.core import codec
 from horsies.core.caller_tx import (
-    DatabaseStepFailed,
-    StepDbError,
+    DatabaseStatementFailed,
+    StatementRefusalCode,
+    StatementRefusedByDatabase,
+    StatementRefusedByHorsies,
     _encode_step_param,
     _unwrap_step_outcome,
 )
@@ -185,18 +186,18 @@ def test_a_maybe_outcome_without_the_core_text_refuses_to_text_instead_of_return
 
 
 def test_database_step_refusals_are_typed_errors_with_their_codes() -> None:
-    with pytest.raises(StepDbError) as naive:
+    with pytest.raises(DatabaseStatementFailed) as naive:
         _encode_step_param(datetime(2026, 1, 1))
-    assert naive.value.code is InvalidCallCode.TIME_ZONE_MISSING
-    with pytest.raises(StepDbError) as unsupported:
+    assert naive.value.cause == StatementRefusedByHorsies(StatementRefusalCode.TIME_ZONE_MISSING)
+    with pytest.raises(DatabaseStatementFailed) as unsupported:
         _encode_step_param(object())
-    assert unsupported.value.code is InvalidCallCode.INPUT_REFUSED
-    with pytest.raises(StepDbError) as refused:
+    assert unsupported.value.cause == StatementRefusedByHorsies(StatementRefusalCode.PARAMETER_REFUSED)
+    with pytest.raises(DatabaseStatementFailed) as refused:
         _unwrap_step_outcome({'kind': 'REFUSED', 'refusal': 'NO_OPEN_STEP', 'message': 'no open step'})
-    assert refused.value.code == 'NO_OPEN_STEP'
-    with pytest.raises(DatabaseStepFailed) as failed:
-        _unwrap_step_outcome({'kind': 'FAILED', 'message': 'duplicate key', 'sqlstate': '23505'})
-    assert failed.value.code == '23505' and failed.value.sqlstate == '23505'
+    assert refused.value.cause == StatementRefusedByHorsies(StatementRefusalCode.NO_OPEN_STEP)
+    with pytest.raises(DatabaseStatementFailed) as failed:
+        _unwrap_step_outcome({'kind': 'FAILED', 'failure': 'SERVER_REFUSED', 'message': 'duplicate key', 'sqlstate': '23505'})
+    assert failed.value.cause == StatementRefusedByDatabase('23505')
 
 
 def test_the_replay_report_has_no_groups_field() -> None:

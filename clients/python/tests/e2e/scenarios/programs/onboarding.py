@@ -241,14 +241,14 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @horsies.database_step_task('cmp02_create_tenant_row', timeout=DB_STEP_TIMEOUT)
-        def create_tenant_row(tx: horsies.CallerTransaction, value: TenantRef) -> horsies.TaskResult[RowCreated]:
+        def create_tenant_row(tx: horsies.CallerTransaction, value: TenantRef) -> horsies.DatabaseStepResult[RowCreated]:
             tx.connection.execute(INSERT_TENANT_ROW, (value.tenant_id,))
             return horsies.Ok(RowCreated(tenant_id=value.tenant_id))
 
     else:
 
         @horsies.database_step_task('cmp02_create_tenant_row', timeout=DB_STEP_TIMEOUT)
-        async def create_tenant_row(tx: horsies.AsyncCallerTransaction, value: TenantRef) -> horsies.TaskResult[RowCreated]:
+        async def create_tenant_row(tx: horsies.AsyncCallerTransaction, value: TenantRef) -> horsies.DatabaseStepResult[RowCreated]:
             await tx.connection.execute(INSERT_TENANT_ROW, (value.tenant_id,))
             return horsies.Ok(RowCreated(tenant_id=value.tenant_id))
 

@@ -45,8 +45,6 @@ clients/rust/horsies/src/error_codec.rs	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
-clients/rust/horsies/src/step_connection.rs	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
-clients/rust/horsies/src/step_connection.rs	TRANSACTION_ABORTED_SQLSTATE	&str	"25P02"	no
 clients/rust/horsies/src/testing.rs	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	CODE_BYTES_MAXIMUM	usize	64	no
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes
@@ -901,7 +899,7 @@ core/src/worker/from_manifest/site_walk.rs	END_BOUND	Duration	Duration::from_sec
 core/src/worker/from_manifest/site_walk.rs	HOLD	Duration	Duration::from_millis(700)	no
 core/src/worker/from_manifest/site_walk.rs	RUNS_AT_ONCE	usize	6	no
 core/src/worker/from_manifest/site_walk.rs	SLOW_BY	Duration	Duration::from_secs(3)	no
-core/src/worker/from_manifest/site_walk/refusals.rs	PAUSE_BESIDE_THE_RUN	&[u8]	br#"{"micros":5000000}"#	no
+core/src/worker/from_manifest/site_walk/refusals.rs	LONGEST_PAUSE	Duration	Duration::from_secs(20)	no
 core/src/worker/from_manifest/site_walk/run.rs	BEGUN	i16	3	no
 core/src/worker/from_manifest/site_walk/run.rs	CLAIM_LEASE	Duration	Duration::from_secs(20)	no
 core/src/worker/from_manifest/site_walk/run.rs	IDLE_WINDOW	Duration	Duration::from_millis(1_500)	no
@@ -914,6 +912,7 @@ core/src/worker/from_manifest/site_walk/scenarios.rs	RUN_COMPLETED	i16	7	no
 core/src/worker/from_manifest/site_walk/sites.rs	SITES_PER_PAIR	u32	3	no
 core/src/worker/from_manifest/snapshots.rs	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child.rs	BOOT_FAILURE_EXIT_CODE	i32	3	no
+core/src/worker/from_manifest/test_child.rs	FILE_POLL	Duration	Duration::from_millis(20)	no
 core/src/worker/from_manifest/test_child.rs	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/test_child.rs	HELD_BOOT_BOUND	Duration	Duration::from_secs(120)	no
 core/src/worker/from_manifest/test_child.rs	STEP_INPUT	&[u8]	br#"{"n":1}"#	no

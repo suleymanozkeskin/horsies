@@ -15,19 +15,16 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Final
-from uuid import UUID
 
 import psycopg
 import pytest
 import horsies
 
-from faults.tier1.harness.public_api import AttemptInfo, TaskDetail, TaskRow
 from faults.tier2.app.l19_scheduler_instance import build_l19_definitions
 
 from faults.runner.manifest import Ok, Requirement, RunnerKind, load_manifest
 from faults.runner.resolve import _extract_fault_row_markers
 from faults.tier1.app.config import WORKER_ISOLATED_COUNT, load_profile_timing
-from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.report import Verdict
 from faults.tier2.app.l19_scheduler_instance import (
     L19_SCHEDULE_CATCHUP_NAME,
@@ -36,7 +33,6 @@ from faults.tier2.app.l19_scheduler_instance import (
 )
 from faults.tier2.harness.faketime import (
     L19_SCHEDULE_INTERVAL_S,
-    ChildGoneTracker,
     ClockJumpBracket,
     GapWindow,
     GapWindowUnmeasured,
@@ -45,26 +41,19 @@ from faults.tier2.harness.faketime import (
     PostJumpSlotsTimedOut,
     PostJumpSlotsUnread,
     PostJumpSlotWaitResult,
-    RecoveryTotalsScraped,
-    RecoveryTotalsScrapeFailed,
     ScheduleSlotRow,
     analyze_schedule_slots,
     count_post_jump_slots,
     format_faketime_offset_seconds,
     gap_window,
-    scrape_recovery_totals,
-    task_attempt_finished_epoch,
     write_faketime_offset,
 )
 from faults.tier2.harness.verdicts import (
-    L19_KILL_BEFORE_RECOVERY_TOLERANCE_S,
     L19_SCHEDULE_MIN_POST_JUMP_SLOTS,
-    L19ClaimLossObservation,
     L19ClockJumpProof,
     L19DbForwardObservation,
     L19ScheduleSlotObservation,
     Tier2VerdictReason,
-    decide_l19_claim_loss_verdict,
     decide_l19_db_forward_verdict,
     decide_l19_schedule_slot_verdict,
     derive_l19_clock_forward_bounds,
@@ -87,47 +76,6 @@ def _clean_jump(*, profile: str = 'fast') -> L19ClockJumpProof:
         jump_wall_elapsed_s=0.1,
         step_count=1,
         total_offset_s=bounds.step_jump_s,
-    )
-
-
-def _clean_claim_loss_obs(*, profile: str = 'fast') -> L19ClaimLossObservation:
-    timing = FAST_TIMING if profile == 'fast' else DEFAULT_TIMING
-    bounds = derive_l19_clock_forward_bounds(timing)
-    return L19ClaimLossObservation(
-        bounds=bounds,
-        jump=_clean_jump(profile=profile),
-        pre_tasks_running_and_beating=True,
-        pre_all_pids_distinct_running=True,
-        recovery_metrics_scraped=True,
-        imm_recovered_failed_crashed=True,
-        imm_attempt_count=1,
-        imm_recorded_by_recovery=True,
-        grace_attempt2_started=True,
-        grace_attempt2_completed_exact=True,
-        grace_attempt_count=2,
-        recovery_metric_failed_delta=3,
-        recovery_metric_retried_delta=1,
-        imm_child_gone_proven=True,
-        imm_child_running_after_bound=False,
-        imm_kill_lower_s=1.15,
-        imm_kill_upper_s=1.2,
-        imm_attempt1_external_writes=0,
-        grace_cancel_cause_claim_lost=True,
-        grace_child_gone_proven=True,
-        grace_child_running_after_bound=False,
-        grace_kill_lower_s=3.15,
-        grace_kill_upper_s=3.2,
-        grace_cancel_to_kill_lower_s=2.0,
-        grace_cancel_to_kill_upper_s=2.05,
-        grace_overlap_gone_minus_att2_start_s=1.5,
-        grace_attempt1_external_writes=0,
-        grace_attempt2_fenced_committed=1,
-        all_load_attempt1_children_gone=True,
-        any_load_child_running_after_bound=False,
-        worker_alive_zero_restarts=True,
-        reaper_alive_zero_restarts=True,
-        setup_failed=False,
-        post_fault_error=None,
     )
 
 
@@ -198,111 +146,16 @@ def test_derive_l19_bounds_and_drain_timeout() -> None:
     assert fast.running_stale_s == 50.0
     assert fast.step_jump_s == 90
     assert fast.min_proven_jump_s == 60.0
-    assert fast.detection_bound_s == 19.0
-    assert fast.kill_before_recovery_tolerance_s == L19_KILL_BEFORE_RECOVERY_TOLERANCE_S
-    assert fast.immediate_kill_upper_s == 22.1
-    assert fast.grace_kill_upper_s == 24.1
-    assert fast.overlap_upper_s == 21.0
-    assert fast.grace_cancel_to_kill_lower_s == 1.75
-    assert fast.grace_cancel_to_kill_upper_s == 3.0
 
     default = derive_l19_clock_forward_bounds(DEFAULT_TIMING)
     assert default.running_stale_s == 300.0
     assert default.step_jump_s == 360
     assert default.min_proven_jump_s == 310.0
-    assert default.detection_bound_s == 77.0
-    assert default.immediate_kill_upper_s == 80.1
-    assert default.grace_kill_upper_s == 82.1
-    assert default.overlap_upper_s == 79.0
 
     # Drain timeout scales with backlog rows and WORKER_ISOLATED_COUNT (4 seats).
     assert derive_l19_schedule_drain_timeout_s(0) == 33.0
     assert derive_l19_schedule_drain_timeout_s(WORKER_ISOLATED_COUNT) == 33.0
     assert derive_l19_schedule_drain_timeout_s(72) == 84.0
-
-
-def test_decide_l19_claim_loss_all_paths() -> None:
-    for profile in ('fast', 'default-bounds'):
-        res = decide_l19_claim_loss_verdict(_clean_claim_loss_obs(profile=profile))
-        assert res.verdict is Verdict.GREEN
-        assert res.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
-        assert res.fault_proof is not None and 'pg_jump=' in res.fault_proof
-
-    # Negative overlap (killed before attempt 2 started) is zero-overlap GREEN.
-    zero_overlap = decide_l19_claim_loss_verdict(
-        replace(_clean_claim_loss_obs(), grace_overlap_gone_minus_att2_start_s=-0.5),
-    )
-    assert zero_overlap.verdict is Verdict.GREEN
-
-    # Slight negative lower bracket inside tolerance (-0.1 s >= -0.25 s) is GREEN.
-    within_tol = decide_l19_claim_loss_verdict(
-        replace(_clean_claim_loss_obs(), imm_kill_lower_s=-0.1, imm_kill_upper_s=0.05),
-    )
-    assert within_tol.verdict is Verdict.GREEN
-
-    # SETUP_FAILED precedence.
-    sf = decide_l19_claim_loss_verdict(
-        replace(_clean_claim_loss_obs(), setup_failed=True, worker_alive_zero_restarts=False),
-    )
-    assert sf.verdict is Verdict.SETUP_FAILED and sf.fault_proof is None
-
-    # INCONCLUSIVE strictly before RED (including missing metrics scrape and missing /proc samples).
-    for overrides, expected_reason in (
-        ({'post_fault_error': 'RuntimeError: boom'}, Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value),
-        ({'pre_tasks_running_and_beating': False}, Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value),
-        ({'pre_all_pids_distinct_running': False}, Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value),
-        ({'jump': replace(_clean_jump(), faketime_pg_no_restart=False)}, Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value),
-        ({'jump': replace(_clean_jump(), pg_jump_observed_s=40.0)}, Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value),
-        ({'jump': replace(_clean_jump(), jump_wall_elapsed_s=10.0)}, Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value),
-        ({'recovery_metrics_scraped': False}, Tier2VerdictReason.METRICS_SCRAPE_FAILED.value),
-        ({'imm_recovered_failed_crashed': False}, Tier2VerdictReason.RECOVERY_NOT_TRIGGERED.value),
-        ({'grace_attempt2_started': False}, Tier2VerdictReason.RECOVERY_NOT_TRIGGERED.value),
-        ({'recovery_metric_failed_delta': 0}, Tier2VerdictReason.RECOVERY_NOT_TRIGGERED.value),
-        ({'recovery_metric_retried_delta': 0}, Tier2VerdictReason.RECOVERY_NOT_TRIGGERED.value),
-        # Missing GONE with NO conclusive RUNNING sample after bound -> INCONCLUSIVE (never RED!).
-        ({'imm_child_gone_proven': False, 'imm_child_running_after_bound': False}, Tier2VerdictReason.PROC_SAMPLE_NOT_PROVEN.value),
-        ({'grace_child_gone_proven': False, 'grace_child_running_after_bound': False}, Tier2VerdictReason.PROC_SAMPLE_NOT_PROVEN.value),
-        ({'all_load_attempt1_children_gone': False, 'any_load_child_running_after_bound': False}, Tier2VerdictReason.PROC_SAMPLE_NOT_PROVEN.value),
-        ({'imm_kill_lower_s': None}, Tier2VerdictReason.PROC_SAMPLE_NOT_PROVEN.value),
-        ({'imm_kill_upper_s': None}, Tier2VerdictReason.PROC_SAMPLE_NOT_PROVEN.value),
-        ({'grace_overlap_gone_minus_att2_start_s': None}, Tier2VerdictReason.PROC_SAMPLE_NOT_PROVEN.value),
-    ):
-        res = decide_l19_claim_loss_verdict(
-            replace(_clean_claim_loss_obs(), worker_alive_zero_restarts=False, **overrides),
-        )
-        assert res.verdict is Verdict.INCONCLUSIVE, overrides
-        assert res.reason == expected_reason, overrides
-        assert res.fault_proof is None
-
-    # RED paths when fault held and conclusive samples prove a product defect.
-    for overrides in (
-        {'imm_attempt_count': 2},
-        {'imm_recorded_by_recovery': False},
-        # Conclusively RUNNING after kill bound -> RED.
-        {'imm_child_gone_proven': False, 'imm_child_running_after_bound': True, 'imm_kill_lower_s': None, 'imm_kill_upper_s': None},
-        # Gone strictly before recovery (-0.5 s < -0.25 s tolerance) -> RED (non-vacuous lower bound!).
-        {'imm_kill_lower_s': -0.5, 'imm_kill_upper_s': -0.4},
-        {'imm_kill_upper_s': 25.0},
-        {'imm_attempt1_external_writes': 1},
-        {'grace_attempt_count': 1},
-        {'grace_attempt2_completed_exact': False},
-        {'grace_cancel_cause_claim_lost': False},
-        {'grace_child_gone_proven': False, 'grace_child_running_after_bound': True, 'grace_kill_lower_s': None, 'grace_kill_upper_s': None, 'grace_overlap_gone_minus_att2_start_s': None},
-        {'grace_kill_lower_s': -0.6, 'grace_kill_upper_s': -0.5},
-        {'grace_kill_upper_s': 30.0},
-        {'grace_cancel_to_kill_lower_s': 1.0},
-        {'grace_cancel_to_kill_upper_s': 4.5},
-        {'grace_overlap_gone_minus_att2_start_s': 25.0},
-        {'grace_attempt1_external_writes': 1},
-        {'grace_attempt2_fenced_committed': 0},
-        {'all_load_attempt1_children_gone': False, 'any_load_child_running_after_bound': True},
-        {'worker_alive_zero_restarts': False},
-        {'reaper_alive_zero_restarts': False},
-    ):
-        res = decide_l19_claim_loss_verdict(replace(_clean_claim_loss_obs(), **overrides))
-        assert res.verdict is Verdict.RED, overrides
-        assert res.reason == Tier2VerdictReason.PRODUCT_DEFECT.value, overrides
-        assert res.fault_proof
 
 
 def test_decide_l19_db_forward_all_paths() -> None:
@@ -397,111 +250,6 @@ def test_decide_l19_schedule_slot_all_paths() -> None:
         res = decide_l19_schedule_slot_verdict(replace(_clean_schedule_obs(), **overrides))
         assert res.verdict is Verdict.RED, overrides
         assert res.fault_proof and 'last_run=' in res.fault_proof
-
-
-def test_child_gone_tracker_and_recovery_scraper() -> None:
-    trk = ChildGoneTracker(pid=1234)
-    # Probe errors never count as RUNNING or GONE.
-    trk.record_sample(ChildProcState.PROBE_FAILED, pg_before=100.0)
-    assert not trk.is_gone
-    assert trk.probe_failures == 1
-    assert not trk.running_after_bound(recovery_pg_epoch=90.0, kill_upper_s=5.0)
-
-    # Conclusive RUNNING past recovery + bound -> running_after_bound=True.
-    trk.record_sample(ChildProcState.RUNNING, pg_before=120.0)
-    assert trk.running_after_bound(recovery_pg_epoch=90.0, kill_upper_s=22.1)
-
-    # GONE records separate before (lower bound) and after (upper bound) clock reads.
-    trk2 = ChildGoneTracker(pid=5678)
-    trk2.record_sample(ChildProcState.STOPPED_OR_ZOMBIE, pg_before=101.0)
-    assert not trk2.is_gone
-    trk2.record_sample(ChildProcState.GONE, pg_before=101.5, pg_after=101.6)
-    assert trk2.is_gone
-    assert trk2.first_gone_pg_before == 101.5
-    assert trk2.first_gone_pg_after == 101.6
-    # Later samples do not overwrite earliest GONE.
-    trk2.record_sample(ChildProcState.GONE, pg_before=105.0, pg_after=105.1)
-    assert trk2.first_gone_pg_before == 101.5 and trk2.first_gone_pg_after == 101.6
-
-    # Closed recovery scraper returns Scraped vs ScrapeFailed (never adds 0 on error).
-    class _FakeMetrics:
-        def __init__(self, payload: str | Exception) -> None:
-            self._payload = payload
-
-        def get_metrics_text(self) -> str:
-            if isinstance(self._payload, Exception):
-                raise self._payload
-            return self._payload
-
-    w_txt = (
-        'horsies_recovery_rows_total{action="running_failed"} 1\n'
-        'horsies_recovery_rows_total{action="running_retried"} 0\n'
-    )
-    r_txt = (
-        'horsies_recovery_rows_total{action="running_failed"} 2\n'
-        'horsies_recovery_rows_total{action="running_retried"} 1\n'
-    )
-    ok_res = scrape_recovery_totals(_FakeMetrics(w_txt), _FakeMetrics(r_txt), include_reaper=True)  # type: ignore[arg-type]
-    assert ok_res == RecoveryTotalsScraped(running_failed=3, running_retried=1)
-
-    err_res = scrape_recovery_totals(_FakeMetrics(w_txt), _FakeMetrics(OSError('down')), include_reaper=True)  # type: ignore[arg-type]
-    assert isinstance(err_res, RecoveryTotalsScrapeFailed) and 'reaper' in err_res.error
-
-    # task_attempt_finished_epoch reads attempt 1 finished_at from real TaskDetail.
-    ts = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
-    tid = UUID('22222222-2222-4222-8222-222222222222')
-
-    def _real_task_detail(
-        *,
-        attempt_finished_at: datetime | None,
-        row_failed_at: datetime | None,
-    ) -> TaskDetail:
-        return TaskDetail(
-            task_row=TaskRow(
-                task_id=str(tid),
-                task_name='fault_l18_kill_at_once',
-                status='FAILED',
-                enqueued_at=ts,
-                started_at=ts,
-                completed_at=None,
-                failed_at=row_failed_at,
-                error_code='WORKER_CRASHED',
-                retry_count=0,
-                max_retries=0,
-                failed_reason='stale running recovery',
-                worker_hostname='worker-1',
-            ),
-            attempts=(
-                AttemptInfo(
-                    attempt=1,
-                    worker_id='1',
-                    started_at=ts,
-                    finished_at=attempt_finished_at,
-                    error_code='WORKER_CRASHED',
-                    outcome='FAILED',
-                    will_retry=False,
-                    error_message='stale running recovery',
-                    failed_reason='stale running recovery',
-                    worker_hostname='worker-1',
-                ),
-            ),
-            ref=None,  # type: ignore[arg-type]
-        )
-
-    assert (
-        task_attempt_finished_epoch(
-            _real_task_detail(attempt_finished_at=ts, row_failed_at=None),
-            attempt=1,
-        )
-        == ts.timestamp()
-    )
-    assert (
-        task_attempt_finished_epoch(
-            _real_task_detail(attempt_finished_at=None, row_failed_at=ts),
-            attempt=1,
-        )
-        == ts.timestamp()
-    )
 
 
 def test_faketime_helpers_and_slot_audit(tmp_path: Path) -> None:

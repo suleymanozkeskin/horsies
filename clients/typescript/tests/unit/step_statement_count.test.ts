@@ -7,11 +7,12 @@ import { describe, test } from "node:test";
 import type { NativeCoreStepTx, NativeStepOutcome } from "../../horsies/src/engine/bridge.ts";
 import { inDatabaseStep } from "../../horsies/src/engine/caller_tx.ts";
 import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
+import type { StatementAnswer } from "../../horsies/src/index.ts";
 
 const TWO_ROWS = [[{ kind: "INT64", intValue: 4n }], [{ kind: "INT64", intValue: 5n }]];
 
 /** What `connection.query` of a database step gives when the bridge answers `outcome` for the statement. */
-function answerFor(outcome: NativeStepOutcome): Promise<unknown> {
+function answerFor(outcome: NativeStepOutcome): Promise<StatementAnswer> {
   const stepTx: NativeCoreStepTx = {
     executeStatement: () => Promise.resolve({ kind: "value", value: outcome }),
     runCallerWire: () => Promise.reject(new Error("the step makes no call")),

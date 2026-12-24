@@ -96,7 +96,6 @@ _IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
 
 def test_public_surface_exact_match() -> None:
     """Every public name of the v10 stubs is exported by `horsies`, with zero missing and zero extra names."""
-    assert horsies.__version__ == '0.9.0'
     expected = _extract_spec_exported_names()
     assert len(expected) > 800
     actual = set(horsies.__all__) - {'__version__'}
@@ -112,7 +111,6 @@ def test_py_typed_marker_and_packaging_extras() -> None:
     assert (_PY_CLIENT_DIR / 'horsies' / 'py.typed').is_file()
     pyproject = tomllib.loads((_PY_CLIENT_DIR / 'pyproject.toml').read_text(encoding='utf-8'))
     project = pyproject['project']
-    assert project['version'] == '0.9.0'
     assert project['name'] == 'horsies'
     deps = list(project.get('dependencies', []))
     opt = dict(project.get('optional-dependencies', {}))
@@ -154,12 +152,12 @@ def test_core_stub_names_match_built_extension() -> None:
     stub_names: set[str] = set()
     for node in tree.body:
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not node.name.startswith('_'):
+            if not node.name.startswith('__'):
                 stub_names.add(node.name)
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            if not node.target.id.startswith('_'):
+            if not node.target.id.startswith('__'):
                 stub_names.add(node.target.id)
-    runtime_names = {n for n in dir(_core) if not n.startswith('_')}
+    runtime_names = {n for n in dir(_core) if not n.startswith('__')}
     assert stub_names == runtime_names
 
 

@@ -11,14 +11,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from horsies import (
-    BuiltInCode,
     AsyncCallerTransaction,
+    BuiltInCode,
+    DatabaseStepResult,
     Ok,
     Retention,
     RunEndHookInput,
     Schedule,
     SchedulePattern,
-    TaskResult,
     database_step_task,
 )
 from horsies._catalog import events as ev
@@ -251,7 +251,7 @@ def test_an_attempt_of_a_worker_names_that_worker() -> None:
 
 def test_a_schedule_of_a_database_step_takes_the_default_retention_of_the_definitions() -> None:
     @database_step_task('db_target', timeout=timedelta(seconds=10), retry=Retry.none())
-    async def db_target(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+    async def db_target(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> DatabaseStepResult[None]:
         _ = (tx, h)
         return Ok(None)
 
@@ -273,7 +273,7 @@ def test_a_schedule_of_a_database_step_takes_the_default_retention_of_the_defini
 
 def test_a_schedule_that_names_its_retention_keeps_it_for_a_database_step() -> None:
     @database_step_task('db_target_kept', timeout=timedelta(seconds=10), retry=Retry.none())
-    async def db_target_kept(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+    async def db_target_kept(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> DatabaseStepResult[None]:
         _ = (tx, h)
         return Ok(None)
 
