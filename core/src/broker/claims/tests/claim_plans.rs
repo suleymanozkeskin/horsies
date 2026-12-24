@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::*;
 use crate::broker::claims::take_sql::CLAIM_ATTEMPTS_SIMPLE;
 use crate::db::KEPT_SESSION_SETUP_SQL;
-use crate::test_support::queue_plans::fill_attempt_queue;
+use crate::test_support::queue_plans::{fill_attempt_queue, PLANNERS};
 
 /// The entries that the measured claim takes.
 const TAKEN: usize = 250;
@@ -133,11 +133,16 @@ fn claim_values(worker_id: i32) -> String {
 
 /// The plan of one claim that runs after `statistics`, and is rolled back. Each taken
 /// entry holds a place of its own queue and of the cluster.
-async fn plan_of_a_claim(client: &tokio_postgres::Client, statistics: &str, values: &str) -> Value {
+async fn plan_of_a_claim(
+    client: &tokio_postgres::Client,
+    (statistics, planner): (&str, &str),
+    values: &str,
+) -> Value {
     let claim = CLAIM_ATTEMPTS_SIMPLE.sql();
     client
         .batch_execute(&format!(
             "BEGIN; SET LOCAL session_replication_role = replica; {statistics}; \
+             {planner}; \
              PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
                             int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {claim}"
         ))
@@ -187,13 +192,19 @@ async fn a_claim_works_in_proportion_to_what_it_takes_in_every_state_of_the_stat
     let values = claim_values(fx.ids.worker_id);
     let mut failures = Vec::new();
     let mut lookups = Vec::new();
-    for (state, statistics) in [
-        ("read while all waited", "SELECT 1"),
-        ("never read", NEVER_READ),
-        ("read while empty", REFILL),
-        ("read while all were claimed", ALL_CLAIMED),
+    let [as_the_core, nested_loops_alone] = PLANNERS;
+    for (state, statistics, planner) in [
+        ("read while all waited", "SELECT 1", as_the_core),
+        ("never read", NEVER_READ, as_the_core),
+        ("read while empty", REFILL, as_the_core),
+        ("read while all were claimed", ALL_CLAIMED, as_the_core),
+        (
+            "never read, nested loops alone",
+            NEVER_READ,
+            nested_loops_alone,
+        ),
     ] {
-        let plan = plan_of_a_claim(&client, statistics, &values).await;
+        let plan = plan_of_a_claim(&client, (statistics, planner), &values).await;
         let taken = plan.get("Actual Rows").and_then(Value::as_f64);
         assert_eq!(taken, Some(TAKEN as f64), "statistics {state}: {plan:#}");
         let mut nodes = Vec::new();
