@@ -331,11 +331,6 @@ def _declared_signal(signal_cls: type[object] | None, subject: str) -> _Declared
     return _DeclaredSignal(name=name, match_key=signal_match_key_rule_of(signal_cls))
 
 
-def _declared_signal_name(signal_cls: type[object], subject: str) -> str:
-    """The name that `@horsies.signal` set on `signal_cls`; as `_declared_signal`."""
-    return _declared_signal(signal_cls, subject).name
-
-
 @dataclass(frozen=True, slots=True)
 class _SignalRequestParts:
     """The wire members of one `ctx.signal` request except its client UUIDv7 request id, which is minted after the

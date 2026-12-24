@@ -51,7 +51,7 @@ from horsies.core.worker.child_loop import wrap_those_of_the_start_hook
 from horsies.core.worker.rerun_entry import interpreter_options, read_worker_entry
 from horsies.core.settings import app_locator_of_this_process
 from horsies.core.durable import (
-    _declared_signal_name,
+    _declared_signal,
     type_text,
     workflow_hook_version,
     wrap_async_durable_body,
@@ -380,7 +380,7 @@ def compile_app_definitions(
         _add_run_limit(wf_impl._run_limit)
         _add_error_codes(wf_impl._err_type)
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
-        sig_names = [_declared_signal_name(s, 'compile.signal') for s in wf_impl._signals]
+        sig_names = [_declared_signal(s, 'compile.signal').name for s in wf_impl._signals]
         declaration = workflows_by_name.setdefault(
             wf.name, _WorkflowDeclaration(name=wf.name, form=form, site=_site_of(wf_impl))
         )

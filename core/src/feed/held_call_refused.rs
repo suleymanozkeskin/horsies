@@ -56,7 +56,7 @@ pub(crate) const DEFINITION_NOT_READABLE: u8 = 0;
 pub(crate) const DEFINITION_TASK: u8 = 1;
 /// A registered workflow version, by its id. The statement of the relay writes
 /// it.
-pub(crate) const DEFINITION_WORKFLOW_VERSION: u8 = 2;
+pub(crate) const DEFINITION_VERSIONED_WORKFLOW: u8 = 2;
 /// A name that no registry row has.
 pub(crate) const DEFINITION_NOT_REGISTERED: u8 = 3;
 /// A workflow name with no version.
@@ -172,9 +172,9 @@ pub(crate) enum NeededName {
 /// the event, or it has none. Pure.
 pub(crate) fn needed_name(event: &PackedEvent) -> Option<NeededName> {
     let id = i32_at(&event.data, 1)?;
-    match event.data.first()? {
-        &DEFINITION_TASK => Some(NeededName::TaskName(id)),
-        &DEFINITION_WORKFLOW_VERSION => Some(NeededName::WorkflowVersion(id)),
+    match *event.data.first()? {
+        DEFINITION_TASK => Some(NeededName::TaskName(id)),
+        DEFINITION_VERSIONED_WORKFLOW => Some(NeededName::WorkflowVersion(id)),
         _ => None,
     }
 }
@@ -213,7 +213,7 @@ fn definition_and_code<'event>(
             let name = name_of(&facts.task_names, "task name", i64::from(id()?))?;
             Ok((HeldCallDefinition::Task { name }, &data[5..]))
         }
-        DEFINITION_WORKFLOW_VERSION => {
+        DEFINITION_VERSIONED_WORKFLOW => {
             let id = id()?;
             let (name, version) = facts.workflow_versions.get(&id).cloned().ok_or(
                 EventDecodeError::NameNotRegistered {

@@ -236,6 +236,25 @@ fn coded_classes() -> Vec<RefusalKind> {
     transient.chain(deploy).chain(invalid).collect()
 }
 
+/// A lost reply of each keying, and an unknowable outcome with and with no run.
+fn unsure_forms() -> [RefusalKind; 7] {
+    [
+        lost(LostCallKeying::Keyed, vec![task_run()]),
+        lost(LostCallKeying::Keyed, vec![workflow_run()]),
+        lost(LostCallKeying::Unkeyed, vec![workflow_run()]),
+        lost(LostCallKeying::Unkeyed, Vec::new()),
+        lost(LostCallKeying::ReadsTheState, Vec::new()),
+        RefusalKind::OutcomeUnknowable {
+            run_ids: RunsToReconcile::NoRunExists,
+        },
+        RefusalKind::OutcomeUnknowable {
+            run_ids: RunsToReconcile::Runs(
+                NonEmptyRunIds::new(vec![workflow_run()]).expect("one id"),
+            ),
+        },
+    ]
+}
+
 /// The forms of a payload that `one_of_each_domain_class` does not give: the other run kind, each state, each end, each
 /// kind of name and each cause.
 fn other_payload_forms() -> Vec<RefusalKind> {
@@ -269,19 +288,6 @@ fn other_payload_forms() -> Vec<RefusalKind> {
                 field: CallField::DedupKey,
             },
         },
-        lost(LostCallKeying::Keyed, vec![task_run()]),
-        lost(LostCallKeying::Keyed, vec![workflow_run()]),
-        lost(LostCallKeying::Unkeyed, vec![workflow_run()]),
-        lost(LostCallKeying::Unkeyed, Vec::new()),
-        lost(LostCallKeying::ReadsTheState, Vec::new()),
-        RefusalKind::OutcomeUnknowable {
-            run_ids: RunsToReconcile::NoRunExists,
-        },
-        RefusalKind::OutcomeUnknowable {
-            run_ids: RunsToReconcile::Runs(
-                NonEmptyRunIds::new(vec![workflow_run()]).expect("one id"),
-            ),
-        },
         RefusalKind::CallerTransactionFailed {
             cause: CallerStatementCause::Deploy(DeployCode::DatabasePermissionDenied),
         },
@@ -289,6 +295,7 @@ fn other_payload_forms() -> Vec<RefusalKind> {
             cause: CallerStatementCause::TransactionAlreadyAborted,
         },
     ];
+    kinds.extend(unsure_forms());
     kinds.extend(RunEndKind::ALL.map(|end| RefusalKind::RunAlreadyEnded {
         end,
         ended_at: at(),
