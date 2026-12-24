@@ -30,7 +30,7 @@ use crate::core::defaults::{
 use crate::operations::commands::types::{AppliedByRepeat, CommandApplied, CommandEffect};
 use crate::operations::ops::public_runs::PublicRunSummary;
 use crate::operations::reads::public_state::PublicQuarantine;
-use crate::operations::wire::families::sends::answers::int2_of;
+use crate::operations::wire::families::sends::answers::{int2_of, raise_unreadable};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Int, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
@@ -256,5 +256,13 @@ pub fn count_text(count: u64) -> Decimal<0, INT8_MAXIMUM> {
             }
             .raise()
         }
+    }
+}
+
+/// The count that a decimal text of a count holds.
+pub(crate) fn count_of_text(count: Decimal<0, INT8_MAXIMUM>) -> u64 {
+    match u64::try_from(count.0) {
+        Ok(count) => count,
+        Err(_) => raise_unreadable(),
     }
 }

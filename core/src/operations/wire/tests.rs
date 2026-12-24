@@ -2,6 +2,8 @@
 
 mod answer_fixtures;
 mod creating_run;
+mod lost_call_texts;
+mod recorded_answers;
 mod request_round_trip;
 mod time_bounds;
 

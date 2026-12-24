@@ -43,12 +43,12 @@ use crate::operations::wire::operation::{
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
-use crate::operations::wire::shared::{count_text, cursor_text, INT8_MAXIMUM};
+use crate::operations::wire::shared::{count_of_text, count_text, cursor_text, INT8_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
     CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId, SubjectTarget,
 };
-use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request, wire_union, wire_union_rw};
+use crate::{wire_answer_rw, wire_choice, wire_request, wire_union_rw};
 
 impl WireOperation for ReadQueueState {
     const NAME: &'static str = "read_queue_state";
@@ -101,16 +101,16 @@ macro_rules! queue_command {
 queue_command!(PauseQueue, "pause_queue");
 queue_command!(ResumeQueue, "resume_queue");
 
-wire_union!(QueueClaiming, "code", {
-    QueueClaiming::Claiming => "CLAIMING" {},
-    QueueClaiming::Paused { paused_at } => "PAUSED" { paused_at: DateTime<Utc> = *paused_at },
+wire_union_rw!(QueueClaiming, "code", {
+    QueueClaiming::Claiming => "CLAIMING" {} => QueueClaiming::Claiming,
+    QueueClaiming::Paused { paused_at } => "PAUSED" { paused_at: DateTime<Utc> = *paused_at } => QueueClaiming::Paused { paused_at },
 });
 
-wire_answer!(QueueState {
+wire_answer_rw!(QueueState {
     state: QueueClaiming = |answer| answer.claiming,
     waiting: Decimal<0, INT8_MAXIMUM> = |answer| count_text(answer.waiting),
     claimed: Decimal<0, INT8_MAXIMUM> = |answer| count_text(answer.claimed),
-});
+} reads QueueState { claiming: state, waiting: count_of_text(waiting), claimed: count_of_text(claimed) });
 
 /// The arguments of `set_max_open`.
 pub struct SetMaxOpenArgs {
@@ -190,11 +190,11 @@ wire_choice!(RunLimitWhenFull {
     RunLimitWhenFull::Refuse => "REFUSE",
 });
 
-wire_answer!(RunLimitState {
+wire_answer_rw!(RunLimitState {
     max_open: MaxOpen = |answer| answer.max_open,
     initial_max_open: MaxOpen = |answer| answer.initial_max_open,
     when_full: RunLimitWhenFull = |answer| answer.when_full,
-});
+} reads RunLimitState { max_open, initial_max_open, when_full });
 
 wire_choice!(LimitRole {
     LimitRole::HoldsPlace => "HOLDS_PLACE",

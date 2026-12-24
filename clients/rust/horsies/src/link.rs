@@ -201,6 +201,9 @@ pub(crate) struct Link {
 pub(crate) enum CoreOwner {
     Own(Arc<ClientCore>),
     Runtime(Arc<horsies_core::testing::TestRuntime>),
+    /// One recorded reply of the core, which every call of the link reads. There is no core.
+    #[cfg(test)]
+    Recorded(Arc<horsies_core::operations::wire::WireReply>),
 }
 
 impl CoreOwner {
@@ -208,6 +211,8 @@ impl CoreOwner {
         match self {
             CoreOwner::Own(core) => core,
             CoreOwner::Runtime(runtime) => runtime.app(),
+            #[cfg(test)]
+            CoreOwner::Recorded(_) => panic!("a recorded reply has no core"),
         }
     }
 
@@ -215,6 +220,8 @@ impl CoreOwner {
         match self {
             CoreOwner::Own(core) => Arc::clone(core),
             CoreOwner::Runtime(runtime) => runtime.app_arc(),
+            #[cfg(test)]
+            CoreOwner::Recorded(_) => panic!("a recorded reply has no core"),
         }
     }
 }
@@ -245,6 +252,29 @@ impl Link {
         }
     }
 
+    /// The link whose calls all read `reply`.
+    #[cfg(test)]
+    pub(crate) fn recorded(reply: horsies_core::operations::wire::WireReply) -> Link {
+        Link {
+            core: CoreOwner::Recorded(Arc::new(reply)),
+            form: CallForm::Async,
+            give_up: CallGiveUp::AppDefault,
+        }
+    }
+
+    /// What a call reads from the recorded reply of this link; `None` for a link with a core.
+    #[cfg(test)]
+    fn recorded_answer<A: horsies_core::operations::wire::ReadWire>(
+        &self,
+    ) -> Option<Result<A, CoreRefusal>> {
+        match &self.core {
+            CoreOwner::Recorded(reply) => Some(with_defects_sync(|| {
+                horsies_core::operations::wire::read_reply(reply.as_ref().clone())
+            })),
+            CoreOwner::Own(_) | CoreOwner::Runtime(_) => None,
+        }
+    }
+
     /// The same link with `bound` as the `give_up_after` of every call. It shares the core.
     pub(crate) fn with_give_up_after(&self, bound: GiveUpAfter) -> Link {
         Link {
@@ -270,6 +300,10 @@ impl Link {
         &self,
         request: O::Request,
     ) -> Result<O::Answer, CoreRefusal> {
+        #[cfg(test)]
+        if let Some(recorded) = self.recorded_answer::<O::Answer>() {
+            return recorded;
+        }
         with_defects(
             self.core()
                 .run_request::<O>(request, self.form, self.give_up),
@@ -307,6 +341,10 @@ impl Link {
     where
         O::Answer: Sync,
     {
+        #[cfg(test)]
+        if let Some(recorded) = self.recorded_answer::<O::Answer>() {
+            return recorded;
+        }
         with_defects(async {
             self.core()
                 .run_caller_request::<O, T>(request, caller, self.form)
