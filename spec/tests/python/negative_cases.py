@@ -673,3 +673,11 @@ def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run
 
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)
+
+
+async def list_of_changes_needs_until(ctx: AsyncWorkflowContext, run: DurableRunRef[In, Out, Unavailable]) -> object:
+    return await ctx.wait_all_list([ChangeOf.end(run)])  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P57: a list with a `ChangeOf` member needs `until`
+
+
+async def early_signal_of_a_list_needs_until(ctx: AsyncWorkflowContext, steps: list[horsies.Pending[Out]]) -> object:
+    return await ctx.wait_all_list(steps, on_signal=[Ping.arrival()])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P58: an early signal needs `until`

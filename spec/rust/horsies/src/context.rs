@@ -326,9 +326,17 @@ pub enum StopRequestAnswer {
 // Wait members and the answers of the waits
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A member of a wait (`wait_first`, a graph signal wait). `A` is what the wait answers when this member comes first.
+/// The arrival of a signal or of the end request of the run, as a member of a wait (`Signal::arrival`,
+/// `EndRequest::arrival`). `A` is what the wait answers when it comes.
 #[derive(Debug)]
-pub struct WaitMember<A> {
+pub struct SignalArrival<A> {
+    member: u32,
+    answer: PhantomData<fn() -> A>,
+}
+
+/// The change of another run, as a member of a wait ([`ChangeOf`]). `A` is what the wait answers when it comes.
+#[derive(Debug)]
+pub struct ChangeMember<A> {
     member: u32,
     answer: PhantomData<fn() -> A>,
 }
@@ -369,13 +377,26 @@ impl<A, R: Clone> Clone for ChildPending<A, R> {
     }
 }
 
-/// A member of `wait_first`: a [`WaitMember`] or a [`Pending`]. Sealed: a program cannot add a member kind.
+/// A member of `wait` and `wait_first`: a [`SignalArrival`], a [`ChangeMember`], a [`Pending`] step or a
+/// [`ChildPending`] child. Sealed: a program cannot add a member kind.
 pub trait AnyWaitMember: Sealed {
     type Answer;
 }
 
-impl<A> Sealed for WaitMember<A> {}
-impl<A> AnyWaitMember for WaitMember<A> {
+/// A member of a wait for all members that ends early (`wait_all_until`, `wait_all_or_signal`): a [`Pending`] step, a
+/// [`ChildPending`] child or a [`ChangeMember`]. A signal ends such a wait as `early`. Sealed: a program cannot add a
+/// member kind.
+pub trait BoundedWaitMember: AnyWaitMember {}
+impl<A> BoundedWaitMember for Pending<A> {}
+impl<A, R> BoundedWaitMember for ChildPending<A, R> {}
+impl<A> BoundedWaitMember for ChangeMember<A> {}
+
+impl<A> Sealed for SignalArrival<A> {}
+impl<A> AnyWaitMember for SignalArrival<A> {
+    type Answer = A;
+}
+impl<A> Sealed for ChangeMember<A> {}
+impl<A> AnyWaitMember for ChangeMember<A> {
     type Answer = A;
 }
 impl<A> Sealed for Pending<A> {}
@@ -467,28 +488,28 @@ pub struct ChangeOf;
 
 impl ChangeOf {
     /// Waits for `run` to end.
-    pub fn end<R: RunRef>(run: &R) -> WaitMember<Result<RunEndAnswer<R>, R::ChangeOfEndReason>> {
+    pub fn end<R: RunRef>(run: &R) -> ChangeMember<Result<RunEndAnswer<R>, R::ChangeOfEndReason>> {
         unimplemented!("API design crate")
     }
     /// Answers a workflow run's state at once, with its change token. A task run has no state wait: wait for its end
     /// or a published value.
     pub fn state<W: WorkflowRef>(
         run: &W,
-    ) -> WaitMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
+    ) -> ChangeMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
         unimplemented!("API design crate")
     }
     /// Waits for a workflow run's next state change after `after`.
     pub fn state_after<W: WorkflowRef>(
         run: &W,
         after: ChangeToken,
-    ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateAfterReason>> {
+    ) -> ChangeMember<Result<Seen<WorkflowRunState>, ChangeOfStateAfterReason>> {
         unimplemented!("API design crate")
     }
     /// Answers the latest published value at once if one exists, else waits for the first one.
     pub fn published<R: RunRef, V: Value>(
         run: &R,
         value: PublishedValue<V>,
-    ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedReason>> {
+    ) -> ChangeMember<Result<Seen<V>, ChangeOfPublishedReason>> {
         unimplemented!("API design crate")
     }
     /// Waits for the next published value after `after`.
@@ -496,21 +517,35 @@ impl ChangeOf {
         run: &R,
         value: PublishedValue<V>,
         after: ChangeToken,
-    ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedAfterReason>> {
+    ) -> ChangeMember<Result<Seen<V>, ChangeOfPublishedAfterReason>> {
         unimplemented!("API design crate")
     }
     /// Waits for the reply to a signal whose reply type crosses the wire.
     pub fn reply<R: Value>(
         signaled: &Signaled<R>,
-    ) -> WaitMember<Result<ReplyAnswer<R>, ChangeOfReplyReason>> {
+    ) -> ChangeMember<Result<ReplyAnswer<R>, ChangeOfReplyReason>> {
         unimplemented!("API design crate")
     }
 }
 
-/// The members of a `wait_first`, `wait_all_until` or `wait_all_or_signal`: a tuple of 1 to 8 members.
+/// The members of a `wait_first`: a tuple of 1 to 8 members of any kind.
 pub trait WaitFirstMembers: Sealed {
     type Answer;
-    type AllAnswers;
+}
+
+/// The members of a `wait_all_until` or `wait_all_or_signal`: a tuple of 1 to 8 [`BoundedWaitMember`]s.
+pub trait BoundedWaitMembers: Sealed {
+    type Answers;
+}
+
+/// The signals that end a `wait_all_or_signal` or `wait_all_list_or_signal` early: one [`SignalArrival`], or a tuple of
+/// 2 to 7. `Answer<M>` is the answer of the wait: `First` holds the answers `M` of all members, then one variant for
+/// each signal in order ([`FirstOf2`] to [`FirstOf8`]).
+pub trait EarlySignals: Sealed {
+    type Answer<M>;
+}
+impl<S> EarlySignals for SignalArrival<S> {
+    type Answer<M> = FirstOf2<M, S>;
 }
 
 /// One pending member of `wait_all` and `stop_steps`: a [`Pending`] step or a [`ChildPending`] child. Sealed: a
@@ -523,6 +558,15 @@ impl<A, R> WaitAllMember for ChildPending<A, R> {}
 /// `wait_all` answers their ends in order.
 pub trait WaitAllMembers: Sealed {
     type Answers;
+}
+
+/// The answer of a wait for one thing: the answer of the member (`wait`) or of all members (`wait_all_until`,
+/// `wait_all_list_until`), or the `until` bound.
+#[derive(Debug)]
+#[must_use = "a wait answers its member or the time bound"]
+pub enum BoundedWaitAnswer<A> {
+    Member(A),
+    TimeReached(TimeReached),
 }
 
 /// The answer of a `wait_first` of 1 member: the member that came first, in member order, or the `until`
@@ -641,7 +685,9 @@ macro_rules! first_of {
         impl<$($param: AnyWaitMember),+> Sealed for ($($param,)+) {}
         impl<$($param: AnyWaitMember),+> WaitFirstMembers for ($($param,)+) {
             type Answer = $name<$($param::Answer),+>;
-            type AllAnswers = ($($param::Answer,)+);
+        }
+        impl<$($param: BoundedWaitMember),+> BoundedWaitMembers for ($($param,)+) {
+            type Answers = ($($param::Answer,)+);
         }
         impl<$($param: WaitAllMember),+> WaitAllMembers for ($($param,)+) {
             type Answers = ($($param::Answer,)+);
@@ -673,6 +719,29 @@ first_of!(FirstOf8 {
     F,
     G,
     H
+});
+
+macro_rules! early_signals {
+    ($name:ident { $($param:ident),+ }) => {
+        impl<$($param),+> EarlySignals for ($(SignalArrival<$param>,)+) {
+            type Answer<M> = $name<M, $($param),+>;
+        }
+    };
+}
+
+early_signals!(FirstOf3 { A, B });
+early_signals!(FirstOf4 { A, B, C });
+early_signals!(FirstOf5 { A, B, C, D });
+early_signals!(FirstOf6 { A, B, C, D, E });
+early_signals!(FirstOf7 { A, B, C, D, E, F });
+early_signals!(FirstOf8 {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1154,6 +1223,14 @@ impl WorkflowContext {
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         unimplemented!("API design crate")
     }
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A wait never stops work.
+    pub async fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        unimplemented!("API design crate")
+    }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
     /// stops work: the other members stay as they are.
     pub async fn wait_first<M: WaitFirstMembers>(
@@ -1177,21 +1254,21 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
-    pub async fn wait_all_until<M: WaitFirstMembers>(
+    pub async fn wait_all_until<M: BoundedWaitMembers>(
         &self,
         members: M,
         until: impl TimeBound,
-    ) -> FirstOf1<M::AllAnswers> {
+    ) -> BoundedWaitAnswer<M::Answers> {
         unimplemented!("API design crate")
     }
-    /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
-    /// passes.
-    pub async fn wait_all_or_signal<M: WaitFirstMembers, S>(
+    /// Waits for every member (1 to 8), or stops early when a signal of `early` (such as `EndRequest::arrival()`) comes
+    /// or `until` passes. `early` is one arrival, or a tuple of 2 to 7.
+    pub async fn wait_all_or_signal<M: BoundedWaitMembers, E: EarlySignals>(
         &self,
         members: M,
-        early: WaitMember<S>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<M::AllAnswers, S> {
+    ) -> E::Answer<M::Answers> {
         unimplemented!("API design crate")
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
@@ -1199,21 +1276,21 @@ impl WorkflowContext {
     pub async fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         unimplemented!("API design crate")
     }
-    /// As `wait_all_list`, bounded by `until`.
-    pub async fn wait_all_list_until<P: WaitAllMember>(
+    /// Waits for every member of a list of one type (1 to 10,000), or stops at `until`.
+    pub async fn wait_all_list_until<M: BoundedWaitMember>(
         &self,
-        pending: Vec<P>,
+        members: Vec<M>,
         until: impl TimeBound,
-    ) -> FirstOf1<Vec<P::Answer>> {
+    ) -> BoundedWaitAnswer<Vec<M::Answer>> {
         unimplemented!("API design crate")
     }
-    /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub async fn wait_all_list_or_signal<P: WaitAllMember, S>(
+    /// As `wait_all_list_until`, stopping early when a signal of `early` comes: one arrival, or a tuple of 2 to 7.
+    pub async fn wait_all_list_or_signal<M: BoundedWaitMember, E: EarlySignals>(
         &self,
-        pending: Vec<P>,
-        early: WaitMember<S>,
+        members: Vec<M>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<P::Answer>, S> {
+    ) -> E::Answer<Vec<M::Answer>> {
         unimplemented!("API design crate")
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended

@@ -84,7 +84,7 @@ export const signupBody = implement(
 
     if (account.kind !== "COMPLETED") return account;
 
-    const confirmation = await ctx.waitFirst([emailConfirmed.arrival({ matchKey: input.userId })], {
+    const confirmation = await ctx.wait(emailConfirmed.arrival({ matchKey: input.userId }), {
       until: CONFIRM_WINDOW,
     });
 
@@ -108,7 +108,7 @@ export const definitions = Definitions({
 - `signals: [emailConfirmed]` declares the signals that the function receives. `defineSignal({ name, payload, bufferLimit })` declares a signal. `bufferLimit` is from 1 to 10,000.
 - `defineError("SIGNUP_EXPIRED", schema)` declares an error. `errors: [SignupExpired]` lists the errors of the function. `WorkflowResult<Output, SignupExpired>` is the contract of the run: a value, or the declared error.
 - `ctx.runStep(task, input)` runs a task as a step and waits for its end. It returns `COMPLETED` with the value, a declared error of the task, or `NOT_COMPLETED`. The function returns a `NOT_COMPLETED` as it is. The run then ends as failed, and the step is the cause.
-- `ctx.waitFirst([emailConfirmed.arrival({ matchKey })], { until })` waits for the first of two events: a signal with the match key, or two days. It returns `FIRST` or `TIME_REACHED`.
+- `ctx.wait(emailConfirmed.arrival({ matchKey }), { until })` waits for the first of two events: a signal with the match key, or two days. It returns `SIGNAL_RECEIVED` or `TIME_REACHED`.
 - Every call on the context is recorded and replayed. The body reads no clock, randomness, file, network or database directly. Put such work in a task, or read it through the context (`await ctx.now()`). `horsies check` scans the body for direct reads.
 
 ## 2. Build the App

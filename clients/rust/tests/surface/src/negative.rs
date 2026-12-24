@@ -1108,6 +1108,35 @@ pub mod own_wait_member {
     }
 }
 
+#[cfg(feature = "signal_as_member_of_a_bounded_wait")]
+pub mod signal_as_member_of_a_bounded_wait {
+    use crate::fixtures::*;
+    use std::time::Duration;
+    /// A signal ends a wait for all members early; it is no member of one (E0277).
+    pub async fn case(ctx: horsies::WorkflowContext) {
+        let _ = ctx
+            .wait_all_until((APPROVAL.arrival(),), Duration::from_secs(1))
+            .await;
+    }
+}
+
+#[cfg(feature = "change_as_early_signal")]
+pub mod change_as_early_signal {
+    use crate::fixtures::*;
+    use horsies::{ChangeOf, RunRef};
+    use std::time::Duration;
+    /// Only a signal or the end request ends a wait for all members early (E0277).
+    pub async fn case<R: RunRef>(ctx: horsies::WorkflowContext, run: R) {
+        let _ = ctx
+            .wait_all_or_signal(
+                (ChangeOf::end(&run),),
+                ChangeOf::end(&run),
+                Duration::from_secs(1),
+            )
+            .await;
+    }
+}
+
 #[cfg(feature = "workflow_registered_as_task")]
 pub mod workflow_registered_as_task {
     use crate::fixtures::*;

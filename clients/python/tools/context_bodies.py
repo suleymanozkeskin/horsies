@@ -641,6 +641,23 @@ await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REP
 '''
 
 
+BODIES[(_CTX, 'wait')] = '''\
+meta, values = wc.encode_ctx_wait_first(
+    wc.CtxWaitFirstReq(members=[encode_wait_first_member(member)], until=_encode_until_first(until))
+)
+# SAFETY: the answer decoded with the types of `member`.
+return cast(
+    'A | TimeReached',
+    await self._eng._call_async(
+        meta,
+        values,
+        lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
+        call=CallName.WAIT,
+    ),
+)
+'''
+
+
 def _wait_first_overload_impl() -> str:
     return '''\
 async def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
