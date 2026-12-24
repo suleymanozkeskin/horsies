@@ -28,6 +28,7 @@ use crate::broker::claims::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::{EndHookDeadline, ExecutionMode, HookTargetSpec, WorkflowForm};
+use crate::catalog::WorkflowRunState;
 use crate::test_support::broken_rows::{change_one_row, lift_checks};
 use crate::test_support::LogCapture;
 use crate::worker::held_claims::HeldClaims;
@@ -93,35 +94,44 @@ async fn wake_up_pass(h: &GraphTestHarness) -> WakeUpClaimPassOutcome {
     .expect("the wake-up claim pass")
 }
 
-/// Asserts that `pass` begins only `good`, and gives the claim of `broken` back
-/// for `breach`.
-fn assert_only_the_broken_run_is_given_back(
-    pass: &ClaimPassOutcome,
-    good: Uuid,
-    broken: Uuid,
-    breach: &str,
-) {
+/// Asserts that `pass` begins only `good`, and counts the failed begin of
+/// `broken`.
+fn assert_only_the_broken_run_is_counted(pass: &ClaimPassOutcome, good: Uuid, broken: Uuid) {
     let begun: Vec<Uuid> = pass
         .ready_to_dispatch
         .iter()
         .map(|attempt| attempt.task_run_id)
         .collect();
-    let given_back: Vec<Uuid> = pass
-        .unbegun
-        .iter()
-        .map(|claim| claim.claimed.task_run_id)
-        .collect();
     assert_eq!(
-        (begun, given_back),
-        (vec![good], vec![broken]),
+        (begun, &pass.unreadable_task_run_ids),
+        (vec![good], &vec![broken]),
         "{:?}",
         pass.end
     );
-    let ClaimPassEnd::Failed(failure) = &pass.end else {
-        panic!("the pass met a broken row: {:?}", pass.end);
-    };
-    assert_eq!(failure.cause, breach);
-    assert!(!failure.retryable, "a repeat reads the same row");
+    assert!(pass.unbegun.is_empty());
+    assert_eq!(pass.end, ClaimPassEnd::Complete);
+}
+
+/// The end row of `run`: its outcome, its ender, its code, and whether it names
+/// an attempt.
+async fn end_of(h: &GraphTestHarness, run: Uuid) -> (i16, i16, String, bool) {
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT e.outcome, e.ended_by, ec.code, e.final_attempt IS NOT NULL \
+                 FROM horsies.horsies_task_run_ends e \
+                 JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+                 WHERE e.task_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the run ended");
+    (row.get(0), row.get(1), row.get(2), row.get(3))
+}
+
+/// The end of a run whose stored record cannot be read.
+fn unreadable_end() -> (i16, i16, String, bool) {
+    (2, 9, "TASK_RUN_RECORD_UNREADABLE".to_owned(), false)
 }
 
 /// The hook task run that the end of a new run of [`HOOKED`] started.
@@ -148,9 +158,10 @@ async fn task_run_of(h: &GraphTestHarness, run: Uuid) -> Uuid {
 }
 
 /// The stored input of one hook run is no reference to an end, so its attempt
-/// has no input. The hook run that was claimed with it begins in the same pass.
+/// has no input, and the run, of one attempt, ends. The hook run that was claimed
+/// with it begins in the same pass.
 #[tokio::test]
-async fn a_hook_run_with_a_broken_reference_is_given_back_and_the_run_claimed_with_it_begins() {
+async fn a_hook_run_with_a_broken_reference_ends_and_the_run_claimed_with_it_begins() {
     let hook = HookTargetSpec::Task {
         task_name: "t.hook".to_owned(),
         deadline: EndHookDeadline::NoDeadline,
@@ -173,11 +184,24 @@ async fn a_hook_run_with_a_broken_reference_is_given_back_and_the_run_claimed_wi
 
     let pass = attempt_pass(&h, "t.hook").await;
 
-    let breach = format!(
-        "the stored input of hook task run {broken} does not decode: hook reference format byte \
-         123; expected 225"
+    assert_only_the_broken_run_is_counted(&pass, good, broken);
+    assert_eq!(end_of(&h, broken).await, unreadable_end());
+    let message: String =
+        h.db.client()
+            .query_one(
+                "SELECT error_message FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+                &[&broken],
+            )
+            .await
+            .expect("the end of the hook run")
+            .get(0);
+    assert_eq!(
+        message,
+        format!(
+            "the stored record of the task run cannot be read: the stored input of hook task run \
+             {broken} does not decode: hook reference format byte 123; expected 225"
+        )
     );
-    assert_only_the_broken_run_is_given_back(&pass, good, broken, &breach);
     h.teardown().await;
 }
 
@@ -188,10 +212,13 @@ async fn waiting_step_task(h: &GraphTestHarness) -> Uuid {
     task_run_of(h, run).await
 }
 
-/// Registers the graph `wf.main` with one task step, which runs `t.a`.
-fn register_one_step_graph(h: &mut GraphTestHarness) {
-    h.register_builder("wf.main", 1, |_| {
-        let node = GraphNodeSpec::task(1, "only", GraphTaskNodeSpec::new("t.a"), vec![]);
+/// Registers the graph `wf.main` with one task step, which runs `t.a` and has
+/// the end hooks `end_hooks`.
+fn register_one_step_graph(h: &mut GraphTestHarness, end_hooks: Vec<HookTargetSpec>) {
+    h.register_builder("wf.main", 1, move |_| {
+        let mut step = GraphTaskNodeSpec::new("t.a");
+        step.end_hooks = end_hooks.clone();
+        let node = GraphNodeSpec::task(1, "only", step, vec![]);
         Ok(GraphBlueprint {
             nodes: vec![node],
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
@@ -200,24 +227,32 @@ fn register_one_step_graph(h: &mut GraphTestHarness) {
 }
 
 /// The row of one step task run names the step 0, and the first step has the
-/// number 1. The task run that was claimed with it begins in the same pass.
+/// number 1. The task run ends, and its workflow run goes on by its own rules: the
+/// step fails, its end hook starts and reads that end, and the run fails. The task
+/// run that was claimed with it begins in the same pass.
 #[tokio::test]
-async fn a_step_task_run_with_no_step_number_is_given_back_and_the_run_claimed_with_it_begins() {
-    let mut h = GraphTestHarness::new(HarnessConfig::default()).await;
-    register_one_step_graph(&mut h);
+async fn a_step_task_run_with_no_step_number_ends_its_step_and_the_hook_of_the_step_reads_the_end()
+{
+    let config = HarnessConfig::default().with_task("t.hook", None);
+    let mut h = GraphTestHarness::new(config).await;
+    let hook = HookTargetSpec::Task {
+        task_name: "t.hook".to_owned(),
+        deadline: EndHookDeadline::NoDeadline,
+    };
+    register_one_step_graph(&mut h, vec![hook]);
     let broken = waiting_step_task(&h).await;
     let good = waiting_step_task(&h).await;
-    let owner: Uuid =
-        h.db.client()
-            .query_one(
-                "SELECT workflow_run_id FROM horsies.horsies_task_runs WHERE id = $1",
-                &[&broken],
-            )
-            .await
-            .expect("the run of the step")
-            .get(0);
+    let client = h.db.client();
+    let owner: Uuid = client
+        .query_one(
+            "SELECT workflow_run_id FROM horsies.horsies_task_runs WHERE id = $1",
+            &[&broken],
+        )
+        .await
+        .expect("the run of the step")
+        .get(0);
     change_one_row(
-        h.db.client(),
+        client,
         "UPDATE horsies.horsies_task_runs SET step_seq = 0 WHERE id = $1",
         &[&broken],
     )
@@ -225,23 +260,58 @@ async fn a_step_task_run_with_no_step_number_is_given_back_and_the_run_claimed_w
 
     let pass = attempt_pass(&h, "t.a").await;
 
-    let breach = format!(
-        "task run {broken} of origin 4 breaks its contract: it names the workflow run \
-         Some({owner}) and the step Some(0)"
+    assert_only_the_broken_run_is_counted(&pass, good, broken);
+    assert_eq!(end_of(&h, broken).await, unreadable_end());
+    let (woken, _outcome) = h
+        .pump_one_wake_up(None)
+        .await
+        .expect("the end of the step wakes its run");
+    assert_eq!(woken, owner);
+    let ended = client
+        .query_one(
+            "SELECT s.state, ec.code, r.state \
+             FROM horsies.horsies_workflow_run_steps s \
+             JOIN horsies.horsies_workflow_runs r ON r.id = s.workflow_run_id \
+             JOIN horsies.horsies_workflow_run_step_outcomes o \
+               ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
+             JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
+             WHERE s.workflow_run_id = $1 AND s.step_seq = 1",
+            &[&owner],
+        )
+        .await
+        .expect("the step of the run");
+    assert_eq!(ended.get::<_, i16>(0), 5, "the step failed");
+    assert_eq!(ended.get::<_, String>(1), "TASK_RUN_RECORD_UNREADABLE");
+    assert_eq!(
+        ended.get::<_, i16>(2),
+        WorkflowRunState::Failed.to_db_code(),
+        "the run failed by its end rule"
     );
-    assert_only_the_broken_run_is_given_back(&pass, good, broken, &breach);
+
+    let hook_pass = attempt_pass(&h, "t.hook").await;
+
+    let [hook_run] = hook_pass.ready_to_dispatch.as_slice() else {
+        panic!("the hook of the step begins: {:?}", hook_pass.end);
+    };
+    let input = hook_run
+        .decoded_input
+        .clone()
+        .expect("the input of the hook");
+    let text = String::from_utf8(input).expect("the input is text");
+    assert!(text.contains("TASK_RUN_RECORD_UNREADABLE"), "{text}");
     h.teardown().await;
 }
 
 /// The row of the attempt that a claimed attempt replaces has a seat end that no
-/// build writes. The task run that was claimed with it begins in the same pass.
+/// build writes. The run, of two attempts, waits again after its first failed
+/// begin and ends at the second one. The task run that was claimed with it begins
+/// in the same pass.
 #[tokio::test]
-async fn an_attempt_after_a_broken_superseded_row_is_given_back_and_the_run_claimed_with_it_begins()
-{
+async fn a_run_with_a_broken_superseded_row_ends_at_its_second_failed_begin() {
     let retried = retrying_task_options(2, &["TEMP_ERR"]);
     let config = HarnessConfig::default().with_task_options("t.a", retried);
     let mut h = GraphTestHarness::new(config).await;
-    register_one_step_graph(&mut h);
+    register_one_step_graph(&mut h, Vec::new());
     let broken = waiting_step_task(&h).await;
     let first = h.claim_and_begin_one_task().await.expect("attempt 1");
     let retry = TaskHandlerOutcome::fail_retry("TEMP_ERR", "again", Duration::ZERO);
@@ -264,9 +334,19 @@ async fn an_attempt_after_a_broken_superseded_row_is_given_back_and_the_run_clai
 
     let pass = attempt_pass(&h, "t.a").await;
 
-    let breach =
-        format!("superseded attempt 1 of task run {broken} has the seat end 99, outside its CHECK");
-    assert_only_the_broken_run_is_given_back(&pass, good, broken, &breach);
+    assert_only_the_broken_run_is_counted(&pass, good, broken);
+    change_one_row(
+        client,
+        "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+         WHERE task_run_id = $1 AND state = 1 AND attempt = 2 AND failed_begins = 1",
+        &[&broken],
+    )
+    .await;
+
+    let last = attempt_pass(&h, "t.a").await;
+
+    assert_eq!(last.unreadable_task_run_ids, vec![broken]);
+    assert_eq!(end_of(&h, broken).await, unreadable_end());
     h.teardown().await;
 }
 

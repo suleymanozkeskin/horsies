@@ -441,6 +441,8 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                         request.workflow_run_id, request.claim_generation
                                     )
                                 }),
+                                owed_work:
+                                    crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
                                 next_route_id: request.next_route_id,
                             },
                         )

@@ -24,7 +24,7 @@ A send makes a **task run**. A run has one state at a time. A run goes through o
 | End kind | Meaning |
 |----------|---------|
 | `COMPLETED` | An attempt returned `Ok(value)`. |
-| `FAILED` | The last attempt ended with an error that no retry covers: a declared error that the task returned, or a built-in code (a timeout, an unhandled exception, the loss of the child process). |
+| `FAILED` | The last attempt ended with an error that no retry covers: a declared error that the task returned, or a built-in code (a timeout, an unhandled exception, the loss of the child process). A run whose stored record cannot be read also ends `FAILED`, with no attempt. |
 | `CANCELLED` | A cancel ended the run. The cause names who cancelled it: an operator (`TASK_RUN_CANCELLED_BY_OPERATOR`), another run (`CANCELLED_BY_RUN`), the end of the workflow run that owns the step (`CANCELLED_BY_WORKFLOW_ENDING`) or its body (`STOPPED_BY_WORKFLOW_CODE`). A delayed run that arrived at a full run limit with `WhenFull.REFUSE` also ends `CANCELLED`, with `REFUSED_BY_RUN_LIMIT`. |
 | `DEADLINE_PASSED` | The deadline passed before an attempt began. |
 
@@ -34,6 +34,16 @@ A claimed run whose body has not begun can go back:
 
 - It goes back to `WAITING` when its worker stops, when the lease of the claim expires, or when its worker is declared dead. This is no end and no retry: the attempt leaves no record, and the attempt number does not grow.
 - A step of a workflow run that was paused after the claim goes to `WAITS_FOR_WORKFLOW_RUN` in place of its begin, with the same attempt number.
+
+### A Run Whose Record Cannot Be Read
+
+A worker reads the stored record of a claimed run before its attempt begins: the row of the run, its options, its input, and the rows of its earlier attempts. When a part of the record is broken, for example after damage to the database, no attempt can begin.
+
+- The run goes back to `WAITING` for 5 seconds, and horsies counts the failed begin. A release for another cause does not count.
+- When the count reaches the maximum of attempts of the run, the run ends `FAILED` with `TASK_RUN_RECORD_UNREADABLE`. The message names the broken part. The end names no attempt.
+- A step of a workflow run ends the same way, and its workflow run goes on by its own rules.
+- A value codec that fails is another case, because its key service can come back. The run goes back to `WAITING` with no count, until the codec works or the deadline passes.
+- A database of a newer schema version is another case too, because a newer build can write a form that this worker does not know. The run goes back to `WAITING` with no count, for a worker of the newer build.
 
 ## Reads
 

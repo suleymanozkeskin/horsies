@@ -13,10 +13,12 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{column, one_row, query_in, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, one_row, query_in, query_on, RowDecodeError, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};
-use crate::db::{Transaction, TypedStatement, WorkDeadline};
+use crate::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
 
 /// The clock and the limit in one statement. The cluster settings table holds
 /// one row at most (its unique index on `true`).
@@ -41,6 +43,23 @@ pub(crate) static READ_ENGINE_CLOCK: TypedStatement = TypedStatement::new(
     "SELECT horsies.horsies_now() AS db_now",
     &[],
 );
+
+/// Reads the engine time on a connection of `pool`, in no transaction: the time
+/// that the due time of a wake-up is compared with.
+///
+/// Errors: no connection, or the statement failed.
+pub(crate) async fn read_engine_time(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<DateTime<Utc>, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_ENGINE_CLOCK, deadline).await?;
+    let statement = READ_ENGINE_CLOCK.bind().finish();
+    let rows = query_on(&mut conn, log, &statement, deadline).await?;
+    // A select with no `FROM`: one row always.
+    let row = one_row(rows, &READ_ENGINE_CLOCK)?;
+    Ok(column(&row, &READ_ENGINE_CLOCK, "db_now")?)
+}
 
 /// The stored value limit of the cluster, as its settings row holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

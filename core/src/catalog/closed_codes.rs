@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (63 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (64 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -57,6 +57,9 @@ pub enum BuiltInCode {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    /// The stored record of the task run could not be read at any of its last
+    /// claims: the run ended before an attempt began.
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -144,11 +147,12 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 64] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
         Self::StoredInputUnreadable,
+        Self::TaskRunRecordUnreadable,
         Self::ResultTooLarge,
         Self::TaskTimeout,
         Self::TaskStuck,
@@ -216,6 +220,7 @@ impl BuiltInCode {
             Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
+            Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
             Self::ResultTooLarge => "RESULT_TOO_LARGE",
             Self::TaskTimeout => "TASK_TIMEOUT",
             Self::TaskStuck => "TASK_STUCK",
@@ -286,6 +291,7 @@ impl BuiltInCode {
             "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
+            "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
             "RESULT_TOO_LARGE" => Some(Self::ResultTooLarge),
             "TASK_TIMEOUT" => Some(Self::TaskTimeout),
             "TASK_STUCK" => Some(Self::TaskStuck),
@@ -375,13 +381,14 @@ impl BuiltInCode {
 
     /// Whether a task retry policy may list and retry this code.
     ///
-    /// Unreadable stored inputs and workflow-step pre-execution refusals are
+    /// Unreadable stored inputs and records, and workflow-step pre-execution refusals are
     /// never retried by a task retry policy. A passed deadline is no
     /// failure: its codes are [`DeadlineCause`]s, which no policy names.
     pub const fn is_retryable_by_policy(self) -> bool {
         !matches!(
             self,
             Self::StoredInputUnreadable
+                | Self::TaskRunRecordUnreadable
                 | Self::StepInputRefused
                 | Self::RunLimitFull
                 | Self::ChildDepthLimitReached
@@ -1001,6 +1008,7 @@ pub enum DeployCode {
     DatabaseConnectionSettingsUnreadable,
     RunLimitDefinitionConflict,
     TaskRunLimitConflict,
+    RunLimitWaitCycleWithAnotherBuild,
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
@@ -1039,7 +1047,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 72] = [
+    pub const ALL: [Self; 73] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1077,6 +1085,7 @@ impl DeployCode {
         Self::DatabaseConnectionSettingsUnreadable,
         Self::RunLimitDefinitionConflict,
         Self::TaskRunLimitConflict,
+        Self::RunLimitWaitCycleWithAnotherBuild,
         Self::WorkflowFormConflict,
         Self::VersionDefinitionConflict,
         Self::ScheduleNameOwnedByData,
@@ -1157,6 +1166,7 @@ impl DeployCode {
             Self::DatabaseConnectionSettingsUnreadable => "DATABASE_CONNECTION_SETTINGS_UNREADABLE",
             Self::RunLimitDefinitionConflict => "RUN_LIMIT_DEFINITION_CONFLICT",
             Self::TaskRunLimitConflict => "TASK_RUN_LIMIT_CONFLICT",
+            Self::RunLimitWaitCycleWithAnotherBuild => "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD",
             Self::WorkflowFormConflict => "WORKFLOW_FORM_CONFLICT",
             Self::VersionDefinitionConflict => "VERSION_DEFINITION_CONFLICT",
             Self::ScheduleNameOwnedByData => "SCHEDULE_NAME_OWNED_BY_DATA",
@@ -1244,6 +1254,9 @@ impl DeployCode {
             }
             "RUN_LIMIT_DEFINITION_CONFLICT" => Some(Self::RunLimitDefinitionConflict),
             "TASK_RUN_LIMIT_CONFLICT" => Some(Self::TaskRunLimitConflict),
+            "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD" => {
+                Some(Self::RunLimitWaitCycleWithAnotherBuild)
+            }
             "WORKFLOW_FORM_CONFLICT" => Some(Self::WorkflowFormConflict),
             "VERSION_DEFINITION_CONFLICT" => Some(Self::VersionDefinitionConflict),
             "SCHEDULE_NAME_OWNED_BY_DATA" => Some(Self::ScheduleNameOwnedByData),
@@ -1753,7 +1766,7 @@ impl LimitPlace {
 impl_str_code_boilerplate!(LimitPlace, "LimitPlace");
 
 // ---------------------------------------------------------------------------
-// 13. AttemptEndedBy (8 variants, DB smallint 1..=8)
+// 13. AttemptEndedBy (9 variants, DB smallint 1..=9)
 // ---------------------------------------------------------------------------
 
 /// Which writer/path ended a task run (`horsies_task_run_ends.ended_by`).
@@ -1768,10 +1781,13 @@ pub enum AttemptEndedBy {
     StoppedByWorkflowCode,
     TaskRunCancelByRun,
     RefusedByRunLimit,
+    /// A claim that could not read the stored record of the run ended it. No
+    /// attempt began.
+    TaskRunRecordUnreadable,
 }
 
 impl AttemptEndedBy {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Worker,
         Self::Recovery,
         Self::TaskRunCancel,
@@ -1780,6 +1796,7 @@ impl AttemptEndedBy {
         Self::StoppedByWorkflowCode,
         Self::TaskRunCancelByRun,
         Self::RefusedByRunLimit,
+        Self::TaskRunRecordUnreadable,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1792,6 +1809,7 @@ impl AttemptEndedBy {
             Self::StoppedByWorkflowCode => "STOPPED_BY_WORKFLOW_CODE",
             Self::TaskRunCancelByRun => "TASK_RUN_CANCEL_BY_RUN",
             Self::RefusedByRunLimit => "REFUSED_BY_RUN_LIMIT",
+            Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
         }
     }
 
@@ -1805,6 +1823,7 @@ impl AttemptEndedBy {
             "STOPPED_BY_WORKFLOW_CODE" => Some(Self::StoppedByWorkflowCode),
             "TASK_RUN_CANCEL_BY_RUN" => Some(Self::TaskRunCancelByRun),
             "REFUSED_BY_RUN_LIMIT" => Some(Self::RefusedByRunLimit),
+            "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
             _ => None,
         }
     }
@@ -1819,6 +1838,7 @@ impl AttemptEndedBy {
             Self::StoppedByWorkflowCode => 6,
             Self::TaskRunCancelByRun => 7,
             Self::RefusedByRunLimit => 8,
+            Self::TaskRunRecordUnreadable => 9,
         }
     }
 
@@ -1832,6 +1852,7 @@ impl AttemptEndedBy {
             6 => Some(Self::StoppedByWorkflowCode),
             7 => Some(Self::TaskRunCancelByRun),
             8 => Some(Self::RefusedByRunLimit),
+            9 => Some(Self::TaskRunRecordUnreadable),
             _ => None,
         }
     }
@@ -1869,7 +1890,8 @@ impl AttemptEndedBy {
             | Self::DeadlineExpiry
             | Self::StoppedByWorkflowCode
             | Self::TaskRunCancelByRun
-            | Self::RefusedByRunLimit => EndedBy::Recovery,
+            | Self::RefusedByRunLimit
+            | Self::TaskRunRecordUnreadable => EndedBy::Recovery,
         }
     }
 }
@@ -3535,20 +3557,20 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 63);
+        assert_eq!(BuiltInCode::ALL.len(), 64);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 72);
+        assert_eq!(DeployCode::ALL.len(), 73);
         assert_eq!(InvalidCallCode::ALL.len(), 50);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
-        assert_eq!(AttemptEndedBy::ALL.len(), 8);
+        assert_eq!(AttemptEndedBy::ALL.len(), 9);
         assert_eq!(SeatEndCode::ALL.len(), 27);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
@@ -3700,6 +3722,7 @@ mod tests {
             assert!(code.is_retryable_by_policy());
         }
         assert!(!BuiltInCode::StoredInputUnreadable.is_retryable_by_policy());
+        assert!(!BuiltInCode::TaskRunRecordUnreadable.is_retryable_by_policy());
         assert!(!BuiltInCode::StepInputRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::RunLimitFull.is_retryable_by_policy());
         assert!(!BuiltInCode::ChildDepthLimitReached.is_retryable_by_policy());
@@ -3739,13 +3762,13 @@ mod tests {
         assert_eq!(RunEndKind::from_db_code(0), None);
         assert_eq!(RunEndKind::from_db_code(5), None);
 
-        // AttemptEndedBy: 1..=8
-        for code in 1..=8_i16 {
-            let ended_by = AttemptEndedBy::from_db_code(code).expect("valid 1..=8");
+        // AttemptEndedBy: 1..=9
+        for code in 1..=9_i16 {
+            let ended_by = AttemptEndedBy::from_db_code(code).expect("valid 1..=9");
             assert_eq!(ended_by.to_db_code(), code);
         }
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
-        assert_eq!(AttemptEndedBy::from_db_code(9), None);
+        assert_eq!(AttemptEndedBy::from_db_code(10), None);
 
         // SeatEndCode: 1..=27
         let mut attempt_codes = Vec::new();

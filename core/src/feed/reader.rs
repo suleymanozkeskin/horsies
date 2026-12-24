@@ -35,6 +35,7 @@ use tokio::time::Instant;
 use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_on, StatementLog,
 };
+use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
 use crate::broker::repeat::FeedPositionWithin;
 use crate::catalog::InvalidCallCode;
@@ -689,6 +690,8 @@ pub(crate) struct FeedReadRequest<'request> {
     pub after: FeedPosition,
     /// The longest wait for a first group. No maximum: the caller's choice.
     pub max_wait: Duration,
+    /// Where the read notes each look that answered.
+    pub good_reads: GoodReads,
 }
 
 static READ_WINDOW: TypedStatement = TypedStatement::new(
@@ -1019,7 +1022,9 @@ pub(crate) async fn read_feed_polling(
     let wait_until = Instant::now().checked_add(request.max_wait);
     let mut doorbell = DoorbellWatch::subscribe(&context.doorbell, request.max_wait).await;
     loop {
-        match poll_once(context, request).await? {
+        let polled = poll_once(context, request).await?;
+        request.good_reads.note();
+        match polled {
             Poll::Events { reader_id, events } => {
                 let last = events.last().map(|event| event.position);
                 let _save = save_position_if_due(context, request, reader_id).await;
