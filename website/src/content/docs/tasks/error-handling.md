@@ -247,6 +247,7 @@ A declared error is a class that extends `horsies.Error` and names its code: `cl
 
 - The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
 - The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.
+- `error.code` tells the code of the error: `OutOfStock(sku="a").code` is `"OUT_OF_STOCK"`. The fields of an error have other names: a field `code` is refused with `ERROR_DATA_MEMBER_RESERVED` when the app is built.
 - The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED` when the app is built.
 - A declared error can start a retry when the task lists it in `Retry(on=...)`. See [Retry Policy](/horsies/tasks/retry-policy/).
 - Declare an error for a result that the caller can act on. Do not declare an error for a defect. A defect is an exception: the run fails with `UNHANDLED_EXCEPTION`. An uncaught library defect that ends the process prints its subject and cause.

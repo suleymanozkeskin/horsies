@@ -24,7 +24,7 @@ class _TempErr(horsies.Error, code='TEMP_ERR'):
 
 
 class _PermErr(horsies.Error, code='PERM_ERR'):
-    code: int
+    number: int
 
 
 @horsies.signal('test.approve', buffer_limit=4)
@@ -95,7 +95,7 @@ async def _fail_once_task(attempt: horsies.AsyncAttempt, token: str) -> horsies.
     _ = attempt
     _RERUN_ATTEMPTS.append(1)
     if len(_RERUN_ATTEMPTS) == 1:
-        return horsies.Err(_PermErr(code=422))
+        return horsies.Err(_PermErr(number=422))
     return horsies.Ok(f'recovered:{token}')
 
 
@@ -126,7 +126,7 @@ async def _limited_task(attempt: horsies.AsyncAttempt, val: int) -> horsies.Task
 async def _double_task(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int, _PermErr]:
     _ = attempt
     if x < 0:
-        return horsies.Err(_PermErr(code=400))
+        return horsies.Err(_PermErr(number=400))
     return horsies.Ok(x * 2)
 
 
@@ -280,7 +280,7 @@ async def _db_step_caller_ops(
 
     if not data.commit:
         _ROLLED_BACK_DB_STEP_IDS.append(sent_id)
-        return horsies.Err(_PermErr(code=503))
+        return horsies.Err(_PermErr(number=503))
     return horsies.Ok(_DbTxCallOut(sent_task_id=sent_id))
 
 
@@ -713,7 +713,7 @@ async def test_rerun_and_blocking_client_parity(db_url: str) -> None:
         assert isinstance(s1, horsies.Sent)
         await _idle(rt)
         r1 = await rt.app.wait(s1.run, max_wait=timedelta(seconds=5))
-        assert isinstance(r1, _PermErr) and r1.code == 422
+        assert isinstance(r1, _PermErr) and (r1.code, r1.number) == ('PERM_ERR', 422)
 
         rr = await rt.app.rerun(s1.run, reason='retry-after-fix')
         assert isinstance(rr, horsies.Rerun)
@@ -897,7 +897,7 @@ async def _db_step_signal_ops(
     held = await tx.signal(_parent_flow.ref(parent.value), _ApproveSignal(reviewer='dbstep-signal'), match_key=data.key)
     assert isinstance(held, horsies.SignalHeld), f'tx.signal failed: {held}'
     if not data.commit:
-        return horsies.Err(_PermErr(code=409))
+        return horsies.Err(_PermErr(number=409))
     return horsies.Ok('signaled')
 
 

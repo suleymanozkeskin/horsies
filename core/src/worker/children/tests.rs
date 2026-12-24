@@ -564,11 +564,10 @@ fn the_readme_names_three_clients() {
     }
 }
 
-/// The finalize batch queue bound `Q = max(2·B, H + B + 1)` is strictly
-/// above the held ends (`H`, the seats) plus the tasks in flight (`B`, the
-/// claim budget) and never below `2·B`, for every profile shape: one child
-/// kind, mixed kinds, a prefetch buffer, and a claimed limit below and above
-/// the seats.
+/// The finalize batch queue bound `Q = 2·B + 1` is strictly above the held
+/// ends at which the claim gate closes plus the tasks in flight (each at most
+/// `B`, the claim budget), for every profile shape: one child kind, mixed
+/// kinds, a prefetch buffer, and a claimed limit below and above the seats.
 #[test]
 fn the_finalize_queue_bound_is_above_the_held_ends_and_the_tasks_in_flight() {
     let shapes = [
@@ -614,28 +613,23 @@ fn the_finalize_queue_bound_is_above_the_held_ends_and_the_tasks_in_flight() {
     for (shape, document) in shapes {
         let profile = profile(document);
         for prefetch_buffer in [0, 3] {
-            let held_ends = HeldEndsCapacity::of_profile(&profile).get().get();
-            let in_flight = claim_budget(&profile, prefetch_buffer).get();
+            let budget = claim_budget(&profile, prefetch_buffer);
+            let held_ends = HeldEndsCapacity::of_claim_budget(budget).get().get();
+            let in_flight = budget.get();
             let bound = finalize_queue_bound(&profile, prefetch_buffer).get();
             assert!(
                 bound > held_ends + in_flight,
-                "{shape}, prefetch {prefetch_buffer}: Q = {bound}, H + B = {}",
+                "{shape}, prefetch {prefetch_buffer}: Q = {bound}, held and in flight = {}",
                 held_ends + in_flight,
-            );
-            assert!(
-                bound >= 2 * in_flight,
-                "{shape}, prefetch {prefetch_buffer}: Q = {bound}, 2·B = {}",
-                2 * in_flight,
             );
         }
     }
 }
 
-/// The corner where `2·B` alone is not enough: no prefetch and a claimed
-/// limit at most the seats give `B = H` = 16, so `2·B = H + B` = 32, which
-/// 16 held ends and 16 tasks in flight fill. The bound is 33.
+/// 16 held ends and 16 tasks in flight fill the 32 rows of the pending task
+/// limit `2·B`. The bound is 33.
 #[test]
-fn the_finalize_queue_bound_is_one_above_the_held_ends_and_the_tasks_in_flight_at_b_equal_h() {
+fn the_finalize_queue_bound_is_one_above_the_held_ends_and_the_tasks_in_flight() {
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 16},
         "claim": {"claimed_per_worker": {"kind": "task_limit", "tasks": 16}}
