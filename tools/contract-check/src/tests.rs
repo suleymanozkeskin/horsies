@@ -805,6 +805,7 @@ fn every_notice_channel_of_the_schema_and_of_the_core_is_listed() {
         .map(|channel| match channel {
             NotifyChannel::Exact(name)
             | NotifyChannel::RoutePrefix(name)
+            | NotifyChannel::QueuePrefix(name)
             | NotifyChannel::WorkerPrefix(name) => name.to_owned(),
         })
         .collect();
@@ -827,6 +828,7 @@ fn every_notice_channel_of_the_schema_and_of_the_core_is_listed() {
         .map(|declaration| match declaration.channel {
             NotifyChannel::Exact(name)
             | NotifyChannel::RoutePrefix(name)
+            | NotifyChannel::QueuePrefix(name)
             | NotifyChannel::WorkerPrefix(name) => name.to_owned(),
         })
         .collect();

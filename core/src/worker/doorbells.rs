@@ -16,6 +16,11 @@
 //!   wake-up of the budget that claims the route waits. The claim loop keeps
 //!   what rang ([`RungTurns`]) and runs those turns. A budget with no free
 //!   seat whose attempts rang asks its lingering wake-ups to suspend at once.
+//! - The permit notices: `horsies_permits_queue_<queue_id>` and
+//!   `horsies_permits_cluster` ([`PermitOwner`]). A permit of the queue or of
+//!   the cluster became free, by the end of an attempt or a wake-up of any
+//!   route and any worker. A worker hears the queues of its routes and the
+//!   cluster, also when none has a cap: a later deploy can set one.
 //! - The queue pause notice ([`QUEUE_PAUSE_NOTICE_CHANNEL`], payload
 //!   `<queue_id>:paused` or `<queue_id>:resumed`) wakes one claim turn. The
 //!   claim gate of a paused queue is in every claim statement, so that turn
@@ -61,6 +66,31 @@ mod tests;
 /// The prefix of the doorbell channel of a claim route; the route id
 /// follows it.
 pub const ROUTE_DOORBELL_PREFIX: &str = "horsies_route_";
+
+/// The prefix of the permit channel of a queue; the queue id follows it.
+pub const QUEUE_PERMITS_CHANNEL_PREFIX: &str = "horsies_permits_queue_";
+
+/// The permit channel of the cluster.
+pub const CLUSTER_PERMITS_CHANNEL: &str = "horsies_permits_cluster";
+
+/// What a permit belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PermitOwner {
+    Queue { queue_id: i16 },
+    Cluster,
+}
+
+impl PermitOwner {
+    /// The channel on which a free permit of this owner is told. Pure.
+    fn channel(self) -> ChannelName {
+        match self {
+            Self::Queue { queue_id } => {
+                fixed_channel(&format!("{QUEUE_PERMITS_CHANNEL_PREFIX}{queue_id}"))
+            }
+            Self::Cluster => fixed_channel(CLUSTER_PERMITS_CHANNEL),
+        }
+    }
+}
 
 /// The start of the payload of the notice for a wake-up that a worker holds
 /// claimed (`horsies_arm_wake_up`); the workflow run id follows it.
@@ -194,8 +224,9 @@ pub(crate) enum ClaimWakes {
 
 impl ClaimWakes {
     /// Subscribes, on `listener`, to the doorbell of each route of `routes`
-    /// (by route id, with what its ring tells) and to the queue pause
-    /// notice.
+    /// (by route id, with what its ring tells), to the permit channel of each
+    /// owner in `permits`, once for each turn that a free permit can serve,
+    /// and to the queue pause notice.
     ///
     /// Errors: [`ChannelSubscriptionRefused`] of the first channel that the
     /// listener refuses (for example past its subscription limit); the
@@ -203,15 +234,22 @@ impl ClaimWakes {
     pub(crate) async fn subscribe(
         listener: &ProcessListener,
         routes: &BTreeMap<i32, RingDemand>,
+        permits: &[(PermitOwner, RingDemand)],
     ) -> Result<Self, ChannelSubscriptionRefused> {
         let channels = routes
             .iter()
             .map(|(&route_id, &demand)| (route_doorbell_channel(route_id), demand))
+            .chain(
+                permits
+                    .iter()
+                    .map(|&(owner, demand)| (owner.channel(), demand)),
+            )
             .chain(std::iter::once((
                 fixed_channel(QUEUE_PAUSE_NOTICE_CHANNEL),
                 RingDemand::EveryTurn,
             )));
-        let mut subscriptions = Vec::with_capacity(routes.len().saturating_add(1));
+        let mut subscriptions =
+            Vec::with_capacity(routes.len().saturating_add(permits.len()).saturating_add(1));
         for (channel, demand) in channels {
             match listener
                 .subscribe_wake(
