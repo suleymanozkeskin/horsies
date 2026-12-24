@@ -38,7 +38,7 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     ),
     r'\w+_in_caller .*<written>.call.verb = \w+_keyed': 'a keyed call is held, not written with the transaction',
     r'\w+_in_caller .*<written>.outcome( = |<)replayed.*': 'only a keyed call finds an earlier run, and it is held',
-    r'read_attempts .*cause = stopped_at_stop_request': 'the read names the cancel cause of the stop',
+    r'(read_attempts|wait_task_run|wait_output) .*cause = stopped_at_stop_request': 'the read names the cancel cause of the stop',
     r'read_attempts .*(claimed_at|worker_id) = absent': 'an attempt begins with a claim of a worker',
     r'wait_workflow_run .*<ended>.detail.end( = |\?<completed>.value = )absent': 'an ended run has its end and its value',
     r'wait_workflow_run .*<ended>.detail.run.ended_at = absent': 'an ended run has its end time',
