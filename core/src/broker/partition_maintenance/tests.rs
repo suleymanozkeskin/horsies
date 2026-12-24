@@ -2,6 +2,7 @@
 //! zero-wait tried-lock close, concurrent detach/finalize drop, feed leaf
 //! lifecycle, and 32-page open-leaf analysis.
 
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
@@ -12,7 +13,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::ddl::classes::class_partition_name;
-use crate::core::history::ddl::runtime_names::{leaf_range_constraint_name, period_leaf_name};
+use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES, WORKFLOW_FACT_TABLES};
 use crate::core::history::outcomes::{
     FeedLeafDropOutcome, PartitionSubStep, PartitionUnit, RangeAbsenceReason, RangeCloseOutcome,
@@ -22,7 +23,7 @@ use crate::core::history::periods::{
     aligned_range_for_date, aligned_ranges_ahead, boundary_uuid, boundary_uuid_from_millis,
     uuid_timestamp_millis,
 };
-use crate::db::{CheckoutClass, IsolationLevel};
+use crate::db::{CheckoutClass, IsolationLevel, PartitionDdl};
 use crate::test_support::partitions::{
     covered_feed_leaf, covered_task_range, covered_workflow_range, CoveredFeedLeaf,
     CoveredTaskRange, CoveredWorkflowRange,
@@ -87,24 +88,37 @@ async fn reloptions_of(pool: &TestPool, relname: &str) -> Vec<String> {
     options.unwrap_or_default()
 }
 
-async fn has_validated_constraint(pool: &TestPool, relname: &str, conname: &str) -> bool {
+/// The CHECKs of `horsies.<relname>` that are its own: not those that a
+/// partition has from its parent.
+async fn own_check_count(pool: &TestPool, relname: &str) -> i64 {
     sql::query_scalar(
-        "SELECT EXISTS ( \
-             SELECT 1 \
-             FROM pg_constraint con \
-             JOIN pg_class c ON c.oid = con.conrelid \
-             JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' \
-               AND c.relname = $1 \
-               AND con.conname = $2 \
-               AND con.convalidated \
-         )",
+        "SELECT count(*) \
+         FROM pg_constraint con \
+         JOIN pg_class c ON c.oid = con.conrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'horsies' \
+           AND c.relname = $1 \
+           AND con.contype = 'c' \
+           AND con.conislocal",
     )
     .bind(relname)
-    .bind(conname)
     .fetch_one(pool)
     .await
-    .expect("check validated constraint")
+    .expect("count the own CHECKs of the relation")
+}
+
+/// The partition bound of `horsies.<relname>`, as PostgreSQL prints it.
+async fn partition_bound_of(pool: &TestPool, relname: &str) -> String {
+    sql::query_scalar(
+        "SELECT pg_get_expr(c.relpartbound, c.oid) \
+         FROM pg_class c \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'horsies' AND c.relname = $1",
+    )
+    .bind(relname)
+    .fetch_one(pool)
+    .await
+    .expect("read the partition bound of the relation")
 }
 
 fn uuid_in_range(lower_id: Uuid, offset_ms: u64) -> Uuid {
@@ -267,7 +281,7 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
 
     let today = db_today_utc(&pool).await;
 
-    // Verify exact aligned windows, validated range CHECKs, and reloptions.
+    // Verify exact aligned windows, the bound of each leaf with no CHECK of its own, and reloptions.
     for (class_id, leaf_days) in [(1_i16, 1_u16), (2, 23), (3, 1_141)] {
         let windows = aligned_ranges_ahead(today, leaf_days, 3);
         assert_eq!(windows.len(), 4);
@@ -290,10 +304,15 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
 
             for spec in TASK_FACT_TABLES {
                 let leaf = period_leaf_name(spec.table_name, class_id, lower_date).unwrap();
-                let constraint = leaf_range_constraint_name(&leaf).unwrap();
-                assert!(
-                    has_validated_constraint(&pool, leaf.as_str(), constraint.as_str()).await,
-                    "missing validated range check on {leaf}"
+                assert_eq!(
+                    partition_bound_of(&pool, leaf.as_str()).await,
+                    format!("FOR VALUES FROM ('{expected_lower}') TO ('{expected_upper}')"),
+                    "{leaf}"
+                );
+                assert_eq!(
+                    own_check_count(&pool, leaf.as_str()).await,
+                    0,
+                    "the range CHECK of {leaf} is dropped after the attach"
                 );
                 let opts = reloptions_of(&pool, leaf.as_str()).await;
                 assert!(
@@ -951,6 +970,367 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
     assert_eq!(dropped_below, 11);
     assert_eq!(leaf_state, 3);
     assert!(has_dropped_at);
+    core.close();
+}
+
+/// The server message of the refusal `refused`, which must be a CHECK
+/// violation (SQLSTATE 23514).
+fn check_violation_message(refused: &tokio_postgres::Error) -> String {
+    assert_eq!(
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+        "{refused}"
+    );
+    refused
+        .as_db_error()
+        .map(|server| server.message().to_owned())
+        .expect("a CHECK violation is a server error")
+}
+
+/// The partition bounds hold the ranges, with no CHECK of its own on a leaf:
+/// a row whose id is outside the range of a leaf is refused by the leaf
+/// itself, and a row whose id is outside every range is refused by the
+/// table.
+#[tokio::test]
+async fn a_row_outside_its_range_is_refused_by_the_leaf_and_by_the_table() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 14, 1).await;
+
+    let covered = covered_task_range(&core, 1, Utc::now()).await;
+    let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, 1, covered.lower_date).unwrap();
+    assert_eq!(own_check_count(&pool, leaf.as_str()).await, 0, "{leaf}");
+
+    // A row inside the range: the leaf takes it.
+    let client = crate::test_support::connect(pool.url()).await;
+    let inside = uuid_in_range(covered.lower_id, 1);
+    insert_task_run(&client, &covered, inside).await;
+
+    // The same row under the first id above the range, written into the leaf itself.
+    let first_above = covered.upper_id.to_string();
+    let refused_by_the_leaf = client
+        .execute(
+            &format!(
+                "INSERT INTO horsies.{leaf} \
+                 SELECT (jsonb_populate_record(stored, jsonb_build_object('id', $2::text))).* \
+                 FROM horsies.{leaf} AS stored WHERE stored.id = $1"
+            ),
+            &[&inside, &first_above],
+        )
+        .await
+        .expect_err("the leaf takes no row above its range");
+    let message = check_violation_message(&refused_by_the_leaf);
+    assert!(
+        message.contains("violates partition constraint"),
+        "{message}"
+    );
+
+    // The same row under an id above every range, written into the table.
+    let above_every_range =
+        boundary_uuid(covered.upper_date + ChronoDuration::days(36_500)).to_string();
+    let refused_by_the_table = client
+        .execute(
+            &format!(
+                "INSERT INTO horsies.horsies_task_runs \
+                 SELECT (jsonb_populate_record(stored, jsonb_build_object('id', $2::text))).* \
+                 FROM horsies.{leaf} AS stored WHERE stored.id = $1"
+            ),
+            &[&inside, &above_every_range],
+        )
+        .await
+        .expect_err("the table takes no row above every range");
+    let message = check_violation_message(&refused_by_the_table);
+    assert!(message.contains("no partition of relation"), "{message}");
+
+    core.close();
+}
+
+/// A new feed leaf has no CHECK of its own: `horsies_feed_make_leaf` drops
+/// the range CHECK after the attach. The partition bound holds the range,
+/// and the leaf refuses a position outside it.
+#[tokio::test]
+async fn a_new_feed_leaf_keeps_no_check_and_refuses_a_position_outside_its_range() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    let covered = covered_feed_leaf(&core, 1, 1_000).await;
+    let leaf = covered.leaf_name.as_str();
+
+    assert_eq!(own_check_count(&pool, leaf).await, 0, "{leaf}");
+    assert_eq!(
+        partition_bound_of(&pool, leaf).await,
+        format!(
+            "FOR VALUES FROM ('{}') TO ('{}')",
+            covered.lower_position, covered.upper_position
+        ),
+        "{leaf}"
+    );
+    let client = crate::test_support::connect(pool.url()).await;
+    let refused = client
+        .execute(
+            &format!(
+                "INSERT INTO horsies.{leaf} (position, xact_id, sequenced_at, event_count, events) \
+                 VALUES ($1, 1, horsies.horsies_now(), 1, '\\x00'::bytea)"
+            ),
+            &[&covered.upper_position],
+        )
+        .await
+        .expect_err("the feed leaf takes no position above its range");
+    let message = check_violation_message(&refused);
+    assert!(
+        message.contains("violates partition constraint"),
+        "{message}"
+    );
+    core.close();
+}
+
+/// The DDL statements of the creation of one new leaf, in their order.
+const NEW_LEAF_DDL: [&str; 4] = [
+    "create_plain_leaf_like",
+    "add_leaf_range_check",
+    "attach_partition_range",
+    "drop_leaf_range_check",
+];
+
+/// One leaf DDL statement of a statement log: its name and its SQL text.
+struct LoggedLeafDdl {
+    name: String,
+    sql: String,
+}
+
+/// Runs `work` and gives the leaf DDL statements ([`NEW_LEAF_DDL`]) of its
+/// statement log, in the order they ran, with its answer.
+async fn leaf_ddl_of<T, F: Future<Output = T>>(work: F) -> (Vec<LoggedLeafDdl>, T) {
+    let capture = crate::test_support::LogCapture::new();
+    let _installed = capture.set_default();
+    let answer = work.await;
+    assert_eq!(
+        capture.events_past_bound(),
+        0,
+        "the capture kept every event"
+    );
+    let statements = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| {
+            let name = event.field("statement")?.to_owned();
+            NEW_LEAF_DDL
+                .contains(&name.as_str())
+                .then_some(LoggedLeafDdl {
+                    name,
+                    sql: event.message,
+                })
+        })
+        .collect();
+    (statements, answer)
+}
+
+/// The creation of a new leaf sends four DDL statements, in this order: the
+/// plain table, its range CHECK, the attach, the drop of the range CHECK.
+/// The leaf then has no CHECK of its own.
+#[tokio::test]
+async fn a_new_leaf_takes_four_ddl_statements_and_keeps_no_check() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 14, 1).await;
+    ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("the first coverage pass");
+
+    // One more day, past the leaves of the first pass: one new leaf for each task fact table.
+    let day = db_today_utc(&pool).await + ChronoDuration::days(10);
+    let one_more_day = CoverageOptions {
+        explicit_dates: Some((day, day)),
+        ..CoverageOptions::default()
+    };
+    let (statements, report) = leaf_ddl_of(ensure_partition_coverage(
+        &core,
+        StatementLog::Info,
+        &one_more_day,
+    ))
+    .await;
+    let report = report.expect("the coverage pass of one more day");
+
+    // More leaves than those of the one day only when the UTC day changed between the two passes.
+    assert!(
+        report.leaves_attached >= TASK_FACT_TABLES.len(),
+        "{report:?}"
+    );
+    let names: Vec<&str> = statements
+        .iter()
+        .map(|statement| statement.name.as_str())
+        .collect();
+    let expected: Vec<&str> = (0..report.leaves_attached)
+        .flat_map(|_| NEW_LEAF_DDL)
+        .collect();
+    assert_eq!(names, expected);
+    for spec in TASK_FACT_TABLES {
+        let leaf = period_leaf_name(spec.table_name, 1, day).unwrap();
+        assert_eq!(own_check_count(&pool, leaf.as_str()).await, 0, "{leaf}");
+    }
+    core.close();
+}
+
+/// A leaf that was detached with a plain `DETACH PARTITION` has no CHECK
+/// that proves its range. The coverage pass adds the range CHECK again,
+/// attaches the leaf and drops the CHECK: three DDL statements. The leaf
+/// keeps its row and has no CHECK of its own afterwards.
+#[tokio::test]
+async fn a_leaf_detached_from_outside_is_attached_again_by_three_ddl_statements() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 14, 1).await;
+    let covered = covered_task_range(&core, 1, Utc::now()).await;
+    let plan = crate::core::history::ddl::runtime_names::build_leaf_attach_plan(
+        TASK_FACT_TABLES[0],
+        1,
+        covered.lower_date,
+        covered.upper_date,
+    )
+    .expect("the plan of the leaf");
+    let client = crate::test_support::connect(pool.url()).await;
+    let stored = uuid_in_range(covered.lower_id, 1);
+    insert_task_run(&client, &covered, stored).await;
+    client
+        .batch_execute(&format!(
+            "ALTER TABLE horsies.{} DETACH PARTITION horsies.{}",
+            plan.class_partition, plan.leaf
+        ))
+        .await
+        .expect("detach the leaf from outside the engine");
+
+    let (statements, report) = leaf_ddl_of(ensure_partition_coverage(
+        &core,
+        StatementLog::Info,
+        &CoverageOptions::default(),
+    ))
+    .await;
+    let report = report.expect("the coverage pass over the detached leaf");
+
+    assert!(report.leaves_attached >= 1, "{report:?}");
+    let of_the_leaf: Vec<&str> = statements
+        .iter()
+        .filter(|statement| statement.sql.contains(plan.leaf.as_str()))
+        .map(|statement| statement.name.as_str())
+        .collect();
+    assert_eq!(of_the_leaf, NEW_LEAF_DDL[1..]);
+    assert_eq!(
+        partition_bound_of(&pool, plan.leaf.as_str()).await,
+        format!(
+            "FOR VALUES FROM ('{}') TO ('{}')",
+            covered.lower_id, covered.upper_id
+        )
+    );
+    assert_eq!(own_check_count(&pool, plan.leaf.as_str()).await, 0);
+    let kept: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1",
+            &[&stored],
+        )
+        .await
+        .expect("read the row of the leaf through the table")
+        .get(0);
+    assert_eq!(kept, 1);
+    core.close();
+}
+
+/// What an attach did to establish the range of the rows of its leaf, as the
+/// server reports it at `DEBUG1`.
+#[derive(Debug, PartialEq, Eq)]
+enum AttachWork {
+    /// The attach read the rows of the leaf.
+    Scanned,
+    /// A CHECK of the leaf proved the range, and the attach read no row.
+    Proven,
+}
+
+/// Attaches the leaf of `plan` on `client` and gives what the server did for
+/// it ([`AttachWork`]).
+///
+/// # Panics
+///
+/// When the attach fails, or when the server names both kinds of work or
+/// none for the leaf.
+async fn attach_work_of(
+    client: &tokio_postgres::Client,
+    notices: &std::sync::Mutex<Vec<String>>,
+    plan: &crate::core::history::ddl::runtime_names::LeafAttachPlan,
+) -> AttachWork {
+    let seen_before = notices.lock().expect("the notices").len();
+    client
+        .batch_execute("SET client_min_messages = debug1")
+        .await
+        .expect("ask for the messages of the attach");
+    client
+        .batch_execute(&plan.attach.sql())
+        .await
+        .expect("attach the leaf");
+    client
+        .batch_execute("RESET client_min_messages")
+        .await
+        .expect("end the messages of the attach");
+    let of_the_attach: Vec<String> = notices.lock().expect("the notices")[seen_before..].to_vec();
+    let scanned = of_the_attach.contains(&format!("verifying table \"{}\"", plan.leaf));
+    let proven = of_the_attach.contains(&format!(
+        "partition constraint for table \"{}\" is implied by existing constraints",
+        plan.leaf
+    ));
+    match (scanned, proven) {
+        (true, false) => AttachWork::Scanned,
+        (false, true) => AttachWork::Proven,
+        (true, true) | (false, false) => {
+            panic!("the server named no single work of the attach: {of_the_attach:?}")
+        }
+    }
+}
+
+/// A leaf has no CHECK of its own after its creation. At `DETACH PARTITION
+/// ... CONCURRENTLY`, the detach of the engine, PostgreSQL adds a CHECK with
+/// the partition constraint to the leaf, and that CHECK proves the range to a
+/// later attach: the attach reads no row of the leaf. After a plain detach
+/// the leaf has no such CHECK, and the attach reads its rows.
+#[tokio::test]
+async fn the_attach_of_a_leaf_that_the_engine_detached_reads_no_row_of_it() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 14, 1).await;
+    let covered = covered_task_range(&core, 1, Utc::now()).await;
+    let plan = crate::core::history::ddl::runtime_names::build_leaf_attach_plan(
+        TASK_FACT_TABLES[0],
+        1,
+        covered.lower_date,
+        covered.upper_date,
+    )
+    .expect("the plan of the leaf");
+    assert_eq!(own_check_count(&pool, plan.leaf.as_str()).await, 0);
+    let (client, notices) = crate::test_support::connect_collecting_notices(pool.url()).await;
+
+    // The control: a plain detach leaves no proof, and the attach reads the rows.
+    client
+        .batch_execute(&format!(
+            "ALTER TABLE horsies.{} DETACH PARTITION horsies.{}",
+            plan.class_partition, plan.leaf
+        ))
+        .await
+        .expect("detach the leaf with a plain detach");
+    assert_eq!(
+        attach_work_of(&client, &notices, &plan).await,
+        AttachWork::Scanned
+    );
+
+    // The detach of the engine.
+    let detach = PartitionDdl::DetachConcurrently {
+        parent: plan.class_partition.clone(),
+        leaf: plan.leaf.clone(),
+    };
+    client
+        .batch_execute(&detach.sql())
+        .await
+        .expect("detach the leaf as the engine does");
+    assert_eq!(
+        attach_work_of(&client, &notices, &plan).await,
+        AttachWork::Proven
+    );
     core.close();
 }
 
@@ -2275,7 +2655,12 @@ async fn boot_coverage_waits_for_a_held_leaf_and_writes_the_range_row_after_the_
     }
 
     // Attach the leaf on the holder session, then release the advisory lock.
-    for ddl in [&plan.create_plain, &plan.add_check, &plan.attach] {
+    for ddl in [
+        &plan.create_plain,
+        &plan.add_check,
+        &plan.attach,
+        &plan.drop_check,
+    ] {
         holder
             .batch_execute(&ddl.sql())
             .await
