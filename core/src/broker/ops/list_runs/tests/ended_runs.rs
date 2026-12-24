@@ -100,6 +100,10 @@ async fn one_child(ctx: &mut DurableContext) -> Result<DurableBodyResult, Durabl
     Ok(DurableBodyResult::Yield)
 }
 
+async fn no_step(_ctx: &mut DurableContext) -> Result<DurableBodyResult, DurableBodyError> {
+    Ok(DurableBodyResult::Yield)
+}
+
 /// An ended child run is in the list only when the caller includes the child
 /// runs, and a set of ends narrows both.
 #[tokio::test]
@@ -115,13 +119,19 @@ async fn the_ended_workflow_runs_hold_child_runs_when_the_caller_includes_them()
         .await;
     let children = page_of(&h.pool, RunFilter::ChildrenOf { parent }, 10).await;
     let child: Uuid = ids(&children)[0];
-    for run in [child, parent] {
-        let cancel = WorkflowRunCommandAction::Cancel {
-            running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
-        };
-        h.command_applies(run, cancel).await;
-        tick().await;
-    }
+    let cancel = || WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+    };
+    // A cancelled durable run ends in its next wake-up.
+    h.command_applies(child, cancel()).await;
+    let _child_ends = h
+        .durable_turn_of(FREE_CHILD, |ctx| Box::pin(no_step(ctx)))
+        .await;
+    tick().await;
+    h.command_applies(parent, cancel()).await;
+    let _parent_ends = h
+        .durable_turn_of(DURABLE, |ctx| Box::pin(one_child(ctx)))
+        .await;
 
     let with_children = ended_workflows(Wanted::every_end(), ChildRuns::Included);
     let every = ids(&page_of(&h.pool, with_children.clone(), 10).await);
