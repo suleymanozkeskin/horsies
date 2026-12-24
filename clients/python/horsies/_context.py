@@ -592,8 +592,17 @@ class SignalWaitNode[S](Node):
     __slots__ = ()
 
     def value(self) -> S:
+        """Stands for the signal inside the input of a later node (the node must complete; elsewhere a defect)."""
         # SAFETY: a placeholder; the core binds the stored signal payload (type `S`) before the task runs.
         return cast('S', NodeBindingPlaceholder(kind='NODE_VALUE', builder_id=self._builder_id, node_id=self._id))
+
+    def outcome(self) -> NodeOutcome[S, Never]:
+        """Stands for the outcome of the node inside the input of a later node."""
+        # SAFETY: a placeholder; the core binds the stored outcome of the node (`NodeOutcome[S, Never]`) before the task runs.
+        return cast(
+            'NodeOutcome[S, Never]',
+            NodeBindingPlaceholder(kind='NODE_OUTCOME', builder_id=self._builder_id, node_id=self._id),
+        )
 
 
 @final
@@ -602,12 +611,28 @@ class SleepNode(Node):
 
     __slots__ = ()
 
+    def outcome(self) -> NodeOutcome[None, Never]:
+        """Stands for the outcome of the node inside the input of a later node."""
+        # SAFETY: a placeholder; the core binds the stored outcome of the node (`NodeOutcome[None, Never]`) before the task runs.
+        return cast(
+            'NodeOutcome[None, Never]',
+            NodeBindingPlaceholder(kind='NODE_OUTCOME', builder_id=self._builder_id, node_id=self._id),
+        )
+
 
 @final
 class JoinNode(Node):
     """A graph node that holds a join."""
 
     __slots__ = ()
+
+    def outcome(self) -> NodeOutcome[None, Never]:
+        """Stands for the outcome of the node inside the input of a later node."""
+        # SAFETY: a placeholder; the core binds the stored outcome of the node (`NodeOutcome[None, Never]`) before the task runs.
+        return cast(
+            'NodeOutcome[None, Never]',
+            NodeBindingPlaceholder(kind='NODE_OUTCOME', builder_id=self._builder_id, node_id=self._id),
+        )
 
 
 class Join:
@@ -711,10 +736,12 @@ class GraphEnd[T]:
     """The end rule of a graph: its output node and its completion join."""
 
     __slots__ = ('_output', '_completes_when')
-    _output: WorkNode[T, Any] | GraphChildNode[T]
+    _output: WorkNode[T, Any] | GraphChildNode[T] | SignalWaitNode[T]
     _completes_when: Join
 
-    def __init__(self, output: WorkNode[T, Any] | GraphChildNode[T], completes_when: Join) -> None:
+    def __init__(
+        self, output: WorkNode[T, Any] | GraphChildNode[T] | SignalWaitNode[T], completes_when: Join
+    ) -> None:
         self._output = output
         self._completes_when = completes_when
 
@@ -810,9 +837,11 @@ class GraphBuilder:
         seq = self._state.add_join(node_id, join)
         return JoinNode(node_id, seq, self._state.builder_id)
 
-    def end[T](self, *, output: WorkNode[T, object] | GraphChildNode[T], completes_when: Join) -> GraphEnd[T]:
+    def end[T](
+        self, *, output: WorkNode[T, object] | GraphChildNode[T] | SignalWaitNode[T], completes_when: Join
+    ) -> GraphEnd[T]:
         """Completes with the value of `output` when `completes_when` holds; else the run ends `NotCompleted
-        (EndJoinNotMet)`. Every sink node is in `completes_when`.
+        (EndJoinNotMet)`. Every sink node is in `completes_when`. A sleep and a join have no value, so neither is an `output`.
         """
         self._state.set_end(output=output, completes_when=completes_when)
         return GraphEnd(output, completes_when)

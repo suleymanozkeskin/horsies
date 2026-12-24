@@ -29,7 +29,7 @@ from horsies.core.codec import (
 from horsies.core.codec_failures import MemberNotInType
 
 if TYPE_CHECKING:
-    from horsies._context import GraphChildNode, GraphEnd, Join, Node, WorkNode
+    from horsies._context import GraphChildNode, GraphEnd, Join, Node, SignalWaitNode, WorkNode
     from horsies._definitions import (
         AnyPublishedValue,
         Deadline,
@@ -534,7 +534,9 @@ class GraphBuildState:
         )
         return seq
 
-    def set_end(self, *, output: WorkNode[Any, Any] | GraphChildNode[Any], completes_when: Join) -> None:
+    def set_end(
+        self, *, output: WorkNode[Any, Any] | GraphChildNode[Any] | SignalWaitNode[Any], completes_when: Join
+    ) -> None:
         out_seq = self._check_node_owner(output)
         self.final_end = {
             'output_step_seq': out_seq,
