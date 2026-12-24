@@ -126,7 +126,6 @@ pub(crate) async fn read_declared_step_hook_plan_in(
     (step_seq, hooks): (i32, &DeclaredEndHooks),
     deadline: WorkDeadline,
 ) -> Result<StepHookPlan, BrokerError> {
-    let owner = owner_of_ending_steps_in(tx, log, run, deadline).await?;
     let mut lists = BTreeMap::new();
     match hooks {
         DeclaredEndHooks::NoHooks => {}
@@ -134,6 +133,19 @@ pub(crate) async fn read_declared_step_hook_plan_in(
             let _replaced = lists.insert(step_seq, list.clone());
         }
     }
+    read_declared_step_hook_plans_in(tx, log, run, lists, deadline).await
+}
+
+/// As [`read_declared_step_hook_plan_in`], for several steps: the number of each step
+/// with its list.
+pub(crate) async fn read_declared_step_hook_plans_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: WorkflowRunLocation,
+    lists: BTreeMap<i32, EndHookList>,
+    deadline: WorkDeadline,
+) -> Result<StepHookPlan, BrokerError> {
+    let owner = owner_of_ending_steps_in(tx, log, run, deadline).await?;
     StepHookPlan::read_in(tx, log, owner, lists, deadline).await
 }
 

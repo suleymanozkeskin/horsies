@@ -21,6 +21,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
+use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::db::{ParameterType, TypedStatement};
 use crate::host::{ContextAnswer, ContextCall};
 use crate::operations::wire::context::answers::{
@@ -46,6 +47,7 @@ use crate::operations::wire::context::wait_answers::{
 use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 use crate::operations::wire::operation::WireAnswer;
 use crate::operations::wire::run::encode_answer;
+use crate::operations::wire::scalars::Items;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
     RecordedReadTargetRequest, RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignal,
@@ -481,6 +483,11 @@ pub(crate) async fn prepare_answer(
         ContextAnswer::Done => encode_answer(&NoMembers),
         ContextAnswer::StepOutcome(outcome) => encode_answer(&StepOutcomeWire::from(outcome)),
         ContextAnswer::Handle(step) => encode_answer(&HandleWire::from(step)),
+        ContextAnswer::Handles(steps) => {
+            // The engine gives one handle for each item of the call, whose count it checked.
+            let steps = steps.into_iter().map(HandleWire::from).collect();
+            encode_answer(&Items::<HandleWire, BATCH_ITEM_MAXIMUM>(steps))
+        }
         ContextAnswer::ChildStarted(started) => encode_answer(&StartedChildWire::from(started)),
         ContextAnswer::StepStatement(outcome) => {
             encode_answer(&StatementOutcomeWire::from(outcome))

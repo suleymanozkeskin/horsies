@@ -205,6 +205,8 @@ use phase1::{
     phase1_reconcile_in_tx, start_phase1_step_hooks_in, AfterPhase1, BodyJournal, EndCanWait,
     Phase1Input, Phase1Output, Phase1Result,
 };
+pub(super) mod step_batch;
+mod step_batch_rows;
 mod step_task;
 mod task_stops;
 use task_stops::{BegunAttempts, StartedTaskStep, StopBound, TaskStop, TaskStopper};
