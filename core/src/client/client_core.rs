@@ -30,7 +30,7 @@ use crate::client::connect_stage::{
     connected_for, name_capacity_of, value_codec_of, ClientShared, ClientStage, ConnectWait,
     NotConnected, StageCell,
 };
-use crate::client::connected::{Connected, OwnPoolsClosed};
+use crate::client::connected::{Connected, OwnPoolsClosed, SchemaCheckRefused};
 use crate::client::creating::{run_creation_of, RunCreation};
 use crate::client::give_up::{CallGiveUp, RepairCounts, RepairCountsSnapshot};
 use crate::client::guards::{check_call_guards, GuardFacts};
@@ -486,11 +486,22 @@ impl ClientCore {
             Err(NotConnected::AttemptFailed(failure) | NotConnected::NeverInstalled(failure)) => {
                 Err(refusal_of_failure(failure, subject.clone(), allowed))
             }
-            Err(NotConnected::SchemaStopped(stop)) => Err(refusal_of_failure(
-                schema_stop_failure(&stop),
-                subject.clone(),
-                allowed,
-            )),
+            Err(NotConnected::SchemaCheck(SchemaCheckRefused::Stopped(stop))) => Err(
+                refusal_of_failure(schema_stop_failure(&stop), subject.clone(), allowed),
+            ),
+            Err(NotConnected::SchemaCheck(SchemaCheckRefused::NoConnection { waited })) => {
+                Err(refusal_of_failure(
+                    Failure::refused(
+                        RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut),
+                        &format!(
+                            "no connection of the pool became free within {waited:?} for the \
+                             schema check of the call"
+                        ),
+                    ),
+                    subject.clone(),
+                    allowed,
+                ))
+            }
             Err(NotConnected::BoundPassed) => Err(refusal_of_failure(
                 Failure::refused(
                     RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut),
