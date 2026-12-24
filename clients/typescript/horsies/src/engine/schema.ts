@@ -76,6 +76,7 @@ import type {
   ErrorDefinition,
   ErrorOf,
   NodeOutcome,
+  SignalDefinition,
   RunEndHookInput,
   Schema,
   Signature,
@@ -2053,14 +2054,28 @@ function extractSignatureFromTarget(target: unknown): {
 function nodeOutcomeSchema<I, O, E>(task: TaskDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
 function nodeOutcomeSchema<I, O, E>(workflow: DurableFunctionDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
 function nodeOutcomeSchema<I, O>(workflow: GraphDefinition<I, O>): Schema<NodeOutcome<O, never, GraphNodeEndReason>>;
-function nodeOutcomeSchema(target: unknown): Schema<unknown> {
-  const sig = extractSignatureFromTarget(target);
+function nodeOutcomeSchema<N extends string, P>(signal: SignalDefinition<N, P, never>): Schema<NodeOutcome<P, never>>;
+function nodeOutcomeSchema(): Schema<NodeOutcome<null, never>>;
+function nodeOutcomeSchema(target?: unknown): Schema<unknown> {
+  const { output, errors } = nodeValueOf(target);
 
-  return makeSchema({
-    tag: "nodeOutcome",
-    outputSchema: sig.output,
-    errors: sig.errors,
-  });
+  return makeSchema({ tag: "nodeOutcome", outputSchema: output, errors });
+}
+
+/** The schema of the value of a node and its declared errors: of a sleep or a join (`undefined`), of a signal wait, or of
+ * a task or a child workflow. */
+function nodeValueOf(target: unknown): {
+  readonly output: SchemaInternal<unknown>;
+  readonly errors: readonly AnyErrorDefinition[];
+} {
+  if (target === undefined) {
+    return { output: asSchemaInternal(h.none()), errors: [] };
+  }
+
+  // SAFETY: only a signal definition has `_payloadSchema`; the check below reads it.
+  const payload = (target as { readonly _payloadSchema?: Schema<unknown> })._payloadSchema;
+
+  return payload !== undefined ? { output: asSchemaInternal(payload), errors: [] } : extractSignatureFromTarget(target);
 }
 
 function runEndHookInputSchema<I, O, E>(workflow: DurableFunctionDefinition<I, O, E>): Schema<RunEndHookInput<I, O, E>>;
