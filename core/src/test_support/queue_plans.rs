@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 use tokio_postgres::{Client, SimpleQueryMessage};
+use uuid::Uuid;
 
+use super::LogCapture;
 use crate::db::KEPT_SESSION_SETUP_SQL;
 
 /// The waiting entries of a filled queue: many pages of the table, and a fill time far
@@ -125,6 +127,102 @@ pub(crate) fn join_filters(plan: &[String]) -> Vec<&str> {
         .filter(|line| line.contains("Join Filter"))
         .map(String::as_str)
         .collect()
+}
+
+/// The texts of the statements `names` in the statement log that `capture` kept,
+/// each text once, with the name of its statement.
+///
+/// # Panics
+///
+/// When the capture did not keep every event, or when the log has no statement of
+/// one of the names.
+pub(crate) fn logged_texts_of(capture: &LogCapture, names: &[&str]) -> Vec<(String, String)> {
+    assert_eq!(
+        capture.events_past_bound(),
+        0,
+        "the capture kept every event"
+    );
+    let mut texts: Vec<(String, String)> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| {
+            let name = event.field("statement")?.to_owned();
+            names
+                .contains(&name.as_str())
+                .then_some((name, event.message))
+        })
+        .collect();
+    texts.sort();
+    texts.dedup();
+    for name in names {
+        assert!(
+            texts.iter().any(|(logged, _sql)| logged == name),
+            "the log has no {name}: {texts:?}"
+        );
+    }
+    texts
+}
+
+/// Asserts that the plan for any values of each of `texts` (the name and the SQL of a
+/// statement) reads no leaf of the workflow run `run` as a whole: for the leaves as
+/// they are, with no statistics, and after an `ANALYZE` of them.
+///
+/// All failures come in one message.
+pub(crate) async fn assert_no_whole_read_of_a_leaf_of_the_run(
+    client: &Client,
+    run: Uuid,
+    texts: &[(String, String)],
+) {
+    let run_leaf: String = client
+        .query_one(
+            "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+             JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the leaf of the run")
+        .get(0);
+    // The leaves of one run differ only in the name of their table: each
+    // name ends with the class and the period of the run.
+    let of_the_run = run_leaf
+        .strip_prefix("horsies_workflow_runs")
+        .expect("the leaf of the run is a leaf of horsies_workflow_runs");
+    let mut failures = Vec::new();
+    for statistics in ["no statistics", "after ANALYZE"] {
+        for (name, sql) in texts {
+            assert!(sql.contains(of_the_run), "{name} names no leaf: {sql}");
+            let plan = plan_in_a_core_session(client, sql).await;
+            failures.extend(
+                whole_relation_reads(&plan)
+                    .into_iter()
+                    .filter(|line| line.contains(of_the_run))
+                    .map(|line| format!("{name} ({statistics}): {line}: {plan:#?}")),
+            );
+        }
+        analyze_the_leaves_that_end_with(client, of_the_run).await;
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Reads the statistics of each leaf whose name ends with `name_end`.
+async fn analyze_the_leaves_that_end_with(client: &Client, name_end: &str) {
+    let leaves = client
+        .query(
+            "SELECT c.relname::text FROM pg_class c \
+             WHERE c.relnamespace = 'horsies'::regnamespace AND c.relkind = 'r' \
+               AND right(c.relname, length($1)) = $1",
+            &[&name_end],
+        )
+        .await
+        .expect("the leaves of the run");
+    for leaf in &leaves {
+        let name: String = leaf.get(0);
+        client
+            .batch_execute(&format!("ANALYZE horsies.{name}"))
+            .await
+            .expect("the statistics of a leaf of the run");
+    }
 }
 
 /// A statement that works on a batch, and the names of the batch in its plan.

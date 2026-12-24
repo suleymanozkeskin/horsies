@@ -325,6 +325,32 @@ pub(crate) fn query_leaf_in<'a>(
     })
 }
 
+/// Runs inside `transaction`, within `deadline`, a DML statement that names a
+/// leaf and runs for each job or step, held prepared as [`query_leaf_in`]
+/// holds a query. Use [`query_leaf_in`] with a `RETURNING` clause whenever
+/// affected-row presence is needed. A DML statement that runs once for a leaf
+/// goes through [`execute_unnamed_in`].
+pub(crate) fn execute_leaf_in<'a>(
+    transaction: &'a mut Transaction<'_>,
+    log: StatementLog,
+    name: &'static str,
+    sql: &'a str,
+    parameter_types: &'a [ParameterType],
+    values: &'a [&'a (dyn ToSql + Sync)],
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<(), StatementFailure>> {
+    let run = query_leaf_in(
+        transaction,
+        log,
+        name,
+        sql,
+        parameter_types,
+        values,
+        deadline,
+    );
+    Box::pin(async move { run.await.map(|_rows| ()) })
+}
+
 /// Rolls back a transaction, within `deadline`. Nothing of it commits in any
 /// outcome.
 ///
