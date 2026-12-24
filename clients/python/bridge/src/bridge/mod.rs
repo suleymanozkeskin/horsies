@@ -33,7 +33,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
-use horsies_core::operations::wire::{WireCall, WireCallKind};
+use horsies_core::operations::wire::{AppCall, WireCall, WireCallKind};
 use horsies_core::refusal::{CoreComponent, HorsiesDefect};
 use pyo3::prelude::*;
 use tracing::instrument::WithSubscriber;
@@ -73,16 +73,21 @@ impl CallKind {
     }
 }
 
-/// The [`CallKind`] of the app call `call`, from its operation.
+/// The app call `call` as the core read it, and its [`CallKind`]. The core reads
+/// the metadata here and not again when it runs the call.
 ///
 /// Errors: a metadata that is not a call of the app is the defect
-/// `CallShapeRefused`, as the call itself would raise it.
-pub fn wire_call_kind(
+/// `CallShapeRefused`.
+pub fn read_app_call(
     py: Python<'_>,
     component: CoreComponent,
-    call: &WireCall,
-) -> PyResult<CallKind> {
-    catch_defect(py, component, || Ok(CallKind::from(call.kind())))
+    call: WireCall,
+) -> PyResult<(AppCall, CallKind)> {
+    catch_defect(py, component, || {
+        let call = AppCall::read(call);
+        let kind = CallKind::from(call.kind());
+        Ok((call, kind))
+    })
 }
 
 /// How one guarded operation ended.
