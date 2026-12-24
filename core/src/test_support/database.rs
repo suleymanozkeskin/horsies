@@ -9,6 +9,8 @@
 //! - The template is built once per process, by `super::install_template`,
 //!   which the including module supplies: the library's tests install on the
 //!   core pools; an integration test installs through its public API.
+//! - A fixture whose setup never changes prepares one database per process
+//!   ([`PreparedDatabase`]): its tests copy that one in place of the template.
 //! - Every name starts with one prefix, `HORSIES_TEST_DATABASE_PREFIX`
 //!   (default `horsies_test_`), the variable of the Python suites
 //!   (`clients/python/tests/session_database.py`): `<prefix>rs_<32 hex>` for a test
@@ -415,11 +417,89 @@ pub(crate) async fn drop_database_now(name: &str) {
     run(&admin, &drop_sql(name)).await;
 }
 
+/// A database that a fixture sets up once per process, with no session on
+/// it: each test of the fixture copies it. `Found` is what the setup returned,
+/// for example the registered ids, which are the same in every copy.
+///
+/// The rows keep the time of the setup: a fixture sets again what a test
+/// compares with the present time. The partitions of a coverage pass reach
+/// `LEAF_LEAD_TIME_LEAVES` leaves of at least one day ahead, which is longer than
+/// a test process lives.
+pub(crate) struct PreparedDatabase<Found> {
+    prepared: OnceCell<Prepared<Found>>,
+}
+
+struct Prepared<Found> {
+    name: String,
+    found: Found,
+}
+
+impl<Found: Clone> PreparedDatabase<Found> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            prepared: OnceCell::const_new(),
+        }
+    }
+
+    /// The prepared database. The first call of the process copies the
+    /// template and runs `set_up` with the URL of the copy.
+    async fn get<SetUp>(&'static self, set_up: fn(String) -> SetUp) -> &'static Prepared<Found>
+    where
+        SetUp: std::future::Future<Output = Found>,
+    {
+        self.prepared
+            .get_or_init(|| async move {
+                let name = copy_database(template_name().await).await;
+                let found = set_up(with_database(&server_url(), &name)).await;
+                close_sessions_of(&name).await;
+                Prepared { name, found }
+            })
+            .await
+    }
+
+    /// A database of the calling test: a copy of the prepared one.
+    pub(crate) async fn copy<SetUp>(
+        &'static self,
+        set_up: fn(String) -> SetUp,
+    ) -> (TestDatabase, Found)
+    where
+        SetUp: std::future::Future<Output = Found>,
+    {
+        let prepared = self.get(set_up).await;
+        let source = Source::Prepared(&prepared.name);
+        let name = create_database(source, RuntimeEntry::NoEntry).await;
+        (TestDatabase::open(name).await, prepared.found.clone())
+    }
+
+    /// The database of the running test ([`database_of_this_test`]), made as a
+    /// copy of the prepared one. When an earlier call in the test made it from
+    /// the template, `set_up` runs on it now.
+    pub(crate) async fn database_of_this_test<SetUp>(
+        &'static self,
+        set_up: fn(String) -> SetUp,
+    ) -> (Arc<RuntimeDatabase>, Found)
+    where
+        SetUp: std::future::Future<Output = Found>,
+    {
+        let prepared = self.get(set_up).await;
+        let database = runtime_database_from(Source::Prepared(&prepared.name)).await;
+        let found = match database.source {
+            Source::Prepared(_) => prepared.found.clone(),
+            Source::Template | Source::Empty | Source::EmptyIgnoringPunctuation => {
+                set_up(database.url.clone()).await
+            }
+        };
+        (database, found)
+    }
+}
+
 /// What a new test database starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     /// A copy of the template of this process: the installed schema.
     Template,
+    /// A copy of the prepared database with this name.
+    Prepared(&'static str),
     /// An empty database.
     Empty,
     /// An empty database whose default collation ignores punctuation at the
@@ -441,6 +521,7 @@ fn punctuation_blind_options() -> String {
 async fn create_database(source: Source, entry: RuntimeEntry) -> String {
     let create = match source {
         Source::Template => format!("TEMPLATE \"{}\"", template_name().await),
+        Source::Prepared(name) => format!("TEMPLATE \"{name}\""),
         Source::Empty => {
             sweep_once().await;
             String::new()
@@ -597,6 +678,7 @@ impl TestDatabase {
 /// The copied database of one test runtime, shared by every caller in it.
 pub(crate) struct RuntimeDatabase {
     url: String,
+    source: Source,
     setup: OnceCell<()>,
 }
 
@@ -616,6 +698,12 @@ impl RuntimeDatabase {
 /// first call in this test runtime and shared by every later call in it
 /// (spawned tasks included), dropped when the runtime shuts down.
 pub(crate) async fn database_of_this_test() -> Arc<RuntimeDatabase> {
+    runtime_database_from(Source::Template).await
+}
+
+/// The database of the running test, made from `source` when this is the
+/// first call in the test.
+async fn runtime_database_from(source: Source) -> Arc<RuntimeDatabase> {
     let runtime = Handle::current().id();
     let cell = Arc::clone(
         RUNTIME_DATABASES
@@ -626,9 +714,10 @@ pub(crate) async fn database_of_this_test() -> Arc<RuntimeDatabase> {
     );
     let database = cell
         .get_or_init(|| async move {
-            let name = create_database(Source::Template, RuntimeEntry::Of(runtime)).await;
+            let name = create_database(source, RuntimeEntry::Of(runtime)).await;
             Arc::new(RuntimeDatabase {
                 url: with_database(&server_url(), &name),
+                source,
                 setup: OnceCell::new(),
             })
         })

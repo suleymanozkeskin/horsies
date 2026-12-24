@@ -575,7 +575,9 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
             live_chk = await app.ops.check_live()
             assert isinstance(live_chk, (horsies.LiveCheckPassed, horsies.LiveCheckReport)), live_chk
             if isinstance(live_chk, horsies.LiveCheckReport):
-                assert all(p.subject.text == 'server' for p in (*live_chk.problems, *live_chk.findings)), live_chk
+                # Facts of the server alone: its settings, and its lock table, which is small with the default settings.
+                of_the_server = {'server', 'lock table'}
+                assert all(p.subject.text in of_the_server for p in (*live_chk.problems, *live_chk.findings)), live_chk
 
             # Run CLI static + live checks in a real subprocess.
             env = dict(os.environ)

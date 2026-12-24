@@ -131,6 +131,31 @@ impl StepRest {
         let _before: Option<LeftInRoutes> = self.left.insert(turn, left);
     }
 
+    /// Notes what a run of the turn ahead of the free seats left. When it saw the end of
+    /// the due entries, the budgets `read` have none either: it read all their modes. So a
+    /// budget whose own turn before it stopped at its room runs again only for a reason: a
+    /// doorbell, the later due time, or the step that runs every turn. An earlier due time
+    /// that the budget knew stays: it can have come between the two turns.
+    ///
+    /// A claim passes over an entry that another session holds locked. When that session
+    /// rolls back, no doorbell rings for the entry, and the step that runs every turn finds
+    /// it. This holds for the end that a turn of the budget saw itself, too.
+    pub(super) fn note_ahead(&mut self, left: LeftInRoutes, read: &[ExecutionMode]) {
+        match left {
+            LeftInRoutes::NoneDue(next) => {
+                for &budget in read {
+                    let turn = ClaimTurn::AttemptsOf(budget);
+                    let known = self.left.get(&turn).copied().and_then(later_due_time);
+                    self.note(turn, LeftInRoutes::NoneDue(earlier_of(next, known)));
+                }
+            }
+            LeftInRoutes::MoreCanBeDue
+            | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::NotRead => {}
+        }
+        self.note(ClaimTurn::AttemptsAhead, left);
+    }
+
     /// Forgets what `turn` left, because it had no room to run: a later step
     /// runs it again, and an earlier due time of it ends no wait.
     pub(super) fn forget(&mut self, turn: ClaimTurn) {
@@ -241,6 +266,15 @@ impl StepRest {
     }
 }
 
+/// The earlier one of `next` and of a due time that was known before it. Pure.
+fn earlier_of(next: NextDue, known: Option<Instant>) -> NextDue {
+    match (next, known) {
+        (NextDue::At(at), Some(known)) => NextDue::At(at.min(known)),
+        (NextDue::NoneWaits, Some(known)) => NextDue::At(known),
+        (next, None) => next,
+    }
+}
+
 /// The later due time that a turn left, if it knows one. Pure.
 const fn later_due_time(left: LeftInRoutes) -> Option<Instant> {
     match left {
@@ -306,6 +340,58 @@ mod tests {
         let mut asked = RungTurns::default();
         asked.note_every_turn();
         assert_eq!(drained(base).choose(&BUDGETS, &asked, base), every_turn());
+    }
+
+    /// The claim ahead read the same routes after the claim for the seats, so its empty
+    /// queue is an empty queue for both. Any other answer of it says nothing about them.
+    #[test]
+    fn the_end_of_the_due_entries_that_the_claim_ahead_saw_holds_for_the_budgets_it_read() {
+        let now = Instant::now();
+        let after = |ahead: LeftInRoutes, read: &[ExecutionMode]| {
+            let mut rest = drained(now);
+            rest.note(ClaimTurn::AttemptsOf(ASYNC), LeftInRoutes::MoreCanBeDue);
+            rest.note_ahead(ahead, read);
+            rest
+        };
+        let seen = after(NONE_WAITS, &[ASYNC]);
+        assert!(!seen.needs_a_seat());
+        assert!(!seen.can_claim_ahead());
+        let later = after(due_in(now, 1), &[ASYNC]);
+        assert!(!later.can_find_work(ClaimTurn::AttemptsOf(ASYNC), now));
+        let due = now + Duration::from_secs(1);
+        assert!(later.can_find_work(ClaimTurn::AttemptsOf(ASYNC), due));
+        assert!(after(NONE_WAITS, &[ISOLATED]).needs_a_seat());
+        // a due time that passed between the two turns runs the turn at once
+        for (ahead, known) in [(NONE_WAITS, 0), (due_in(now, 5), 0), (due_in(now, 0), 5)] {
+            let mut rest = drained(now);
+            rest.note(ClaimTurn::AttemptsOf(ASYNC), due_in(now, known));
+            rest.note_ahead(ahead, &[ASYNC]);
+            assert!(
+                rest.can_find_work(ClaimTurn::AttemptsOf(ASYNC), now),
+                "{ahead:?}"
+            );
+        }
+        for ahead in [
+            LeftInRoutes::MoreCanBeDue,
+            LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits),
+            LeftInRoutes::NotRead,
+        ] {
+            assert!(after(ahead, &[ASYNC]).needs_a_seat(), "{ahead:?}");
+        }
+    }
+
+    /// A queue whose permits are all taken keeps its note: a claim runs again when the
+    /// seat of the run that held the permit is free.
+    #[test]
+    fn a_claim_ahead_that_left_out_a_queue_with_no_permit_keeps_the_reason_to_claim() {
+        let now = Instant::now();
+        let without = LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits);
+        let mut rest = drained(now);
+        rest.note(ClaimTurn::AttemptsOf(ASYNC), without);
+        rest.note_ahead(without, &[ASYNC]);
+        assert!(rest.needs_a_seat());
+        let chosen = rest.choose(&BUDGETS, &RungTurns::default(), now);
+        assert!(chosen.has(ClaimTurn::AttemptsOf(ASYNC)));
     }
 
     #[test]

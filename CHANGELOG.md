@@ -361,9 +361,9 @@ before you upgrade a 0.8 deployment.
   removed. The state labels use the 0.9.0 states (`WAITING` in place of
   `PENDING`). `horsies.task.attempts` and `horsies.task.run.duration` have no
   queue label. `horsies.result` of a send is `ok`, `KEY_CONFLICT`,
-  `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR` or
-  `TRANSIENT_ERROR`. Migration: take the dashboard and the alert rules of
-  this release from `deploy/`.
+  `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`,
+  `TRANSIENT_ERROR` or `ATTEMPT_LOST_CLAIM`. Migration: take the dashboard
+  and the alert rules of this release from `deploy/`.
 - **Rust: Cargo features.** `cli`, `web` and `otel` are removed. The features
   are `tokio-postgres` and `sqlx`, and none is on by default. Migration:
   remove the old names from `Cargo.toml`.

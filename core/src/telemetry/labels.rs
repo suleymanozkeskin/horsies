@@ -361,8 +361,8 @@ pub enum CallResult {
     KeyConflict,
     /// The run limit holds its most open runs.
     RunLimitFull,
-    /// The call may or may not have committed.
-    OutcomeUnknown,
+    /// The reply was lost: the call may or may not have committed.
+    LostReply,
     /// The call is invalid.
     InvalidCall,
     /// The database does not fit the app.
@@ -378,7 +378,7 @@ impl CallResult {
         Self::Ok,
         Self::KeyConflict,
         Self::RunLimitFull,
-        Self::OutcomeUnknown,
+        Self::LostReply,
         Self::InvalidCall,
         Self::DeployError,
         Self::TransientError,
@@ -391,7 +391,7 @@ impl LabelValue for CallResult {
         "ok",
         "KEY_CONFLICT",
         "RUN_LIMIT_FULL",
-        "OUTCOME_UNKNOWN",
+        "LOST_REPLY",
         "INVALID_CALL",
         "DEPLOY_ERROR",
         "TRANSIENT_ERROR",

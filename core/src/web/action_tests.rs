@@ -45,11 +45,11 @@ const WORKFLOW_COMMANDS: [(&str, &str); 6] = [
     ("resume", r#"{"reason":"stop"}"#),
     (
         "cancel",
-        r#"{"reason":"stop","running_steps":"WAITING_OR_CLAIMED_ONLY"}"#,
+        r#"{"reason":"stop","running_steps":"LET_RUNNING_STEPS_FINISH"}"#,
     ),
     (
         "fail",
-        r#"{"reason":"stop","running_steps":"INCLUDE_RUNNING"}"#,
+        r#"{"reason":"stop","running_steps":"STOP_RUNNING_STEPS"}"#,
     ),
     ("unblock", r#"{"reason":"stop","quarantine_id":7}"#),
     ("move_to_version", r#"{"reason":"stop","version":2}"#),
@@ -362,10 +362,7 @@ async fn a_repeat_of_a_command_whose_record_retention_deleted_answers_409() {
 
         let (status, answer) = post(&handler, &path, &body).await;
 
-        assert_eq!(
-            answer["code"], "REQUEST_RECORD_LOST_TO_RETENTION",
-            "{path}: {answer}"
-        );
+        assert_eq!(answer["code"], "OUTCOME_UNKNOWABLE", "{path}: {answer}");
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {answer}");
     }
 }
@@ -418,10 +415,7 @@ async fn a_repeat_of_a_workflow_command_whose_record_retention_deleted_answers_4
         )
         .await;
 
-        assert_eq!(
-            answer["code"], "REQUEST_RECORD_LOST_TO_RETENTION",
-            "{command}: {answer}"
-        );
+        assert_eq!(answer["code"], "OUTCOME_UNKNOWABLE", "{command}: {answer}");
         assert_eq!(status, StatusCode::CONFLICT, "{command}: {answer}");
     }
     h.teardown().await;
@@ -435,16 +429,16 @@ async fn a_queue_and_a_schedule_that_are_not_registered_answer_404() {
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
 
-    for path in [
-        "/api/queues/nowhere/pause",
-        "/api/queues/nowhere/resume",
-        "/api/schedules/nowhere/pause",
-        "/api/schedules/nowhere/resume",
+    for (path, code) in [
+        ("/api/queues/nowhere/pause", "QUEUE_NOT_REGISTERED"),
+        ("/api/queues/nowhere/resume", "QUEUE_NOT_REGISTERED"),
+        ("/api/schedules/nowhere/pause", "SCHEDULE_NOT_REGISTERED"),
+        ("/api/schedules/nowhere/resume", "SCHEDULE_NOT_REGISTERED"),
     ] {
         let (status, body) = post(&handler, path, r#"{"reason":"stop"}"#).await;
 
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
-        assert_eq!(body["code"], "OBJECT_NOT_FOUND", "{path}");
+        assert_eq!(body["code"], code, "{path}");
     }
 }
 
@@ -745,7 +739,7 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "COMMAND_NOT_ALLOWED_IN_STATE", "{body}");
+    assert_eq!(body["code"], "CANCEL_REFUSED_TASK_RUNNING", "{body}");
     let live_state: i16 =
         sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
             .bind(running)
@@ -874,7 +868,7 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
     let (s6, b6) = post(
         &handler,
         &cancel_path,
-        r#"{"reason":"stop","running_steps":"WAITING_OR_CLAIMED_ONLY"}"#,
+        r#"{"reason":"stop","running_steps":"LET_RUNNING_STEPS_FINISH"}"#,
     )
     .await;
     assert_eq!(
@@ -891,7 +885,7 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
         ("resume", r#"{"reason":"stop"}"#),
         (
             "cancel",
-            r#"{"reason":"stop","running_steps":"WAITING_OR_CLAIMED_ONLY"}"#,
+            r#"{"reason":"stop","running_steps":"LET_RUNNING_STEPS_FINISH"}"#,
         ),
     ] {
         let (status, answer) = post(
@@ -964,7 +958,7 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
         (
             RefusalKind::WorkerNotFound,
             StatusCode::NOT_FOUND,
-            ApiCode::ObjectNotFound,
+            ApiCode::WorkerNotFound,
         ),
         (
             RefusalKind::RunAlreadyEnded {
@@ -977,7 +971,7 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
         (
             RefusalKind::CancelRefusedTaskRunning,
             StatusCode::CONFLICT,
-            ApiCode::CommandNotAllowedInState,
+            ApiCode::CancelRefusedTaskRunning,
         ),
         (
             RefusalKind::CommandNotAllowedInState {
@@ -1027,14 +1021,14 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
                 run_ids: RunsToReconcile::NoRunExists,
             },
             StatusCode::CONFLICT,
-            ApiCode::RequestRecordLostToRetention,
+            ApiCode::OutcomeUnknowable,
         ),
         (
             RefusalKind::WorkerAlreadyDeclaredDead {
                 dead_at: chrono::Utc::now(),
             },
             StatusCode::CONFLICT,
-            ApiCode::WorkerDeclaredDead,
+            ApiCode::WorkerAlreadyDeclaredDead,
         ),
         (
             RefusalKind::ScheduleWasRemoved,
@@ -1044,22 +1038,32 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
         (
             RefusalKind::OutcomeUnknown { lost_call: lost },
             StatusCode::SERVICE_UNAVAILABLE,
-            ApiCode::OutcomeUnknown,
+            ApiCode::LostReply,
         ),
         (
             RefusalKind::Deploy(DeployCode::QueueNotRegistered),
             StatusCode::NOT_FOUND,
-            ApiCode::ObjectNotFound,
+            ApiCode::QueueNotRegistered,
         ),
         (
             RefusalKind::Deploy(DeployCode::ScheduleNotRegistered),
             StatusCode::NOT_FOUND,
-            ApiCode::ObjectNotFound,
+            ApiCode::ScheduleNotRegistered,
+        ),
+        (
+            RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
+            StatusCode::NOT_FOUND,
+            ApiCode::RunLimitNotRegistered,
+        ),
+        (
+            RefusalKind::Deploy(DeployCode::WakeUpRouteNotRegistered),
+            StatusCode::CONFLICT,
+            ApiCode::WakeUpRouteNotRegistered,
         ),
         (
             RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
             StatusCode::CONFLICT,
-            ApiCode::VersionNotRegistered,
+            ApiCode::WorkflowVersionNotRegistered,
         ),
     ];
     for (kind, expected_status, expected_code) in cases {

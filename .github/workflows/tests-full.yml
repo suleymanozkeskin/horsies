@@ -475,12 +475,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Test the end-to-end crates
+      # The tests of a worker behind a transaction pooler run in the job
+      # `rust-pgbouncer`, which starts the pooler.
+      - name: Test the worker crate
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: |
-          cargo test --manifest-path clients/rust/tests/worker/Cargo.toml
-          cargo test --manifest-path clients/rust/tests/support/Cargo.toml
+        run: cargo test --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml -- --skip transaction_pooler
+
+      - name: Test the support crate
+        if: ${{ !cancelled() }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: cargo test --no-fail-fast --manifest-path clients/rust/tests/support/Cargo.toml
 
   # The Rust lane through the PgBouncer fixture of the Python client
   # (clients/python/tests/fixtures/pgbouncer/: PostgreSQL 18 on 15432, pools
@@ -542,13 +548,19 @@ jobs:
             worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler
           cargo test -p horsies-core --features pgbouncer-fixture-tests --test db_statement_layer
 
-      - name: Test the end-to-end crates through the transaction pool
+      - name: Test the worker crate through the transaction pool
+        if: ${{ !cancelled() }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
           HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-        run: |
-          cargo test --manifest-path clients/rust/tests/worker/Cargo.toml
-          cargo test --manifest-path clients/rust/tests/support/Cargo.toml
+        run: cargo test --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml
+
+      - name: Test the support crate through the transaction pool
+        if: ${{ !cancelled() }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
+          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
+        run: cargo test --no-fail-fast --manifest-path clients/rust/tests/support/Cargo.toml
 
       - name: Stop PgBouncer fixture stack
         if: always()

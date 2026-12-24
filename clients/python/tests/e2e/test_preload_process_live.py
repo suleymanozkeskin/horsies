@@ -28,6 +28,8 @@ SHARED_APP: Final = 'tests.e2e.preload_apps:shared_app'
 APP_WITH_A_THREAD: Final = 'tests.e2e.preload_apps:app_with_a_thread'
 APP_OF_NEW_PROCESSES: Final = 'tests.e2e.preload_apps:app_of_new_processes'
 DEPLOYMENT_PROBLEM_EXIT_CODE: Final = 3
+PYTHON_ROOT: Final = pathlib.Path(__file__).resolve().parents[2]
+"""The folder that holds `tests`, so that a worker can import the app whatever the folder of pytest is."""
 WAIT: Final = timedelta(seconds=60)
 CHILD_EXIT_SECONDS: Final = 3.0
 """The longest time from the death of the worker to the end of its child, as for 0.8.2."""
@@ -105,7 +107,8 @@ async def test_with_no_preload_each_child_is_a_new_process_and_there_is_no_prelo
 def test_an_app_that_leaves_a_thread_at_its_import_is_refused_at_the_start_with_its_cause(db_url: str) -> None:
     ended = subprocess.run(
         [sys.executable, '-m', 'horsies.core.cli', 'worker', APP_WITH_A_THREAD],
-        env={**os.environ, 'DATABASE_URL': db_url},
+        cwd=PYTHON_ROOT,
+        env={**os.environ, 'DATABASE_URL': db_url, 'PYTHONPATH': str(PYTHON_ROOT)},
         capture_output=True,
         text=True,
         timeout=WAIT.total_seconds(),
