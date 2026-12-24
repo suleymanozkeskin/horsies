@@ -6,6 +6,9 @@
 //! transaction ([`super::enqueue_task`]). So each refusal of a send comes from the
 //! transaction, and this module names none.
 //!
+//! There are two forms of the statement: one for exactly one item ([`one_item`]), and the one
+//! below for a list. They write and refuse the same.
+//!
 //! The steps of the statement run in the order of the transaction, each one after the
 //! rows of the step before it: the admission of the id ranges, the route priorities, the
 //! key, the task runs with their feed events, the queue entries, the notices owed.
@@ -18,6 +21,8 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
+
+mod one_item;
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
@@ -42,6 +47,19 @@ use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 /// The largest whole number up to which the server multiplies an interval exactly: it
 /// takes the factor as a double. A longer time goes to the transaction.
 const EXACT_MICROS_MAXIMUM: i64 = 1 << 53;
+
+/// How far the clock of a client may be off, in microseconds.
+const CLOCK_SKEW_MICROS: i64 = MAX_CLIENT_CLOCK_SKEW_SECS * 1_000_000;
+
+/// Which form of the statement sends the items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatementForm {
+    /// The form for one item when there is one item, else the form for a list.
+    ByCount,
+    /// The form for a list, also for one item: a test compares the forms.
+    #[cfg(test)]
+    List,
+}
 
 /// Whether the statement sent the items.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,6 +279,7 @@ pub(crate) struct OneStatementRequest<'a> {
     pub(crate) made_with: Option<&'a TaskSendDefaults>,
     pub(crate) lineage: Option<SendTaskLineage>,
     pub(crate) mode: SendMode,
+    pub(crate) form: StatementForm,
 }
 
 /// The due time and the deadline of an item, as the statement takes them: each one is an
@@ -442,22 +461,53 @@ pub(crate) async fn send_in_one_statement(
         Err(why) => return not_asked(why),
     };
     let deadline = pool.caller_work_deadline();
-    let rows = run_statement(pool, log, &request, (&facts, &has_range, &times), deadline).await?;
+    let only_item = match request.form {
+        StatementForm::ByCount => only_item(request.items, &has_range, &times),
+        #[cfg(test)]
+        StatementForm::List => None,
+    };
+    let (statement, rows) = match only_item {
+        Some((item, has_range, times)) => {
+            let facts = (&facts, has_range, times);
+            one_item::send_one_item(pool, log, (&request, item), facts, deadline).await?
+        }
+        None => send_list(pool, log, &request, (&facts, &has_range, &times), deadline).await?,
+    };
     if rows.is_empty() {
         return Ok(OneStatementSend::NotWritten(NotWritten::AtTheServer));
     }
-    let items = rows.iter().map(sent_of_row).collect::<Result<_, _>>()?;
+    let items = rows
+        .iter()
+        .map(|row| sent_of_row(statement, row))
+        .collect::<Result<_, _>>()?;
     drain.after_commit();
     Ok(OneStatementSend::Sent(SendTaskBatchAnswer { items }))
 }
 
-/// The answer of one written item.
-fn sent_of_row(row: &Row) -> Result<SendItemOutcome, BrokerError> {
+/// The one item of `items` with its range flag and its times, when there is one item. Pure.
+fn only_item<'a>(
+    items: &'a [PreparedTaskSend],
+    has_range: &[bool],
+    times: &[ItemTimes],
+) -> Option<(&'a PreparedTaskSend, bool, ItemTimes)> {
+    let [item] = items else {
+        return None;
+    };
+    let has_range = has_range.first().copied()?;
+    let times = times.first().copied()?;
+    Some((item, has_range, times))
+}
+
+/// The rows of a statement, with the statement that they come from.
+type StatementRows = (&'static TypedStatement, Vec<Row>);
+
+/// The answer of one written item, from a row of `statement`.
+fn sent_of_row(statement: &TypedStatement, row: &Row) -> Result<SendItemOutcome, BrokerError> {
     Ok(SendItemOutcome::Sent {
-        task_run_id: column(row, &SEND_ITEMS, "id")?,
-        due_at: column(row, &SEND_ITEMS, "due_at")?,
-        deadline: column(row, &SEND_ITEMS, "deadline")?,
-        route_id: column(row, &SEND_ITEMS, "route_id")?,
+        task_run_id: column(row, statement, "id")?,
+        due_at: column(row, statement, "due_at")?,
+        deadline: column(row, statement, "deadline")?,
+        route_id: column(row, statement, "route_id")?,
         limit: SendLimitDisposition::Unlimited,
     })
 }
@@ -565,13 +615,15 @@ impl<'a> TargetColumns<'a> {
     }
 }
 
-async fn run_statement(
+/// Sends the items of `request` with the form for a list, or writes no task run: then no
+/// row comes back.
+async fn send_list(
     pool: &CorePool,
     log: StatementLog,
     request: &OneStatementRequest<'_>,
     (facts, has_range, times): (&CallFacts, &Vec<bool>, &[ItemTimes]),
     deadline: WorkDeadline,
-) -> Result<Vec<Row>, SendTaskError> {
+) -> Result<StatementRows, SendTaskError> {
     let item = ItemColumns::of(request.items);
     let target = TargetColumns::of(request.items, request.made_with);
     let dues: Vec<Option<DateTime<Utc>>> = times.iter().map(|t| t.due_named).collect();
@@ -579,7 +631,6 @@ async fn run_statement(
     let deadlines: Vec<Option<DateTime<Utc>>> = times.iter().map(|t| t.deadline_at).collect();
     let deadline_afters: Vec<Option<i64>> = times.iter().map(|t| t.deadline_after).collect();
     let (oldest, newest) = facts.id_times.unzip();
-    let skew = MAX_CLIENT_CLOCK_SKEW_SECS * 1_000_000;
     let bound = SEND_ITEMS
         .bind()
         .value(&item.ids)
@@ -609,12 +660,13 @@ async fn run_statement(
         .value(&facts.total_bytes)
         .value(&oldest)
         .value(&newest)
-        .value(&skew)
+        .value(&CLOCK_SKEW_MICROS)
         .value(&ROUTE_DOORBELL_PREFIX)
         .value(&SEND_DOORBELL_PAYLOAD)
         .finish();
     let mut connection = checkout_batch(pool, &SEND_ITEMS, deadline).await?;
     query_on(&mut connection, log, &bound, deadline)
         .await
+        .map(|rows| (&SEND_ITEMS, rows))
         .map_err(|failure| send_failure(failure, request.items))
 }
