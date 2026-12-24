@@ -25,6 +25,20 @@
 -- Internal helpers: return held queue/cluster permits to their stripes
 ------------------------------------------------------------------------------------------------------------------------
 
+-- Owes the notice that a permit of a queue (p_kind 1) or of the cluster (p_kind 2) is free. The channel names the queue
+-- and not the pool: a registration gives a new pool a new id, which a worker that runs already does not know.
+CREATE FUNCTION horsies_owe_permit_notice(p_kind smallint, p_queue_id smallint) RETURNS void
+LANGUAGE plpgsql
+AS $horsies$
+BEGIN
+    IF p_kind = 1 THEN
+        PERFORM horsies.horsies_owe_notice('horsies_permits_queue_' || p_queue_id, 'permit');
+    ELSE
+        PERFORM horsies.horsies_owe_notice('horsies_permits_cluster', 'permit');
+    END IF;
+END;
+$horsies$;
+
 -- Returns p_counts[i] permits to stripe p_stripes[i] of pool p_pool_ids[i]. Each (pool, stripe) is named once.
 --
 -- The capacities of a pool sum to its permit limit, or to the permits in use while more entries run than the limit
@@ -35,6 +49,9 @@
 -- Locks: each named stripe in ascending (pool_id, stripe) order, then the row of each pool above its limit in ascending
 -- order. A registration locks every stripe of a pool before it changes the pool, so what a statement here reads after
 -- the stripe locks holds until the commit.
+--
+-- Every return of a permit goes through here, so here is the one place that tells the workers: one notice for each pool
+-- in which a returned permit stayed free. The caller tells its notice pump after the commit.
 CREATE FUNCTION horsies_return_permits(
     p_pool_ids smallint[],
     p_stripes smallint[],
@@ -107,6 +124,20 @@ BEGIN
               AND stripe = v_rec.stripe;
             v_above := v_above - v_given_up;
         END LOOP;
+    END LOOP;
+
+    FOR v_rec IN
+        SELECT p.kind, p.queue_id
+        FROM horsies_queue_permit_pools p
+        WHERE EXISTS (
+            SELECT 1
+            FROM unnest(v_pool_ids, v_stripes) AS r(pool_id, stripe)
+            JOIN horsies_queue_permit_stripes s ON s.pool_id = r.pool_id AND s.stripe = r.stripe
+            WHERE r.pool_id = p.pool_id AND s.free > 0
+        )
+        ORDER BY p.pool_id
+    LOOP
+        PERFORM horsies_owe_permit_notice(v_rec.kind, v_rec.queue_id);
     END LOOP;
 END;
 $horsies$;
@@ -966,7 +997,6 @@ DECLARE
     v_key_update_ids uuid[] := '{}';
     v_key_update_outcomes smallint[] := '{}';
     v_key_update_ats timestamptz[] := '{}';
-    v_permit_route_id integer;
 
     -- Output arrays indexed 1..v_n matching input ordinal order.
     v_out_statuses text[];
@@ -1688,15 +1718,6 @@ BEGIN
                 ) s
                 GROUP BY s.pool_id, s.stripe
             ) h;
-
-            FOR v_permit_route_id IN
-                SELECT DISTINCT u.route_id
-                FROM unnest(v_del_routes, v_del_qstripes, v_del_cstripes) AS u(route_id, qstripe, cstripe)
-                WHERE u.qstripe IS NOT NULL OR u.cstripe IS NOT NULL
-                ORDER BY u.route_id
-            LOOP
-                PERFORM horsies_owe_notice('horsies_route_' || v_permit_route_id, v_permit_route_id::text);
-            END LOOP;
         END IF;
 
         -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
