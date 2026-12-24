@@ -607,7 +607,7 @@ fields = { reason = "Reason" }
 meaning = "Nothing was installed, and the app database is unchanged."
 
 [outcome.TimeReached]
-verb = "ctx.wait_first, ctx.wait_all"
+verb = "ctx.wait, ctx.wait_first, ctx.wait_all"
 fact = "answer"
 fields = { reached_at = "time" }
 meaning = "The until bound of a durable wait came first."
