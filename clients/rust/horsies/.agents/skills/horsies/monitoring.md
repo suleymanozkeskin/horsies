@@ -292,8 +292,8 @@ pub async fn run_monitoring_example(database_url: &str) -> Result<(), Box<dyn st
         assert!(!health.checks.is_empty());
         let position = drain_feed(app, None).await?;
         let _ = position;
-        let (status, _body) = read_web_meta(app).await;
-        assert_eq!(status, 200);
+        let web = app.ops().web_ui(false);
+        assert_eq!(read_web_meta(&web).await.status, 200);
         Ok(())
     })
     .await
