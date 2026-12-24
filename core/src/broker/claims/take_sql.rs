@@ -28,9 +28,9 @@
 //! when several routes serve the queue. It leaves them, and it takes one entry
 //! at least, so the worker claims again at once.
 //!
-//! The update names the taken ids as an array, so every plan reads them by the
-//! primary key. With a join alone a generic plan expects a tenth of the
-//! backlog and reads the whole queue table for one claim.
+//! The update looks each taken entry up in the primary key
+//! (`entry_of_the_taken`). With a plain join a generic plan can read the whole
+//! queue table for one claim, or compare each entry with every taken one.
 //!
 //! The statement sets `synchronous_commit = off` for its own transaction
 //! (`set_config(..., true)`): claims are ephemeral and are reclaimed on
@@ -54,6 +54,25 @@ macro_rules! not_held_by_worker {
     };
 }
 pub(super) use not_held_by_worker;
+
+/// The entry `q` of the taken one `a`, still waiting: a lookup in the primary key for
+/// each taken entry, whatever a plan expects.
+///
+/// The array of one element is an index condition and no join condition, so no plan can
+/// join the entries in another way. With `=` a plan that expects few entries compares
+/// each entry with every taken one, or reads the whole queue. The two times stand in one
+/// expression, so that no partial index of the waiting entries serves the update.
+macro_rules! entry_of_the_taken {
+    ($key:literal) => {
+        concat!(
+            "q.",
+            $key,
+            " = ANY(ARRAY[a.",
+            $key,
+            "]) AND coalesce(q.claimed_at, q.parked_at) IS NULL"
+        )
+    };
+}
 
 /// The part `next_due` of a take statement: the first later due time among the
 /// waiting entries of the pairs that the statement reads, with one index probe
@@ -274,10 +293,9 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
-         WHERE q.task_run_id = a.task_run_id \
-           AND q.task_run_id = ANY(ARRAY(SELECT i.task_run_id FROM assigned i)) \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
+         WHERE ",
+        entry_of_the_taken!("task_run_id"),
+        " \
          RETURNING \
              a.g_rn, \
              q.task_run_id, \
@@ -572,10 +590,9 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
-         WHERE q.task_run_id = a.task_run_id \
-           AND q.task_run_id = ANY(ARRAY(SELECT i.task_run_id FROM assigned i)) \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
+         WHERE ",
+        entry_of_the_taken!("task_run_id"),
+        " \
          RETURNING \
              a.g_rn, \
              q.task_run_id, \
@@ -847,10 +864,9 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
-         WHERE q.workflow_run_id = a.workflow_run_id \
-           AND q.workflow_run_id = ANY(ARRAY(SELECT i.workflow_run_id FROM assigned i)) \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
+         WHERE ",
+        entry_of_the_taken!("workflow_run_id"),
+        " \
          RETURNING \
              a.g_rn, \
              q.workflow_run_id, \
@@ -1116,10 +1132,9 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
-         WHERE q.workflow_run_id = a.workflow_run_id \
-           AND q.workflow_run_id = ANY(ARRAY(SELECT i.workflow_run_id FROM assigned i)) \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
+         WHERE ",
+        entry_of_the_taken!("workflow_run_id"),
+        " \
          RETURNING \
              a.g_rn, \
              q.workflow_run_id, \
@@ -1215,3 +1230,47 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
         ParameterType::UuidArray, // runs_held_by_worker
     ],
 );
+
+#[cfg(test)]
+mod linear_batch_tests {
+    use super::*;
+    use crate::test_support::queue_plans::{assert_linear_in_the_batch, BatchStatement};
+
+    #[tokio::test]
+    async fn the_claims_are_linear_in_the_entries_that_they_take() {
+        assert_linear_in_the_batch(
+            "",
+            &[
+                "horsies_attempt_queue",
+                "horsies_wake_up_queue",
+                "horsies_claim_routes",
+                "horsies_route_priorities",
+                "horsies_queue_pauses",
+                "horsies_queue_permit_stripes",
+            ],
+            &[
+                BatchStatement {
+                    name: CLAIM_ATTEMPTS_SIMPLE.name(),
+                    sql: CLAIM_ATTEMPTS_SIMPLE.sql(),
+                    members: &["a", "i", "n", "b", "qs", "cs"],
+                },
+                BatchStatement {
+                    name: CLAIM_ATTEMPTS_CAPPED.name(),
+                    sql: CLAIM_ATTEMPTS_CAPPED.sql(),
+                    members: &["a", "i", "n", "b", "qs", "cs"],
+                },
+                BatchStatement {
+                    name: CLAIM_WAKE_UPS_SIMPLE.name(),
+                    sql: CLAIM_WAKE_UPS_SIMPLE.sql(),
+                    members: &["a", "i", "n", "b", "qs", "cs"],
+                },
+                BatchStatement {
+                    name: CLAIM_WAKE_UPS_CAPPED.name(),
+                    sql: CLAIM_WAKE_UPS_CAPPED.sql(),
+                    members: &["a", "i", "n", "b", "qs", "cs"],
+                },
+            ],
+        )
+        .await;
+    }
+}
