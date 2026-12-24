@@ -557,3 +557,15 @@ replace = '''
 command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/test_log_format_live.py' '''
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "row-rules-file-is-in-the-install"
+file = "core/src/broker/migrations.rs"
+find = '''
+    "0002_row_rules.sql",
+'''
+replace = '''
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::embedded_baseline_files_match_core_baseline_directory --exact'
+expect = "fail"
+timeout_minutes = 45

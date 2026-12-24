@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::test_support::{answered, refused, slot_bytes, WireFixture};
 use crate::client::CallForm;
-use crate::operations::wire::WireCall;
+use crate::operations::wire::{run, AppCall, WireCall};
 
 #[tokio::test]
 async fn a_wire_read_answers_the_stored_input_in_a_value_slot() {
@@ -182,15 +182,32 @@ fn the_kind_of_a_call_is_the_kind_of_the_operation_that_its_metadata_names() {
         ("read_queue_state", WireCallKind::Read),
     ] {
         let call = call_of(&json!({"op": op, "args": {}}));
-        assert_eq!(call.kind(), expected, "{op}");
+        assert_eq!(AppCall::read(call).kind(), expected, "{op}");
     }
+}
+
+/// A client asks for the kind of a call and then runs it: the metadata is
+/// parsed one time.
+#[tokio::test]
+async fn a_call_that_tells_its_kind_and_then_runs_parses_its_metadata_one_time() {
+    let fixture = WireFixture::new().await;
+    let call = call_of(&json!({
+        "op": "read_task_input",
+        "args": {"run": ABSENT_RUN, "expected": null},
+    }));
+    let before = run::META_PARSES.get();
+    let call = AppCall::read(call);
+    assert_eq!(call.kind(), crate::operations::wire::WireCallKind::Read);
+    let record = refused(fixture.client.run_app_call(call, CallForm::Async).await);
+    assert_eq!(record["code"], "RUN_NOT_FOUND");
+    assert_eq!(run::META_PARSES.get() - before, 1);
 }
 
 #[test]
 fn the_kind_of_a_call_of_an_unknown_operation_is_the_defect_call_shape_refused() {
     let call = call_of(&json!({"op": "no_such_operation", "args": {}}));
-    let payload =
-        std::panic::catch_unwind(|| call.kind()).expect_err("an unknown operation is a defect");
+    let payload = std::panic::catch_unwind(|| AppCall::read(call).kind())
+        .expect_err("an unknown operation is a defect");
     let defect = crate::refusal::defect_of_panic(
         payload,
         crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),

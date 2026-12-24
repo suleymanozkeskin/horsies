@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { seatsOfChild } from '@/components/views/child-processes';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { calledUrls, stubServer, type Answers } from '@/test/render';
 import { renderPage } from '@/test/render-page';
@@ -58,7 +57,7 @@ describe('the workers page', () => {
       expect(new Set(links.map(link => link.getAttribute('href')))).toEqual(new Set([`/workers/${worker.worker_id}`]));
     }
     const ended = within(screen.getByRole('region', { name: 'Ended workers' }));
-    expect(ended.getAllByRole('listitem')).toHaveLength(workerFacts.workers.filter(({ liveness }) => liveness.kind === 'stopped' || liveness.kind === 'dead').length);
+    expect(ended.getAllByRole('link')).toHaveLength(workerFacts.workers.filter(({ liveness }) => liveness.kind === 'stopped' || liveness.kind === 'dead').length);
   });
 
   it('names each child process that does not simply serve', async () => {
@@ -215,15 +214,33 @@ describe('the page of one worker', () => {
   });
 });
 
-describe('the seats of a child process', () => {
-  it('are known when the seats of its mode divide evenly', () => {
-    const [child] = live.snapshot!.children;
-    const snapshot = { ...live.snapshot!, seats: { isolated: 2, shared_async: 16, shared_thread: 3, down: 0 } };
-    const of = (mode: 'ISOLATED' | 'SHARED_ASYNC' | 'SHARED_THREAD', processes: number) => {
-      const own = { ...child!, mode };
-      return seatsOfChild({ ...snapshot, children: Array.from({ length: processes }, () => own) }, own);
-    };
-    expect([of('ISOLATED', 2), of('SHARED_ASYNC', 2), of('SHARED_THREAD', 2)]).toEqual([1, 8, null]);
+describe('the marks of the page', () => {
+  /** The words of the tooltip of each element that `selector` finds. */
+  const hints = (selector: string) => [...document.querySelectorAll(selector)].map(mark => mark.closest('[aria-description]')?.getAttribute('aria-description') ?? null);
+
+  it('have a tooltip on each part of a bar, each row of seats and each row of deaths', async () => {
+    show('/workers');
+    await screen.findAllByRole('list', { name: 'Seats by mode' });
+    await screen.findByRole('list', { name: 'Child processes that died' });
+    const rows = within(screen.getByRole('list', { name: 'Queues' })).getAllByRole('listitem');
+    const words = [...rows[2]!.querySelectorAll('[aria-description]')].map(mark => mark.getAttribute('aria-description'));
+    expect(words).toEqual(expect.arrayContaining([expect.stringMatching(/^11 of 12 held\. /), expect.stringMatching(/^1 wait for a seat\. /), expect.stringMatching(/^≥199,999 wait for the cap\. /)]));
+    for (const selector of ['ul[aria-label="Seats by mode"] .size-3', 'ul[aria-label="Child processes that died"] i']) {
+      expect(hints(selector).length).toBeGreaterThan(0);
+      expect(hints(selector)).not.toContain(null);
+    }
+  });
+
+  it('have a key for the dots of the workers and for the line of all due work', async () => {
+    show('/workers');
+    await screen.findByRole('region', { name: 'Ended workers' });
+    const labels = screen.getAllByRole('list', { name: 'Key' }).flatMap(key => within(key).getAllByRole('listitem').map(item => item.textContent));
+    expect(labels).toEqual(expect.arrayContaining(['live', 'draining', 'late', 'stopped', 'dead', 'paused', 'all due work']));
+  });
+
+  it('say how old the counts are', async () => {
+    show('/workers', { '/fleet': { ...fleetNow, age_ms: 12_000 } });
+    expect(await screen.findByText(/^counted 1[2-4]s ago$/)).toBeTruthy();
   });
 });
 
