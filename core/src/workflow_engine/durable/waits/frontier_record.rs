@@ -11,11 +11,9 @@
     clippy::unused_result_ok
 )]
 
-use crate::workflow_engine::durable::context_database::UnnamedRead;
 use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{first_row, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -23,7 +21,7 @@ use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, STORED_WRAPPER_MAXIMUM,
 };
-use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::{
     register_change_waiters_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact,
@@ -71,8 +69,6 @@ use crate::workflow_engine::signals::{
 
 static WAIT_CHECKOUT: TypedStatement =
     TypedStatement::new("durable_waits_checkout", "SELECT 1", &[]);
-
-const RECEIVED_SIGNAL: &str = "durable_waits_read_received_signal";
 
 /// How a recorded wait ended, before its answer maps to the call's answer type.
 enum EndedWait {
@@ -164,7 +160,7 @@ impl DurableContext {
     ) -> Result<WaitFirstAnswer, DurableBodyError> {
         let plan = WaitPlan::first(members, until, others)?;
         let row = self.wait_step_row(&plan).await?;
-        let answer = match self.ended_wait(&plan, &row).await? {
+        let answer = match self.ended_wait(&plan, &row)? {
             Some(ended) => self.first_answer(&plan, ended)?,
             None => return Err(self.suspend_on_wait(&row)),
         };
@@ -201,7 +197,7 @@ impl DurableContext {
     ) -> Result<WaitAllAnswer, DurableBodyError> {
         let plan = WaitPlan::new(StoredWaitKind::All, members, early, until)?;
         let row = self.wait_step_row(&plan).await?;
-        match self.ended_wait(&plan, &row).await? {
+        match self.ended_wait(&plan, &row)? {
             Some(ended) => self.all_answer(&plan, ended),
             None => Err(self.suspend_on_wait(&row)),
         }
@@ -737,16 +733,15 @@ impl DurableContext {
             answer: &answer,
             all_members_answered,
         };
-        write_wait_answer_in_tx(tx, self.log, &self.leaves, &write, deadline).await?;
+        let taken = write_wait_answer_in_tx(tx, self.log, &self.leaves, &write, deadline).await?;
         let open_steps = facts.open_steps - 1;
         let next_ended_rank = facts.rank + 1;
         self.update_run_counters(tx, open_steps, next_ended_rank, deadline)
             .await?;
-        let (signal, envelope) = match answer {
-            WaitOutcomeValue::TakenSignal { signal_seq } => {
-                (Some(OutcomeSignal::Named { signal_seq }), None)
-            }
-            WaitOutcomeValue::Framed(envelope) => (None, Some(envelope)),
+        let signal = taken.map(|signal| OutcomeSignal::Read(Box::new(signal)));
+        let envelope = match answer {
+            WaitOutcomeValue::TakenSignal { .. } => None,
+            WaitOutcomeValue::Framed(envelope) => Some(envelope),
         };
         let mut row = wait_step_row(facts);
         row.state = DurableStepState::Succeeded;
@@ -992,7 +987,7 @@ pub(super) fn run_wake_up_is_begun(code: i16) -> bool {
 // ---------------------------------------------------------------------------
 
 impl DurableContext {
-    async fn ended_wait(
+    fn ended_wait(
         &self,
         plan: &WaitPlan,
         row: &RecordedStepRow,
@@ -1008,9 +1003,8 @@ impl DurableContext {
             Some(OutcomeSignal::Read(stored)) => {
                 return self.decode_received(plan, stored).map(Some);
             }
-            Some(OutcomeSignal::Named { signal_seq }) => {
-                let stored = self.received_signal(*signal_seq).await?;
-                return self.decode_received(plan, &stored).map(Some);
+            Some(OutcomeSignal::Named { .. }) => {
+                return Err(record_unreadable(0, "names a signal that has no row"));
             }
             None => {}
         }
@@ -1021,48 +1015,6 @@ impl DurableContext {
         let answer = RecordedWaitAnswer::decode(envelope)
             .map_err(|detail| record_unreadable(row.step_seq, &detail))?;
         Ok(Some(EndedWait::Recorded(answer)))
-    }
-
-    /// Reads the signal that a wait took from the buffer in this wake-up. The
-    /// load of the record brings every signal that was taken before.
-    async fn received_signal(&self, signal_seq: i64) -> Result<StoredSignal, DurableBodyError> {
-        let deadline = self.database.work_deadline();
-        let mut connection = self.database.for_a_read(&WAIT_CHECKOUT, deadline).await?;
-        let sql = format!(
-            "SELECT s.payload, s.match_key_text, s.match_key_digest, s.arrived_at, s.dedup_digest, n.name \
-             FROM horsies.{} s JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
-             WHERE s.workflow_run_id = $1 AND s.signal_seq = $2 AND s.retention_class_id = $3",
-            self.leaves.signals_leaf
-        );
-        let read = UnnamedRead {
-            label: RECEIVED_SIGNAL,
-            sql: &sql,
-            types: &[
-                ParameterType::Uuid,
-                ParameterType::Int8,
-                ParameterType::Int2,
-            ],
-            values: &[
-                &self.wake_up.workflow_run_id(),
-                &signal_seq,
-                &self.wake_up.retention_class_id(),
-            ],
-        };
-        let rows = connection
-            .query_unnamed(self.log, read, deadline)
-            .await
-            .map_err(BrokerError::from)?;
-        let row = first_row(rows)
-            .ok_or_else(|| record_unreadable(0, "names a signal that has no row"))?;
-        Ok(StoredSignal {
-            signal_seq,
-            name: received_value(&row, "name")?,
-            payload: received_value(&row, "payload")?,
-            match_key_text: received_value(&row, "match_key_text")?,
-            match_key_digest: received_value(&row, "match_key_digest")?,
-            arrived_at: received_value(&row, "arrived_at")?,
-            dedup_digest: received_value(&row, "dedup_digest")?,
-        })
     }
 
     fn decode_received(
@@ -1295,17 +1247,4 @@ fn record_unreadable(step_seq: i32, detail: &str) -> DurableBodyError {
         UnreadableRecord::WaitAnswer,
         &format!("wait step {step_seq}: {detail}"),
     ))
-}
-
-fn received_value<'row, T: tokio_postgres::types::FromSql<'row>>(
-    row: &'row Row,
-    name: &'static str,
-) -> Result<T, DurableBodyError> {
-    row.try_get(name)
-        .map_err(|cause| RowDecodeError::Column {
-            statement: RECEIVED_SIGNAL,
-            column: name,
-            cause,
-        })
-        .map_err(|err| DurableBodyError::Broker(BrokerError::from(err)))
 }

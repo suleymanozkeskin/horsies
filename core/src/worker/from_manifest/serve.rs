@@ -773,7 +773,8 @@ async fn claim_once(
 /// The task claim of one step: one claim turn for each budget whose turn is in
 /// `chosen`, of at most the free seats of that budget that no waiting attempt of the worker takes
 /// ([`ClaimedAhead::waiting_of`]), over the routes of the modes that the
-/// budget serves; then, when the claim-ahead room is not zero, one turn over
+/// budget serves; a worker of one budget makes one turn for its seats and its buffer
+/// ([`claim_for_seats_and_buffer`]); then, when the claim-ahead room is not zero, one turn over
 /// the modes that are claimed ahead ([`ClaimPlan::claimed_ahead_classes`]) of at
 /// most that room. Each claimed attempt that a free
 /// seat of its mode takes is begun and dispatched; the others are kept claimed
@@ -793,6 +794,11 @@ async fn claim_tasks(
     for budget in serving.claim_plan.budgets() {
         let waiting = serving.ahead.waiting_of(budget, serving.claim_plan);
         free = free.less(budget, usize::try_from(waiting).unwrap_or(usize::MAX));
+    }
+    if let Some(budget) = budget_of_one_claim(serving.claim_plan) {
+        if chosen.has(ClaimTurn::AttemptsOf(budget)) {
+            return claim_for_seats_and_buffer(serving, seats, free, budget, rest, stop).await;
+        }
     }
     let mut dispatched = 0_usize;
     for budget in serving.claim_plan.budgets() {
@@ -825,8 +831,65 @@ async fn claim_tasks(
     let ahead = serving.claim_plan.claimed_ahead_classes();
     let modes = ClaimedModes::Only(&ahead);
     let turn = claim_turn(serving, stop, modes, room, begin_room).await;
-    rest.note(ClaimTurn::AttemptsAhead, turn.left);
+    rest.note_ahead(turn.left, &budgets_read_by(serving.claim_plan, &ahead));
     dispatched.saturating_add(turn.dispatched)
+}
+
+/// The budgets of `plan` whose modes are all in `modes`: a claim over `modes` reads every
+/// route of theirs. Pure.
+fn budgets_read_by(plan: ClaimPlan, modes: &[ExecutionMode]) -> Vec<ExecutionMode> {
+    plan.budgets()
+        .into_iter()
+        .filter(|budget| {
+            plan.served_by(*budget)
+                .iter()
+                .all(|mode| modes.contains(mode))
+        })
+        .collect()
+}
+
+/// The one budget of `plan`, when the claim ahead of the free seats reads its routes and no
+/// others: then one claim takes the attempts for the seats and for the buffer. Pure.
+fn budget_of_one_claim(plan: ClaimPlan) -> Option<ExecutionMode> {
+    let budgets = plan.budgets();
+    let [budget] = budgets.as_slice() else {
+        return None;
+    };
+    let (served, ahead) = (plan.served_by(*budget), plan.claimed_ahead_classes());
+    let reads_the_same =
+        served.len() == ahead.len() && served.iter().all(|mode| ahead.contains(mode));
+    reads_the_same.then_some(*budget)
+}
+
+/// One claim turn of `budget` for its free seats `free` and for the claim-ahead room. The
+/// attempts that a seat takes are begun, the others wait in the buffer ([`ClaimedAhead`]).
+/// Returns how many it dispatched or kept, and notes in `rest` what it left for both turns.
+async fn claim_for_seats_and_buffer(
+    serving: &Serving,
+    seats: &mut PlacesHeld,
+    free: FreeCapacity,
+    budget: ExecutionMode,
+    rest: &mut StepRest,
+    stop: &CancellationToken,
+) -> usize {
+    let room = open_seats(free, budget).saturating_add(ahead_room(serving));
+    let Some(room) = NonZeroUsize::new(room) else {
+        rest.note(ClaimTurn::AttemptsOf(budget), LeftInRoutes::NotRead);
+        rest.forget(ClaimTurn::AttemptsAhead);
+        return 0;
+    };
+    let modes = serving.claim_plan.served_by(budget);
+    let begin_room = begin_room_of(free, serving.claim_plan);
+    let turn = claim_turn(serving, stop, ClaimedModes::Only(&modes), room, begin_room).await;
+    rest.note(ClaimTurn::AttemptsOf(budget), turn.left);
+    rest.note(ClaimTurn::AttemptsAhead, turn.left);
+    seats.keep_at_most(free_after_turn(
+        serving.claim_plan,
+        seats.left(),
+        budget,
+        turn.seats_taken,
+    ));
+    turn.dispatched
 }
 
 /// The free places `free` after a turn of `budget` took `taken` of them. The
@@ -869,6 +932,8 @@ async fn claim_turn(
     room: NonZeroUsize,
     begin_room: BeginRoom,
 ) -> TaskTurnEnd {
+    #[cfg(test)]
+    super::claim_count_tests::claim_sent();
     match serving
         .coordinator
         .run_claim_turn_of(stop, modes, room, begin_room)
@@ -2226,6 +2291,44 @@ mod settlement_log_tests {
         for event in &logged {
             assert_eq!(event.field("task_run_id"), Some(id_text.as_str()));
         }
+    }
+}
+
+#[cfg(test)]
+mod one_claim_tests {
+    use super::*;
+
+    const ISOLATED: ExecutionMode = ExecutionMode::Isolated;
+    const ASYNC: ExecutionMode = ExecutionMode::SharedAsync;
+    const THREAD: ExecutionMode = ExecutionMode::SharedThread;
+
+    /// Only a claim that read every mode of a budget tells that none of its entries is due.
+    #[test]
+    fn the_end_that_the_claim_ahead_saw_counts_for_the_budgets_whose_modes_it_read() {
+        let both = ClaimPlan::for_children(1, 1, 0);
+        assert_eq!(
+            budgets_read_by(both, &both.claimed_ahead_classes()),
+            both.budgets()
+        );
+        // with no thread child, the isolated budget serves the tasks of threads too
+        assert_eq!(budgets_read_by(both, &[ISOLATED, THREAD]), [ISOLATED]);
+        assert!(budgets_read_by(both, &[ISOLATED]).is_empty());
+        let on_demand = ClaimPlan::for_children(0, 1, 0).with_isolated_on_demand();
+        let read = budgets_read_by(on_demand, &on_demand.claimed_ahead_classes());
+        assert_eq!(read, [ASYNC], "the isolated budget keeps its note");
+    }
+
+    #[test]
+    fn a_worker_of_one_budget_claims_for_its_seats_and_its_buffer_at_once() {
+        for plan in [
+            ClaimPlan::for_children(2, 0, 0),
+            ClaimPlan::for_children(0, 1, 0),
+        ] {
+            assert_eq!(budget_of_one_claim(plan), Some(plan.budgets()[0]));
+        }
+        assert_eq!(budget_of_one_claim(ClaimPlan::for_children(1, 1, 0)), None);
+        let on_demand = ClaimPlan::for_children(0, 1, 0).with_isolated_on_demand();
+        assert_eq!(budget_of_one_claim(on_demand), None);
     }
 }
 
