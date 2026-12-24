@@ -4,6 +4,7 @@
 import { checkSubject } from "../api/invalid_config.ts";
 import { decodeEvent, isEventDecodeError } from "../_catalog/events.ts";
 import type { EventWireValue } from "../_catalog/events.ts";
+import { QuarantineReason as QuarantineReasonCatalog, RunEndKind as RunEndKindCatalog } from "../_catalog/catalog.ts";
 import type { WireJson } from "../_catalog/wire_common.ts";
 import {
   decodeChangeScheduleAnswer,
@@ -66,12 +67,8 @@ import type {
   CreateScheduleReqTarget,
   ListLimitRunsReqKey,
   ListRunsReqFilter,
-  ListRunsReqFilterNotCompletedWorkflowRunsTarget,
-  ListRunsReqFilterQuarantinedTarget,
-  ListRunsReqFilterTaskRunsScope,
-  ListRunsReqFilterTaskRunsTarget,
-  ListRunsReqFilterWorkflowRunsScope,
-  ListRunsReqFilterWorkflowRunsTarget,
+  ListRunsReqFilterOpenTaskRunsTarget,
+  ListRunsReqFilterOpenWorkflowRunsTarget,
   RegisterFeedReaderReqStart,
   RepeatAnsRepaired,
 } from "../_catalog/wire_ops.ts";
@@ -142,6 +139,8 @@ import type {
   Page,
   PauseReason,
   Quarantine,
+  OpenTaskRunState,
+  OpenWorkflowRunState,
   QuarantineReason,
   Queues,
   QueueState,
@@ -610,11 +609,11 @@ function extractWireFilter(filter: RunFilterType): ListRunsReqFilter {
 /** The name of the task or the workflow whose runs the filter asks for, or `undefined` for a filter that has no name. */
 function targetNameOf(filter: ListRunsReqFilter): string | undefined {
   switch (filter.kind) {
-    case "task_runs":
-    case "live_task_runs":
-    case "workflow_runs":
-    case "quarantined":
-    case "not_completed_workflow_runs":
+    case "open_task_runs":
+    case "ended_task_runs":
+    case "open_workflow_runs":
+    case "ended_workflow_runs":
+    case "quarantined_workflow_runs":
       return "name" in filter.target ? filter.target.name : undefined;
     case "children_of":
     case "steps_of":
@@ -625,7 +624,7 @@ function targetNameOf(filter: ListRunsReqFilter): string | undefined {
 
 function toTaskTarget(
   task: TaskDefinition<unknown, unknown, unknown> | string | undefined,
-): ListRunsReqFilterTaskRunsTarget {
+): ListRunsReqFilterOpenTaskRunsTarget {
   if (task === undefined) {
     return { kind: "every_task" };
   }
@@ -635,7 +634,7 @@ function toTaskTarget(
 
 function toWorkflowTarget(
   workflow: WorkflowDefinition<unknown, unknown, unknown> | string | undefined,
-): ListRunsReqFilterWorkflowRunsTarget {
+): ListRunsReqFilterOpenWorkflowRunsTarget {
   if (workflow === undefined) {
     return { kind: "every_workflow" };
   }
@@ -647,117 +646,90 @@ function toWorkflowTarget(
   return { kind: "one_version", name: workflow.name, version: workflow.version };
 }
 
-/** The two selections of a run list exclude each other: a run is in a state, or it ended. The types say it; a program with
- * no type check gets the defect. */
-function refuseStateWithEnd(call: string, options: { readonly state?: unknown; readonly end?: unknown } | undefined): void {
-  if (options?.state !== undefined && options.end !== undefined) {
-    throw new HorsiesDefect(call, "the options state and end exclude each other: give one of the two");
-  }
+/** The time bound of a run list on the wire: `null` for no bound. */
+function toBefore(before: Date | undefined): number | null {
+  return before === undefined ? null : dateToMicros(before);
 }
 
+const EVERY_OPEN_TASK_STATE: readonly OpenTaskRunState[] = [
+  "WAITING",
+  "WAITS_FOR_WORKFLOW_RUN",
+  "CLAIMED",
+  "RUNNING",
+  "CANCELLING",
+];
+const EVERY_OPEN_WORKFLOW_STATE: readonly OpenWorkflowRunState[] = ["ACTIVE", "PAUSED", "ENDING"];
+const EVERY_END: readonly RunEndKind[] = Object.values(RunEndKindCatalog);
+const EVERY_QUARANTINE_REASON: readonly QuarantineReason[] = Object.values(QuarantineReasonCatalog);
+
+/** The ends of a run that did not complete: `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. */
+export const NOT_COMPLETED_ENDS = Object.freeze(["FAILED", "CANCELLED", "DEADLINE_PASSED"] as const);
+
 export const RunFilter: RunFilterApi = Object.freeze({
-  taskRuns(options?: {
+  openTaskRuns(options?: {
     readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
+    readonly states?: readonly [OpenTaskRunState, ...OpenTaskRunState[]] | undefined;
     readonly before?: Date | undefined;
-  } & (
-    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
-    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
-  )): RunFilterType {
-    refuseStateWithEnd("RunFilter.taskRuns", options);
-
-    let scope: ListRunsReqFilterTaskRunsScope;
-
-    if (options?.end !== undefined) {
-      scope = { kind: "not_completed", end: options.end };
-    } else if (options?.state !== undefined) {
-      scope = { kind: "open_in_state", state: options.state };
-    } else {
-      scope = { kind: "open_and_not_completed" };
-    }
-
+  }): RunFilterType {
     return makeRunFilter({
-      kind: "task_runs",
+      kind: "open_task_runs",
       target: toTaskTarget(options?.task),
-      scope,
-      before: options?.before !== undefined ? dateToMicros(options.before) : null,
+      states: [...(options?.states ?? EVERY_OPEN_TASK_STATE)],
+      before: toBefore(options?.before),
     });
   },
 
-  workflowRuns(options?: {
-    readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
+  endedTaskRuns(options?: {
+    readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
+    readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
     readonly before?: Date | undefined;
-  } & (
-    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
-    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
-  )): RunFilterType {
-    refuseStateWithEnd("RunFilter.workflowRuns", options);
-
-    let scope: ListRunsReqFilterWorkflowRunsScope;
-
-    if (options?.end !== undefined) {
-      scope = { kind: "ended_as", end: options.end };
-    } else if (options?.state !== undefined) {
-      scope = { kind: "in_state", state: options.state };
-    } else {
-      scope = { kind: "every_run" };
-    }
-
+  }): RunFilterType {
     return makeRunFilter({
-      kind: "workflow_runs",
+      kind: "ended_task_runs",
+      target: toTaskTarget(options?.task),
+      ends: [...(options?.ends ?? EVERY_END)],
+      before: toBefore(options?.before),
+    });
+  },
+
+  openWorkflowRuns(options?: {
+    readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
+    readonly states?: readonly [OpenWorkflowRunState, ...OpenWorkflowRunState[]] | undefined;
+    readonly before?: Date | undefined;
+  }): RunFilterType {
+    return makeRunFilter({
+      kind: "open_workflow_runs",
       target: toWorkflowTarget(options?.workflow),
-      scope,
-      before: options?.before !== undefined ? dateToMicros(options.before) : null,
+      states: [...(options?.states ?? EVERY_OPEN_WORKFLOW_STATE)],
+      before: toBefore(options?.before),
     });
   },
 
-  quarantined(options?: {
+  endedWorkflowRuns(options: {
+    readonly children: "INCLUDED" | "LEFT_OUT";
     readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
-    readonly reasons?: readonly QuarantineReason[] | undefined;
-    readonly before?: Date | undefined;
-  }): RunFilterType {
-    const target: ListRunsReqFilterQuarantinedTarget = toWorkflowTarget(options?.workflow);
-
-    return makeRunFilter({
-      kind: "quarantined",
-      target,
-      reasons: options?.reasons !== undefined ? [...options.reasons] : [],
-      before: options?.before !== undefined ? dateToMicros(options.before) : null,
-    });
-  },
-
-  notCompletedTaskRuns(options?: {
-    readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
+    readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
     readonly before?: Date | undefined;
   }): RunFilterType {
     return makeRunFilter({
-      kind: "task_runs",
-      target: toTaskTarget(options?.task),
-      scope: { kind: "not_completed", end: null },
-      before: options?.before !== undefined ? dateToMicros(options.before) : null,
+      kind: "ended_workflow_runs",
+      target: toWorkflowTarget(options.workflow),
+      ends: [...(options.ends ?? EVERY_END)],
+      children: options.children,
+      before: toBefore(options.before),
     });
   },
 
-  notCompletedWorkflowRuns(options?: {
+  quarantinedWorkflowRuns(options?: {
     readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
+    readonly reasons?: readonly [QuarantineReason, ...QuarantineReason[]] | undefined;
     readonly before?: Date | undefined;
   }): RunFilterType {
-    const target: ListRunsReqFilterNotCompletedWorkflowRunsTarget = toWorkflowTarget(options?.workflow);
-
     return makeRunFilter({
-      kind: "not_completed_workflow_runs",
-      target,
-      end: null,
-      before: options?.before !== undefined ? dateToMicros(options.before) : null,
-    });
-  },
-
-  liveTaskRuns(options?: {
-    readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
-  }): RunFilterType {
-    return makeRunFilter({
-      kind: "live_task_runs",
-      target: toTaskTarget(options?.task),
-      before: null,
+      kind: "quarantined_workflow_runs",
+      target: toWorkflowTarget(options?.workflow),
+      reasons: [...(options?.reasons ?? EVERY_QUARANTINE_REASON)],
+      before: toBefore(options?.before),
     });
   },
 

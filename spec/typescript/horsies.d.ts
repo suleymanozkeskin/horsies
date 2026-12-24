@@ -1503,9 +1503,9 @@ export interface WorkflowRunSummary {
 /** One row of a run list: a task run or a workflow run. */
 export type RunSummary = TaskRunSummary | WorkflowRunSummary;
 /** A page of a run list (at most 1,000 items). `position`: the feed position of the page's snapshot (one per page, not
- * per row); read the feed from it after the list and no event is missed (some may be read twice). On bounded-scan lists
- * (`RunFilter.liveTaskRuns`, scanning at most 10,000 entries per page), `scanLimitReached` is `true` when the scan limit
- * stopped the page early — `items` may be empty with `nextPage` still present; continue paging until `nextPage` is absent. */
+ * per row); read the feed from it after the list and no event is missed (some may be read twice). `scanLimitReached`
+ * is `true` when a scan limit stopped the page early: `items` may be empty with `nextPage` still present; continue paging
+ * until `nextPage` is absent. */
 export interface RunPage {
   readonly items: readonly RunSummary[];
   readonly nextPage?: PageCursor | undefined;

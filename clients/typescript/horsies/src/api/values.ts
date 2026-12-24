@@ -162,6 +162,7 @@ import { QuorumOf as engine_QuorumOf } from "../engine/graph.ts";
 import { outcomesOf as engine_outcomesOf } from "../engine/graph.ts";
 import { valuesOf as engine_valuesOf } from "../engine/graph.ts";
 import { check as engine_check } from "../engine/app.ts";
+import { NOT_COMPLETED_ENDS as engine_NOT_COMPLETED_ENDS } from "../engine/subsurfaces.ts";
 import { RunFilter as engine_RunFilter } from "../engine/subsurfaces.ts";
 import { Horsies as engine_Horsies } from "../engine/app.ts";
 import { TestRuntime as engine_TestRuntime } from "../engine/test_runtime.ts";
@@ -267,6 +268,9 @@ export const valuesOf: T.valuesOfApi = engine_valuesOf;
 export function check(definitions: T.Definitions): ReturnType<T.checkApi> {
   return engine_check(definitions);
 }
+
+/** The ends of a run that did not complete: `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. */
+export const NOT_COMPLETED_ENDS = engine_NOT_COMPLETED_ENDS;
 
 export const RunFilter: T.RunFilterApi = engine_RunFilter;
 export const Horsies: T.HorsiesApi = engine_Horsies;

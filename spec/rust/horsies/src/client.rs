@@ -1173,8 +1173,11 @@ pub struct OpenTaskRuns {
 }
 
 impl OpenTaskRuns {
-    /// Only the runs of this task definition.
-    pub fn definition<R>(self, definition: DefinitionRef<R>) -> OpenTaskRuns {
+    /// Only the runs of this task definition. The last call of `definition` or `name` counts.
+    pub fn definition<In, T, E>(
+        self,
+        definition: DefinitionRef<TaskRunRef<In, T, E>>,
+    ) -> OpenTaskRuns {
         unimplemented!("API design crate")
     }
     /// Only the runs of the task with this registered name.
@@ -1204,8 +1207,11 @@ pub struct EndedTaskRuns {
 }
 
 impl EndedTaskRuns {
-    /// Only the runs of this task definition.
-    pub fn definition<R>(self, definition: DefinitionRef<R>) -> EndedTaskRuns {
+    /// Only the runs of this task definition. The last call of `definition` or `name` counts.
+    pub fn definition<In, T, E>(
+        self,
+        definition: DefinitionRef<TaskRunRef<In, T, E>>,
+    ) -> EndedTaskRuns {
         unimplemented!("API design crate")
     }
     /// Only the runs of the task with this registered name.
@@ -1235,8 +1241,8 @@ pub struct OpenWorkflowRuns {
 }
 
 impl OpenWorkflowRuns {
-    /// Only the runs of this workflow definition: its version.
-    pub fn definition<R>(self, definition: DefinitionRef<R>) -> OpenWorkflowRuns {
+    /// Only the runs of this workflow definition: its version. The last call of `definition` or `name` counts.
+    pub fn definition<W: WorkflowRef>(self, definition: DefinitionRef<W>) -> OpenWorkflowRuns {
         unimplemented!("API design crate")
     }
     /// Only the runs of the workflow with this registered name: every version.
@@ -1266,8 +1272,8 @@ pub struct EndedWorkflowRuns {
 }
 
 impl EndedWorkflowRuns {
-    /// Only the runs of this workflow definition: its version.
-    pub fn definition<R>(self, definition: DefinitionRef<R>) -> EndedWorkflowRuns {
+    /// Only the runs of this workflow definition: its version. The last call of `definition` or `name` counts.
+    pub fn definition<W: WorkflowRef>(self, definition: DefinitionRef<W>) -> EndedWorkflowRuns {
         unimplemented!("API design crate")
     }
     /// Only the runs of the workflow with this registered name: every version.
@@ -1297,8 +1303,11 @@ pub struct QuarantinedWorkflowRuns {
 }
 
 impl QuarantinedWorkflowRuns {
-    /// Only the runs of this workflow definition: its version.
-    pub fn definition<R>(self, definition: DefinitionRef<R>) -> QuarantinedWorkflowRuns {
+    /// Only the runs of this workflow definition: its version. The last call of `definition` or `name` counts.
+    pub fn definition<W: WorkflowRef>(
+        self,
+        definition: DefinitionRef<W>,
+    ) -> QuarantinedWorkflowRuns {
         unimplemented!("API design crate")
     }
     /// Only the runs of the workflow with this registered name: every version.
