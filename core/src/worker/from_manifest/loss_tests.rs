@@ -359,6 +359,15 @@ async fn a_claimed_wake_up_that_no_seat_holds_is_released_when_the_listener_reco
     worker.stop().await;
 }
 
+/// The bytes of the reply of the replaced-wake-up probe for `run`, which began
+/// no wake-up: the run, then the length of an empty column (-1). Leaked: a fault
+/// rule keeps its needle.
+fn first_probe_reply_of(run: Uuid) -> &'static [u8] {
+    let mut bytes = run.as_bytes().to_vec();
+    bytes.extend_from_slice(&(-1_i32).to_be_bytes());
+    Box::leak(bytes.into_boxed_slice())
+}
+
 /// A wake-up claim whose replaced-wake-up probe loses its reply after the
 /// claim committed is not stranded: the worker releases or reconciles the
 /// claimed entry on the same healthy connection path, and a later claim
@@ -380,12 +389,15 @@ async fn a_transient_probe_failure_after_a_wake_up_claim_does_not_strand_the_wak
     let run = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
     worker
         .proxy
-        .arm(WireFaultRule::ResetOnNextReplyContaining(b"seat_ends"));
+        .arm(WireFaultRule::ResetOnNextReplyContaining(
+            first_probe_reply_of(run),
+        ));
     pause_the_default_queue(&worker.database, false).await;
 
     let detail = tokio::time::timeout(Duration::from_secs(10), ended_workflow_run(&pool, run))
         .await
         .expect("a transient probe failure after a wake-up claim does not strand the run");
+    assert_eq!(worker.proxy.fired().0, 1, "one probe lost its reply");
     assert_eq!(detail.run.state, WorkflowRunState::Completed);
     pool.close();
     worker.stop().await;
