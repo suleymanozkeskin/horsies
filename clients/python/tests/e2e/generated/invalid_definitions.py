@@ -31,6 +31,7 @@ from horsies import (
     AsyncWorkflowContext,
     Attempt,
     BuiltInCode,
+    DatabaseStepResult,
     EndHook,
     Execution,
     GraphBuilder,
@@ -403,7 +404,7 @@ def end_hook_input_of_another_type() -> Extra:
 
 def end_hook_target_is_a_database_step() -> Extra:
     @horsies.database_step_task('inv_step', timeout=TASK_TIMEOUT, retry=Retry.none())
-    async def step(tx: AsyncCallerTransaction, ended: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+    async def step(tx: AsyncCallerTransaction, ended: RunEndHookInput[int, int, object]) -> DatabaseStepResult[None]:
         _ = (tx, ended)
         return Ok(None)
 
@@ -726,7 +727,7 @@ def schedule_name_listed_twice() -> Extra:
 
 def schedule_of_a_database_step() -> Extra:
     @horsies.database_step_task('inv_step', timeout=TASK_TIMEOUT, retry=Retry.none())
-    async def step(tx: AsyncCallerTransaction, value: int) -> TaskResult[None]:
+    async def step(tx: AsyncCallerTransaction, value: int) -> DatabaseStepResult[None]:
         _ = (tx, value)
         return Ok(None)
 

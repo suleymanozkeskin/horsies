@@ -167,11 +167,10 @@ async def _sum_outcomes_task(attempt: horsies.AsyncAttempt, data: _OutcomeSumIn)
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.none(),
 )
-async def _db_step_add(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[int]:
-    rows = await tx.connection.execute('SELECT $1::int + 100', (x,))
-    # SAFETY: the executed SELECT on a plain connection returns its rows as a list of tuples
-    rows_list = cast('list[tuple[object, ...]]', rows)
-    assert len(rows_list) == 1
+async def _db_step_add(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.DatabaseStepResult[int]:
+    answer = await tx.connection.execute('SELECT $1::int + 100', (x,))
+    rows_list = answer.rows
+    assert len(rows_list) == answer.row_count == 1
     # SAFETY: the one row of `SELECT $1::int + 100` holds one int column
     value = cast('int', rows_list[0][0])
     return horsies.Ok(int(value))
@@ -269,11 +268,9 @@ _ROLLED_BACK_DB_STEP_IDS: list[str] = []
 )
 async def _db_step_caller_ops(
     tx: horsies.AsyncCallerTransaction, data: _DbTxCallIn
-) -> horsies.TaskResult[_DbTxCallOut, _PermErr]:
-    rows = await tx.connection.execute('SELECT 1', ())
-    # SAFETY: the executed SELECT on a plain connection returns its rows as a list with one row
-    rows_list = cast('list[tuple[object, ...]]', rows)
-    assert len(rows_list) == 1
+) -> horsies.DatabaseStepResult[_DbTxCallOut, _PermErr]:
+    answer = await tx.connection.execute('SELECT 1', ())
+    assert answer.rows == ((1,),)
     sent = await tx.send(_double_task, 17)
     assert isinstance(sent, horsies.SentOnCommit), f'tx.send failed: {sent}'
     sent_id = sent.run.id.to_text()
@@ -891,7 +888,7 @@ class _DbSignalIn:
 )
 async def _db_step_signal_ops(
     tx: horsies.AsyncCallerTransaction, data: _DbSignalIn
-) -> horsies.TaskResult[str, _PermErr]:
+) -> horsies.DatabaseStepResult[str, _PermErr]:
     parent = horsies.WorkflowRunId.parse(data.parent)
     assert isinstance(parent, horsies.Ok), parent
     held = await tx.signal(_parent_flow.ref(parent.value), _ApproveSignal(reviewer='dbstep-signal'), match_key=data.key)
