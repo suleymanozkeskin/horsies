@@ -18,8 +18,9 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 
 | Path | Ceiling | The statements |
 |------|---------|----------------|
-| Send of one item with no key | 11 | `BEGIN`; the clock and the settings; the period ranges; their admission; the task registration; the attempt route; the route priority; the task run row with its feed event; the attempt queue row; the route notices owed; `COMMIT` |
-| Send of one item with a key | 12 | The send with no key, and the statement that takes the key |
+| Send of 1 to 1,000 items by an app: no run limit, at most one item with a key, and that key is new | 1 | One statement in autocommit: it admits the period ranges, and writes the route priority, the key, the task run row with its feed event, the attempt queue row and the route notices owed |
+| Every other send, of one item with no key and no run limit | 11 | `BEGIN`; the clock and the settings; the period ranges; their admission; the task registration; the attempt route; the route priority; the task run row with its feed event; the attempt queue row; the route notices owed; `COMMIT` |
+| Every other send, of one item with a key and no run limit | 12 | The send in the row above, and the statement that takes the key |
 | Claim, queues and cluster with no permit pool | 1 | One statement in autocommit: it locks the live worker row and claims the due attempts |
 | Claim, one queue with a permit pool | 5 | A statement that finds the pool and claims nothing; `BEGIN`; the pools with their first free stripes; the take; `COMMIT` |
 | Input read before the begin of an attempt | 1 | One statement on the leaf of the retention class and the period |
@@ -127,6 +128,6 @@ Source: `core/src/core/defaults.rs`.
 
 ## Deployment Consequences
 
-- Each send takes up to 11 round trips (12 with a key) and each end takes up to 5. Run workers and producers close to PostgreSQL.
+- A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes up to 5. Run workers and producers close to PostgreSQL.
 - A worker listens for notices on a session URL: see [Broker Connections](/horsies/configuration/broker-connections/).
 - A capped queue takes 5 round trips for each claim and an uncapped queue takes 1. A cap costs round trips.
