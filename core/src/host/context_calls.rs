@@ -50,8 +50,8 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurableSleepRequest,
-    DurableStepOutcome, DurableTaskRequest, InlineStepBodyError, InlineStepConfig,
-    InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot, StartedChild,
+    DurableStepOutcome, DurableTaskBatch, DurableTaskRequest, InlineStepBodyError,
+    InlineStepConfig, InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot, StartedChild,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::SignalSendRequest;
@@ -63,6 +63,8 @@ use crate::workflow_engine::start::WorkflowStartItem;
 pub enum ContextCall {
     RunStep(DurableTaskRequest),
     StartStep(DurableTaskRequest),
+    /// Starts one queued step of the same task for each item, in item order.
+    StartSteps(DurableTaskBatch),
     AwaitStep(DurableHandle),
     /// Runs the registered task body `task_name` as an inline step.
     RunInlineStep(InlineStepCall),
@@ -135,6 +137,7 @@ impl ContextCall {
         match self {
             Self::RunStep(_) => ContextCallName::RunStep,
             Self::StartStep(_) => ContextCallName::StartStep,
+            Self::StartSteps(_) => ContextCallName::StartSteps,
             Self::AwaitStep(_) => ContextCallName::AwaitStep,
             Self::RunInlineStep(_) => ContextCallName::RunInlineStep,
             Self::RunDatabaseStep(_) => ContextCallName::RunDatabaseStep,
@@ -171,6 +174,8 @@ pub enum ContextAnswer {
     Done,
     StepOutcome(DurableStepOutcome),
     Handle(DurableHandle),
+    /// One handle for each item of the call, in item order.
+    Handles(Vec<DurableHandle>),
     ChildStarted(StartedChild),
     /// The rows or the failure of a database step statement.
     StepStatement(StepStatementOutcome),
@@ -235,6 +240,7 @@ pub(crate) fn execute(
             )),
             ContextCall::RunStep(r) => context.run_task(r).await.map(ContextAnswer::StepOutcome),
             ContextCall::StartStep(r) => context.start_task(r).await.map(ContextAnswer::Handle),
+            ContextCall::StartSteps(b) => context.start_tasks(b).await.map(ContextAnswer::Handles),
             ContextCall::AwaitStep(h) => context.await_step(h).map(ContextAnswer::StepOutcome),
             ContextCall::RunChild(r) => context.run_child(r).await.map(ContextAnswer::StepOutcome),
             ContextCall::StartChild(r) => {
@@ -479,6 +485,15 @@ impl DurableContextHandle {
         request: DurableTaskRequest,
     ) -> Result<DurableHandle, DurableBodyError> {
         typed_call!(self, ContextCall::StartStep(request), Handle)
+    }
+
+    /// Starts one queued step for each item of `batch` and answers their handles, in item
+    /// order.
+    pub async fn start_steps(
+        &self,
+        batch: DurableTaskBatch,
+    ) -> Result<Vec<DurableHandle>, DurableBodyError> {
+        typed_call!(self, ContextCall::StartSteps(batch), Handles)
     }
 
     /// Waits for the end of a started step.

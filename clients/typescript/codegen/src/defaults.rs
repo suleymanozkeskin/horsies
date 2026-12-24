@@ -12,8 +12,8 @@ use horsies_core::client::CLIENT_DEFAULTS;
 use horsies_core::events::EVENT_CONTRACT_VERSION;
 use horsies_core::frame_protocol::PROTOCOL_VERSION;
 use horsies_core::host::{
-    GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM, GRAPH_BLUEPRINT_DATA_VERSION, GRAPH_JOIN_TREE_MAX_DEPTH,
-    GRAPH_JOIN_TREE_MAX_NODES,
+    BATCH_ITEM_MAXIMUM, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM, GRAPH_BLUEPRINT_DATA_VERSION,
+    GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES,
 };
 use horsies_core::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
 use horsies_core::operations::wire::WIRE_META_MAXIMUM;
@@ -216,6 +216,7 @@ fn core_bound_sections() -> Vec<String> {
         int_const("MAX_VALUE_JSON_DEPTH", MAX_VALUE_JSON_DEPTH as i128),
         int_const("KEY_TEXT_PLAIN_MAXIMUM", KEY_TEXT_PLAIN_MAXIMUM as i128),
         int_const("MATCH_KEY_PLAIN_MAXIMUM", MATCH_KEY_PLAIN_MAXIMUM as i128),
+        int_const("BATCH_ITEM_MAXIMUM", BATCH_ITEM_MAXIMUM as i128),
         int_const(
             "GRAPH_BLUEPRINT_DATA_VERSION",
             i128::from(GRAPH_BLUEPRINT_DATA_VERSION),

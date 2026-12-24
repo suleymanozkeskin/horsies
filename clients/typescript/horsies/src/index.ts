@@ -868,6 +868,7 @@ export type {
   StepFacts,
   StepHasNoRun,
   StepHasRun,
+  StepItem,
   StepOpen,
   StepReleased,
   StepRun,

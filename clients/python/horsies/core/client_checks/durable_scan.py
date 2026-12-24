@@ -157,7 +157,7 @@ def _undeclared_observed_runs(
     return found
 
 
-_STEP_METHODS: Final[frozenset[str]] = frozenset({'run_step', 'start_step', 'run_inline_step', 'run_database_step'})
+_STEP_METHODS: Final[frozenset[str]] = frozenset({'run_step', 'start_step', 'start_steps', 'run_inline_step', 'run_database_step'})
 _CHILD_METHODS: Final[frozenset[str]] = frozenset({'run_child', 'start_child'})
 
 _OBSERVING_METHODS: Final[frozenset[str]] = frozenset({'state', 'published'})

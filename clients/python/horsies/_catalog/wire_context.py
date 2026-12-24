@@ -23,6 +23,8 @@ __all__ = [
     'decode_ctx_run_step_answer',
     'encode_ctx_start_step',
     'decode_ctx_start_step_answer',
+    'encode_ctx_start_steps',
+    'decode_ctx_start_steps_answer',
     'encode_ctx_await_step',
     'decode_ctx_await_step_answer',
     'encode_ctx_run_inline_step',
@@ -104,6 +106,18 @@ __all__ = [
     'CtxStartStepReqDeadline',
     'CtxStartStepReq',
     'CtxStartStepAns',
+    'CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd',
+    'CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline',
+    'CtxStartStepsReqItemsItemEndHooksItemTaskDeadline',
+    'CtxStartStepsReqItemsItemEndHooksItemTask',
+    'CtxStartStepsReqItemsItemEndHooksItemWorkflowVersion',
+    'CtxStartStepsReqItemsItemEndHooksItem',
+    'CtxStartStepsReqItemsItemDeadlineAt',
+    'CtxStartStepsReqItemsItemDeadlineAfterDue',
+    'CtxStartStepsReqItemsItemDeadline',
+    'CtxStartStepsReqItemsItem',
+    'CtxStartStepsReq',
+    'CtxStartStepsAnsItem',
     'CtxAwaitStepReqHandle',
     'CtxAwaitStepReq',
     'CtxAwaitStepAnsSucceeded',
@@ -1122,6 +1136,27 @@ type CtxRunStepAns = CtxRunStepAnsSucceeded | CtxRunStepAnsFailed | CtxRunStepAn
 
 
 class CtxStartStepAns(WireRecord):
+    step_seq: int
+    kind: Literal['QUEUED_TASK', 'INLINE_TASK', 'DATABASE_TASK', 'CHILD_WORKFLOW', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'SIGNAL_REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FIRST', 'WAIT_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN_NODE', 'SEND', 'START']
+    task_run_id: uuid.UUID | None = None
+    child_workflow_run_id: uuid.UUID | None = None
+
+
+class CtxStartStepsReqItemsItem(WireRecord):
+    plain_input: bytes
+    priority_override: int | None = None
+    limit_key: bytes | None = None
+    end_hooks: Sequence[CtxRunStepReqEndHooksItem]
+    deadline: CtxRunStepReqDeadline | None = None
+
+
+class CtxStartStepsReq(WireRecord):
+    task_name: str
+    items: Sequence[CtxStartStepsReqItemsItem]
+    items_after: int
+
+
+class CtxStartStepsAnsItem(WireRecord):
     step_seq: int
     kind: Literal['QUEUED_TASK', 'INLINE_TASK', 'DATABASE_TASK', 'CHILD_WORKFLOW', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'SIGNAL_REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FIRST', 'WAIT_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN_NODE', 'SEND', 'START']
     task_run_id: uuid.UUID | None = None
@@ -3047,6 +3082,15 @@ CtxStartStepReqDeadlineAt = CtxRunStepReqDeadlineAt
 CtxStartStepReqDeadlineAfterDue = CtxRunStepReqDeadlineAfterDue
 CtxStartStepReqDeadline = CtxRunStepReqDeadline
 CtxStartStepReq = CtxRunStepReq
+CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
+CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
+CtxStartStepsReqItemsItemEndHooksItemTaskDeadline = CtxRunStepReqEndHooksItemTaskDeadline
+CtxStartStepsReqItemsItemEndHooksItemTask = CtxRunStepReqEndHooksItemTask
+CtxStartStepsReqItemsItemEndHooksItemWorkflowVersion = CtxRunStepReqEndHooksItemWorkflowVersion
+CtxStartStepsReqItemsItemEndHooksItem = CtxRunStepReqEndHooksItem
+CtxStartStepsReqItemsItemDeadlineAt = CtxRunStepReqDeadlineAt
+CtxStartStepsReqItemsItemDeadlineAfterDue = CtxRunStepReqDeadlineAfterDue
+CtxStartStepsReqItemsItemDeadline = CtxRunStepReqDeadline
 CtxAwaitStepAnsSucceeded = CtxRunStepAnsSucceeded
 CtxAwaitStepAnsFailed = CtxRunStepAnsFailed
 CtxAwaitStepAnsCancelled = CtxRunStepAnsCancelled
@@ -3769,6 +3813,49 @@ def _dec_CtxStartStepAns(raw: object, dec: WireDecoder) -> CtxStartStepAns:
     raw_v = obj.get('child_workflow_run_id')
     f_child_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'CtxStartStepAns.child_workflow_run_id')
     return CtxStartStepAns(
+        step_seq=f_step_seq,
+        kind=f_kind,
+        task_run_id=f_task_run_id,
+        child_workflow_run_id=f_child_workflow_run_id,
+    )
+
+
+def _enc_CtxStartStepsReqItemsItem(val: CtxStartStepsReqItemsItem, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['plain_input'] = enc.slot(val.plain_input)
+    if (v := val.priority_override) is not None:
+        obj['priority_override'] = v
+    if (v := val.limit_key) is not None:
+        obj['limit_key'] = enc.slot(v)
+    obj['end_hooks'] = [_enc_CtxRunStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
+    if (v := val.deadline) is not None:
+        obj['deadline'] = _enc_CtxRunStepReqDeadline(v, enc)
+    return obj
+
+
+def _enc_CtxStartStepsReq(val: CtxStartStepsReq, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['task_name'] = val.task_name
+    obj['items'] = [_enc_CtxStartStepsReqItemsItem(item_0, enc) for item_0 in val.items]
+    obj['items_after'] = val.items_after
+    return obj
+
+
+def _dec_CtxStartStepsAnsItem(raw: object, dec: WireDecoder) -> CtxStartStepsAnsItem:
+    obj = dec.expect_dict(raw, 'CtxStartStepsAnsItem')
+    if 'step_seq' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member CtxStartStepsAnsItem.step_seq'))
+    raw_v = obj['step_seq']
+    f_step_seq = dec.expect_int(raw_v, 'CtxStartStepsAnsItem.step_seq')
+    if 'kind' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member CtxStartStepsAnsItem.kind'))
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'QUEUED_TASK\', \'INLINE_TASK\', \'DATABASE_TASK\', \'CHILD_WORKFLOW\', \'SLEEP\', \'SIGNAL_WAIT\', \'RECORDED_COMMAND\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'SIGNAL_REPLY\', \'RECORDED_READ\', \'SIGNAL_OR_START\', \'WAIT_FIRST\', \'WAIT_ALL\', \'STOP_STEPS\', \'SIGNAL\', \'JOIN_NODE\', \'SEND\', \'START\']', dec.expect_choice(raw_v, ('QUEUED_TASK', 'INLINE_TASK', 'DATABASE_TASK', 'CHILD_WORKFLOW', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'SIGNAL_REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FIRST', 'WAIT_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN_NODE', 'SEND', 'START',), 'CtxStartStepsAnsItem.kind'))
+    raw_v = obj.get('task_run_id')
+    f_task_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'CtxStartStepsAnsItem.task_run_id')
+    raw_v = obj.get('child_workflow_run_id')
+    f_child_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'CtxStartStepsAnsItem.child_workflow_run_id')
+    return CtxStartStepsAnsItem(
         step_seq=f_step_seq,
         kind=f_kind,
         task_run_id=f_task_run_id,
@@ -9053,6 +9140,19 @@ def decode_ctx_start_step_answer(meta: bytes, values: bytes) -> CtxStartStepAns:
     raw_answer = decode_answer_envelope(meta)
     dec = WireDecoder(values, 'ctx.start_step.answer')
     return _dec_CtxStartStepAns(raw_answer, dec)
+
+
+def encode_ctx_start_steps(request: CtxStartStepsReq) -> tuple[bytes, bytes]:
+    enc = WireEncoder()
+    meta_obj = _enc_CtxStartStepsReq(request, enc)
+    meta_obj['call'] = 'start_steps'
+    return enc.finish(meta_obj)
+
+
+def decode_ctx_start_steps_answer(meta: bytes, values: bytes) -> tuple[CtxStartStepsAnsItem, ...]:
+    raw_answer = decode_answer_envelope(meta)
+    dec = WireDecoder(values, 'ctx.start_steps.answer')
+    return tuple(_dec_CtxStartStepsAnsItem(item_0, dec) for item_0 in dec.expect_list(raw_answer, 'ctx.start_steps.answer'))
 
 
 def encode_ctx_await_step(request: CtxAwaitStepReq) -> tuple[bytes, bytes]:

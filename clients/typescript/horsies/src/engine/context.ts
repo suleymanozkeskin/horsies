@@ -2,7 +2,7 @@
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
 import { BuiltInCode } from "../_catalog/catalog.ts";
-import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
+import { BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { contextTrace } from "./trace_context.ts";
 import { runLimitOrRefusal, stepLimitKey } from "./run_limit_key.ts";
 import {
@@ -30,6 +30,7 @@ import {
   decodeCtxStartAnswer,
   decodeCtxStartChildAnswer,
   decodeCtxStartStepAnswer,
+  decodeCtxStartStepsAnswer,
   decodeCtxStopStepsAnswer,
   decodeCtxUnanswered,
   decodeCtxWaitAllAnswer,
@@ -57,6 +58,7 @@ import {
   encodeCtxStart,
   encodeCtxStartChild,
   encodeCtxStartStep,
+  encodeCtxStartSteps,
   encodeCtxStopSteps,
   encodeCtxWaitAll,
   encodeCtxWaitFirst,
@@ -206,6 +208,7 @@ import type {
   SignalOrStartOptions,
   Sixth,
   StartOptions,
+  StepItem,
   StepOptions,
   TakesReply,
   Third,
@@ -2336,6 +2339,47 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       def._signature.output as Schema<unknown>,
       def._signature.errors ?? [],
     );
+  }
+
+  async startSteps<I, O, E>(
+    task: TaskDefinition<I, O, E>,
+    items: readonly StepItem<I, O, E>[],
+  ): Promise<readonly Pending<StepOutcome<O, E>>[]> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const def = task as TaskDefinitionInternal<I, O, E>;
+
+    // Every item is encoded before the first call: one that does not encode is a defect that starts no step.
+    const encoded = items.map((item, index) => ({
+      plainInput: encodedOrDefect(encodeSchemaBytes(def._signature.input, item.input), "ctx.startSteps", `the input of item ${index}`),
+      priorityOverride: item.priority ?? null,
+      limitKey: stepLimitKey(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
+      endHooks: encodeEndHooks(item.endHooks),
+      deadline: encodeStepDeadline(item.deadline),
+    }));
+
+    const pending: Pending<StepOutcome<O, E>>[] = [];
+    let start = 0;
+
+    // A list that the core refuses (empty, or too long) goes to it as it is.
+    do {
+      const end = start + BATCH_ITEM_MAXIMUM;
+      const call = encodeCtxStartSteps({ taskName: def.name, items: encoded.slice(start, end), itemsAfter: Math.max(0, encoded.length - end) });
+
+      for (const ans of await this.#dispatch(call, decodeCtxStartStepsAnswer, "SEND")) {
+        pending.push(
+          this.#makePending<StepOutcome<O, E>>(
+            ans,
+            // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+            def._signature.output as Schema<unknown>,
+            def._signature.errors ?? [],
+          ),
+        );
+      }
+
+      start = end;
+    } while (start < encoded.length);
+
+    return pending;
   }
 
   async runInlineStep<I, O, E>(
