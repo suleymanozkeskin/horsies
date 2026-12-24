@@ -55,7 +55,8 @@ fn start_args(name: &str, item: Value) -> Value {
 }
 
 fn signal(payload: Value) -> Value {
-    let mut signal = json!({ "name": APPROVAL });
+    let mut signal =
+        json!({ "name": APPROVAL, "match_key": { "declared": "NOT_TAKEN", "key": null } });
     signal["payload"] = payload;
     signal
 }

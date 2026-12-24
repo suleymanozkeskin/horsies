@@ -38,12 +38,12 @@ fn group_of(events: &[PackedEvent]) -> Vec<u8> {
 }
 
 #[test]
-fn all_nine_kinds_round_trip_through_their_packed_bytes_in_order() {
+fn every_kind_round_trips_through_their_packed_bytes_in_order() {
     let events: Vec<PackedEvent> = FeedEventKind::ALL
         .iter()
         .map(|kind| sample(*kind))
         .collect();
-    let decoded = decode_group(&group_of(&events), 9).expect("a group of nine events");
+    let decoded = decode_group(&group_of(&events), 10).expect("a group of ten events");
     assert_eq!(decoded, events);
     for kind in FeedEventKind::ALL {
         assert_eq!(FeedEventKind::from_db_code(kind.to_db_code()), Some(kind));
@@ -54,7 +54,7 @@ fn all_nine_kinds_round_trip_through_their_packed_bytes_in_order() {
         None,
         "the code 6 is retired"
     );
-    assert_eq!(FeedEventKind::from_db_code(11), None);
+    assert_eq!(FeedEventKind::from_db_code(12), None);
 }
 
 #[test]
