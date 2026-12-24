@@ -136,7 +136,10 @@ impl DatabaseStepTask for SampleDatabaseStep {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
     }
-    async fn run(_tx: &mut CallerTransaction<'_>, input: i64) -> Result<i64, SampleFailure> {
+    async fn run(
+        _tx: &mut CallerTransaction<'_>,
+        input: i64,
+    ) -> Result<i64, DatabaseStepStop<SampleFailure>> {
         Ok(input)
     }
 }

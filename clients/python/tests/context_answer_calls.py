@@ -43,7 +43,7 @@ _STARTED_CHILD: Final = uuid.UUID('0192f6b0-0000-7000-8000-0000000000d2')
 
 
 @horsies.database_step_task('sample_database_step', timeout=timedelta(seconds=10))
-async def sample_database_step(tx: horsies.AsyncCallerTransaction[Any], value: int) -> horsies.TaskResult[int, SampleError]:
+async def sample_database_step(tx: horsies.AsyncCallerTransaction[Any], value: int) -> horsies.DatabaseStepResult[int, SampleError]:
     _ = tx
     return horsies.Ok(value)
 

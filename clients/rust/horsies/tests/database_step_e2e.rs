@@ -7,11 +7,11 @@
 use std::time::Duration;
 
 use horsies::{
-    BlockingDatabaseStepSpec, BlockingDatabaseStepTask, CallerConnection, CallerStatementCause,
-    CallerTransaction, DatabaseStepSpec, DatabaseStepTask, Definitions, DurableFunction,
-    DurableFunctionSpec, Execution, HorsiesError, NoError, Retry, RunStop, StepError, Task,
-    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, TransactionSendReason, WaitAnswer,
-    WorkflowContext, blocking,
+    BlockingDatabaseStepSpec, BlockingDatabaseStepTask, CallerStatementCause, CallerTransaction,
+    DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, HorsiesError, NoError, Retry, RunStop, StepEndReason,
+    StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, TransactionSendReason,
+    WaitAnswer, WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +101,10 @@ impl DatabaseStepTask for Ledger {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, input: String) -> Result<String, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         let connection = tx.connection();
         connection
             .execute("DROP TABLE IF EXISTS step_notes", &[])
@@ -117,12 +120,12 @@ impl DatabaseStepTask for Ledger {
         let inserted = connection
             .execute(
                 "INSERT INTO step_notes VALUES ($1::int, $2::text)",
-                &["7", &input],
+                &[7.into(), input.as_str().into()],
             )
             .await
             .expect("insert");
         let rows = connection
-            .query("SELECT id, note FROM step_notes", &[])
+            .execute("SELECT id, note FROM step_notes", &[])
             .await
             .expect("select");
         let refused = connection.execute("COMMIT", &[]).await;
@@ -144,7 +147,7 @@ impl DatabaseStepTask for Ledger {
             )])
             .await;
         assert!(keyed.is_ok(), "keyed batch is deferred: {keyed:?}");
-        Ok(format!("{inserted}|{rows:?}"))
+        Ok(format!("{:?}|{:?}", inserted.row_count, rows.rows))
     }
 }
 
@@ -176,13 +179,17 @@ impl BlockingDatabaseStepTask for BlockingLedger {
     fn spec() -> BlockingDatabaseStepSpec<Self> {
         BlockingDatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
     }
-    fn run(tx: &mut blocking::CallerTransaction<'_>, input: String) -> Result<String, NoError> {
+    fn run(
+        tx: &mut blocking::CallerTransaction<'_>,
+        input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         let connection = tx.connection();
-        let rows = blocking::CallerConnection::query(connection, "SELECT $1::int + 1", &["41"])
+        let answer = connection
+            .execute("SELECT $1 + 1", &[41.into()])
             .expect("select");
         let sent = tx.send(Echo::call(format!("blocking:{input}")));
         assert!(sent.is_ok(), "send in the step transaction: {sent:?}");
-        Ok(format!("{rows:?}"))
+        Ok(format!("{:?}", answer.rows))
     }
 }
 
@@ -222,15 +229,18 @@ impl DatabaseStepTask for GoesOn {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, input: String) -> Result<String, GoesOnErr> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        input: String,
+    ) -> Result<String, DatabaseStepStop<GoesOnErr>> {
         let refused = tx.send(Echo::call(input).priority(0)).await;
         assert!(
             matches!(refused, Err(TransactionSendReason::InvalidCall(_))),
             "{refused:?}"
         );
         let statement = match tx.connection().execute("SELECT 1", &[]).await {
-            Ok(count) => format!("ran:{count}"),
-            Err(error) => error.sqlstate,
+            Ok(answer) => format!("ran:{answer:?}"),
+            Err(error) => format!("{:?}", error.cause),
         };
         let call = match tx.send(Echo::call("later".to_owned())).await {
             Err(TransactionSendReason::CallerTransactionFailed(failed)) => {
@@ -243,6 +253,53 @@ impl DatabaseStepTask for GoesOn {
         };
         Err(GoesOnErr::GaveUp {
             seen: vec![statement, call],
+        }
+        .into())
+    }
+}
+
+/// A step that gives back the refusal of its send with `?`, after a write of its own.
+struct ReturnsTheRefusal;
+
+impl DatabaseStepTask for ReturnsTheRefusal {
+    const NAME: &'static str = "step_returns_the_refusal";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
+    }
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
+        tx.send(Echo::call(input).priority(0)).await?;
+        Ok("sent".to_owned())
+    }
+}
+
+struct RefusalFlow;
+
+#[horsies::workflow]
+impl DurableFunction for RefusalFlow {
+    const NAME: &'static str = "step_refusal_flow";
+    const VERSION: u16 = 1;
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
+        let ended = ctx.run_database_step(ReturnsTheRefusal::call(input)).await;
+        let Err(StepError::NotCompleted(not_completed)) = ended else {
+            return Ok(format!("{ended:?}"));
+        };
+        Ok(match not_completed.reason {
+            StepEndReason::FailedOutcomeReturned(returned) => {
+                format!("{:?}|{}", returned.cause, returned.detail)
+            }
+            other => format!("{other:?}"),
         })
     }
 }
@@ -274,6 +331,8 @@ fn defs() -> Definitions {
         .durable_function::<Flow>()
         .blocking_database_step_task::<BlockingLedger>()
         .durable_function::<BlockingFlow>()
+        .database_step_task::<ReturnsTheRefusal>()
+        .durable_function::<RefusalFlow>()
         .database_step_task::<GoesOn>()
         .durable_function::<GoesOnFlow>()
 }
@@ -310,7 +369,7 @@ async fn a_step_body_runs_statements_and_sends_in_its_transaction() {
         },
     )
     .await;
-    assert_eq!(output.expect("scope"), "1|[[Some(\"7\"), Some(\"hi\")]]");
+    assert_eq!(output.expect("scope"), "Some(1)|[[Int64(7), Text(\"hi\")]]");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -352,7 +411,28 @@ async fn a_blocking_step_body_runs_statements_and_sends_in_its_transaction() {
         },
     )
     .await;
-    assert_eq!(output.expect("scope"), "[[Some(\"42\")]]");
+    assert_eq!(output.expect("scope"), "[[Int64(42)]]");
+}
+
+/// `tx.send(..).await?` ends the step with the code of a returned failed outcome, as in Python and TypeScript.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_returns_the_refusal_of_its_call_ends_failed_outcome_returned() {
+    let database = ScratchDatabase::create("step_refusal");
+    let output: Result<String, TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let started = started(
+                runtime.app().start(RefusalFlow::call("x".to_owned())).await,
+                "start",
+            );
+            Ok(output_of_flow(runtime, &started.run).await)
+        },
+    )
+    .await;
+    let output = output.expect("scope");
+    assert!(output.starts_with("FailedOutcome("), "{output}");
+    assert!(output.contains("NotSent"), "{output}");
 }
 
 /// The body knows why its transaction can only roll back, so the error that it declares stays the end of the step: a
@@ -381,5 +461,11 @@ async fn a_step_that_goes_on_after_a_call_that_the_client_refused_ends_with_its_
         },
     )
     .await;
-    assert_eq!(seen.expect("scope"), ["25P02", "already aborted"]);
+    assert_eq!(
+        seen.expect("scope"),
+        [
+            "RefusedByHorsies { code: TransactionAborted }",
+            "already aborted"
+        ]
+    );
 }

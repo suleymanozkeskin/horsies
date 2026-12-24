@@ -18,7 +18,6 @@ from typing import Final, LiteralString, Never, assert_never
 
 import horsies
 
-from horsies.core.caller_tx import DatabaseStepFailed, StepDbError
 from tests import environment
 from tests.e2e.body_ends_cases import Beside, BodyKind, Case, ChildAfter, Does, SeatKind, Stop, Then, seat_of
 from tests.e2e.body_ends_lines import BETWEEN_TWO_LINES, LineWriter, Mark, lines_of
@@ -459,7 +458,7 @@ async def _send_a_statement(tx: horsies.AsyncCallerTransaction, work: Work, line
 
 
 @horsies.database_step_task('be_database_step', timeout=TIMEOUT, retry=RETRIES)
-async def database_step(tx: horsies.AsyncCallerTransaction, work: Work) -> horsies.TaskResult[int]:
+async def database_step(tx: horsies.AsyncCallerTransaction, work: Work) -> horsies.DatabaseStepResult[int]:
     """The first body sends its one statement after its timeout: it must be refused. A later body sends its statement in time."""
     lines = work.first_line_of_the_next_body()
     if lines.number > 1:
@@ -471,7 +470,7 @@ async def database_step(tx: horsies.AsyncCallerTransaction, work: Work) -> horsi
                 await lines.run_on_for(TIMEOUT.total_seconds() + A_MOMENT)
                 try:
                     await _send_a_statement(tx, work, lines)
-                except (StepDbError, DatabaseStepFailed):
+                except horsies.DatabaseStatementFailed:
                     lines.is_stopped(Mark.REFUSED)
                 await lines.run_on_for(GOES_ON_FOR)
                 return horsies.Ok(lines.number)

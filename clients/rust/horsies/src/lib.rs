@@ -241,6 +241,7 @@ mod registry;
 mod run_filters;
 mod run_ops;
 mod runs;
+mod sql_values;
 mod state_map;
 mod step_connection;
 mod surfaces;
@@ -325,6 +326,7 @@ pub use outcomes::*;
 pub use reasons::*;
 pub use run_filters::*;
 pub use runs::*;
+pub use sql_values::*;
 pub use testing::*;
 
 mod panics;

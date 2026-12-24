@@ -188,6 +188,7 @@ __all__ = [
     'CtxStepStatementAnsFailed',
     'CtxStepStatementAnsRefusedRefusalNoOpenStep',
     'CtxStepStatementAnsRefusedRefusalTransactionControl',
+    'CtxStepStatementAnsRefusedRefusalTransactionAborted',
     'CtxStepStatementAnsRefusedRefusalAnswerTooLarge',
     'CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported',
     'CtxStepStatementAnsRefusedRefusal',
@@ -1345,6 +1346,10 @@ class CtxStepStatementAnsRefusedRefusalTransactionControl(WireRecord):
     word: str
 
 
+class CtxStepStatementAnsRefusedRefusalTransactionAborted(WireRecord):
+    pass
+
+
 class CtxStepStatementAnsRefusedRefusalAnswerTooLarge(WireRecord):
     rows: int
 
@@ -1354,7 +1359,7 @@ class CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported(WireRecord):
     type_name: str
 
 
-type CtxStepStatementAnsRefusedRefusal = CtxStepStatementAnsRefusedRefusalNoOpenStep | CtxStepStatementAnsRefusedRefusalTransactionControl | CtxStepStatementAnsRefusedRefusalAnswerTooLarge | CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported
+type CtxStepStatementAnsRefusedRefusal = CtxStepStatementAnsRefusedRefusalNoOpenStep | CtxStepStatementAnsRefusedRefusalTransactionControl | CtxStepStatementAnsRefusedRefusalTransactionAborted | CtxStepStatementAnsRefusedRefusalAnswerTooLarge | CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported
 
 
 class CtxStepStatementAnsRefused(WireRecord):
@@ -4289,6 +4294,11 @@ def _dec_CtxStepStatementAnsRefusedRefusalTransactionControl(raw: object, dec: W
     )
 
 
+def _dec_CtxStepStatementAnsRefusedRefusalTransactionAborted(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalTransactionAborted:
+    _ = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalTransactionAborted')
+    return CtxStepStatementAnsRefusedRefusalTransactionAborted()
+
+
 def _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalAnswerTooLarge:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalAnswerTooLarge')
     if 'rows' not in obj:
@@ -4323,6 +4333,8 @@ def _dec_CtxStepStatementAnsRefusedRefusal(raw: object, dec: WireDecoder) -> Ctx
         return _dec_CtxStepStatementAnsRefusedRefusalNoOpenStep(obj, dec)
     elif tag_val == 'transaction_control':
         return _dec_CtxStepStatementAnsRefusedRefusalTransactionControl(obj, dec)
+    elif tag_val == 'transaction_aborted':
+        return _dec_CtxStepStatementAnsRefusedRefusalTransactionAborted(obj, dec)
     elif tag_val == 'answer_too_large':
         return _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(obj, dec)
     elif tag_val == 'column_type_not_supported':

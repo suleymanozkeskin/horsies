@@ -691,7 +691,7 @@ class AsyncNoWaitApp:
 
 
 @final
-class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
+class AsyncCallerTransaction[C: AsyncDbConnection = AsyncStepConnection]:
 
     """Calls written in an open caller transaction on the horsies database. A failed call leaves the transaction able
     only to roll back; the commit of the caller decides, so there is no `Maybe...`. An unkeyed send, an unkeyed send

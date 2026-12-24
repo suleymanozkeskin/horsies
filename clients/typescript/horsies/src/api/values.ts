@@ -170,6 +170,8 @@ import { RunFilter as engine_RunFilter } from "../engine/subsurfaces.ts";
 import { Horsies as engine_Horsies } from "../engine/app.ts";
 import { TestRuntime as engine_TestRuntime } from "../engine/test_runtime.ts";
 
+export { DatabaseStatementFailed } from "../statement_failure.ts";
+
 export { HorsiesDefect } from "../engine/results.ts";
 
 export const Duration: T.DurationApi = engine_Duration;
