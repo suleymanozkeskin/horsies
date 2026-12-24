@@ -335,8 +335,8 @@ pub async fn run_deadline_pass(
         let end_row = one_row(end_rows, &END_EXPIRED_TASK_RUN)?;
         let write_status: String = column(&end_row, &END_EXPIRED_TASK_RUN, "write_status")?;
 
-        if write_status == "APPLIED" {
-            match place {
+        match write_status.as_str() {
+            "APPLIED" => match place {
                 TaskDeadlinePlace::WaitingForLimitPlace => {
                     report.expired_waiting_for_limit_place += 1;
                 }
@@ -346,9 +346,17 @@ pub async fn run_deadline_pass(
                 TaskDeadlinePlace::BeforeAttempt => {
                     report.expired_before_attempt += 1;
                 }
+            },
+            "ALREADY_APPLIED" | "LOST_CLAIM" | "SOURCE_STATE_CONFLICT" | "TASK_ABSENT" => {
+                report.skipped += 1;
             }
-        } else {
-            report.skipped += 1;
+            other => {
+                return Err(RowDecodeError::Shape {
+                    statement: END_EXPIRED_TASK_RUN.name(),
+                    reason: format!("the end of task run {task_run_id} answered {other:?}"),
+                }
+                .into());
+            }
         }
     }
 
