@@ -895,3 +895,30 @@ pub(crate) use resolve::check_start_items;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod linear_batch_tests {
+    use super::*;
+    use crate::test_support::queue_plans::{assert_linear_in_the_batch, BatchStatement};
+
+    #[tokio::test]
+    async fn the_key_statements_of_a_batch_of_starts_are_linear() {
+        assert_linear_in_the_batch(
+            "",
+            &["horsies_idempotency_keys"],
+            &[
+                BatchStatement {
+                    name: INSERT_IDEMPOTENCY_KEYS.name(),
+                    sql: INSERT_IDEMPOTENCY_KEYS.sql(),
+                    members: &["u"],
+                },
+                BatchStatement {
+                    name: MOVE_EXPIRED_KEYS.name(),
+                    sql: MOVE_EXPIRED_KEYS.sql(),
+                    members: &["u"],
+                },
+            ],
+        )
+        .await;
+    }
+}
