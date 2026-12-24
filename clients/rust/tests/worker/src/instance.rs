@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use horsies::{
-    AppDatabase, Config, Database, IsolatedProcesses, Queue, RelayWake, Scheduler,
+    AppDatabase, Cap, Config, Database, IsolatedProcesses, Queue, RelayWake, Scheduler,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker,
     WorkflowPolicy,
 };

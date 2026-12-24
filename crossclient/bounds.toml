@@ -141,7 +141,7 @@ uses = [
 [[bound]]
 name = "WRITTEN_ARGUMENT_MAXIMUM"
 value = 80
-unit = "characters"
+unit = "count"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "The characters of an argument that the detail of a check problem shows. A larger number makes the line of the report longer; the place of the problem names the call in any case."
