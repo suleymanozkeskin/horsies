@@ -2074,10 +2074,15 @@ async fn a_claimed_row_of_a_class_outside_the_check_is_refused_and_stays_waiting
     let client = crate::test_support::connect(fx.pool.url()).await;
     let route = default_isolated_route(&fx, &client).await;
     let task = send_plain(&fx, "plain_task", br#"{"n":1}"#).await;
+    crate::test_support::broken_rows::lift_checks(
+        &client,
+        "horsies_claim_routes",
+        &["horsies_claim_routes_mode_known"],
+    )
+    .await;
     client
         .batch_execute(
-            "ALTER TABLE horsies.horsies_claim_routes DROP CONSTRAINT horsies_claim_routes_mode_known; \
-             UPDATE horsies.horsies_claim_routes SET execution_mode = 9 WHERE route_id = (SELECT route_id \
+            "UPDATE horsies.horsies_claim_routes SET execution_mode = 9 WHERE route_id = (SELECT route_id \
              FROM horsies.horsies_attempt_queue LIMIT 1)",
         )
         .await
