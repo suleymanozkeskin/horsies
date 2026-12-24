@@ -1,0 +1,165 @@
+//! What a process remembers of the registry for its sends: the defaults of a task, the
+//! priority of a queue, and the id of a retention class.
+//!
+//! A registration can change the first two at any time, so a remembered value is only a
+//! guess. The statement that writes a send compares it with the registry rows
+//! ([`super::send_in_one_statement`]) and writes nothing when it differs. Then the caller
+//! forgets the value ([`SendDefaultsCache::forget`]) and reads the registry. No other
+//! path may use a remembered default.
+//!
+//! The id of a retention class never changes. An absent row is never remembered: the
+//! next registration can write it. So the size is bounded by the rows of the registry.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::broker::registries::{RetentionFamily, RetentionKind};
+
+/// What the registry gives a send for the facts that the call leaves out: the
+/// attempts of the task, the priority of the queue that the task is
+/// registered on, the priorities of the queues that the items name, and the
+/// task's registered retention class (if any).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TaskSendDefaults {
+    /// The stored options that `max_attempts` comes from.
+    pub(crate) options_id: i32,
+    pub(crate) max_attempts: i16,
+    pub(crate) task_queue_priority: i16,
+    pub(crate) named_queues: HashMap<String, i16>,
+    pub(crate) retention_class_id: Option<i16>,
+}
+
+impl TaskSendDefaults {
+    /// The priority of a run that names `queue` and `priority`: its own
+    /// priority, or the priority of its queue. `queue` must be a queue that
+    /// the read of these defaults named.
+    pub(crate) fn priority_of(&self, queue: Option<&str>, priority: Option<i16>) -> i16 {
+        priority.unwrap_or_else(|| self.queue_priority(queue))
+    }
+
+    /// The priority of `queue`, or of the queue of the task.
+    pub(crate) fn queue_priority(&self, queue: Option<&str>) -> i16 {
+        queue
+            .and_then(|queue| self.named_queues.get(queue).copied())
+            .unwrap_or(self.task_queue_priority)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Remembered {
+    /// The defaults of each task, with no named queue.
+    tasks: HashMap<String, TaskSendDefaults>,
+    queue_priorities: HashMap<String, i16>,
+    classes: HashMap<(i16, i16, Option<i16>), i16>,
+}
+
+/// The registry facts that the sends of one pool remember.
+#[derive(Debug, Default)]
+pub(crate) struct SendDefaultsCache {
+    remembered: Mutex<Remembered>,
+}
+
+impl SendDefaultsCache {
+    fn lock(&self) -> MutexGuard<'_, Remembered> {
+        self.remembered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The defaults of `task_name` with the priorities of `queues`, when every one of
+    /// them is remembered.
+    pub(crate) fn find(&self, task_name: &str, queues: &[&str]) -> Option<TaskSendDefaults> {
+        let remembered = self.lock();
+        let mut defaults = remembered.tasks.get(task_name)?.clone();
+        for queue in queues {
+            let priority = remembered.queue_priorities.get(*queue).copied()?;
+            let _earlier: Option<i16> = defaults.named_queues.insert((*queue).to_owned(), priority);
+        }
+        Some(defaults)
+    }
+
+    /// Keeps `defaults`, which a read of the registry just gave for `task_name`.
+    pub(crate) fn remember(&self, task_name: &str, defaults: &TaskSendDefaults) {
+        let mut remembered = self.lock();
+        remembered
+            .queue_priorities
+            .extend(defaults.named_queues.clone());
+        let task = TaskSendDefaults {
+            named_queues: HashMap::new(),
+            ..defaults.clone()
+        };
+        let _earlier: Option<TaskSendDefaults> =
+            remembered.tasks.insert(task_name.to_owned(), task);
+    }
+
+    /// Forgets the defaults of `task_name` and the priority of every queue.
+    pub(crate) fn forget(&self, task_name: &str) {
+        let mut remembered = self.lock();
+        let _known: Option<TaskSendDefaults> = remembered.tasks.remove(task_name);
+        remembered.queue_priorities.clear();
+    }
+
+    /// The id of the retention class `kind` of `family`, when a read found it.
+    pub(crate) fn class(&self, family: RetentionFamily, kind: RetentionKind) -> Option<i16> {
+        let key = (family.as_i16(), kind.code(), kind.period_days());
+        self.lock().classes.get(&key).copied()
+    }
+
+    /// Keeps the id `class_id` of the retention class `kind` of `family`.
+    pub(crate) fn remember_class(
+        &self,
+        family: RetentionFamily,
+        kind: RetentionKind,
+        class_id: i16,
+    ) {
+        let key = (family.as_i16(), kind.code(), kind.period_days());
+        let _same: Option<i16> = self.lock().classes.insert(key, class_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults(queues: &[(&str, i16)]) -> TaskSendDefaults {
+        TaskSendDefaults {
+            options_id: 3,
+            max_attempts: 2,
+            task_queue_priority: 40,
+            named_queues: queues
+                .iter()
+                .map(|(queue, priority)| ((*queue).to_owned(), *priority))
+                .collect(),
+            retention_class_id: Some(1),
+        }
+    }
+
+    #[test]
+    fn the_defaults_are_found_only_with_every_named_queue() {
+        let cache = SendDefaultsCache::default();
+        assert_eq!(cache.find("t", &[]), None);
+        cache.remember("t", &defaults(&[("fast", 5)]));
+        assert_eq!(cache.find("t", &[]), Some(defaults(&[])));
+        assert_eq!(cache.find("t", &["fast"]), Some(defaults(&[("fast", 5)])));
+        assert_eq!(cache.find("t", &["fast", "slow"]), None);
+        cache.forget("t");
+        assert_eq!(cache.find("t", &[]), None);
+    }
+
+    #[test]
+    fn a_priority_is_the_own_one_or_the_one_of_the_queue() {
+        let known = defaults(&[("fast", 5)]);
+        assert_eq!(known.priority_of(Some("fast"), Some(9)), 9);
+        assert_eq!(known.priority_of(Some("fast"), None), 5);
+        assert_eq!(known.priority_of(None, None), 40);
+    }
+}

@@ -15,6 +15,7 @@
 )]
 
 pub mod convert;
+pub(crate) mod made_with;
 pub mod refusals;
 pub mod rerun;
 pub mod send;
