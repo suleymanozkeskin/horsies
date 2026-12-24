@@ -161,7 +161,7 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     [
         pytest.param(LiveCheckPassed(installation='id', short_samples=()), cli_mod.EXIT_OK, id='live_ok'),
         pytest.param(
-            LiveCheckReport(problems=(), findings=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id', short_samples=()),
+            LiveCheckReport(problems=(), findings=(ConfigProblem(code=CheckProblemCode.SYNCHRONOUS_REPLICATION_OFF, severity='FINDING', subject=CheckSubject(text='db'), detail='warn', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id', short_samples=()),
             cli_mod.EXIT_FINDINGS,
             id='live_warning_only_findings',
         ),

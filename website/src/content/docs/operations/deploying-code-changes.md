@@ -54,7 +54,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
-| `SYNCHRONOUS_REPLICATION_OFF`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND` | FINDING | Settings of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
+| `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 
 The live check cannot see one conflict, because it depends on the workers that serve at the time of the start. A worker start is refused with `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD` when the runs of a run limit would wait for each other, through the workflow versions of this build and the ones that another live worker serves. The detail names the cycle. Stop the workers of the other build first, or drop one limit or one wait.
@@ -73,9 +73,6 @@ The command exits with 2 when it prints a problem and with 1 when it prints find
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
   --> no source: a setting of the database server
   = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
-[FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
-  --> no source: a setting of the database server
-  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
 
 ### The Samples of Stored Values
