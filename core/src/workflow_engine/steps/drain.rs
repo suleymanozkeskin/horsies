@@ -249,8 +249,7 @@ fn cancelled_by_the_ending(ctx: &SliceContext<'_>, task_run_id: Uuid) -> EndTask
             error_message: Some("workflow run ending".to_owned()),
             error_data: None,
         },
-        key_digest: None,
-        key_digest_known: true,
+        key: crate::broker::terminalization::RunKey::NoKey,
     }
 }
 

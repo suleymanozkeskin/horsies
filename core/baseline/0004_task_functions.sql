@@ -1203,8 +1203,9 @@ BEGIN
     del AS (
         DELETE FROM horsies_attempt_queue q
         USING inp
-        WHERE q.task_run_id = ANY(p_task_run_ids)
-          AND q.task_run_id = inp.task_run_id
+        -- A lookup in the primary key for each item: an array of one element is an index condition and no join
+        -- condition, so no plan compares every entry with every item.
+        WHERE q.task_run_id = ANY(ARRAY[inp.task_run_id])
           AND inp.direct_invocation IS NULL
           AND (
               (inp.ended_by IN (1, 2)
@@ -1254,7 +1255,25 @@ BEGIN
             q.stop_cause,
             q.retention_class_id,
             q.queue_stripe,
-            q.cluster_stripe
+            q.cluster_stripe,
+            inp.ord AS item_ord,
+            inp.ended_by AS item_ended_by,
+            inp.outcome AS item_outcome,
+            inp.ended_how AS item_ended_how,
+            inp.exit_kind AS item_exit_kind,
+            inp.exit_value AS item_exit_value,
+            inp.error_code_id AS item_error_code_id,
+            inp.error_message AS item_error_message,
+            inp.result AS item_result,
+            inp.error_data AS item_error_data,
+            inp.do_retry AS item_do_retry,
+            inp.retry_delay AS item_retry_delay,
+            inp.retry_route_id AS item_retry_route_id,
+            inp.next_suspect_count AS item_next_suspect_count,
+            inp.key_digest AS item_key_digest,
+            inp.lookup_key_digest AS item_lookup_key_digest,
+            inp.max_attempts AS item_max_attempts,
+            inp.run_goes_on AS item_run_goes_on
     ),
     classified AS (
         SELECT
@@ -1280,40 +1299,43 @@ BEGIN
             d.retention_class_id,
             d.queue_stripe,
             d.cluster_stripe,
-            inp.ord,
-            inp.ended_by AS req_ended_by,
-            inp.outcome AS req_outcome,
-            inp.ended_how,
-            inp.exit_kind,
-            inp.exit_value,
-            inp.error_code_id AS req_error_code_id,
-            ec_cancel.error_code_id AS cancel_error_code_id,
-            inp.error_message AS req_error_message,
-            inp.result AS req_result,
-            inp.error_data AS req_error_data,
-            inp.retry_delay,
-            coalesce(inp.retry_route_id, d.route_id) AS next_route_id,
-            coalesce(inp.next_suspect_count, d.suspect_count) AS next_suspect_count,
-            inp.key_digest AS req_key_digest,
+            d.item_ord AS ord,
+            d.item_ended_by AS req_ended_by,
+            d.item_outcome AS req_outcome,
+            d.item_ended_how AS ended_how,
+            d.item_exit_kind AS exit_kind,
+            d.item_exit_value AS exit_value,
+            d.item_error_code_id AS req_error_code_id,
+            CASE
+                WHEN d.state = 5 THEN ec_cancel.error_code_id
+                WHEN d.item_outcome = 1 THEN NULL
+                ELSE d.item_error_code_id
+            END AS final_error_code_id,
+            d.item_error_message AS req_error_message,
+            d.item_result AS req_result,
+            d.item_error_data AS req_error_data,
+            d.item_retry_delay AS retry_delay,
+            coalesce(d.item_retry_route_id, d.route_id) AS next_route_id,
+            coalesce(d.item_next_suspect_count, d.suspect_count) AS next_suspect_count,
+            d.item_key_digest AS req_key_digest,
             -- the origins that may hold an idempotency key (horsies_task_runs_key_by_origin)
             -- An end for an unreadable record (9) gives its key: the record is not read here.
-            (inp.lookup_key_digest AND d.origin IN (1, 3, 7, 8) AND inp.ended_by <> 9) AS lookup_key_digest,
+            (d.item_lookup_key_digest AND d.origin IN (1, 3, 7, 8) AND d.item_ended_by <> 9) AS lookup_key_digest,
             (d.state IN (3, 5)) AS has_attempt,
             CASE WHEN d.state IN (3, 5) THEN greatest(v_now, d.begun_at) ELSE v_now END AS final_ended_at,
             (
-                inp.do_retry IS TRUE
-                AND inp.ended_by IN (1, 2)
+                d.item_do_retry IS TRUE
+                AND d.item_ended_by IN (1, 2)
                 AND d.state = 3
-                AND coalesce(inp.ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint)
-                AND inp.run_goes_on
-                AND d.attempt < least(coalesce(inp.max_attempts, 1::smallint), 32767::smallint)
-                AND (d.deadline IS NULL OR (greatest(v_now, d.begun_at) + inp.retry_delay) < d.deadline)
+                AND coalesce(d.item_ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint)
+                AND d.item_run_goes_on
+                AND d.attempt < least(coalesce(d.item_max_attempts, 1::smallint), 32767::smallint)
+                AND (d.deadline IS NULL OR (greatest(v_now, d.begun_at) + d.item_retry_delay) < d.deadline)
             ) AS will_retry,
-            CASE WHEN d.state = 5 THEN 3::smallint ELSE inp.outcome END AS final_outcome,
-            CASE WHEN d.state = 5 THEN d.stop_cause ELSE inp.ended_by END AS final_ended_by,
+            CASE WHEN d.state = 5 THEN 3::smallint ELSE d.item_outcome END AS final_outcome,
+            CASE WHEN d.state = 5 THEN d.stop_cause ELSE d.item_ended_by END AS final_ended_by,
             false AS is_direct
         FROM del d
-        JOIN inp ON inp.task_run_id = d.task_run_id
         LEFT JOIN horsies_error_codes ec_cancel
           ON d.state = 5
          AND ec_cancel.code = CASE WHEN d.stop_cause = 7 THEN 'CANCELLED_BY_RUN' ELSE 'TASK_CANCELLED' END
@@ -1348,7 +1370,7 @@ BEGIN
             inp.exit_kind,
             inp.exit_value,
             inp.error_code_id AS req_error_code_id,
-            NULL::integer AS cancel_error_code_id,
+            CASE WHEN inp.outcome = 1 THEN NULL ELSE inp.error_code_id END AS final_error_code_id,
             inp.error_message AS req_error_message,
             inp.result AS req_result,
             inp.error_data AS req_error_data,
@@ -1443,11 +1465,7 @@ BEGIN
             CASE WHEN c.has_attempt THEN c.begun_at END,
             CASE WHEN c.has_attempt THEN c.claim_generation END,
             CASE WHEN c.has_attempt THEN c.worker_id END,
-            CASE
-                WHEN c.state = 5 THEN c.cancel_error_code_id
-                WHEN c.final_outcome = 1 THEN NULL
-                ELSE c.req_error_code_id
-            END,
+            c.final_error_code_id,
             CASE WHEN c.has_attempt THEN c.exit_value END,
             c.task_name_id,
             CASE WHEN c.has_attempt THEN c.attempt END,
@@ -1464,8 +1482,9 @@ BEGIN
         FROM classified c
         WHERE NOT c.will_retry
         ORDER BY c.task_run_id
-        RETURNING task_run_id, ended_at, outcome, ended_by, error_code_id
     ),
+    -- The events come from the rows that `ended` inserts. A join of the two parts would compare every end with every
+    -- item.
     end_feed AS (
         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
         SELECT
@@ -1475,19 +1494,19 @@ BEGIN
             string_agg(
                 horsies_feed_event(
                     2::smallint,
-                    e.task_run_id,
+                    c.task_run_id,
                     c.workflow_run_id,
-                    e.outcome,
-                    e.ended_by,
-                    coalesce(e.error_code_id, 0)::bigint,
-                    e.ended_at,
+                    c.final_outcome,
+                    c.final_ended_by,
+                    coalesce(c.final_error_code_id, 0)::bigint,
+                    c.final_ended_at,
                     NULL::bytea,
                     NULL::text
                 ),
-                ''::bytea ORDER BY e.task_run_id
+                ''::bytea ORDER BY c.task_run_id
             )
-        FROM ended e
-        JOIN classified c ON c.task_run_id = e.task_run_id
+        FROM classified c
+        WHERE NOT c.will_retry
         HAVING count(*) > 0
     )
     SELECT
@@ -1518,14 +1537,7 @@ BEGIN
         array_agg(c.final_outcome ORDER BY c.task_run_id),
         array_agg(c.req_key_digest ORDER BY c.task_run_id),
         array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
-        array_agg(
-            CASE
-                WHEN c.state = 5 THEN c.cancel_error_code_id
-                WHEN c.final_outcome = 1 THEN NULL
-                ELSE c.req_error_code_id
-            END
-            ORDER BY c.task_run_id
-        ),
+        array_agg(c.final_error_code_id ORDER BY c.task_run_id),
         array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_message END ORDER BY c.task_run_id),
         array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_result END ORDER BY c.task_run_id),
         array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_data END ORDER BY c.task_run_id),
@@ -1971,8 +1983,7 @@ BEGIN
                     ) AS x(key_digest, subject_id, outcome, ended_at)
                     ORDER BY key_digest
                 ) u
-                WHERE k.key_digest = ANY(v_key_update_digests)
-                  AND k.key_digest = u.key_digest
+                WHERE k.key_digest = ANY(ARRAY[u.key_digest])
                   AND k.subject_id = u.subject_id
                   AND k.subject_kind = 1
                   AND k.state = 1;
@@ -2011,13 +2022,18 @@ BEGIN
             INSERT INTO horsies_run_change_notices (
                 target_id, noticed_at, value_name_id, target_kind, fact_kind
             )
-            SELECT DISTINCT w.target_id, u.ended_at, 0, 1::smallint, 1::smallint
-            FROM horsies_run_change_waiters w
-            JOIN unnest(v_ended_ids, v_ended_ats) AS u(task_run_id, ended_at)
-              ON u.task_run_id = w.target_id
-            WHERE w.target_id = ANY(v_ended_ids)
-              AND w.target_kind = 1
-              AND w.fact_kind = 1
+            SELECT u.task_run_id, u.ended_at, 0, 1::smallint, 1::smallint
+            FROM unnest(v_ended_ids, v_ended_ats) AS u(task_run_id, ended_at)
+            -- LIMIT keeps this a lookup for each ended task run. With EXISTS a plan can read the index by fact_kind
+            -- alone and compare every waiter with every ended task run.
+            CROSS JOIN LATERAL (
+                SELECT 1
+                FROM horsies_run_change_waiters w
+                WHERE w.target_id = u.task_run_id
+                  AND w.target_kind = 1
+                  AND w.fact_kind = 1
+                LIMIT 1
+            ) AS waited_for
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
             IF FOUND THEN
                 -- a worker delivers the ends to the runs that wait for them at once
@@ -2768,19 +2784,20 @@ BEGIN
     locked AS (
         SELECT q.task_run_id
         FROM horsies_attempt_queue q
+        -- a lookup in the primary key for each target, in the order of the targets
         JOIN targets t
-          ON t.task_run_id = q.task_run_id
-         AND t.claim_generation = q.claim_generation
+          ON q.task_run_id = ANY(ARRAY[t.task_run_id])
+         AND q.claim_generation = t.claim_generation
         WHERE q.worker_id = p_worker_id
           AND q.state = 2
-        ORDER BY q.task_run_id
+        ORDER BY t.task_run_id
         FOR UPDATE OF q
     ),
     updated AS (
         UPDATE horsies_attempt_queue q
         SET lease_until = greatest(v_now + p_lease, q.claimed_at + interval '1 microsecond')
         FROM locked l
-        WHERE q.task_run_id = l.task_run_id
+        WHERE q.task_run_id = ANY(ARRAY[l.task_run_id])
         RETURNING q.task_run_id
     )
     SELECT count(*)::integer INTO v_count FROM updated;
