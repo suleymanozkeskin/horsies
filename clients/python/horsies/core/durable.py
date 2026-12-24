@@ -13,7 +13,7 @@ import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
 from horsies._class_markers import signal_name_of
 from horsies._catalog import wire_context as wc
-from horsies._catalog.defaults import CLUSTER_STORED_VALUE_LIMIT_BYTES
+from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES
 from horsies._outcomes import (
     AnyOutcome,
     Applied,
@@ -155,6 +155,7 @@ if TYPE_CHECKING:
         _ChangeMember,
         SignalArrival,
         SignalReceived,
+        StepItem,
         WaitMember,
     )
     from horsies._definitions import (
@@ -468,11 +469,11 @@ def _handle_unanswered(
             assert_never(unans)
 
 
-def encode_step_deadline(deadline: Deadline | None) -> wc.CtxRunStepReqDeadline | None:
+def encode_step_deadline(deadline: Deadline | None, subject: str = 'ctx.run_step') -> wc.CtxRunStepReqDeadline | None:
     if deadline is None:
         return None
     scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-        'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'ctx.run_step') else 'BEFORE_EVERY_ATTEMPT'
+        'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, subject) else 'BEFORE_EVERY_ATTEMPT'
     )
     if isinstance(deadline._start_by, timedelta):
         return wc.CtxRunStepReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
@@ -1555,6 +1556,43 @@ class DurableContextEngine:
             deadline=encode_start_step_deadline(deadline),
         )
         return wc.encode_ctx_start_step(req)
+
+    # SAFETY: the items hold inputs of any type; `encoded_or_defect` refuses one that does not fit the input type of `task`.
+    def encode_start_steps(
+        self, task: Task[Any, Any, Any], items: Sequence[StepItem[Any]]
+    ) -> list[tuple[bytes, bytes]]:
+        """The calls that start `items` in their order, each with at most `BATCH_ITEM_MAXIMUM` of them. Every item is encoded
+        here, before the first call: one that does not encode is a defect that starts no step. A list that the core refuses
+        (empty, or too long) goes to it as it is."""
+        encoded = [
+            wc.CtxStartStepsReqItemsItem(
+                plain_input=encoded_or_defect(
+                    item._input, 'ctx.start_steps', f'the input of item {index}', declared=task._input_type
+                ),
+                priority_override=item._priority,
+                limit_key=_step_limit_key(task._run_limit, item._input, f'ctx.start_steps, item {index}'),
+                end_hooks=_encode_hooks_for(
+                    item._end_hooks,
+                    wc.CtxRunStepReqEndHooksItemTask,
+                    wc.CtxRunStepReqEndHooksItemWorkflowVersion,
+                    wc.CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd,
+                    wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
+                ),
+                deadline=encode_step_deadline(item._deadline, f'ctx.start_steps, item {index}'),
+            )
+            for index, item in enumerate(items)
+        ]
+        starts = range(0, len(encoded), BATCH_ITEM_MAXIMUM) or range(1)
+        return [
+            wc.encode_ctx_start_steps(
+                wc.CtxStartStepsReq(
+                    task_name=task.name,
+                    items=encoded[start : start + BATCH_ITEM_MAXIMUM],
+                    items_after=max(0, len(encoded) - start - BATCH_ITEM_MAXIMUM),
+                )
+            )
+            for start in starts
+        ]
 
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_inline_step(

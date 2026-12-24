@@ -423,6 +423,27 @@ def decode(m: bytes, v: bytes) -> Pending[StepOutcome[In, T]]:
 
 return await self._eng._call_async(meta, values, decode, call=CallName.SEND)
 '''.replace('StepOutcome[In, T]', 'StepOutcome[T, E]')
+BODIES[(_CTX, 'start_steps')] = '''\
+from horsies._context import Pending
+
+def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
+    return tuple(
+        Pending(
+            step_seq=ans.step_seq,
+            kind=ans.kind,
+            task_run_id=ans.task_run_id,
+            child_workflow_run_id=ans.child_workflow_run_id,
+            ok_type=task._ok_type,
+            error_map=task._error_map,
+        )
+        for ans in wc.decode_ctx_start_steps_answer(m, v)
+    )
+
+pending: list[Pending[StepOutcome[T, E]]] = []
+for meta, values in self._eng.encode_start_steps(task, items):
+    pending.extend(await self._eng._call_async(meta, values, decode, call=CallName.SEND))
+return tuple(pending)
+'''
 BODIES[(_CTX, 'run_child')] = '''\
 async def run_child(
     self,

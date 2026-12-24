@@ -151,7 +151,8 @@ pub const PURGE_VACUUM_ROW_THRESHOLD: u64 = 10_000;
 // Queues, batching, retries, delays & run limits
 // ---------------------------------------------------------------------------
 
-/// Maximum number of items in a single `send_batch` or `start_batch` request.
+/// Maximum number of items in a single `send_batch` or `start_batch` request, and in one
+/// `start_steps` call of a durable body to the core.
 pub const BATCH_ITEM_MAXIMUM: usize = 1_000;
 
 /// Maximum number of items returned per list page (`1..=1,000`).
@@ -248,6 +249,11 @@ pub const DEFAULT_MAX_STEPS_PER_SEGMENT: u32 = 1_000;
 
 /// Upper bound on `max_steps_per_segment` for durable workflows.
 pub const MAX_STEPS_PER_SEGMENT_MAXIMUM: u32 = 10_000;
+
+/// Maximum number of items in the list of a `start_steps`, over all its calls to the core.
+/// Source: each item is a step, and the whole list stands in one segment, so it can never be
+/// above [`MAX_STEPS_PER_SEGMENT_MAXIMUM`].
+pub const START_STEPS_ITEM_MAXIMUM: usize = MAX_STEPS_PER_SEGMENT_MAXIMUM as usize;
 
 /// Maximum number of members in a single `wait_all`, `wait_first`, or change-target list.
 pub const WAIT_MEMBER_MAXIMUM: usize = 10_000;
@@ -506,6 +512,7 @@ mod tests {
         assert_eq!(CLUSTER_WINDOW_MAX_DAYS, 1_825);
         assert_eq!(RUN_LIMIT_MAXIMUM, 10_000);
         assert_eq!(WAIT_MEMBER_MAXIMUM, 10_000);
+        assert_eq!(START_STEPS_ITEM_MAXIMUM, 10_000);
         assert_eq!(WORKFLOW_TREE_DEPTH_MAXIMUM, 32);
         assert_eq!(HOOKS_PER_SUBJECT_MAXIMUM, 8);
     }

@@ -61,9 +61,10 @@ enum Next {
     NewSegment,
 }
 
-const EVERY_NEXT: [Next; 23] = [
+const EVERY_NEXT: [Next; 24] = [
     Next::Work(WorkCall::RunStep),
     Next::Work(WorkCall::StartStep),
+    Next::Work(WorkCall::StartSteps),
     Next::Work(WorkCall::Inline),
     Next::Work(WorkCall::Database),
     Next::Work(WorkCall::Child),
