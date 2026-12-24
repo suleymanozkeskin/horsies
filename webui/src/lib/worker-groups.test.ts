@@ -35,12 +35,13 @@ describe('the workers of the fleet', () => {
   });
 
   it('have the seats of each mode, and the busy ones from the moment of the queues', () => {
+    // One of the two async child processes is being replaced, so the snapshot has one.
     const [child] = snapshot.children;
-    const children = (['SHARED_ASYNC', 'SHARED_ASYNC', 'SHARED_THREAD', 'SHARED_THREAD'] as const).map((mode, pid) => ({ ...child!, mode, pid }));
+    const children = [{ ...child!, mode: 'SHARED_ASYNC' as const, pid: 1 }];
     const own: Worker = { ...first, worker_id: 7, snapshot: { ...snapshot, seats: { isolated: 2, shared_async: 40, shared_thread: 3, down: 0 }, children } };
     const modes = modeSeats(own, fleetNow);
     expect(modes).toEqual([
-      { execution: 'ISOLATED', seats: 2, split: null, busy: 0 },
+      { execution: 'ISOLATED', seats: 2, split: { processes: 2, each: 1 }, busy: 0 },
       { execution: 'SHARED_ASYNC', seats: 40, split: { processes: 2, each: 20 }, busy: 2 },
       { execution: 'SHARED_THREAD', seats: 3, split: null, busy: 0 },
     ]);

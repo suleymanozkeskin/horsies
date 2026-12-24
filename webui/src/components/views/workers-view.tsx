@@ -14,13 +14,15 @@ import { ModeStrip } from '@/components/views/fleet-strip';
 import { QueuesPanel, type ServedBy } from '@/components/views/queues-panel';
 import { NoRows, ReadPart } from '@/components/views/read-states';
 import { Key } from '@/components/views/shared';
-import { COMPACT_COLUMNS, HealthMarks, LivenessDot, WorkerCard, WorkerLine, WorkerName, type LightOf } from '@/components/views/worker-card';
+import { BEAT_HINT, COMPACT_COLUMNS, HealthMarks, LivenessDot, MEMORY_HINT, WorkerCard, WorkerLine, WorkerName, type LightOf } from '@/components/views/worker-card';
+import { ENDED_KEY, UP_KEY } from '@/components/views/worker-liveness';
 import { useFleet } from '@/hooks/use-fleet';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
 import { formatMilliseconds, formatRelative } from '@/lib/format-duration';
 import { modesOfQueue } from '@/lib/queue-load';
+import { readClock, type ReadClock } from '@/lib/read-clock';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { instantMs } from '@/lib/time-text';
 import { cn } from '@/lib/utils';
@@ -42,15 +44,19 @@ type Form = (typeof FORMS)[number];
 const FORM_KEY = 'horsies-workers-form';
 
 /** The workers with trouble first, then by id. */
-const troubleFirst = (workers: readonly Worker[], nowMs: number): Worker[] =>
-  [...workers].sort((a, b) => Number(healthMarks(b, nowMs).length > 0) - Number(healthMarks(a, nowMs).length > 0) || a.worker_id - b.worker_id);
+const troubleFirst = (workers: readonly Worker[], clock: ReadClock): Worker[] =>
+  [...workers].sort((a, b) => Number(healthMarks(b, clock).length > 0) - Number(healthMarks(a, clock).length > 0) || a.worker_id - b.worker_id);
 
 function CompactHead(): ReactNode {
   return (
-    <div className={cn(COMPACT_COLUMNS, 'h-5 text-11 text-muted-foreground')} aria-hidden>
+    <div className={cn(COMPACT_COLUMNS, 'h-5 text-11 text-muted-foreground')}>
       <span>worker</span>
-      <span className="text-right">beat</span>
-      <span className="text-right">memory</span>
+      <Hint text={BEAT_HINT} className="text-right">
+        beat
+      </Hint>
+      <Hint text={MEMORY_HINT} className="text-right">
+        memory
+      </Hint>
       {EXECUTIONS.map(execution => (
         <span key={execution} className="px-1">
           {MODE_WORDS[execution]}
@@ -65,14 +71,14 @@ interface GroupProps {
   profile: Profile;
   form: Form;
   fleet: Fleet | undefined;
-  nowMs: number;
+  clock: ReadClock;
   lightOf: LightOf;
 }
 
-function ProfileGroup({ profile, form, fleet, nowMs, lightOf }: GroupProps): ReactNode {
+function ProfileGroup({ profile, form, fleet, clock, lightOf }: GroupProps): ReactNode {
   const { busy, seats } = seatUse(profile.workers.flatMap(worker => modeSeats(worker, fleet)));
   const count = profile.workers.length;
-  const workers = troubleFirst(profile.workers, nowMs);
+  const workers = troubleFirst(profile.workers, clock);
   return (
     <section className="flex flex-col gap-1.5" aria-label={`Profile ${profile.name}`}>
       <div className="flex flex-wrap items-baseline gap-x-3">
@@ -82,12 +88,12 @@ function ProfileGroup({ profile, form, fleet, nowMs, lightOf }: GroupProps): Rea
             {count.toLocaleString('en-US')} {count === 1 ? 'worker' : 'workers'}, {busy ?? '?'} of {seats.toLocaleString('en-US')} seats busy
           </span>
         </h2>
-        <HealthMarks marks={groupMarks(profile.workers, nowMs)} />
+        <HealthMarks marks={groupMarks(profile.workers, clock)} />
       </div>
       {form === 'cards' ? (
         <ul className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,40rem),1fr))]">
           {workers.map(worker => (
-            <WorkerCard key={worker.worker_id} worker={worker} fleet={fleet} nowMs={nowMs} lightOf={lightOf} />
+            <WorkerCard key={worker.worker_id} worker={worker} fleet={fleet} clock={clock} lightOf={lightOf} />
           ))}
         </ul>
       ) : (
@@ -95,7 +101,7 @@ function ProfileGroup({ profile, form, fleet, nowMs, lightOf }: GroupProps): Rea
           <CompactHead />
           <ul>
             {workers.map(worker => (
-              <WorkerLine key={worker.worker_id} worker={worker} fleet={fleet} nowMs={nowMs} lightOf={lightOf} />
+              <WorkerLine key={worker.worker_id} worker={worker} fleet={fleet} clock={clock} lightOf={lightOf} />
             ))}
           </ul>
         </div>
@@ -133,6 +139,7 @@ function EndedWorkers({ workers }: { workers: Worker[] }): ReactNode {
       <h2 className="text-sm font-semibold">
         <Hint text="A worker leaves this list a short time after its end.">Ended workers</Hint>
       </h2>
+      <Key items={ENDED_KEY} />
       <ul>
         {ended.slice(0, SHOWN_ENDED).map(({ worker, atMs }) => (
           <li key={worker.worker_id} className="flex items-center gap-2.5 border-t border-hairline py-1.5 text-xs">
@@ -140,7 +147,9 @@ function EndedWorkers({ workers }: { workers: Worker[] }): ReactNode {
             <WorkerName worker={worker} />
             {worker.liveness.kind}
             <span className="text-muted-foreground">{formatRelative(new Date(atMs).toISOString())}</span>
-            <span className="ml-auto font-mono text-muted-foreground tabular-nums">ran {formatMilliseconds(Math.max(atMs - instantMs(worker.started_at), 0))}</span>
+            <Hint text="The time from the start of the worker to its end." className="ml-auto font-mono text-muted-foreground tabular-nums">
+              ran {formatMilliseconds(Math.max(atMs - instantMs(worker.started_at), 0))}
+            </Hint>
           </li>
         ))}
       </ul>
@@ -183,12 +192,15 @@ export function WorkersView(): ReactNode {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-semibold">Workers</h1>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <Key items={SEATS_KEY} />
+            <Key items={[...UP_KEY, ...SEATS_KEY]} />
             <FormChoice form={form} onChange={setForm} />
           </div>
         </div>
         <ReadPart query={query}>
-          {() => (profiles.length === 0 ? <NoRows noun="no live worker" filter={null} /> : profiles.map(profile => <ProfileGroup key={profile.name} profile={profile} form={form} fleet={fleet} nowMs={nowMs} lightOf={lightOf} />))}
+          {({ database_time }) => {
+            const clock = readClock(database_time, query.dataUpdatedAt, nowMs);
+            return profiles.length === 0 ? <NoRows noun="no live worker" filter={null} /> : profiles.map(profile => <ProfileGroup key={profile.name} profile={profile} form={form} fleet={fleet} clock={clock} lightOf={lightOf} />);
+          }}
         </ReadPart>
       </div>
     </div>
