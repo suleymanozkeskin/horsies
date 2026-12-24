@@ -2217,15 +2217,16 @@ def test_the_fault_jobs_judge_reports_and_upload_them_per_profile() -> None:
     assert _needs(jobs['python-wheel']) == ['resolve']
 
 
-def test_fault_unit_checks_its_folders_collects_every_row_module_and_saves_its_cache() -> None:
+def test_fault_unit_checks_its_folders_collects_every_row_module_and_builds_nothing() -> None:
     steps = {step.get('id', step.get('name', '')): step for step in _workflow_jobs()['fault-unit']['steps']}
     assert 'group-verify-step.sh fault-folders --skipped' in steps['fault-folders']['run']
     assert 'faults/run' in steps['fault-folders']['run']
     assert '--collect-only' in steps['fault-collect-tier1']['run']
     assert '--collect-only' in steps['fault-collect-tier2']['run']
     assert 'faults/run --resolve-only' in steps['fault-resolve']['run']
-    cache = next(step for step in steps.values() if 'Swatinem/rust-cache' in str(step.get('uses', '')))
-    assert cache['with']['save-if'] is True
+    for step in steps.values():
+        assert 'Swatinem/rust-cache' not in str(step.get('uses', ''))
+        assert 'rustup' not in str(step.get('run', ''))
 
 
 def test_every_action_and_service_image_is_pinned() -> None:

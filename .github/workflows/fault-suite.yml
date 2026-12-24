@@ -39,6 +39,11 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      # Debug information as line tables only: the compile of the core with its
+      # tests then needs less memory (.github/scripts/add-swap.sh).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:18
@@ -95,6 +100,9 @@ jobs:
       - name: Resolve core manifest entries offline
         run: python3 faults/run --resolve-only --client core
 
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
+
       - name: Run core liveness and partition fault tests
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
@@ -122,6 +130,11 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      # Debug information as line tables only: the compile of the core with its
+      # tests then needs less memory (.github/scripts/add-swap.sh).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:18
@@ -172,6 +185,9 @@ jobs:
 
       - name: Resolve core manifest entries offline
         run: python3 faults/run --resolve-only --client core
+
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
 
       - name: Run core task-path wire fault tests
         env:
@@ -196,6 +212,11 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      # Debug information as line tables only: the compile of the core with its
+      # tests then needs less memory (.github/scripts/add-swap.sh).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:18
@@ -246,6 +267,9 @@ jobs:
 
       - name: Resolve core manifest entries offline
         run: python3 faults/run --resolve-only --client core
+
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
 
       - name: Run core wake-up wire fault tests and two-session race tests
         env:

@@ -43,6 +43,7 @@ pub use operation::{
     BuildContext, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation, WireOperation,
 };
 pub use read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+pub use run::AppCall;
 pub use schema::{OperationSchema, WireEntry};
 pub use shape::{ValueSlot, WireField, WireShape, WireType};
 pub use write::{WireOut, WriteWire};
@@ -81,19 +82,6 @@ pub struct WireCall {
     /// The value slots of the call, one after the other. The metadata names
     /// each slot by its offset and length; the schema fixes its kind.
     pub values: Vec<u8>,
-}
-
-impl WireCall {
-    /// Whether the call changes database state, from its operation.
-    ///
-    /// A metadata that is not a call of the app (a text that is not JSON, a
-    /// member that the shape does not have, an operation that the wire does
-    /// not know) raises the defect `CallShapeRefused`, as
-    /// [`ClientCore::run_wire`](crate::client::ClientCore::run_wire) does for
-    /// the same call.
-    pub fn kind(&self) -> WireCallKind {
-        run::wire_call_kind(&self.meta)
-    }
 }
 
 /// The reply of one call in its wire form.

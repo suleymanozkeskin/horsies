@@ -591,6 +591,13 @@ jobs:
           --out core/baseline/0002_compact_checks.sql
           --check
 
+      - name: Verify row rules baseline is up to date
+        run: >-
+          python3 tools/row-rules/generate.py
+          --schema core/baseline/0001_schema.sql
+          --out core/baseline/0002_row_rules.sql
+          --check
+
       - name: Check the workspace
         run: cargo check --workspace --all-targets
 
@@ -1073,28 +1080,15 @@ jobs:
     needs: [scope, python-wheel]
     if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
-    # The manifest names tests of the core with three sets of features, so this
-    # job compiles the core with its tests three times. It took 36 minutes with
-    # an empty build cache; the bound only ends a job that hangs.
-    timeout-minutes: 90
+    # It compiles nothing: the runner finds the Rust tests of the manifest in the
+    # source text. The job takes about 2 minutes; the bound ends a job that hangs.
+    timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      # See the job `rust`.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Cache Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -1115,9 +1109,6 @@ jobs:
 
       - name: Run fault runner and harness unit tests
         run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ faults/tier2/tests_unit/ -v --tb=short
-
-      - name: Add swap for the compile of the core tests
-        run: .github/scripts/add-swap.sh
 
       - name: Resolve every proof manifest entry
         run: uv run --no-sync python faults/run --resolve-only

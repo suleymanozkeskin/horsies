@@ -38,7 +38,7 @@ use crate::attempt::PyWireReply;
 use crate::bridge::blocking::{call_blocking_within, BlockingBound, SIGNAL_CHECK_SLICE};
 use crate::bridge::completion_queue::{call_async, call_service_async};
 use crate::bridge::service_run::{run_blocking, StopSignal};
-use crate::bridge::{guard, guarded_into_result, wire_call_kind, CallKind};
+use crate::bridge::{guard, guarded_into_result, read_app_call, CallKind};
 use crate::caller_tx::{
     run_blocking_statement_on_thread, AsyncPyCallerTransaction, BlockingPyCallerTransaction,
 };
@@ -224,9 +224,9 @@ impl CoreClient {
             meta: meta.to_vec(),
             values: values.to_vec(),
         };
-        let kind = wire_call_kind(py, CoreComponent::ClientHandle, &call)?;
+        let (call, kind) = read_app_call(py, CoreComponent::ClientHandle, call)?;
         call_async(py, core, "CoreClient.run_wire_async", kind, async move {
-            PyWireReply(Box::pin(client.run_wire(call, CallForm::Async)).await)
+            PyWireReply(Box::pin(client.run_app_call(call, CallForm::Async)).await)
         })
     }
 
@@ -247,7 +247,7 @@ impl CoreClient {
             meta: meta.to_vec(),
             values: values.to_vec(),
         };
-        let kind = wire_call_kind(py, CoreComponent::ClientHandle, &call)?;
+        let (call, kind) = read_app_call(py, CoreComponent::ClientHandle, call)?;
         call_blocking_within(
             py,
             core,
@@ -255,7 +255,9 @@ impl CoreClient {
             kind,
             BlockingBound::UntilTheOperationEnds,
             async move {
-                PyWireReply(Box::pin(client.run_wire(call, CallForm::BlockingOnOwnRuntime)).await)
+                PyWireReply(
+                    Box::pin(client.run_app_call(call, CallForm::BlockingOnOwnRuntime)).await,
+                )
             },
         )
     }

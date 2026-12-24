@@ -15,9 +15,10 @@
 use tokio_postgres::Client;
 
 use crate::catalog::SeatEndCode;
+use crate::test_support::schema_rules::rule_expression;
 use crate::test_support::TestDatabase;
 
-/// A table whose rows name a seat end.
+/// A table of the schema `horsies` whose rows name a seat end.
 struct SeatEndRows {
     table: &'static str,
     /// The CHECK of the codes of its rows.
@@ -30,19 +31,19 @@ struct SeatEndRows {
 
 const TABLES: [SeatEndRows; 3] = [
     SeatEndRows {
-        table: "horsies.horsies_task_run_ends",
+        table: "horsies_task_run_ends",
         codes: "horsies_task_run_ends_ended_how_known",
         exits: "horsies_task_run_ends_exit_by_seat_end",
         holds: SeatEndCode::is_attempt_code,
     },
     SeatEndRows {
-        table: "horsies.horsies_task_run_superseded_attempts",
+        table: "horsies_task_run_superseded_attempts",
         codes: "horsies_task_run_superseded_attempts_ended_how_known",
         exits: "horsies_task_run_superseded_attempts_exit_by_seat_end",
         holds: SeatEndCode::is_superseded_attempt_code,
     },
     SeatEndRows {
-        table: "horsies.horsies_workflow_run_wake_ups",
+        table: "horsies_workflow_run_wake_ups",
         codes: "horsies_workflow_run_wake_ups_how_known",
         exits: "horsies_workflow_run_wake_ups_exit_by_seat_end",
         holds: SeatEndCode::is_wake_up_code,
@@ -79,18 +80,11 @@ impl Exit {
     }
 }
 
-/// The codes that `constraint` of `table` allows in a row with the exit facts
-/// `exit`, of all codes from 0 to twice the length of the enum.
+/// The codes that the CHECK `constraint` of `horsies.<table>` allows in a row
+/// with the exit facts `exit`, of all codes from 0 to twice the length of the
+/// enum.
 async fn codes_allowed_by(client: &Client, table: &str, constraint: &str, exit: Exit) -> Vec<i16> {
-    let expression: String = client
-        .query_one(
-            "SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint \
-             WHERE conrelid = to_regclass($1) AND conname = $2 AND contype = 'c'",
-            &[&table, &constraint],
-        )
-        .await
-        .unwrap_or_else(|error| panic!("{table} has no CHECK {constraint}: {error}"))
-        .get(0);
+    let expression = rule_expression(client, table, constraint).await;
     let last_probed = i32::try_from(2 * SeatEndCode::ALL.len()).expect("a small number of codes");
     client
         .query(
