@@ -891,11 +891,11 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
       // The not-completed lists hold the runs that an operator can rerun: top-level runs. A failed child run and a failed
       // step task are not in them, and they are in the lists by end.
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedWorkflowRuns({ children: "LEFT_OUT", ends: NOT_COMPLETED_ENDS }))).map(workflowIdOf), [topOrder.id]));
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS }))).map(taskIdOf), [topTask.id]));
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS, task: prog.packItem }))).map(taskIdOf), [topTask.id]));
-      assert.deepEqual(await listed(H.RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS, task: "cmp01_seal_box" })), []);
-      assert.ok(!(await listed(H.RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS }))).map(taskIdOf).some((id) => invariants.isSameId(id, damaged.id)));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedWorkflowRuns({ children: "LEFT_OUT", ends: H.NOT_COMPLETED_ENDS }))).map(workflowIdOf), [topOrder.id]));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS }))).map(taskIdOf), [topTask.id]));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, task: prog.packItem }))).map(taskIdOf), [topTask.id]));
+      assert.deepEqual(await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, task: "cmp01_seal_box" })), []);
+      assert.ok(!(await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS }))).map(taskIdOf).some((id) => invariants.isSameId(id, damaged.id)));
       assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.taskRuns())).map(taskIdOf), [topTask.id]));
       assert.deepEqual(await listed(H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] })), []);
       assert.deepEqual(await listed(H.RunFilter.quarantinedWorkflowRuns()), []);
@@ -929,13 +929,13 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       // guarantee: E01p
       assert.ok(helpersH.sameIdSet(older, batchIds), `run list before a time: ${JSON.stringify(older.map((id) => id.toText()))}`);
       // guarantee: E01p
-      assert.deepEqual(await listed(H.RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS, before: betweenTheGroups })), [], "run list before a time");
+      assert.deepEqual(await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, before: betweenTheGroups })), [], "run list before a time");
       const later = await databaseTime(app);
 
       // guarantee: E01p
       assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.workflowRuns({ before: later }))).map(workflowIdOf), workflowIds), "run list before a time");
       // guarantee: E01p
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS, before: later }))).map(taskIdOf), [topTask.id]), "run list before a time");
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, before: later }))).map(taskIdOf), [topTask.id]), "run list before a time");
 
       // Ids that no run has: every read answers RunNotFound, never a retry.
       const absentGraph = unknownWorkflowRunRef();
