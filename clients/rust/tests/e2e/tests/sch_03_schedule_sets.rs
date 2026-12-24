@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use horsies::{Client, FireRefusalCode, Reason, ReasonCode, SendOutcome, WaitAnswer};
+use horsies::{Client, FireRefusalCode, Reason, ReasonCode, SendOutcome, Task, WaitAnswer};
 use horsies_e2e::flt_helpers::send_task;
 use horsies_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, producer, worker_start,
