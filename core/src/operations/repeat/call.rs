@@ -14,8 +14,8 @@
 )]
 
 use crate::broker::repeat::{
-    decode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
-    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, TextFormError, TextFormKind,
+    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, OutcomeUnknownWorkflowStart,
+    OutcomeUnknownWorkflowStartBatch, TextFormError,
 };
 use crate::broker::repeat_signal::signal_or_start_first_call_committed;
 use crate::client::Connected;
@@ -278,13 +278,6 @@ pub enum LostCallUnreadable {
     /// kind of call.
     #[error("the text is not a readable lost call text form: {0}")]
     TextForm(#[from] TextFormError),
-    /// The text is the record of a command, which an earlier version wrote. No
-    /// repeat runs a command: the same call again repairs its lost reply.
-    #[error(
-        "the text is of a lost command, schedule create or schedule fire; make the same call \
-         again: its answer says which state it found"
-    )]
-    OfACommand,
     /// The request of the lost call cannot be built again.
     #[error("the request of the lost call cannot be built again: {detail}")]
     RequestNotBuilt { detail: String },
@@ -320,11 +313,7 @@ impl RepeatedCall {
     ///
     /// Errors: [`LostCallUnreadable`], one variant for each cause.
     pub(super) fn of_text(text: &str) -> Result<Self, LostCallUnreadable> {
-        let payload = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        match payload.first() {
-            Some(b'{') => Err(LostCallUnreadable::OfACommand),
-            Some(_) | None => Self::of_subtag(subtag_of_text(text)?, text),
-        }
+        Self::of_subtag(subtag_of_text(text)?, text)
     }
 
     fn of_subtag(subtag: LostCallSubtag, text: &str) -> Result<Self, LostCallUnreadable> {

@@ -14,7 +14,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::InvalidCallCode;
 use crate::core::defaults::TEXT_FORM_MAX_OUTCOME_UNKNOWN;
 use crate::operations::operation::EarlierCall;
 use crate::operations::repeat::{
@@ -82,9 +81,6 @@ impl ReadWire for LostCallArgument {
         Repeat::of_text(&text)
             .map(|repeat| Self { repeat, text })
             .map_err(|error| match error {
-                LostCallUnreadable::OfACommand => {
-                    from.refuse(InvalidCallCode::TextOfAnotherKind, error.to_string())
-                }
                 LostCallUnreadable::TextForm(_) | LostCallUnreadable::RequestNotBuilt { .. } => {
                     tracing::error!(%error, "the lost call text of a repeat is not readable: {error}");
                     from.shape(ShapeCause::LostCallUnreadable)
