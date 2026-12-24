@@ -127,6 +127,7 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
             None => StoredTraceId::NoTraceId,
         },
         tree_root: attempt.tree_root,
+        key: attempt.key,
         operation_chain_root: operation_chain_root(
             attempt.rerun_root_task_run_id,
             attempt.task_run_id,
