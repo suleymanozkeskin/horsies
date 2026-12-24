@@ -45,9 +45,9 @@ pub struct PostgresConfig {
     /// PgBouncer transaction pooling cannot preserve session state for
     /// LISTEN/NOTIFY, so pooled runtime deployments must name a direct or
     /// session-pooled URL here ([`SessionDatabase::Separate`]). A separate
-    /// session database is the PgBouncer transaction mode: SQLx's local
-    /// statement cache is off, and the pooler endpoint must have prepared
-    /// statement tracking enabled (`max_prepared_statements > 0`).
+    /// session database is the PgBouncer transaction mode: the core sends
+    /// unnamed statements only to `database_url`, so the pooler needs no
+    /// prepared statement tracking (`max_prepared_statements = 0` works).
     #[serde(default)]
     pub session_database: SessionDatabase,
 
@@ -438,8 +438,10 @@ impl PostgresConfig {
     ///
     /// `database_url` should be the transaction-pool endpoint. `session_database_url`
     /// becomes the separate session database: a direct or session-pooled
-    /// endpoint used for schema work, partition maintenance, and LISTEN/NOTIFY. The transaction-pool endpoint must support
-    /// protocol-level prepared statement tracking (`max_prepared_statements > 0`).
+    /// endpoint used for schema work, the registration of a worker, partition
+    /// maintenance, and LISTEN/NOTIFY. The transaction-pool endpoint gets
+    /// unnamed statements only, so it needs no prepared statement tracking
+    /// (`max_prepared_statements = 0` works).
     pub fn from_pgbouncer_urls(
         database_url: impl Into<String>,
         session_database_url: impl Into<String>,
