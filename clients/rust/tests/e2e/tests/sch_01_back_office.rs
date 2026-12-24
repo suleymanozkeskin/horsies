@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use horsies::{
     Client, CommandOutcome, Fire, FireRefusalCode, HorsiesError, LimitKey, LimitRole, Origin,
     PageRequest, Reason, ReasonCode, RunFilter, RunId, RunSummary, StartOutcome, StartReason,
-    TaskRunStateCode, WaitAnswer, WorkflowRef, WorkflowRunId,
+    WaitAnswer, WorkflowRef, WorkflowRunId,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::invariants;

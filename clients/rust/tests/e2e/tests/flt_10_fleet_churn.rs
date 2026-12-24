@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, LimitKey, LimitRole, PageRequest, RunEndKind, RunFilter,
-    SignalDelivery, SignalOutcome, StartOutcome, TaskRunStateCode, WorkerId, WorkflowRunEvent,
+    SignalDelivery, SignalOutcome, StartOutcome, WorkerId, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{
     Scenario, WorkerRef, live_worker_id, producer, wait_until, when_range_open,

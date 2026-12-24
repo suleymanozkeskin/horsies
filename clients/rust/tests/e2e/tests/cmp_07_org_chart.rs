@@ -65,7 +65,7 @@ async fn no_open_workflow_run(app: &Client) -> bool {
                 return false;
             }
         }
-        Err(reason) => panic!("list the workflow runs in state {code}: {reason}"),
+        Err(reason) => panic!("list the open workflow runs: {reason}"),
     }
     true
 }

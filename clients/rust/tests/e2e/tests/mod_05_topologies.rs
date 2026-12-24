@@ -4,8 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    CheckProblemCode, Client, LiveCheckAnswer, TaskRunOpenCode, TaskRunStateCode, TaskRunStatus,
-    WaitAnswer,
+    CheckProblemCode, Client, LiveCheckAnswer, TaskRunOpenCode, TaskRunStatus, WaitAnswer,
 };
 use horsies_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
