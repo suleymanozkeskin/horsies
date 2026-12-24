@@ -54,6 +54,11 @@ CLAIM_RETRY_JITTER_MAX_FACTOR: Final = 1.25
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
 CANCEL_GRACE_MS: Final = 5_000
 WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
+# Mirrors CALLER_WORK_BOUND of core/src/broker/pools.rs: the time of one unit of work for a caller
+# (a send, a start, a read). `acquire_timeout` bounds only its wait for a connection, and it
+# makes this time longer when it is longer itself.
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+CALLER_WORK_BOUND_MS: Final = 30_000
 # Child finalizing marker bounds mirroring core/src/broker/child_writes.rs.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FINALIZING_MARKER_BOUND_MS: Final = 10_000
@@ -260,6 +265,19 @@ class ProfileTiming:
     def death_span_s(self) -> float:
         """Peer worker death span ``T_dead`` in seconds."""
         return self.death_span_ms / 1000.0
+
+    @property
+    def settle_span_ms(self) -> int:
+        """Span from the declared death to the end of the running attempts, ``T_beat + T_kill``, in ms.
+
+        Mirrors ``settle_span`` of core/src/worker/liveness.rs.
+        """
+        return self.runner_heartbeat_interval_ms + LIVENESS_CHILD_KILL_WAIT_MS
+
+    @property
+    def lost_attempt_end_span_s(self) -> float:
+        """Span from the last beat of a dead worker to the end of its running attempts, in seconds."""
+        return (self.death_span_ms + self.settle_span_ms) / 1000.0
 
     @property
     def recovery_tick_s(self) -> float:

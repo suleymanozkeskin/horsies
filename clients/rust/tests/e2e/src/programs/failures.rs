@@ -967,7 +967,7 @@ pub fn task_ref(
     };
     let wire = serde_json::json!({
         "id": id.to_string(),
-        "name": task_name,
+        "task_name": task_name,
     });
     serde_json::from_value(wire).expect("a task run ref")
 }

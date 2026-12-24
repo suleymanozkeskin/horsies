@@ -32,7 +32,7 @@ use crate::runs::{
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
     RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef,
-    TaskRunStateCode, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    TaskRunStateCode, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
     WorkflowRunStateCode,
 };
 
@@ -1374,15 +1374,53 @@ impl Feed {
     }
 }
 
-/// A mountable web UI: live state and history, and the commands when `allow_commands` is true.
+/// One HTTP request for a [`WebUi`]: `WebUiRequest::get(path)`, with its public fields for the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebUiRequest {
+    pub method: String,
+    /// The path and the query as the client sent them, percent-encoded. It has the mount path or not: both are served.
+    pub path: String,
+    /// A command needs the headers `x-horsies-intent` and `content-type`. The case of a name does not matter.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// The path under which the server mounts the web UI, such as `/ops`; empty at the root.
+    pub base_path: String,
+}
+
+impl WebUiRequest {
+    /// A `GET` of `path` at the root, with no header and no body.
+    pub fn get(path: impl Into<String>) -> WebUiRequest {
+        unimplemented!("API design crate")
+    }
+}
+
+/// The answer of a [`WebUi`] for the server to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebUiResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// A mountable web UI: live state and history, and the commands when `allow_commands` is true. The server in front of it
+/// does the login.
 #[derive(Debug)]
+#[must_use]
 pub struct WebUi {
     allow_commands: bool,
 }
 
 impl WebUi {
-    /// Handles one HTTP request (`method`, `path`) and answers `(status_code, body)`.
-    pub async fn handle(&self, method: &str, path: &str) -> (u16, String) {
+    /// Links the trace id in a task detail with `link`. With no link the page shows the trace id as text.
+    pub fn trace_link(self, link: &TraceLink) -> WebUi {
+        unimplemented!("API design crate")
+    }
+    /// Adds the style sheet at `url` to the page, after its own.
+    pub fn style_sheet_url(self, url: impl Into<String>) -> WebUi {
+        unimplemented!("API design crate")
+    }
+    /// Handles one HTTP request.
+    pub async fn handle(&self, request: WebUiRequest) -> WebUiResponse {
         unimplemented!("API design crate")
     }
 }
@@ -1446,6 +1484,7 @@ impl Ops {
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         unimplemented!("API design crate")
     }
+    /// The monitoring web UI (`allow_commands` false: read only). Its options are builders of [`WebUi`].
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
         unimplemented!("API design crate")
     }

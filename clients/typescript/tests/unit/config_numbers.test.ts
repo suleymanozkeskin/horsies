@@ -3,7 +3,7 @@
 // accepted configuration needs it (HORSIES_NATIVE_ADDON_PATH). No database is opened.
 
 import assert from "node:assert/strict";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, type ValueCodec } from "../../horsies/src/index.ts";
 

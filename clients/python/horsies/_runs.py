@@ -905,6 +905,38 @@ class PageCursor:
 
 
 @final
+class TraceLink:
+    """The link of a trace id in a task detail of the web UI: an `http` or `https` URL with one `{trace_id}`, such as
+    `https://traces.example.com/trace/{trace_id}`. Another text refuses `TEXT_FORM_MALFORMED`."""
+
+    __slots__ = ('_text',)
+    _text: str
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def to_text(self) -> str:
+        return self._text
+
+    @staticmethod
+    def parse(text: str) -> Ok[TraceLink] | Err[InvalidCall[ParseInvalid]]:
+        try:
+            template = _core.parse_trace_link(text)
+        except ValueError as err:
+            return Err(stored_text_refusal(err))
+        return Ok(TraceLink(template))
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, TraceLink) and self._text == other._text
+
+    def __hash__(self) -> int:
+        return hash(('TraceLink', self._text))
+
+    def __repr__(self) -> str:
+        return f'TraceLink({self._text!r})'
+
+
+@final
 class Page[T]:
     """One page of a list (up to `page_size` items, 1 to 1,000). `next_page` is `None` on the last page."""
 

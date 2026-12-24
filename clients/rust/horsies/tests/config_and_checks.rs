@@ -1145,7 +1145,7 @@ fn a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters() {
         ("", CheckProblemCode::NameInvalid),
         (too_long.as_str(), CheckProblemCode::NameInvalid),
         ("my\nworker", CheckProblemCode::NameTextInvalid),
-        ("orders\u{0}", CheckProblemCode::NameTextInvalid),
+        ("orders\u{85}", CheckProblemCode::NameTextInvalid),
     ] {
         let err = Client::create(
             Definitions::new().task::<HighQueueTask>(),
@@ -1154,6 +1154,19 @@ fn a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters() {
         )
         .expect_err("no worker start takes this name");
         assert!(has_code(&err, code), "{name:?}: {err:?}");
+    }
+}
+
+#[test]
+fn a_worker_name_is_a_free_text() {
+    let longest = "w".repeat(255);
+    for name in ["my worker", "-orders", "wörker", longest.as_str()] {
+        let created = Client::create(
+            Definitions::new().task::<HighQueueTask>(),
+            Config::new(Database::new(UNUSED_DB))
+                .worker(Worker::new(name).isolated(IsolatedProcesses::new(1))),
+        );
+        assert!(created.is_ok(), "{name:?}: {:?}", created.err());
     }
 }
 

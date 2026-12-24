@@ -536,9 +536,9 @@ export type NativeWebVerdict = "ALLOWED" | "REFUSED" | "NOT_ASKED";
 export interface NativeWebRequest {
   readonly method: string;
   readonly path: string;
-  readonly rawQuery?: string | null;
-  readonly intentHeader?: string | null;
-  readonly contentType?: string | null;
+  readonly rawQuery?: string;
+  readonly intentHeader?: string;
+  readonly contentType?: string;
   readonly body: Uint8Array;
   readonly basePath: string;
   readonly viewVerdict: NativeWebVerdict;
@@ -561,8 +561,15 @@ export interface NativeSegmentLimit {
   readonly stepLimit: number;
 }
 
+/** The options of the page of the web UI. */
+export interface NativeWebPage {
+  readonly traceLink?: string;
+  readonly styleSheetUrl?: string;
+}
+
 export interface NativeCoreWebHandler {
   maxRequestBodyBytes(): NativeEnvelope<number>;
+  pathBelowMount(path: string, basePath: string): NativeEnvelope<string>;
   routeAccess(method: string, path: string): NativeEnvelope<NativeRouteAccess>;
   handle(request: NativeWebRequest): Promise<NativeEnvelope<NativeWebResponse>>;
 }
@@ -648,6 +655,7 @@ export interface BridgeAddon {
   createWebHandler(
     client: NativeCoreClient,
     allowCommands: boolean,
+    page: NativeWebPage,
     segmentLimits: ReadonlyArray<NativeSegmentLimit>,
   ): NativeEnvelope<NativeCoreWebHandler>;
   parseTaskRunId(text: string): NativeEnvelope<NativeTextOutcome>;
@@ -676,6 +684,7 @@ export interface BridgeAddon {
     publishCount: number,
   ): NativeEnvelope<NativeTextOutcome>;
   parsePageCursor(text: string): NativeEnvelope<NativeTextOutcome>;
+  parseTraceLink(text: string): NativeEnvelope<NativeTextOutcome>;
   parseDeferredCall(text: string): NativeEnvelope<NativeDeferredCallOutcome>;
   lostCallSubtag(text: string): NativeEnvelope<NativeTextOutcome>;
   lostCallRuns(text: string): NativeEnvelope<NativeLostCallRunsOutcome>;

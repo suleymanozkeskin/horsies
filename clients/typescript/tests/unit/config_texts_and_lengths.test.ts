@@ -4,7 +4,7 @@
 // (HORSIES_NATIVE_ADDON_PATH). No database is opened.
 
 import assert from "node:assert/strict";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { serializeAppConfigForBridge } from "../../horsies/src/engine/app.ts";
 import { type AppDatabase, Definitions, defineTask, Duration, h, Horsies, implement, ok, Queue, Retention } from "../../horsies/src/index.ts";

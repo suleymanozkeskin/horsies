@@ -22,6 +22,8 @@ const LABEL: &str = "e13p";
 const CLEAN_EXIT: i32 = 0;
 const WORKER_LOGGER: &str = "horsies.worker";
 const BOOT_LINE_START: &str = "worker boot: ";
+/// The boot line that is no step: it names the stop grace that the process supervisor has to give.
+const STOP_GRACE_LINE_START: &str = "worker boot: a graceful stop takes at most ";
 /// The steps of a worker boot, in their order. The worker logs one line for each step.
 const BOOT_STEPS: [&str; 10] = [
     "memory_fit",
@@ -255,11 +257,13 @@ async fn obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_
         .iter()
         .filter(|line| message_of(line).starts_with(BOOT_LINE_START))
         .collect();
+    let (grace_lines, step_lines): (Vec<_>, Vec<_>) = boot_lines
+        .iter()
+        .map(|line| message_of(line))
+        .partition(|message| message.starts_with(STOP_GRACE_LINE_START));
+    assert_eq!(grace_lines.len(), 1, "{boot_lines:?}");
     assert_eq!(
-        boot_lines
-            .iter()
-            .map(|line| message_of(line))
-            .collect::<Vec<_>>(),
+        step_lines,
         BOOT_STEPS.map(|step| format!("{BOOT_LINE_START}{step}")),
         "{boot_lines:?}"
     );

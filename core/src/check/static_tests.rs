@@ -32,8 +32,8 @@ use crate::catalog::BuiltInCode;
 use crate::client::SchedulerSettings;
 use crate::client::{
     ChildLaunchSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
-    RecycleSettings, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
-    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    PreloadSettings, RecycleSettings, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
     ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
@@ -122,6 +122,7 @@ fn clean_worker() -> WorkerSettings {
             args: Vec::new(),
         },
         program: crate::worker_manifest::ChildProgram::Host,
+        preload: PreloadSettings::NoPreload,
         log_level: crate::worker_manifest::WorkerLogLevel::Info,
     };
     WorkerSettings {

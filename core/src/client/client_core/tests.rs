@@ -1178,6 +1178,7 @@ fn worker_choice() -> CheckedWorker {
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
         "drain_timeout_micros": 5_000_000,
+        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     });
     let document = manifest(&serde_json::json!({ "only": profile }), &named("only"));

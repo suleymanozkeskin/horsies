@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use horsies::{
     CommandOutcome, PublishedAnswer, RunEndKind, RunId, RunningSteps, SignalOutcome, StartOutcome,
-    StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi, WorkerEntry,
-    WorkflowCommand, WorkflowRef, WorkflowRunId, WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi, WebUiRequest,
+    WorkerEntry, WorkflowCommand, WorkflowRef, WorkflowRunId, WorkflowRunQuarantinedCode,
+    WorkflowRunStatus,
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{
@@ -27,19 +28,19 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SKU: &str = "obs04watch";
 
 async fn try_get_json(web: &WebUi, path: &str) -> Option<Value> {
-    let (status, body) = web.handle("GET", path).await;
-    if status != 200 {
+    let answer = web.handle(WebUiRequest::get(path)).await;
+    if answer.status != 200 {
         return None;
     }
-    let value: Value = serde_json::from_str(&body).ok()?;
+    let value: Value = serde_json::from_slice(&answer.body).ok()?;
     value.is_object().then_some(value)
 }
 
 async fn get_json(web: &WebUi, path: &str) -> Value {
-    let (status, body) = web.handle("GET", path).await;
-    assert_eq!(status, 200, "{path}: {body}");
+    let answer = web.handle(WebUiRequest::get(path)).await;
+    assert_eq!(answer.status, 200, "{path}: {answer:?}");
     let value: Value =
-        serde_json::from_str(&body).unwrap_or_else(|cause| panic!("{path}: {cause}"));
+        serde_json::from_slice(&answer.body).unwrap_or_else(|cause| panic!("{path}: {cause}"));
     assert!(value.is_object(), "{path}: {value}");
     value
 }

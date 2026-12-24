@@ -1568,66 +1568,89 @@ pub(crate) fn on_notice(
     });
 }
 
-/// The handler of the web UI of a shared, with the declared segment step limit of each durable function version.
+/// The handler of the web UI of `shared` with the options `page`, and with the declared segment step limit of each
+/// durable function version.
 pub(crate) fn web_ui_handler(
     shared: &ClientShared,
     allow_commands: bool,
+    page: horsies_core::web::WebUiConfig,
 ) -> horsies_core::web::WebHandler {
-    horsies_core::web::WebHandler::from_client_with_segment_limits(
+    horsies_core::web::WebHandler::from_client_with_options(
         shared.link.core_arc(),
         allow_commands,
+        page,
         shared.registry.segment_limits(),
     )
+}
+
+/// The value of the header `name`, in any case.
+fn header_of(headers: &[(String, String)], name: &str) -> Option<String> {
+    let found = headers
+        .iter()
+        .find(|(header, _)| header.eq_ignore_ascii_case(name));
+    found.map(|(_, value)| value.clone())
+}
+
+/// The verdicts for a route that needs `need`. The server in front of the web UI decides who reaches it, so a view is
+/// allowed; a command is allowed when the web UI allows commands.
+fn web_ui_grant(
+    need: horsies_core::web::AccessNeed,
+    allow_commands: bool,
+) -> horsies_core::web::AccessGrant {
+    use horsies_core::web::{AccessGrant, AccessNeed, Verdict};
+    let (view, act) = match need {
+        AccessNeed::Public => (Verdict::NotAsked, Verdict::NotAsked),
+        AccessNeed::View => (Verdict::Allowed, Verdict::NotAsked),
+        AccessNeed::ViewReportAct | AccessNeed::ViewAndAct if allow_commands => {
+            (Verdict::Allowed, Verdict::Allowed)
+        }
+        AccessNeed::ViewReportAct | AccessNeed::ViewAndAct => (Verdict::Allowed, Verdict::Refused),
+    };
+    AccessGrant { view, act }
 }
 
 /// `WebUi::handle`.
 pub(crate) async fn web_ui_handle(
     handler: &horsies_core::web::WebHandler,
     allow_commands: bool,
-    method: &str,
-    path: &str,
-) -> (u16, String) {
-    use horsies_core::web::{AccessGrant, AccessNeed, Bytes, Method, RequestParts, Verdict};
-    let Ok(http_method) = Method::from_bytes(method.as_bytes()) else {
-        return (400, format!("invalid HTTP method: {method:?}"));
+    request: crate::client::WebUiRequest,
+) -> crate::client::WebUiResponse {
+    use horsies_core::web::{Method, RequestParts, path_below_mount};
+    let Ok(method) = Method::from_bytes(request.method.as_bytes()) else {
+        return crate::client::WebUiResponse {
+            status: 400,
+            headers: vec![(
+                "content-type".to_owned(),
+                "text/plain; charset=utf-8".to_owned(),
+            )],
+            body: format!("invalid HTTP method: {:?}", request.method).into_bytes(),
+        };
     };
-    let (path_only, raw_query) = match path.split_once('?') {
+    let (full_path, raw_query) = match request.path.split_once('?') {
         Some((path, query)) => (path, Some(query.to_owned())),
-        None => (path, None),
+        None => (request.path.as_str(), None),
     };
-    let access = handler.route_access(&http_method, path_only);
-    let grant = match access.need {
-        AccessNeed::Public => AccessGrant {
-            view: Verdict::NotAsked,
-            act: Verdict::NotAsked,
-        },
-        AccessNeed::View => AccessGrant {
-            view: Verdict::Allowed,
-            act: Verdict::NotAsked,
-        },
-        AccessNeed::ViewReportAct | AccessNeed::ViewAndAct => AccessGrant {
-            view: Verdict::Allowed,
-            act: if allow_commands {
-                Verdict::Allowed
-            } else {
-                Verdict::Refused
-            },
-        },
-    };
-    let request = RequestParts {
-        method: http_method,
-        path: path_only.to_owned(),
+    let path = path_below_mount(full_path, &request.base_path);
+    let grant = web_ui_grant(handler.route_access(&method, path).need, allow_commands);
+    let parts = RequestParts {
+        method,
+        path: path.to_owned(),
         raw_query,
-        intent_header: None,
-        content_type: None,
-        body: Bytes::new(),
-        base_path: String::new(),
+        intent_header: header_of(&request.headers, "x-horsies-intent"),
+        content_type: header_of(&request.headers, "content-type"),
+        body: request.body.into(),
+        base_path: request.base_path,
     };
-    let response = crate::link::with_defects(handler.handle(request, grant)).await;
-    (
-        response.status.as_u16(),
-        String::from_utf8_lossy(&response.body).into_owned(),
-    )
+    let response = crate::link::with_defects(handler.handle(parts, grant)).await;
+    let headers = response.headers.iter().map(|(name, value)| {
+        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        (name.as_str().to_owned(), value)
+    });
+    crate::client::WebUiResponse {
+        status: response.status.as_u16(),
+        headers: headers.collect(),
+        body: response.body.to_vec(),
+    }
 }
 
 #[cfg(test)]

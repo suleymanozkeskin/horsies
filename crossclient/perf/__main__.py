@@ -60,6 +60,7 @@ from crossclient.perf.resources import (
     PostgresCpuSource,
     read_cgroup_cpu,
 )
+from crossclient.perf.sqlalchemy_url import sqlalchemy_url
 from crossclient.perf.statistics import Verdict
 from crossclient.perf.telemetry_levels import (
     ProducerLevel,
@@ -68,7 +69,6 @@ from crossclient.perf.telemetry_levels import (
     producer_telemetry,
 )
 from horsies.core.types.result import Err, Ok
-from tests.sqlalchemy_url import sqlalchemy_url
 
 RESULTS_DIR = Path(__file__).parent / 'results'
 RAW_DIR = RESULTS_DIR / 'raw'

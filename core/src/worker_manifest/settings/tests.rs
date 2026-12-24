@@ -25,6 +25,7 @@ fn settings() -> WorkerSettings {
             args: vec![OsString::from("--child")],
         },
         program: ChildProgram::Host,
+        preload: PreloadSettings::NoPreload,
         log_level: WorkerLogLevel::Info,
     };
     WorkerSettings {

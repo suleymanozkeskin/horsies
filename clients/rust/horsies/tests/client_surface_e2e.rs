@@ -53,7 +53,9 @@ fn rerun<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     }
 }
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
+#[path = "support/psql.rs"]
+mod psql;
+
 const Q: Queue = Queue::new("e2e_q", 1);
 const STAGE: PublishedValue<String> = PublishedValue::new("stage");
 
@@ -85,7 +87,7 @@ impl ScratchDatabase {
     }
 
     fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
+        let status = psql::psql()
             .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
             .status()
             .expect("psql starts");
@@ -220,6 +222,66 @@ where
     }
 }
 
+/// The web UI under `/ops` with commands, a trace link and a style sheet: its page, its facts and one command.
+async fn assert_the_web_ui_under_a_mount(app: &horsies::Client) {
+    use horsies::{WebUiRequest, WebUiResponse};
+    const TEMPLATE: &str = "https://traces.example.com/t/{trace_id}";
+    let link: horsies::TraceLink = TEMPLATE.parse().expect("a trace link");
+    let web = app
+        .ops()
+        .web_ui(true)
+        .trace_link(&link)
+        .style_sheet_url("/brand.css");
+    let get = |path: &str| WebUiRequest {
+        base_path: "/ops".to_owned(),
+        ..WebUiRequest::get(path)
+    };
+    let text = |answer: &WebUiResponse| String::from_utf8_lossy(&answer.body).into_owned();
+
+    let page = web.handle(get("/ops")).await;
+    assert_eq!(page.status, 200, "{page:?}");
+    let html = text(&page);
+    assert!(html.contains("href=\"/ops/\""), "{html}");
+    assert!(html.contains("href=\"/brand.css\""), "{html}");
+    let is_html =
+        |(name, value): &(String, String)| name == "content-type" && value.starts_with("text/html");
+    assert!(page.headers.iter().any(is_html), "{:?}", page.headers);
+
+    let meta = web.handle(get("/ops/api/meta?")).await;
+    let facts: serde_json::Value = serde_json::from_slice(&meta.body).expect("the facts");
+    assert_eq!(facts["base_path"], "/ops", "{facts}");
+    assert_eq!(facts["trace_link_template"], TEMPLATE, "{facts}");
+    assert_eq!(facts["actions"], "ENABLED", "{facts}");
+
+    let pause = WebUiRequest {
+        method: "POST".to_owned(),
+        body: br#"{"reason":"a check of the web UI"}"#.to_vec(),
+        ..get("/ops/api/queues/e2e_q/pause")
+    };
+    let refused = web.handle(pause.clone()).await;
+    assert_eq!(
+        refused.status,
+        403,
+        "a command needs its header: {}",
+        text(&refused)
+    );
+    let with_header = |request: WebUiRequest| WebUiRequest {
+        headers: vec![
+            ("X-Horsies-Intent".to_owned(), "action".to_owned()),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+        ],
+        ..request
+    };
+    let paused = web.handle(with_header(pause.clone())).await;
+    assert_eq!(paused.status, 200, "{}", text(&paused));
+    let resume = WebUiRequest {
+        path: "/ops/api/queues/e2e_q/resume".to_owned(),
+        ..pause
+    };
+    let resumed = web.handle(with_header(resume)).await;
+    assert_eq!(resumed.status, 200, "{}", text(&resumed));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
     let database = ScratchDatabase::create("surface_reads");
@@ -331,12 +393,14 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
                 "{replay:?}"
             );
             let web = app.ops().web_ui(false);
-            let (status, body) = web.handle("GET", "/api/meta").await;
-            assert_eq!(status, 200, "unexpected /api/meta body: {body}");
+            let answer = web.handle(horsies::WebUiRequest::get("/api/meta")).await;
+            let body = String::from_utf8_lossy(&answer.body);
+            assert_eq!(answer.status, 200, "unexpected /api/meta body: {body}");
             assert!(
                 body.contains("DISABLED"),
                 "expected actions DISABLED: {body}"
             );
+            assert_the_web_ui_under_a_mount(app).await;
 
             // 5. Feed unregister.
             let removed = app.feed().unregister("e2e-reader").await;

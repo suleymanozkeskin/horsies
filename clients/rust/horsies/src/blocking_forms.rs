@@ -876,6 +876,7 @@ impl Ops {
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         self.inner.on_notice(handler);
     }
+    /// The monitoring web UI (`allow_commands` false: read only). Its options are builders of [`WebUi`].
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
         self.inner.web_ui(allow_commands)
     }

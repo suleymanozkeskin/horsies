@@ -85,10 +85,10 @@ returns = "nothing: the one deliberate discard; the outcome counts as looked at"
 [[call]]
 id = "task_run_id.parse"
 capability = ["DEF-38"]
-surfaces = ["task_run_id", "workflow_run_id", "quarantine_id", "worker_id", "feed_position", "change_token", "page_cursor"]
+surfaces = ["task_run_id", "workflow_run_id", "quarantine_id", "worker_id", "feed_position", "change_token", "page_cursor", "trace_link"]
 name = "parse"
 family = "work_or_fail"
-inputs = [{ name = "text", type = "text", bound = "a to_text() of the same kind" }]
+inputs = [{ name = "text", type = "text", bound = "a to_text() of the same kind; for a trace link, an http or https URL with one {trace_id}" }]
 outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
 codes = ["parse"]
 
@@ -295,7 +295,7 @@ returns = "version number"
 [[call]]
 id = "text_form.to_text"
 capability = ["DEF-38", "FED-6", "CTX-9"]
-surfaces = ["task_run_id", "workflow_run_id", "quarantine_id", "worker_id", "feed_position", "change_token", "page_cursor", "deferred_call"]
+surfaces = ["task_run_id", "workflow_run_id", "quarantine_id", "worker_id", "feed_position", "change_token", "page_cursor", "deferred_call", "trace_link"]
 name = "to_text"
 family = "value"
 returns = "text; parse reads it back"

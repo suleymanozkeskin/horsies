@@ -1710,7 +1710,7 @@ pub fn stamp_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, Stamped, NoEr
 fn task_ref_of<In, T, E>(name: &str, id: &horsies::TaskRunId) -> TaskRunRef<In, T, E> {
     let wire = serde_json::json!({
         "id": id.to_string(),
-        "name": name,
+        "task_name": name,
     });
     serde_json::from_value(wire).expect("a task run ref")
 }

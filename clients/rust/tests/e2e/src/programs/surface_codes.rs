@@ -696,8 +696,8 @@ impl DurableFunction for InlineFlow {
     }
 }
 
-/// Sends the task that the definitions do not list. The scan of a body does not follow a helper, so the check does not
-/// find the target, and the send quarantines the run.
+/// Sends the task that the definitions do not list. The scan of a body does not follow a helper, and the
+/// workflow declares another target in `waits_on`, so the check does not find this one, and the send quarantines the run.
 async fn send_missing_task(ctx: &WorkflowContext, value: Label) -> bool {
     ctx.send(MissingTask::call(value)).await.is_ok()
 }
@@ -713,7 +713,7 @@ impl DurableFunction for MissingSendFlow {
     type Error = NoError;
 
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
+        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).waits_on(Echo::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {

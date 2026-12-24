@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import horsies._core as _core
 from horsies._reasons import HorsiesDefect
+from horsies._runs import TraceLink
 
 _INTENT_HEADER_LOWER: Final[bytes] = b'x-horsies-intent'
 _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
@@ -59,11 +60,15 @@ class AsgiWebUi:
         core_client: _core.CoreClient,
         *,
         allow_commands: bool,
+        trace_link: TraceLink | None = None,
+        style_sheet_url: str | None = None,
         segment_limits: Sequence[tuple[str, int, int]] = (),
     ) -> None:
         self._handler = _core.WebHandler(
             core_client,
             allow_commands=allow_commands,
+            trace_link=None if trace_link is None else trace_link.to_text(),
+            style_sheet_url=style_sheet_url,
             segment_limits=list(segment_limits),
         )
         self._allow_commands = allow_commands

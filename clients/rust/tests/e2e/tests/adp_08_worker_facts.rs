@@ -234,8 +234,9 @@ async fn adp_08_the_snapshot_shows_each_child_process_with_its_occupants() {
         );
     }
     let web = app.ops().web_ui(false);
-    let (status, body) = web.handle("GET", "/metrics").await;
-    assert_eq!(status, 200, "{body}");
+    let answer = web.handle(horsies::WebUiRequest::get("/metrics")).await;
+    let body = String::from_utf8_lossy(&answer.body);
+    assert_eq!(answer.status, 200, "{body}");
     let mut in_use: Vec<&str> = body
         .lines()
         .filter(|line| line.starts_with("horsies_fleet_seats_in_use{"))

@@ -26,7 +26,8 @@ fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     }
 }
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
+#[path = "support/psql.rs"]
+mod psql;
 
 /// A scratch database of one test; dropped when it goes out of scope.
 struct ScratchDatabase {
@@ -56,7 +57,7 @@ impl ScratchDatabase {
     }
 
     fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
+        let status = psql::psql()
             .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
             .status()
             .expect("psql starts");

@@ -4,7 +4,7 @@
 // A text belongs to an exported name, to a member of its type, to a member of its value (`#static`), or to one call
 // signature of these. The caller gives the compiler module.
 
-import type ts from "../../../../spec/typescript/node_modules/typescript/lib/typescript.js";
+import type ts from "@typescript/typescript6";
 
 export type Compiler = typeof ts;
 

@@ -38,7 +38,7 @@ use crate::runs::{
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
     RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef,
-    TaskRunStateCode, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    TaskRunStateCode, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
     WorkflowRunStateCode,
 };
 
@@ -2019,9 +2019,47 @@ impl Feed {
     }
 }
 
-/// A mountable web UI: live state and history, and the commands when `allow_commands` is true.
+/// One HTTP request for a [`WebUi`]: `WebUiRequest::get(path)`, with its public fields for the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebUiRequest {
+    pub method: String,
+    /// The path and the query as the client sent them, percent-encoded. It has the mount path or not: both are served.
+    pub path: String,
+    /// A command needs the headers `x-horsies-intent` and `content-type`. The case of a name does not matter.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// The path under which the server mounts the web UI, such as `/ops`; empty at the root.
+    pub base_path: String,
+}
+
+impl WebUiRequest {
+    /// A `GET` of `path` at the root, with no header and no body.
+    pub fn get(path: impl Into<String>) -> WebUiRequest {
+        WebUiRequest {
+            method: "GET".to_owned(),
+            path: path.into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            base_path: String::new(),
+        }
+    }
+}
+
+/// The answer of a [`WebUi`] for the server to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebUiResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// A mountable web UI: live state and history, and the commands when `allow_commands` is true. The server in front of it
+/// does the login.
+#[must_use]
 pub struct WebUi {
+    shared: Arc<ClientShared>,
     allow_commands: bool,
+    page: horsies_core::web::WebUiConfig,
     handler: horsies_core::web::WebHandler,
 }
 
@@ -2029,14 +2067,46 @@ impl std::fmt::Debug for WebUi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebUi")
             .field("allow_commands", &self.allow_commands)
-            .finish()
+            .field("page", &self.page)
+            .finish_non_exhaustive()
     }
 }
 
 impl WebUi {
-    /// Handles one HTTP request (`method`, `path`) and answers `(status_code, body)`.
-    pub async fn handle(&self, method: &str, path: &str) -> (u16, String) {
-        crate::surfaces::web_ui_handle(&self.handler, self.allow_commands, method, path).await
+    fn of(
+        shared: Arc<ClientShared>,
+        allow_commands: bool,
+        page: horsies_core::web::WebUiConfig,
+    ) -> WebUi {
+        let handler = crate::surfaces::web_ui_handler(&shared, allow_commands, page.clone());
+        WebUi {
+            shared,
+            allow_commands,
+            page,
+            handler,
+        }
+    }
+
+    /// Links the trace id in a task detail with `link`. With no link the page shows the trace id as text.
+    pub fn trace_link(self, link: &TraceLink) -> WebUi {
+        let trace_link = horsies_core::web::TraceLink::Template(link.template.clone());
+        let page = horsies_core::web::WebUiConfig {
+            trace_link,
+            ..self.page
+        };
+        WebUi::of(self.shared, self.allow_commands, page)
+    }
+    /// Adds the style sheet at `url` to the page, after its own.
+    pub fn style_sheet_url(self, url: impl Into<String>) -> WebUi {
+        let page = horsies_core::web::WebUiConfig {
+            custom_css_url: Some(url.into()),
+            ..self.page
+        };
+        WebUi::of(self.shared, self.allow_commands, page)
+    }
+    /// Handles one HTTP request.
+    pub async fn handle(&self, request: WebUiRequest) -> WebUiResponse {
+        crate::surfaces::web_ui_handle(&self.handler, self.allow_commands, request).await
     }
 }
 
@@ -2099,11 +2169,13 @@ impl Ops {
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         crate::surfaces::on_notice(&self.shared, handler);
     }
+    /// The monitoring web UI (`allow_commands` false: read only). Its options are builders of [`WebUi`].
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
-        WebUi {
+        WebUi::of(
+            Arc::clone(&self.shared),
             allow_commands,
-            handler: crate::surfaces::web_ui_handler(&self.shared, allow_commands),
-        }
+            horsies_core::web::WebUiConfig::default(),
+        )
     }
 }
 

@@ -582,3 +582,24 @@ async fn a_missing_embedded_index_is_a_factual_503_while_the_api_still_answers()
 fn the_handler_tests_run_in_a_process_of_their_own() {
     OWN_PROCESS.run_module();
 }
+
+#[test]
+fn a_path_below_its_mount_loses_the_mount_and_another_path_stays_whole() {
+    for (path, base_path, below) in [
+        ("/ops/api/meta", "/ops", "/api/meta"),
+        ("/ops/api/meta", "/ops/", "/api/meta"),
+        ("/ops", "/ops", "/"),
+        ("/ops/", "/ops", "/"),
+        ("/ops2/api", "/ops", "/ops2/api"),
+        ("/api/meta", "/ops", "/api/meta"),
+        ("/api/meta", "", "/api/meta"),
+        ("/", "/", "/"),
+        ("", "", "/"),
+    ] {
+        assert_eq!(
+            super::path_below_mount(path, base_path),
+            below,
+            "{path:?} below {base_path:?}"
+        );
+    }
+}

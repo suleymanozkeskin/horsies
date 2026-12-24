@@ -283,6 +283,15 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
             'program': sys.executable,
             'args': ['-X', 'dev', '-W', 'default', '-m', 'horsies.core.worker.child_main', '--app', 'package.module:app'],
         },
+        'preload': {
+            'imports': 'LIBRARY',
+            'command': {
+                'program': sys.executable,
+                'args': [
+                    '-X', 'dev', '-W', 'default', '-m', 'horsies.core.worker.preload_main', 'locator', 'package.module:app',
+                ],
+            },
+        },
         'log_level': 'INFO',
     }
     monkeypatch.delenv('HORSIES_APP_LOCATOR')
@@ -291,9 +300,10 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
         assert compile_mod._default_child_launch() == launch
     # A command-text entry cannot be run again, so the child gets the locator program (`serve()` refuses this entry).
     monkeypatch.setattr(sys, 'orig_argv', [sys.executable, '-c', 'pass'])
-    assert compile_mod._default_child_launch()['command'] == {
-        'program': sys.executable,
-        'args': ['-m', 'horsies.core.worker.child_main'],
+    assert compile_mod._default_child_launch() == {
+        'command': {'program': sys.executable, 'args': ['-m', 'horsies.core.worker.child_main']},
+        'preload': None,
+        'log_level': 'INFO',
     }
 
 
