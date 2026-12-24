@@ -113,6 +113,7 @@ import { program as quotesProgram, workerName as quotesWorkerName, workerProfile
 import { program as recordsProgram, workerName as recordsWorkerName, workerProfile as recordsWorkerProfile } from "./programs/records.ts";
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
 import { program as loadPointProgram, workerName as loadPointWorkerName, workerProfile as loadPointWorkerProfile } from "./programs/load_point.ts";
+import { program as racedWaitsProgram, workerName as racedWaitsWorkerName, workerProfile as racedWaitsWorkerProfile } from "./programs/raced_waits.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
 import { program as fireAtomicityProgram, workerName as fireAtomicityWorkerName, workerProfile as fireAtomicityWorkerProfile } from "./programs/sch_fire_atomicity.ts";
 import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
@@ -793,6 +794,15 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = priceWatchWorkerProfile(mode);
       workerName = priceWatchWorkerName(mode);
+      break;
+    }
+
+    case "raced_waits": {
+      const wakeUpMode = portedMode(mode);
+
+      definitions = racedWaitsProgram(wakeUpMode).definitions;
+      profile = racedWaitsWorkerProfile();
+      workerName = racedWaitsWorkerName(wakeUpMode);
       break;
     }
 
