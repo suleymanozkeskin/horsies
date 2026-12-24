@@ -904,7 +904,7 @@ mod tests {
     #[test]
     fn events_module_renders_the_event_contract_and_flat_decode_event() {
         let rendered = render_events_module(&EVENT_CONTRACT);
-        assert!(rendered.contains("export const EVENT_CONTRACT_VERSION = 26;"));
+        assert!(rendered.contains("export const EVENT_CONTRACT_VERSION = 27;"));
         assert!(rendered.contains("export interface FeedNotice {"));
         assert!(rendered.contains("export type AnyEvent = FeedNotice;"));
         assert!(rendered.contains("export const EVENT_TYPES = [\n  \"FeedNotice\",\n] as const;"));
