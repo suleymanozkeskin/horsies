@@ -62,6 +62,28 @@ opaque_id! {
     PageCursor;
 }
 
+/// The link of a trace id in a task detail of the web UI: `"https://traces.example.com/{trace_id}".parse::<TraceLink>()`.
+/// The template is an `http` or `https` URL with one `{trace_id}`; another text refuses `TextFormMalformed`. `Display`
+/// writes the template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceLink {
+    template: String,
+}
+
+impl std::str::FromStr for TraceLink {
+    type Err = InvalidCall<ParseInvalid>;
+    /// Refuses `TextFormMalformed`; the detail names the rule that does not hold.
+    fn from_str(text: &str) -> Result<TraceLink, InvalidCall<ParseInvalid>> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl std::fmt::Display for TraceLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+
 /// The worker of an attempt as its body sees it: the worker process that claimed it, or the test runtime that ran
 /// it (no worker process claimed it, so it has no `WorkerId`). Python and TypeScript write this as the union
 /// `WorkerId | RanOnTestRuntime`.

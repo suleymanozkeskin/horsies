@@ -6,6 +6,7 @@ pub mod graph_blueprint;
 pub mod manifests;
 pub mod parent_frame;
 pub mod password_file;
+pub mod preload_frame;
 pub mod stored_form;
 pub mod value_codec;
 

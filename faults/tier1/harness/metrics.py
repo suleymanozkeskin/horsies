@@ -22,6 +22,7 @@ FLEET_QUERY_NAMES: Final[tuple[str, ...]] = (
     'workers',
     'class_coverage',
     'workflows',
+    'open_waits',
     'schedules',
 )
 # class_coverage is derived from queue_tasks, wake_up_backlog, and workers; its failed gauge

@@ -88,17 +88,15 @@ pub fn router(app: &Client) -> Router {
 ## Options of the Page
 
 ```rust
-use horsies::{Client, WebUi};
+use horsies::{Client, InvalidCall, ParseInvalid, TraceLink, WebUi};
 
-pub fn branded_web_ui(app: &Client) -> WebUi {
-    app.ops()
-        .web_ui(false)
-        .trace_link("https://traces.example.com/trace/{trace_id}")
-        .style_sheet_url("/brand.css")
+pub fn branded_web_ui(app: &Client, template: &str) -> Result<WebUi, InvalidCall<ParseInvalid>> {
+    let link: TraceLink = template.parse()?;
+    Ok(app.ops().web_ui(false).trace_link(&link).style_sheet_url("/brand.css"))
 }
 ```
 
-- `trace_link` links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`. Another text is a defect: a panic with `HorsiesDefect` at this call. With no template the page shows the trace id as text.
+- `trace_link` links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. Another text refuses `InvalidCall` with the code `TextFormMalformed` and the rule that does not hold. With no link the page shows the trace id as text.
 - `style_sheet_url` adds a style sheet to the page, after its own.
 
 The shared [Web UI Overview](/horsies/monitoring/web-ui-overview/) describes the pages. The commands of the client and

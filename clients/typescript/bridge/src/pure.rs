@@ -3,7 +3,7 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
-use horsies_core::catalog::CodeEnum;
+use horsies_core::catalog::{CodeEnum, InvalidCallCode};
 use horsies_core::check::{
     check_definitions, format_default_line, render_live_check_found_problems,
     render_live_check_not_run, render_live_check_passed, render_static_check_passed,
@@ -27,6 +27,7 @@ use horsies_core::text_forms::{
     LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText,
     WorkflowRunIdText,
 };
+use horsies_core::web::TraceLinkTemplate;
 use horsies_core::BASELINE_SQL_FILE_TEXTS;
 use napi::bindgen_prelude::{BigInt, Object};
 use napi::Env;
@@ -485,6 +486,20 @@ pub fn parse_page_cursor(text: String) -> Envelope<NativeTextOutcome> {
         match PageCursorText::parse(&text).and_then(|p| p.to_text()) {
             Ok(normalized) => text_ok(normalized),
             Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+        }
+    })
+}
+
+/// The template of the trace link of the web UI.
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn parse_trace_link(text: String) -> Envelope<NativeTextOutcome> {
+    sync_call("parse_trace_link", || {
+        match TraceLinkTemplate::parse(&text) {
+            Ok(template) => text_ok(template.as_str().to_owned()),
+            Err(refused) => {
+                let code = InvalidCallCode::TextFormMalformed;
+                text_err(code.as_str(), refused.to_string())
+            }
         }
     })
 }

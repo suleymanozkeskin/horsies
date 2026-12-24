@@ -1,0 +1,6 @@
+# The release that the harness is written for, and the tools of the harness and its tests in the versions of
+# clients/python/uv.lock. SQLAlchemy and psycopg come with this release of horsies.
+horsies==0.8.2
+opentelemetry-sdk==1.45.2
+psutil==7.2.2
+pytest==9.2.0

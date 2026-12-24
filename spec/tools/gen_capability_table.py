@@ -29,7 +29,7 @@ PREFIX = {
     "graph_builder": "g", "test_runtime": "rt", "test_clock": "rt.clock", "module": "horsies", "task": "task",
     "durable_function": "workflow", "graph": "workflow", "task_run_id": "TaskRunId", "workflow_run_id": "WorkflowRunId",
     "quarantine_id": "QuarantineId", "worker_id": "WorkerId", "feed_position": "FeedPosition",
-    "change_token": "ChangeToken", "page_cursor": "PageCursor", "deferred_call": "DeferredCall",
+    "change_token": "ChangeToken", "page_cursor": "PageCursor", "trace_link": "TraceLink", "deferred_call": "DeferredCall",
     "schedule_pattern": "SchedulePattern", "work_node": "node", "graph_child_node": "node",
 }
 ANSWER_FACTS = {"happened", "other", "held", "answer", "ok"}

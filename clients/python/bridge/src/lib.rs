@@ -16,8 +16,8 @@
 //!   forwarder thread (`logging`).
 //! - Every client operation crosses the boundary via wire calls (`client`,
 //!   `attempt`, `durable_context`, `test_runtime`).
-//! - Child processes serve through `serve_child_blocking` (`child`); one that
-//!   cannot load its app reports it with a `boot_failed` frame (`frames`).
+//! - Child processes serve through `serve_child_blocking` (`child`) and Linux
+//!   preload parents speak the preload frame protocol (`frames`).
 
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 // The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.
@@ -126,7 +126,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<web_handler::WebRequest>()?;
     module.add_class::<web_handler::WebResponse>()?;
     module.add_class::<web_handler::WebHandler>()?;
-    module.add_function(wrap_pyfunction!(web_handler::trace_link_refusal, module)?)?;
+    module.add_function(wrap_pyfunction!(web_handler::parse_trace_link, module)?)?;
 
     module.add_function(wrap_pyfunction!(core_state, module)?)?;
     module.add_function(wrap_pyfunction!(set_panic_rule, module)?)?;

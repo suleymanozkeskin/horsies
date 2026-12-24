@@ -27,10 +27,10 @@ from horsies import (
 from faults.runner.manifest import Ok, Requirement, RunnerKind, load_manifest
 from faults.runner.resolve import _extract_fault_row_markers
 from faults.tier1.app.config import (
+    CALLER_WORK_BOUND_MS,
     CANCEL_GRACE_MS,
     CANCEL_REQUEST_BOUND_MS,
     WORST_END_AFTER_DEADLINE_MS,
-    load_profile_timing,
 )
 from faults.tier1.harness.report import Verdict
 from faults.tier2.harness.pgbouncer import (
@@ -45,11 +45,10 @@ from faults.tier2.harness.pgbouncer import (
     parse_pgbouncer_config_and_peers,
 )
 from faults.tier2.harness.verdicts import (
+    L28_ACQUIRE_TIMEOUT_S,
     L28_CANCEL_GRACE_S,
     L28_CANCEL_REQUEST_BOUND_S,
     L28_CANCELLED_WRITE_END_S,
-    L28_DEFAULT_SEND_DEADLINE_S,
-    L28_FAST_SEND_DEADLINE_S,
     L28PeeredObservation,
     L28SendErrorKind,
     L28UnpeeredObservation,
@@ -61,13 +60,10 @@ from faults.tier2.harness.verdicts import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-FAST_TIMING = load_profile_timing('fast')
-DEFAULT_TIMING = load_profile_timing('default-bounds')
 
 
-def _clean_peered(*, profile: str = 'fast') -> L28PeeredObservation:
-    timing = FAST_TIMING if profile == 'fast' else DEFAULT_TIMING
-    bounds = derive_l28_cancel_bounds(timing)
+def _clean_peered() -> L28PeeredObservation:
+    bounds = derive_l28_cancel_bounds()
     return L28PeeredObservation(
         bounds=bounds,
         setup_failed=False,
@@ -94,9 +90,8 @@ def _clean_peered(*, profile: str = 'fast') -> L28PeeredObservation:
     )
 
 
-def _clean_unpeered(*, profile: str = 'fast') -> L28UnpeeredObservation:
-    timing = FAST_TIMING if profile == 'fast' else DEFAULT_TIMING
-    bounds = derive_l28_cancel_bounds(timing)
+def _clean_unpeered() -> L28UnpeeredObservation:
+    bounds = derive_l28_cancel_bounds()
     return L28UnpeeredObservation(
         bounds=bounds,
         setup_failed=False,
@@ -127,15 +122,12 @@ def test_derive_l28_cancel_bounds_from_pinned_core_constants() -> None:
     assert L28_CANCEL_GRACE_S == CANCEL_GRACE_MS / 1_000.0
     assert L28_CANCELLED_WRITE_END_S == WORST_END_AFTER_DEADLINE_MS / 1_000.0
 
-    fast = derive_l28_cancel_bounds(FAST_TIMING)
-    assert fast.send_deadline_s == L28_FAST_SEND_DEADLINE_S
-    assert fast.peered_lower_s < fast.send_deadline_s < fast.peered_upper_s
-    assert fast.peered_upper_s < fast.unpeered_lower_s < fast.unpeered_upper_s
-
-    default = derive_l28_cancel_bounds(DEFAULT_TIMING)
-    assert default.send_deadline_s == L28_DEFAULT_SEND_DEADLINE_S
-    assert default.peered_lower_s < default.send_deadline_s < default.peered_upper_s
-    assert default.peered_upper_s < default.unpeered_lower_s < default.unpeered_upper_s
+    bounds = derive_l28_cancel_bounds()
+    assert bounds.send_deadline_s == CALLER_WORK_BOUND_MS / 1_000.0
+    # A longer wait for a connection would make the time of the send longer.
+    assert L28_ACQUIRE_TIMEOUT_S < bounds.send_deadline_s
+    assert bounds.peered_lower_s < bounds.send_deadline_s < bounds.peered_upper_s
+    assert bounds.peered_upper_s < bounds.unpeered_lower_s < bounds.unpeered_upper_s
 
 
 def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
@@ -195,11 +187,10 @@ def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
 
 
 def test_decide_l28_peered_green_and_setup_failed() -> None:
-    for profile in ('fast', 'default-bounds'):
-        res = decide_l28_peered_verdict(_clean_peered(profile=profile))
-        assert res.verdict is Verdict.GREEN
-        assert res.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
-        assert res.fault_proof is not None and 'sqlstate=57014' in res.fault_proof
+    res = decide_l28_peered_verdict(_clean_peered())
+    assert res.verdict is Verdict.GREEN
+    assert res.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
+    assert res.fault_proof is not None and 'sqlstate=57014' in res.fault_proof
 
     sf = decide_l28_peered_verdict(
         replace(_clean_peered(), setup_failed=True, post_fault_error='boom', worker_alive_zero_restarts=False),
@@ -241,7 +232,7 @@ def test_decide_l28_peered_inconclusive_before_red(
         ('waiter_not_cleared', {'lock_waiter_cleared_while_locked': False}),
         ('not_retryable', {'error_retryable': False}),
         ('wrong_error_kind', {'send_error_kind': L28SendErrorKind.CONNECTION_ERROR}),
-        ('elapsed_too_slow', {'elapsed_s': 7.0}),
+        ('elapsed_too_slow', {'elapsed_s': 35.0}),
         ('committed_row', {'committed_rows_for_cancelled_task': 1}),
         ('followup_send_failed', {'followup_send_ok': False}),
         ('followup_task_failed', {'followup_task_completed_ok': False}),
@@ -260,11 +251,10 @@ def test_decide_l28_peered_red_paths(case_name: str, overrides: dict[str, Any]) 
 
 
 def test_decide_l28_unpeered_green_and_setup_failed() -> None:
-    for profile in ('fast', 'default-bounds'):
-        res = decide_l28_unpeered_verdict(_clean_unpeered(profile=profile))
-        assert res.verdict is Verdict.GREEN
-        assert res.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
-        assert res.fault_proof is not None and 'kind=connection_error' in res.fault_proof
+    res = decide_l28_unpeered_verdict(_clean_unpeered())
+    assert res.verdict is Verdict.GREEN
+    assert res.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
+    assert res.fault_proof is not None and 'kind=connection_error' in res.fault_proof
 
     sf = decide_l28_unpeered_verdict(
         replace(_clean_unpeered(), setup_failed=True, post_fault_error='boom', worker_alive_zero_restarts=False),
@@ -306,8 +296,8 @@ def test_decide_l28_unpeered_inconclusive_before_red(
         ('send_hung_past_safety', {'send_timed_out_past_safety': True, 'send_returned_error': False, 'cancel_packets_routed_to_peer2': 0, 'lock_waiter_persisted_after_cancel': False, 'elapsed_s': 24.0}),
         ('not_retryable', {'error_retryable': False}),
         ('wrong_error_kind', {'send_error_kind': L28SendErrorKind.SERVER_57014}),
-        ('elapsed_too_fast_in_peered_band', {'elapsed_s': 2.1}),
-        ('elapsed_too_slow', {'elapsed_s': 20.0}),
+        ('elapsed_too_fast_in_peered_band', {'elapsed_s': 30.1}),
+        ('elapsed_too_slow', {'elapsed_s': 43.0}),
         ('connection_not_discarded', {'followup_new_connections': 0}),
         ('followup_send_failed', {'followup_send_ok': False}),
         ('followup_task_failed', {'followup_task_completed_ok': False}),

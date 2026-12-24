@@ -190,6 +190,22 @@ async def suspended_generation(app: horsies.AsyncHorsies, run: horsies.AnyWorkfl
     return await wait_until(read, bound=STEP_BOUND, what=what)
 
 
+async def opening_generation(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> int:
+    """The generation of the wake-up of the ended `run` that opened its one wait for a signal: the wake-up during which
+    the wait was recorded. It can stay on its seat while the wait is open, so the history has it only after its end."""
+    (wait,) = [
+        step
+        for step in await inv.steps(app, run)
+        if isinstance(step, horsies.StepEnded) and step.kind is horsies.StepKind.WAIT_FOR_FIRST
+    ]
+    (opener,) = [
+        wake_up
+        for wake_up in inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        if wake_up.began_at <= wait.recorded_at <= wake_up.ended_at
+    ]
+    return opener.generation
+
+
 @dataclass(frozen=True)
 class RunResult:
     spans: tuple[CollectedSpan, ...]
@@ -201,7 +217,7 @@ class RunResult:
     """The id text of the one worker."""
     steps: StepsOfRuns
     wait_opened_in: dict[str, int]
-    """Per order run that waited for a signal: the generation of the wake-up that suspended it at that wait."""
+    """Per order run that waited for a signal: the generation of the wake-up that opened that wait."""
 
 
 async def run_scenario(scenario: Scenario) -> RunResult:
@@ -232,14 +248,15 @@ async def run_scenario(scenario: Scenario) -> RunResult:
             # guarantee: E14p
             assert uuid.UUID(state.value.trace_id).int == int(root_trace, 16), (state.value.trace_id, root_trace)
             orders = await order_runs(app, prog, root)
-            wait_opened_in: dict[str, int] = {}
             for order_id in APPROVED_ORDERS:
                 await wait_order_open(app, orders[order_id], order_id)
-                generation = await suspended_generation(app, orders[order_id], f'{order_id} suspended at its wait')
-                wait_opened_in[orders[order_id].id.to_text()] = generation
                 await signal_order(app, orders[order_id], order_id)
             end = await wait_for_end(app, root, bound=STEP_BOUND)
             assert end == horsies.Completed(expected_report(BATCH)), end
+            wait_opened_in = {
+                orders[order_id].id.to_text(): await opening_generation(app, orders[order_id])
+                for order_id in APPROVED_ORDERS
+            }
             await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
             await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
             inv.check_effects_once(scenario.url, expected_effects(BATCH))
@@ -383,7 +400,7 @@ def check_trace_tree(result: RunResult) -> None:
         assert (step_span.attributes['horsies.workflow.id'], step_span.attributes['horsies.step.seq']) == (made_by.run, made_by.seq), (
             span.name, step_span.attributes, made_by
         )
-    # A wait span stays under the wake-up span that opened it, also after a later wake-up consumed the signal.
+    # A wait span stands under the wake-up span that opened it, also when a later wake-up consumed the signal.
     for span in wait_spans:
         if not any(event.name == 'horsies.signal.consumed' for event in span.events):
             continue
