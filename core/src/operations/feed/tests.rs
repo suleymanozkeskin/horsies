@@ -18,6 +18,7 @@ use futures::FutureExt;
 
 use super::*;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::good_reads::LastGoodRead;
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::InvalidCallCode;
 use crate::feed::position::FeedPosition;
@@ -63,6 +64,36 @@ fn read(name: &str, after: FeedPositionText, wait: Duration) -> ReadFeed {
         after,
         max_wait: MaxWait(wait),
     }
+}
+
+/// A read that met a fault is tried again with the rest of its bound, and it notes
+/// its good looks, from which the retry counts.
+#[tokio::test]
+async fn a_try_of_a_read_waits_only_for_the_rest_of_the_bound_of_the_call() {
+    let fx = feed_fixture().await;
+    let on = app_on(fx.pool.url()).await;
+    let registered = run_first(&on, register("rest", FeedStartAt::Now))
+        .await
+        .expect("registers");
+    let max_wait = Duration::from_secs(60);
+    let op = read("rest", registered.position, max_wait);
+    assert_eq!(op.outside_wait(), OutsideWait::AtMost(max_wait));
+    let rest = WaitTry::alone(Duration::from_millis(300));
+    let good_reads = rest.good_reads.clone();
+
+    let started = Instant::now();
+    let answer = op
+        .apply_try_of_wait(&on, CallMode::FIRST_FROM_APP, rest)
+        .await
+        .expect("the try reads");
+
+    let took = started.elapsed();
+    assert!(matches!(answer, FeedReadAnswer::Empty { .. }), "{answer:?}");
+    assert!(
+        took >= Duration::from_millis(250) && took < Duration::from_secs(20),
+        "{took:?}"
+    );
+    assert_ne!(good_reads.last(), LastGoodRead::None);
 }
 
 #[tokio::test]

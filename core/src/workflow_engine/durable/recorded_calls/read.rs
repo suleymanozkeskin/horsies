@@ -47,11 +47,14 @@ use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead, SeenToken, TaskRunLocation,
     WatchedFact, WorkflowRunFact,
 };
+use crate::workflow_engine::durable::codec_failure::deferred_by_codec;
 use crate::workflow_engine::durable::expected_run::{
     DefinitionFit, ExpectedWorkflowRun, RefDefinition,
 };
 use crate::workflow_engine::durable::frontier::DurableContext;
-use crate::workflow_engine::durable::journal_state::{StoredObservedFact, StoredRecordedRead};
+use crate::workflow_engine::durable::journal_state::{
+    StoredObservedFact, StoredRecordedRead, StoredValueNotDecoded,
+};
 use crate::workflow_engine::durable::observed_definitions::{
     require_observed_in, ObservedDefinition,
 };
@@ -271,7 +274,14 @@ impl DurableContext {
         }
         stored
             .decode_public(Some(self.codec.as_ref()))
-            .map_err(|detail| unreadable_recorded_read(step_seq, &detail))
+            .map_err(|refused| match refused {
+                StoredValueNotDecoded::CodecFailed(cause) => {
+                    deferred_by_codec(step_seq, "the stored answer of a read", &cause)
+                }
+                StoredValueNotDecoded::Unreadable(detail) => {
+                    unreadable_recorded_read(step_seq, &detail)
+                }
+            })
     }
 
     /// Reads the full public state or one published value of another run as a

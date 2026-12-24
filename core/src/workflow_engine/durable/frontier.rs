@@ -83,6 +83,7 @@ use crate::workflow_engine::child_cascade::{
 use crate::workflow_engine::durable::body_panic::{
     run_body_to_its_end, settle_ended_body, CaughtBody,
 };
+use crate::workflow_engine::durable::codec_failure::end_of_codec_refusal;
 use crate::workflow_engine::durable::database_step::{
     execute_database_step, DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig,
     DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx, StepPool,
@@ -100,10 +101,10 @@ use crate::workflow_engine::durable::registry_cache::DurableRegistryCache;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, decode_segment_refusal, encode_recorded_id, encode_recorded_now,
-    encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, OutcomeSignal, PatchAtCursor,
-    RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
-    StoredSignal, NEW_ID_NAME, NOW_NAME, PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME,
-    USER_RECORD_NAME,
+    encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, OutcomeNotDecoded,
+    OutcomeSignal, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
+    ReplayDecision, ReplayMismatch, StoredSignal, NEW_ID_NAME, NOW_NAME, PATCH_MARKER_PAYLOAD,
+    SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::segments::{
@@ -2038,7 +2039,7 @@ impl DurableContext {
                     self.root_workflow_run_id,
                     role,
                 )
-                .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
+                .map_err(OutcomeNotDecoded::into_body_error)?;
             return Ok(decoded);
         }
 
@@ -3545,7 +3546,7 @@ impl DurableContext {
                         self.root_workflow_run_id,
                         CodecRole::RecordedValue,
                     )
-                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
+                    .map_err(OutcomeNotDecoded::into_body_error)?;
                 return Ok(RecordBegun::Recorded(decoded));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
@@ -3654,7 +3655,7 @@ impl DurableContext {
                 self.root_workflow_run_id,
                 CodecRole::RecordedValue,
             )
-            .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
+            .map_err(OutcomeNotDecoded::into_body_error)?;
         match decoded {
             DurableStepOutcome::Succeeded(bytes) if is_patch_marker_payload(&bytes) => Ok(true),
             DurableStepOutcome::Succeeded(_)
@@ -3686,7 +3687,7 @@ impl DurableContext {
                         self.root_workflow_run_id,
                         CodecRole::RecordedValue,
                     )
-                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
+                    .map_err(OutcomeNotDecoded::into_body_error)?;
                 if let DurableStepOutcome::Succeeded(bytes) = decoded {
                     if let Some(ts) = decode_recorded_now(&bytes) {
                         return Ok(ts);
@@ -3739,7 +3740,7 @@ impl DurableContext {
                         self.root_workflow_run_id,
                         CodecRole::RecordedValue,
                     )
-                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
+                    .map_err(OutcomeNotDecoded::into_body_error)?;
                 if let DurableStepOutcome::Succeeded(bytes) = decoded {
                     if let Some(id) = decode_recorded_id(&bytes) {
                         return Ok(id);
@@ -4505,7 +4506,7 @@ impl DurableContext {
                 self.root_workflow_run_id,
                 CodecRole::RecordedValue,
             )
-            .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
+            .map_err(OutcomeNotDecoded::into_body_error)?;
         let open_steps = match decoded {
             DurableStepOutcome::Succeeded(bytes) => decode_segment_refusal(&bytes),
             DurableStepOutcome::Failed { .. }
@@ -4728,7 +4729,7 @@ impl DurableContext {
                 self.root_workflow_run_id,
                 CodecRole::Output,
             )
-            .map_err(|mismatch| self.replay_mismatch_error(mismatch))
+            .map_err(OutcomeNotDecoded::into_body_error)
     }
 
     /// The body error of a replay mismatch: the quarantine with its detail.
@@ -5455,11 +5456,11 @@ impl DurableContext {
                         true,
                     ))
                 }
-                Err(err) => Err(DurableBodyError::Quarantine(
-                    QuarantineDetail::record_unreadable(
-                        UnreadableRecord::ValueToStore,
-                        &format!("failed to encode recorded value: {err}"),
-                    ),
+                Err(cause) => Err(end_of_codec_refusal(
+                    step_seq,
+                    UnreadableRecord::ValueToStore,
+                    "the recorded value",
+                    &cause,
                 )),
             }
         }
@@ -6736,13 +6737,13 @@ fn error_data_over_limit(ctx: &DurableContext, plain: &[u8]) -> Option<ErrorData
 /// replaced a value above the stored value limit with the failure `RESULT_TOO_LARGE`.
 /// Calls the codec; writes nothing.
 ///
-/// Errors: the quarantine of a run whose value the codec does not encode.
+/// Errors: the cause of a codec that does not encode the value.
 fn stored_end_of_return(
     ctx: &DurableContext,
     intended_end: i16,
     plain_output: Option<&[u8]>,
     error_spec: Option<DeclaredEndError<'_>>,
-) -> Result<Option<Vec<u8>>, QuarantineDetail> {
+) -> Result<Option<Vec<u8>>, ValueCodecError> {
     let encode = |plain: &[u8], role: CodecRole| {
         let context = CodecContext {
             root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
@@ -6751,17 +6752,10 @@ fn stored_end_of_return(
         let limit = Some(ctx.stored_value_limit);
         encode_stored_bytes(Some(ctx.codec.as_ref()), plain, &context, limit)
     };
-    let refused = |value: &str, cause: ValueCodecError| {
-        QuarantineDetail::record_unreadable(
-            UnreadableRecord::ValueToStore,
-            &format!("failed to encode {value} of the run: {cause}"),
-        )
-    };
     if intended_end == WorkflowRunState::Completed.to_db_code() {
         return plain_output
             .map(|plain| encode(plain, CodecRole::Output))
-            .transpose()
-            .map_err(|cause| refused("the output", cause));
+            .transpose();
     }
     let Some(DeclaredEndError {
         code,
@@ -6773,8 +6767,7 @@ fn stored_end_of_return(
     };
     let data_stored = data_plain
         .map(|plain| encode(plain, CodecRole::ErrorData))
-        .transpose()
-        .map_err(|cause| refused("the error data", cause))?;
+        .transpose()?;
     Ok(Some(encode_step_error_envelope(
         code,
         message,
@@ -6784,8 +6777,9 @@ fn stored_end_of_return(
 
 /// Writes what the body returned as the end of its run. With an open step the run enters
 /// its ending, which drains the step first. An open run whose codec does not encode the
-/// value is quarantined: an unblock replays the body, which returns the value again. A run
-/// that a command moved into its ending drops the return, and needs no value of it.
+/// value is due again later: the next wake-up replays the body, which returns the value
+/// again. A run that a command moved into its ending drops the return, and needs no value
+/// of it.
 #[allow(clippy::too_many_arguments)]
 async fn settle_durable_terminal_return(
     pool: &CorePool,
@@ -6814,7 +6808,7 @@ async fn settle_durable_terminal_return(
     };
     let stored_end = stored_end_of_return(ctx, intended_end, plain_output, error_spec);
     if stored_end.is_err() {
-        // The refused value quarantines the run, and a quarantine waits for the rounds.
+        // The wake-up ends with no end of its run: it waits for the rounds, as a suspend does.
         let _user_phase = ctx.phase.enter(WakeUpPhase::ReplayOrUserCode);
         EndOrder::AfterTheRounds.wait_for(&ctx.body_work()).await;
     }
@@ -6835,23 +6829,18 @@ async fn settle_durable_terminal_return(
     };
     let payload = match stored_end {
         Ok(payload) => payload,
-        Err(detail) if meets == ReturnMeets::OpenRun => {
-            let quarantine = LastWriteQuarantine {
-                begun,
-                detail: &detail,
-                steps_recorded: StepsRecorded::Known(steps_recorded),
-                notice_pump,
-            };
-            let written = Box::pin(commit_quarantine(tx, log, &quarantine, deadline)).await?;
+        Err(cause) if meets == ReturnMeets::OpenRun => {
+            roll_back(tx, deadline).await?;
             drop(conn);
-            let reason = detail.reason();
-            return Box::pin(settle_quarantine_write(
-                ctx,
-                written,
-                reason,
-                steps_recorded,
-            ))
-            .await;
+            tracing::warn!(
+                workflow_run_id = %begun.workflow_run_id,
+                wake_up_generation = begun.claim_generation,
+                error = %cause,
+                "the value codec of this worker failed on the value that a durable run returned \
+                 ({cause})"
+            );
+            let cause = DeferredCallCause::ValueCodecRefused;
+            return end_wake_up_of_deferred_call(pool, log, begun, cause, steps_recorded).await;
         }
         // The run is not open: it drops the return, and with it the value.
         Err(_) => None,

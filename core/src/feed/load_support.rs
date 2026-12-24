@@ -217,6 +217,7 @@ pub(crate) async fn reader_loop(
             name: &name,
             after,
             max_wait: Duration::ZERO,
+            good_reads: crate::broker::good_reads::GoodReads::default(),
         };
         match read_feed(&context, &request)
             .await
