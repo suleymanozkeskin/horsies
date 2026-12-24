@@ -605,13 +605,8 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
         detail,
       };
     case "COMMAND_ID_REUSED":
-      return {
-        kind: "COMMAND_ID_REUSED",
-        code: "COMMAND_ID_REUSED",
-        retry: "AFTER_CALL_CHANGE",
-        subject,
-        detail,
-      };
+      // The client makes a new command id for each call, so no program can cause this refusal.
+      throw new HorsiesDefect(REFUSAL_SUBJECT, `the command id of the call was used for another command: ${detail}`);
     case "NEW_SEGMENT_WITH_OPEN_STEPS":
       return {
         kind: "NEW_SEGMENT_WITH_OPEN_STEPS",
