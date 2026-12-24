@@ -771,7 +771,7 @@ describe("ADP-24 the feature surface", () => {
           // guarantee: R42p
           assert.equal(failedEnd.kind, "NOT_COMPLETED", JSON.stringify(failedEnd));
           // guarantee: R42p
-          assert.equal(reasonOf(failedEnd).kind, "SYSTEM_FAILURE", JSON.stringify(failedEnd));
+          assert.equal(reasonOf(failedEnd).kind, "BUILT_IN_FAILURE", JSON.stringify(failedEnd));
           // guarantee: R42p
           assert.equal(reasonOf(failedEnd).code, "FAILED_BY_RUN", JSON.stringify(failedEnd));
 
@@ -962,7 +962,7 @@ describe("ADP-24 the feature surface", () => {
             app,
             quarantineRun,
             "FAILED",
-            "SYSTEM_FAILURE",
+            "BUILT_IN_FAILURE",
             "FAILED_BY_OPERATOR",
           );
         });

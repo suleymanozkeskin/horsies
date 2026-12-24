@@ -66,7 +66,7 @@ fn described<T: std::fmt::Debug, E: HorsiesError>(outcome: &Result<T, StepError<
         Ok(output) => format!("completed {output:?}"),
         Err(StepError::Failed(error)) => error.code().to_owned(),
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            StepEndReason::SystemFailure(reason) => reason.code.text().to_owned(),
+            StepEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
             StepEndReason::FailedOutcomeReturned(reason) => {
                 format!(
                     "{}: {:?}",

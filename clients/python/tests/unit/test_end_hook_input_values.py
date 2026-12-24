@@ -18,7 +18,7 @@ from horsies.core.durable import DurableContextEngine
 
 _AT: Final[datetime] = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 _SUBJECT: Final[horsies.ReasonSubject] = horsies.ReasonSubject(call=horsies.CallName.WAIT, target=None)
-_FAILED = horsies.NotCompleted(horsies.SystemFailure(code=horsies.BuiltInCode.TASK_TIMEOUT, ended_at=_AT, subject=_SUBJECT, detail='x'))
+_FAILED = horsies.NotCompleted(horsies.BuiltInFailure(code=horsies.BuiltInCode.TASK_TIMEOUT, ended_at=_AT, subject=_SUBJECT, detail='x'))
 _CANCELLED = horsies.NotCompleted(
     horsies.Cancelled(code=horsies.CancelCause.TASK_RUN_CANCELLED_BY_OPERATOR, ended_at=_AT, subject=_SUBJECT, detail='x')
 )

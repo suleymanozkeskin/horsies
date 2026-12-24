@@ -67,6 +67,7 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
         | BuiltInCode::StoredInputUnreadable
+        | BuiltInCode::TaskRunRecordUnreadable
         | BuiltInCode::ResultTooLarge
         | BuiltInCode::StepInputRefused
         | BuiltInCode::RunLimitFull
@@ -308,8 +309,10 @@ pub async fn watch_fleet_health(app: &Client) -> Result<FleetHealthSnapshot, Fle
         .map_err(|err| to_ops_error(&err))?
     {
         LiveCheckAnswer::LiveCheckPassed { .. } => {}
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
-            for problem in problems {
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => {
+            for problem in problems.into_iter().chain(findings) {
                 let entry = format!(
                     "{} on {}: {}",
                     problem.code.text(),

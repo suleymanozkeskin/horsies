@@ -222,7 +222,7 @@ describe("send and start default retention lives in the core", () => {
 
       try {
         ignore(assertOk(await rt.app.start(caller, { n: 1 })));
-        assertOk(await rt.runUntilIdle({ maxSteps: 100 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 100 }));
         assert.equal(seen.started?._kind, "PERIOD");
         assert.equal(seen.started?._days, 30);
         assert.equal(seen.open?._kind, "PERIOD");

@@ -76,7 +76,7 @@ function isRefusedCall(outcome: unknown): boolean {
     | undefined;
 
   return value?.kind === "NOT_COMPLETED"
-    && value.reason?.kind === "SYSTEM_FAILURE"
+    && value.reason?.kind === "BUILT_IN_FAILURE"
     && value.reason.code === "RUN_LIMIT_FULL";
 }
 

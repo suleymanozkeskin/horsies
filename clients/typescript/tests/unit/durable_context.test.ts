@@ -154,7 +154,7 @@ describe("the outcome of a step", () => {
     assert.equal(fieldsOf(outcome)["sku"], "s1");
   });
 
-  it("an undeclared failure is NOT_COMPLETED with a SYSTEM_FAILURE and is tracked in the ledger", () => {
+  it("an undeclared failure is NOT_COMPLETED with a BUILT_IN_FAILURE and is tracked in the ledger", () => {
     const ledger = new DurableLedger();
 
     const failed = wire({
@@ -172,7 +172,7 @@ describe("the outcome of a step", () => {
     assert.equal(ledger.unlooked().length, 1);
     assert.equal(outcome.kind, "NOT_COMPLETED");
     assert.equal(ledger.unlooked().length, 0, "reading kind marks the outcome as looked at");
-    assert.equal(reasonOf(outcome)["kind"], "SYSTEM_FAILURE");
+    assert.equal(reasonOf(outcome)["kind"], "BUILT_IN_FAILURE");
   });
 
   it("a cancelled step is NOT_COMPLETED with CANCELLED, and a deadline cause gives DEADLINE_PASSED", () => {

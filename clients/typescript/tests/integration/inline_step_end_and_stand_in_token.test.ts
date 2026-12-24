@@ -143,7 +143,7 @@ describe("the end of an inline step and the facts of a stand-in", () => {
       try {
         const started = assertOk(await rt.app.start(Flow, "x"));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
         const reason = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 
@@ -155,7 +155,7 @@ describe("the end of an inline step and the facts of a stand-in", () => {
 
         const again = assertOk(await rt.app.start(Flow, "y"));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
         assert.equal(
           assertOk(await rt.app.wait(again.run, { maxWait: Duration.seconds(5) })),
           "the stand-in of attempt 1 got y",
@@ -183,7 +183,7 @@ describe("the end of an inline step and the facts of a stand-in", () => {
 
         const started = assertOk(await rt.app.start(HoldFlow, "x"));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
         const end = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 
@@ -212,9 +212,9 @@ describe("the end of an inline step and the facts of a stand-in", () => {
 
         const sent = assertOk(await rt.app.send(Charge, "x"));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
         ignore(assertOk(await rt.app.rerun(sent.run, { reason: "the card works again" })));
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
       } finally {
         await rt.close();
       }

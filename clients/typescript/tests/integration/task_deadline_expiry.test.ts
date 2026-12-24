@@ -39,7 +39,7 @@ const DEFS = Definitions({
 });
 
 async function runIdle(rt: TestRuntime): Promise<void> {
-  assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+  assertOk(await rt.runUntilIdle({ maxItems: 500 }));
 }
 
 describe("task deadline expiry", () => {

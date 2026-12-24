@@ -66,8 +66,8 @@ pub(crate) use owner_gone::read_begun_attempts_of_runs;
 pub(crate) use owner_gone::reap_unreaped_workers;
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_dead_workers, BegunWork, DeadWorkerBegunAttempt,
-    DeadWorkerClock, DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions,
-    ReapWorkersReport, SettleRule,
+    DeadWorkerClock, DeadWorkerDeclared, DeadWorkerEntryReleaser, NextSettlement,
+    ReapWorkersOptions, ReapWorkersReport, SettleRule,
 };
 pub use pass_memory::{PurgeTurnMemory, ReaperPassMemory};
 use step::StepPoolClosed;

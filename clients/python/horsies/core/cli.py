@@ -26,7 +26,7 @@ from horsies._app import (
 )
 from horsies._blocking import Horsies
 from horsies._definitions import Definitions
-from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
+from horsies._outcomes import Err, LiveCheckReport, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
 from horsies._reasons import DeployError, HorsiesDefect, InvalidCall, TransientError
 from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from horsies.core.bridge_dict import BridgeDict
@@ -139,9 +139,11 @@ def _report_live_check(res: LiveCheckOutcome, static_findings: tuple[ConfigProbl
             return _write_check_report(
                 _core.render_live_check_report('PASSED', installation, static_dicts, [])
             )
-        case LiveCheckFoundProblems(problems=problems, installation=installation):
+        case LiveCheckReport(problems=problems, findings=findings, installation=installation):
             return _write_check_report(
-                _core.render_live_check_report('FOUND_PROBLEMS', installation, static_dicts, _problem_dicts(problems))
+                _core.render_live_check_report(
+                    'FOUND_PROBLEMS', installation, static_dicts, _problem_dicts((*problems, *findings))
+                )
             )
         case NotChecked(reason=TransientError() as reason):
             return _write_check_report(

@@ -73,7 +73,7 @@ async function endsBeside(app: Horsies, name: string, directory: string): Promis
 
   const { run, end } = await startedWorkflow(app, name, path.join(directory, "marker"));
   const neighbourEnd = await app.wait(beside.run, MAX_WAIT);
-  const neighbour = neighbourEnd.kind === "NOT_COMPLETED" && neighbourEnd.reason.kind === "SYSTEM_FAILURE" ? neighbourEnd.reason.code : JSON.stringify(neighbourEnd);
+  const neighbour = neighbourEnd.kind === "NOT_COMPLETED" && neighbourEnd.reason.kind === "BUILT_IN_FAILURE" ? neighbourEnd.reason.code : JSON.stringify(neighbourEnd);
 
   return { neighbour, run: await end(), blockingWakeUp: await firstWakeUpEnd(app, run) };
 }

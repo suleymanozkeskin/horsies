@@ -248,15 +248,16 @@ fn report_live(
         Ok(LiveCheckAnswer::LiveCheckPassed { installation, .. }) => {
             render_live_check_passed(installation, &static_core)
         }
-        Ok(LiveCheckAnswer::LiveCheckFoundProblems {
+        Ok(LiveCheckAnswer::LiveCheckReport {
             problems,
+            findings,
             installation,
             ..
-        }) => render_live_check_found_problems(
-            installation,
-            &static_core,
-            &core_problems_of(problems),
-        ),
+        }) => {
+            let mut found = core_problems_of(problems);
+            found.extend(core_problems_of(findings));
+            render_live_check_found_problems(installation, &static_core, &found)
+        }
         Err(OpsReadReason::TransientError(reason)) => render_live_check_not_run(
             &static_core,
             NotRunCause::TransientFault,
@@ -825,8 +826,12 @@ mod tests {
     fn a_live_check_that_found_findings_only_exits_1_and_one_with_a_problem_exits_2() {
         let found = |problems: Vec<ConfigProblem>| {
             let mut app = app(Ok(passed(Vec::new())));
-            app.live = Ok(LiveCheckAnswer::LiveCheckFoundProblems {
+            let (problems, findings) = problems
+                .into_iter()
+                .partition(|entry| entry.severity == CheckSeverity::Problem);
+            app.live = Ok(LiveCheckAnswer::LiveCheckReport {
                 problems,
+                findings,
                 installation: "inst-1".to_owned(),
                 short_samples: Vec::new(),
             });
@@ -851,7 +856,7 @@ mod tests {
         );
         let (status, _, stderr) = ran(&found(vec![finding, blocking]), "check --live");
         assert_eq!(status, 2);
-        assert!(stderr.ends_with(
+        assert!(stderr.starts_with(
             "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n\
              \x20\x20--> no source: the client could not read the site\n\
              \x20\x20= fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.\n"
@@ -1056,8 +1061,9 @@ mod tests {
         );
 
         let mut live_findings_app = app(Ok(passed(vec![static_finding.clone()])));
-        live_findings_app.live = Ok(LiveCheckAnswer::LiveCheckFoundProblems {
-            problems: vec![live_finding],
+        live_findings_app.live = Ok(LiveCheckAnswer::LiveCheckReport {
+            problems: Vec::new(),
+            findings: vec![live_finding],
             installation: "inst-1".to_owned(),
             short_samples: Vec::new(),
         });
@@ -1075,8 +1081,9 @@ mod tests {
         );
 
         let mut live_problem_app = app(Ok(passed(vec![static_finding.clone()])));
-        live_problem_app.live = Ok(LiveCheckAnswer::LiveCheckFoundProblems {
+        live_problem_app.live = Ok(LiveCheckAnswer::LiveCheckReport {
             problems: vec![live_problem],
+            findings: Vec::new(),
             installation: "inst-1".to_owned(),
             short_samples: Vec::new(),
         });

@@ -244,7 +244,7 @@ try {
   if (boom.kind === "SENT") {
     const answer = await app.wait(boom.run, { maxWait: Duration.seconds(30) });
 
-    if (answer.kind === "NOT_COMPLETED" && answer.reason.kind === "SYSTEM_FAILURE") {
+    if (answer.kind === "NOT_COMPLETED" && answer.reason.kind === "BUILT_IN_FAILURE") {
       console.log("explode failed:", answer.reason.code);
     }
   }
@@ -293,7 +293,7 @@ The answer of a task run is one of these:
 |---------------|---------|
 | `COMPLETED` | The run completed. `value` has the output type of the task. |
 | a declared error code | The run ended with `err(error)`. The error value is the answer itself: its `kind` is its code, and its data fields sit beside it. |
-| `NOT_COMPLETED` | The run ended with no value and with no declared error. `reason.kind` is `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED` or `DEADLINE_PASSED`, and `reason.code` says why. `FAILED_OUTCOME_RETURNED` also has a typed `cause`, the outcome that the body returned. |
+| `NOT_COMPLETED` | The run ended with no value and with no declared error. `reason.kind` is `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED` or `DEADLINE_PASSED`, and `reason.code` says why. `FAILED_OUTCOME_RETURNED` also has a typed `cause`, the outcome that the body returned. |
 | `STILL_OPEN` | `maxWait` passed and the run is open. `state` is a task run state code. |
 | `NOT_READ` | The wait could not read: the run does not exist, its value was erased, the call is invalid, or the database failed. `reason` says which. |
 

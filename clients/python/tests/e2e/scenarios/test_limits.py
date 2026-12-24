@@ -55,7 +55,7 @@ def is_refused_call(outcome: object) -> bool:  # SAFETY: `outcome` is a value of
     """A step or node outcome of a call that the full limit refused: failed by horsies with RUN_LIMIT_FULL."""
     return (
         isinstance(outcome, horsies.NotCompleted)
-        and isinstance(outcome.reason, horsies.SystemFailure)
+        and isinstance(outcome.reason, horsies.BuiltInFailure)
         and outcome.reason.code is horsies.BuiltInCode.RUN_LIMIT_FULL
     )
 
@@ -101,7 +101,7 @@ async def check_refused_step(
     # guarantee: S14
     assert facts.end is horsies.RunEndKind.FAILED, facts
     assert is_refused_call(found.value.outcome), found.value.outcome
-    assert isinstance(found.value.outcome, horsies.NotCompleted) and isinstance(found.value.outcome.reason, horsies.SystemFailure)
+    assert isinstance(found.value.outcome, horsies.NotCompleted) and isinstance(found.value.outcome.reason, horsies.BuiltInFailure)
     detail = found.value.outcome.reason.detail
     assert detail is not None and LIMIT_NAME in detail, found.value.outcome
 
@@ -204,7 +204,7 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         node = await app.step(graphed.run, 'session', prog.vendor_session)
         assert isinstance(node, horsies.Found) and is_refused_call(node.value.outcome), node
         assert isinstance(node.value.facts, horsies.StepEnded) and node.value.facts.run == horsies.StepHasNoRun(), node
-        assert isinstance(node.value.outcome, horsies.NotCompleted) and isinstance(node.value.outcome.reason, horsies.SystemFailure), node.value.outcome
+        assert isinstance(node.value.outcome, horsies.NotCompleted) and isinstance(node.value.outcome.reason, horsies.BuiltInFailure), node.value.outcome
         assert node.value.outcome.reason.detail == 'child workflow run limit is full (REFUSE)', node.value.outcome
 
         # effects_once, bodies_bounded: only the holder ever ran a body.

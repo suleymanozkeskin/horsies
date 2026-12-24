@@ -49,7 +49,7 @@ ALIAS_KIND = {
     "DeployError": ("Deploy", "DeployCode"),
     "InvalidCall": ("Invalid", "InvalidCallCode"),
     "CallerTransactionFailed": ("CallerCause", None),
-    "SystemFailure": ("Failure", None),
+    "BuiltInFailure": ("Failure", None),
     "Cancelled": ("Cancel", "CancelCause"),
     "DeadlinePassed": ("Deadline", "DeadlineCause"),
 }
@@ -205,7 +205,7 @@ def _key_takes(key: str, catalog: str) -> bool:
         "DeployError": catalog == "DeployCode",
         "InvalidCall": catalog == "InvalidCallCode",
         "CallerTransactionFailed": catalog in ("TransientCode", "DeployCode", "CallerTransactionCode"),
-        "SystemFailure": catalog in ("BuiltInCode", "WorkflowFailureCause"),
+        "BuiltInFailure": catalog in ("BuiltInCode", "WorkflowFailureCause"),
         "Cancelled": catalog == "CancelCause",
         "DeadlinePassed": catalog == "DeadlineCause",
     }[key]

@@ -58,7 +58,7 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
         refused = await app.step(walk_runs[-1], 2, prog.walk)
         assert isinstance(refused, horsies.Found), refused
         assert isinstance(refused.value.outcome, horsies.NotCompleted), refused
-        assert isinstance(refused.value.outcome.reason, horsies.SystemFailure), refused
+        assert isinstance(refused.value.outcome.reason, horsies.BuiltInFailure), refused
         assert refused.value.outcome.reason.code is horsies.BuiltInCode.CHILD_DEPTH_LIMIT_REACHED, refused
 
         # Every run of the tree ended FAILED: the run at the limit, with the cause of its step; every level above, with the

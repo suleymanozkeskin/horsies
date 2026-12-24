@@ -107,7 +107,7 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return 'COMPLETED'
         case Flaky() | Late():
             return outcome.__class__.__name__.upper()
-        case horsies.NotCompleted(reason=horsies.SystemFailure(code=code)):
+        case horsies.NotCompleted(reason=horsies.BuiltInFailure(code=code)):
             return str(code.value)
         case horsies.NotCompleted(reason=horsies.FailedOutcomeReturned() as returned):
             return str(returned.code.value)

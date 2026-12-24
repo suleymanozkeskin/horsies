@@ -416,7 +416,24 @@ struct UnreapedWorker {
 /// Each reaper counts on its own; one that starts later settles later.
 #[derive(Debug, Clone, Default)]
 pub struct DeadWorkerClock {
-    first_read_dead_at: BTreeMap<i32, Instant>,
+    known: BTreeMap<i32, KnownDeadWorker>,
+}
+
+/// One dead worker that a reaper knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KnownDeadWorker {
+    /// When the first read that found it dead answered.
+    first_read_at: Instant,
+    settle_span: Duration,
+}
+
+/// When the settle span of a dead worker ends next, as one reaper counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextSettlement {
+    /// No settle span is open.
+    NoneOpen,
+    /// The earliest end of an open settle span.
+    At(Instant),
 }
 
 impl DeadWorkerClock {
@@ -428,19 +445,34 @@ impl DeadWorkerClock {
     /// Notes that a read which answered at `read_at` found `worker` dead, and
     /// gives whether its begun work is settled now.
     fn begun_work_at(&mut self, worker: UnreapedWorker, read_at: Instant) -> BegunWork {
-        let first = *self
-            .first_read_dead_at
+        let known = *self
+            .known
             .entry(worker.worker_id)
-            .or_insert(read_at);
-        match read_at.saturating_duration_since(first) >= worker.settle_span {
+            .or_insert(KnownDeadWorker {
+                first_read_at: read_at,
+                settle_span: worker.settle_span,
+            });
+        match read_at.saturating_duration_since(known.first_read_at) >= known.settle_span {
             true => BegunWork::Settled,
             false => BegunWork::WaitsForTheSettleSpan,
         }
     }
 
+    /// The earliest end of a settle span that is open at `now`. A span that ended
+    /// is not named again: when its pass failed, the next regular pass settles the
+    /// work. A span past the range of the clock never ends. Pure.
+    pub fn next_settlement_after(&self, now: Instant) -> NextSettlement {
+        self.known
+            .values()
+            .filter_map(|known| known.first_read_at.checked_add(known.settle_span))
+            .filter(|ends_at| *ends_at > now)
+            .min()
+            .map_or(NextSettlement::NoneOpen, NextSettlement::At)
+    }
+
     /// Forgets each worker that is not in `unreaped`: its entries are gone.
     fn keep_only(&mut self, unreaped: &HashSet<i32>) {
-        self.first_read_dead_at
+        self.known
             .retain(|worker_id, _| unreaped.contains(worker_id));
     }
 }

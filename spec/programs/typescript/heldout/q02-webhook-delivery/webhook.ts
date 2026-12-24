@@ -235,7 +235,7 @@ export async function dispatchAndWaitWebhook(
       return { kind: "IN_PROGRESS", runId, state: waited.state };
     case "NOT_COMPLETED":
       switch (waited.reason.kind) {
-        case "SYSTEM_FAILURE":
+        case "BUILT_IN_FAILURE":
           return { kind: "SYSTEM_OR_CANCEL", runId, reason: `${waited.reason.code}: ${waited.reason.detail}` };
         case "CANCELLED":
           return { kind: "SYSTEM_OR_CANCEL", runId, reason: `CANCELLED:${waited.reason.code}` };

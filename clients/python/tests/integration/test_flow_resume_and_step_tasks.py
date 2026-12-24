@@ -33,7 +33,7 @@ async def _step_until_first_node_ended(rt: horsies.TestRuntime, run: horsies.Gra
         found = await rt.app.step(run, 'first', ok_task)
         if isinstance(found, horsies.Found) and isinstance(found.value.facts, horsies.StepEnded):
             return
-        assert isinstance(await rt.step(), horsies.Ok)
+        assert isinstance(await rt.run_next(), horsies.Ok)
     raise AssertionError('the first node did not end')
 
 
@@ -78,7 +78,7 @@ async def test_a_cancel_of_an_open_task_run_that_belongs_to_a_graph_is_refused_a
                 assert isinstance(facts.run.run, horsies.TaskRunId), facts
                 step_run = horsies.TaskRunRef.of_id(facts.run.run)
                 break
-            assert isinstance(await rt.step(), horsies.Ok)
+            assert isinstance(await rt.run_next(), horsies.Ok)
         assert step_run is not None, 'the first node never had an open task run'
         refused = await rt.app.cancel(step_run, scope=horsies.CancelScope.ONLY_IF_NOT_RUNNING, reason='a step')
     assert isinstance(refused, horsies.NotApplied) and isinstance(refused.reason, horsies.TaskRunIsStepOfWorkflowRun), refused

@@ -78,8 +78,8 @@ export function decodeTestStepAnswer(meta: Uint8Array, values: Uint8Array): bool
   return new WireDecoder(values).expectBool(decodeAnswerEnvelope(meta), "step.answer");
 }
 
-export function encodeTestRunUntilIdle(maxSteps: number): WireCall {
-  return new WireEncoder().finish({ op: "run_until_idle", args: { max_steps: maxSteps } });
+export function encodeTestRunUntilIdle(maxItems: number): WireCall {
+  return new WireEncoder().finish({ op: "run_until_idle", args: { max_items: maxItems } });
 }
 
 export function decodeTestRunUntilIdleAnswer(

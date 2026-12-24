@@ -32,11 +32,11 @@ describe("an argument of a test runtime out of its range", () => {
 
       try {
         const answers = {
-          "maxSteps 0": await answerOf(() => runtime.runUntilIdle({ maxSteps: 0 })),
-          "maxSteps 1,000,001": await answerOf(() => runtime.runUntilIdle({ maxSteps: 1_000_001 })),
-          "maxSteps 1.5": await answerOf(() => runtime.runUntilIdle({ maxSteps: 1.5 })),
-          "maxSteps NaN": await answerOf(() => runtime.runUntilIdle({ maxSteps: Number.NaN })),
-          "maxSteps 1,000,000": await answerOf(() => runtime.runUntilIdle({ maxSteps: 1_000_000 })),
+          "maxItems 0": await answerOf(() => runtime.runUntilIdle({ maxItems: 0 })),
+          "maxItems 1,000,001": await answerOf(() => runtime.runUntilIdle({ maxItems: 1_000_001 })),
+          "maxItems 1.5": await answerOf(() => runtime.runUntilIdle({ maxItems: 1.5 })),
+          "maxItems NaN": await answerOf(() => runtime.runUntilIdle({ maxItems: Number.NaN })),
+          "maxItems 1,000,000": await answerOf(() => runtime.runUntilIdle({ maxItems: 1_000_000 })),
           "by zero": await answerOf(() => runtime.clock.advance(Duration.seconds(0))),
           "by below zero": await answerOf(() => runtime.clock.advance(Duration.seconds(-1))),
           "by half a microsecond": await answerOf(() => runtime.clock.advance(Duration.microseconds(0.5))),
@@ -44,11 +44,11 @@ describe("an argument of a test runtime out of its range", () => {
         };
 
         assert.deepEqual(answers, {
-          "maxSteps 0": "INVALID_CALL COUNT_OUT_OF_RANGE maxSteps",
-          "maxSteps 1,000,001": "INVALID_CALL COUNT_OUT_OF_RANGE maxSteps",
-          "maxSteps 1.5": "INVALID_CALL COUNT_OUT_OF_RANGE maxSteps",
-          "maxSteps NaN": "INVALID_CALL COUNT_OUT_OF_RANGE maxSteps",
-          "maxSteps 1,000,000": "OK",
+          "maxItems 0": "INVALID_CALL COUNT_OUT_OF_RANGE maxItems",
+          "maxItems 1,000,001": "INVALID_CALL COUNT_OUT_OF_RANGE maxItems",
+          "maxItems 1.5": "INVALID_CALL COUNT_OUT_OF_RANGE maxItems",
+          "maxItems NaN": "INVALID_CALL COUNT_OUT_OF_RANGE maxItems",
+          "maxItems 1,000,000": "OK",
           "by zero": "INVALID_CALL DURATION_OUT_OF_RANGE by",
           "by below zero": "INVALID_CALL DURATION_OUT_OF_RANGE by",
           "by half a microsecond": "INVALID_CALL DURATION_NOT_WHOLE_MICROSECONDS by",

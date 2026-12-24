@@ -75,7 +75,7 @@ function endText(outcome: unknown): string {
       return "FAILED EndJoinNotMet";
     }
 
-    if (reason.kind === "SYSTEM_FAILURE") {
+    if (reason.kind === "BUILT_IN_FAILURE") {
       return `FAILED ${String(reason.code)}`;
     }
 
@@ -98,8 +98,8 @@ function endText(outcome: unknown): string {
 
 function reasonClassName(kind: string): string {
   switch (kind) {
-    case "SYSTEM_FAILURE":
-      return "SystemFailure";
+    case "BUILT_IN_FAILURE":
+      return "BuiltInFailure";
     case "FAILED_OUTCOME_RETURNED":
       return "FailedOutcomeReturned";
     case "CANCELLED":

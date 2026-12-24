@@ -830,8 +830,11 @@ async fn changed_outcome_check_live(mode: Mode) {
         .await
         .expect("check_live of the changed-output build");
     let problem = match &live {
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => problems
             .iter()
+            .chain(findings.iter())
             .find(|problem| problem.code == CheckProblemCode::StoredOutcomeTypeChanged),
         LiveCheckAnswer::LiveCheckPassed { .. } => None,
     };

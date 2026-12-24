@@ -277,7 +277,7 @@ async def test_ver_03_a_rerun_runs_its_source_version_and_a_schedule_fire_runs_i
             catch_up=1,
             reason='test declared version fire',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         sched_state = await app.schedules.state('ver03_v1_fire')
         assert isinstance(sched_state, horsies.Found) and sched_state.value.next_fire_at is not None, sched_state
         fire_time = sched_state.value.next_fire_at - timedelta(hours=1)

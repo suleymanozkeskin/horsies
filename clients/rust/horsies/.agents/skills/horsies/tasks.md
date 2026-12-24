@@ -198,7 +198,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100).
   A `delay` and a `max_delay` are at least 1 s.
 - `on(Error::CODE)` lists a declared error of this task. `on_built_in(codes)` lists built-in codes. Each call adds to the list.
-  A policy cannot list `StoredInputUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
+  A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
   `on` takes only a code of the task's own error type, so a foreign code does not compile.
   `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
@@ -401,7 +401,7 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
         Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
         Err(WaitError::Failed(ChargeError::CardDeclined { decline_code })) => format!("declined {decline_code}"),
         Err(WaitError::NotCompleted(failure)) => match failure.reason {
-            TaskRunEndReason::SystemFailure(failed) => format!("horsies ended it: {}", failed.code()),
+            TaskRunEndReason::BuiltInFailure(failed) => format!("horsies ended it: {}", failed.code()),
             TaskRunEndReason::FailedOutcomeReturned(returned) => {
                 format!("returned a failed outcome: {}", returned.code())
             }
@@ -560,7 +560,7 @@ pub fn send_from_sync_code(database_url: &str) -> Result<String, String> {
 ## Test a task
 
 `TestRuntime::run` runs the tasks in the test process, on a real PostgreSQL test database, with a clock that the test moves.
-`rt.run_until_idle(max_steps)` runs every due item. `rt.clock().advance(by)` makes retries and delays due.
+`rt.run_until_idle(max_items)` runs every due item. `rt.clock().advance(by)` makes retries and delays due.
 The full surface is in `configs.md`, `Test runtime`.
 A test function that holds a runtime is an `async fn` (use `#[tokio::test]` in a test file).
 

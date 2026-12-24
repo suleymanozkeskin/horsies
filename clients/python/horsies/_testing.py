@@ -25,7 +25,7 @@ from horsies._reasons import (
     InvalidCall,
     InvalidCallCode,
     ReasonSubject,
-    StepLimitReached,
+    ItemLimitReached,
     TransientError,
 )
 from horsies.core.compile import (
@@ -102,7 +102,7 @@ class TestClock:
         | DeployError[TestClockAdvanceDeploy]
         | TransientError[TestClockAdvanceTransient]
     ]:
-        """Moves the clock by `by` (> 0) and gives the new UTC time; due timers fire at the next step."""
+        """Moves the clock by `by` (> 0) and gives the new UTC time; due timers fire at the next `run_next`."""
         refused = _advance_refusal(by)
         if refused is not None:
             return Err(refused)
@@ -239,7 +239,7 @@ class TestRuntime:
         defect."""
         self._core.lose_reply_until_give_up(call.value)
 
-    async def step(self) -> Ok[bool] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
+    async def run_next(self) -> Ok[bool] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
         """Runs one due item (an attempt, a wake-up, a timer, a schedule fire); `Ok(False)`: nothing was due."""
         meta, values = wt.encode_test_step()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -254,7 +254,7 @@ class TestRuntime:
         return Ok(wt.decode_test_step_answer(ans_meta, ans_values))
 
     async def lose_worker(self) -> Ok[None] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
-        """Loses the worker with its claims; the next step recovers as a new worker."""
+        """Loses the worker with its claims; the next `run_next` recovers as a new worker."""
         meta, values = wt.encode_test_lose_worker()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
@@ -304,26 +304,26 @@ class TestRuntime:
             self._core.with_body(task.name, runner)
 
     async def run_until_idle(
-        self, *, max_steps: int
+        self, *, max_items: int
     ) -> Ok[int] | Err[
-        StepLimitReached
+        ItemLimitReached
         | InvalidCall[TestRunUntilIdleInvalid]
         | DeployError[TestRunUntilIdleDeploy]
         | TransientError[TestRunUntilIdleTransient]
     ]:
-        """Runs every due item until idle (`max_steps` 1 to 1,000,000) and gives the number of steps."""
+        """Runs every due item until idle (`max_items` 1 to 1,000,000) and gives the number of items that ran."""
         refused = _count_refusal(
-            max_steps, 'max_steps', _defaults.RUN_UNTIL_IDLE_STEPS_MINIMUM, _defaults.RUN_UNTIL_IDLE_STEPS_MAXIMUM
+            max_items, 'max_items', _defaults.RUN_UNTIL_IDLE_ITEMS_MINIMUM, _defaults.RUN_UNTIL_IDLE_ITEMS_MAXIMUM
         )
         if refused is not None:
             return Err(refused)
-        meta, values = wt.encode_test_run_until_idle(max_steps)
+        meta, values = wt.encode_test_run_until_idle(max_items)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
             return Err(
                 # SAFETY: the core refuses this call only with the reasons that the catalog lists for it; the cast names them.
                 cast(
-                    'StepLimitReached | InvalidCall[TestRunUntilIdleInvalid] | DeployError[TestRunUntilIdleDeploy] | TransientError[TestRunUntilIdleTransient]',
+                    'ItemLimitReached | InvalidCall[TestRunUntilIdleInvalid] | DeployError[TestRunUntilIdleDeploy] | TransientError[TestRunUntilIdleTransient]',
                     reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
                 )
             )

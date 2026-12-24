@@ -277,6 +277,8 @@ pub enum BuiltInCode {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     StoredInputUnreadable,
+    /// The stored record of the task run could not be read at its last claim, so no attempt began.
+    TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -329,6 +331,7 @@ impl BuiltInCode {
         BuiltInCode::ReturnTypeMismatch,
         BuiltInCode::ReturnNotATaskResult,
         BuiltInCode::StoredInputUnreadable,
+        BuiltInCode::TaskRunRecordUnreadable,
         BuiltInCode::ResultTooLarge,
         BuiltInCode::TaskTimeout,
         BuiltInCode::TaskStuck,
@@ -3184,34 +3187,35 @@ mod tests {
             BuiltInCode::ReturnTypeMismatch => 1,
             BuiltInCode::ReturnNotATaskResult => 2,
             BuiltInCode::StoredInputUnreadable => 3,
-            BuiltInCode::ResultTooLarge => 4,
-            BuiltInCode::TaskTimeout => 5,
-            BuiltInCode::TaskStuck => 6,
-            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => 7,
-            BuiltInCode::InlineStepStoppedByDatabaseFailure => 8,
-            BuiltInCode::StepTransactionAborted => 9,
-            BuiltInCode::AttemptCrashedItsChildProcess => 10,
-            BuiltInCode::AttemptLostWithSharedChildProcess => 11,
-            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 12,
-            BuiltInCode::AttemptLostWithWorker => 13,
-            BuiltInCode::AttemptLostAtWorkerShutdown => 14,
-            BuiltInCode::AttemptLostSeatLeaseExpired => 15,
-            BuiltInCode::AttemptLostSeatDefect => 16,
-            BuiltInCode::NeighbourBlockedLoop => 17,
-            BuiltInCode::NeighbourStuck => 18,
-            BuiltInCode::TaskBlockedEventLoop => 19,
-            BuiltInCode::StepInputRefused => 20,
-            BuiltInCode::RunLimitFull => 21,
-            BuiltInCode::ChildDepthLimitReached => 22,
-            BuiltInCode::SignalWaitTimedOut => 23,
-            BuiltInCode::UnhandledFailedOutcome => 24,
-            BuiltInCode::FailedOutcomeReturned => 25,
-            BuiltInCode::UnhandledMaybeOutcome => 26,
-            BuiltInCode::WorkerResolutionError => 27,
-            BuiltInCode::WorkerSerializationError => 28,
-            BuiltInCode::TaskCancelled => 29,
-            BuiltInCode::ValueTooLargeToRecord => 30,
-            BuiltInCode::ValueTooLargeToPublish => 31,
+            BuiltInCode::TaskRunRecordUnreadable => 4,
+            BuiltInCode::ResultTooLarge => 5,
+            BuiltInCode::TaskTimeout => 6,
+            BuiltInCode::TaskStuck => 7,
+            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => 8,
+            BuiltInCode::InlineStepStoppedByDatabaseFailure => 9,
+            BuiltInCode::StepTransactionAborted => 10,
+            BuiltInCode::AttemptCrashedItsChildProcess => 11,
+            BuiltInCode::AttemptLostWithSharedChildProcess => 12,
+            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 13,
+            BuiltInCode::AttemptLostWithWorker => 14,
+            BuiltInCode::AttemptLostAtWorkerShutdown => 15,
+            BuiltInCode::AttemptLostSeatLeaseExpired => 16,
+            BuiltInCode::AttemptLostSeatDefect => 17,
+            BuiltInCode::NeighbourBlockedLoop => 18,
+            BuiltInCode::NeighbourStuck => 19,
+            BuiltInCode::TaskBlockedEventLoop => 20,
+            BuiltInCode::StepInputRefused => 21,
+            BuiltInCode::RunLimitFull => 22,
+            BuiltInCode::ChildDepthLimitReached => 23,
+            BuiltInCode::SignalWaitTimedOut => 24,
+            BuiltInCode::UnhandledFailedOutcome => 25,
+            BuiltInCode::FailedOutcomeReturned => 26,
+            BuiltInCode::UnhandledMaybeOutcome => 27,
+            BuiltInCode::WorkerResolutionError => 28,
+            BuiltInCode::WorkerSerializationError => 29,
+            BuiltInCode::TaskCancelled => 30,
+            BuiltInCode::ValueTooLargeToRecord => 31,
+            BuiltInCode::ValueTooLargeToPublish => 32,
         }
     }
 
@@ -3230,7 +3234,10 @@ mod tests {
         for (index, code) in BuiltInCode::ALL.iter().enumerate() {
             assert_eq!(position_in_all(*code), index);
         }
-        assert_eq!(BuiltInCode::ALL.len(), 32);
+        assert_eq!(
+            BuiltInCode::ALL.len(),
+            horsies_core::catalog::BuiltInCode::ALL.len()
+        );
     }
 
     #[test]

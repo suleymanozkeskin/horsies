@@ -123,6 +123,7 @@ class DeployCode(StrEnum):
     DATABASE_CONNECTION_SETTINGS_UNREADABLE = 'DATABASE_CONNECTION_SETTINGS_UNREADABLE'
     RUN_LIMIT_DEFINITION_CONFLICT = 'RUN_LIMIT_DEFINITION_CONFLICT'
     TASK_RUN_LIMIT_CONFLICT = 'TASK_RUN_LIMIT_CONFLICT'
+    RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD = 'RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD'
     WORKFLOW_FORM_CONFLICT = 'WORKFLOW_FORM_CONFLICT'
     VERSION_DEFINITION_CONFLICT = 'VERSION_DEFINITION_CONFLICT'
     SCHEDULE_NAME_OWNED_BY_DATA = 'SCHEDULE_NAME_OWNED_BY_DATA'
@@ -272,7 +273,7 @@ class ReasonCode(StrEnum):
     FEED_POSITION_AHEAD_OF_READER = 'FEED_POSITION_AHEAD_OF_READER'
     WORKER_NOT_FOUND = 'WORKER_NOT_FOUND'
     WORKER_ALREADY_DECLARED_DEAD = 'WORKER_ALREADY_DECLARED_DEAD'
-    STEP_LIMIT_REACHED = 'STEP_LIMIT_REACHED'
+    ITEM_LIMIT_REACHED = 'ITEM_LIMIT_REACHED'
     END_JOIN_NOT_MET = 'END_JOIN_NOT_MET'
     NODE_SKIPPED = 'NODE_SKIPPED'
     CHILD_STEP_RELEASED = 'CHILD_STEP_RELEASED'
@@ -283,6 +284,7 @@ class BuiltInCode(StrEnum):
     RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
+    TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
     TASK_TIMEOUT = 'TASK_TIMEOUT'
     TASK_STUCK = 'TASK_STUCK'
@@ -497,7 +499,7 @@ class Reason:
 
     @property
     def detail(self) -> str | None:
-        """Text for a log line. `None` when the core gave no message (a `SystemFailure` that carries none)."""
+        """Text for a log line. `None` when the core gave no message (a `BuiltInFailure` that carries none)."""
         return self._detail
 
     def _values(self) -> tuple[object, ...]:
@@ -520,7 +522,7 @@ class Reason:
 
 
 class _ReasonWithDetail(Reason):
-    """A reason whose `detail` is always text. Only `SystemFailure` can lack one (the core gave no message)."""
+    """A reason whose `detail` is always text. Only `BuiltInFailure` can lack one (the core gave no message)."""
 
     __slots__ = ()
 
@@ -1422,21 +1424,21 @@ class WorkerAlreadyDeclaredDead(_RetryNever):
         return self._dead_at
 
 @final
-class StepLimitReached(_RetryAfterCallChange):
-    """Test runtime: `run_until_idle` ran `steps` steps and work is still due."""
+class ItemLimitReached(_RetryAfterCallChange):
+    """Test runtime: `run_until_idle` ran `items` items and work is still due."""
 
-    __slots__ = ('_steps',)
-    def __init__(self, *, steps: int, subject: ReasonSubject, detail: str) -> None:
-        super().__init__(code=ReasonCode.STEP_LIMIT_REACHED, subject=subject, detail=detail)
-        self._steps = steps
-
-    @property
-    def code(self) -> Literal[ReasonCode.STEP_LIMIT_REACHED]:
-        return ReasonCode.STEP_LIMIT_REACHED
+    __slots__ = ('_items',)
+    def __init__(self, *, items: int, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=ReasonCode.ITEM_LIMIT_REACHED, subject=subject, detail=detail)
+        self._items = items
 
     @property
-    def steps(self) -> int:
-        return self._steps
+    def code(self) -> Literal[ReasonCode.ITEM_LIMIT_REACHED]:
+        return ReasonCode.ITEM_LIMIT_REACHED
+
+    @property
+    def items(self) -> int:
+        return self._items
 
 @final
 @dataclass(frozen=True)
@@ -1465,7 +1467,7 @@ type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutcomeWith
 'The outcome that a body returned in a FAILED_OUTCOME_RETURNED end.'
 
 @final
-class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
+class BuiltInFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
     """The run failed with a horsies cause (a built-in code, or a workflow failure cause). Its code is never
     `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`."""
 
@@ -1610,7 +1612,7 @@ class ChildStepReleased(_RetryNever):
     def released_at(self) -> datetime:
         return self._released_at
 
-type RunEndReason = SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+type RunEndReason = BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
 
 'The reasons that `NotCompleted` can carry.'
 

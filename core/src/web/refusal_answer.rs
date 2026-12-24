@@ -119,7 +119,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         | RefusalKind::RepeatRefusedFirstCallNotCommitted
         | RefusalKind::RunLimitFull { .. }
         | RefusalKind::SignalBufferFull { .. }
-        | RefusalKind::StepLimitReached { .. }
+        | RefusalKind::ItemLimitReached { .. }
         | RefusalKind::ApplyRefused { .. }
         | RefusalKind::CallerTransactionFailed { .. }
         | RefusalKind::RerunSourceIsChild { .. }
@@ -256,6 +256,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::EndHookTargetMaximumReached
             | DeployCode::RunLimitDefinitionConflict
             | DeployCode::TaskRunLimitConflict
+            | DeployCode::RunLimitWaitCycleWithAnotherBuild
             | DeployCode::WorkflowFormConflict
             | DeployCode::VersionDefinitionConflict
             | DeployCode::ScheduleNameOwnedByData

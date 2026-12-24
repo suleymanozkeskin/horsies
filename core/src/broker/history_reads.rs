@@ -3707,6 +3707,7 @@ mod tests {
             AttemptEndedBy::Worker,
             AttemptEndedBy::Recovery,
             AttemptEndedBy::DeadlineExpiry,
+            AttemptEndedBy::TaskRunRecordUnreadable,
         ] {
             let refused = decode_end_cause(
                 "test",

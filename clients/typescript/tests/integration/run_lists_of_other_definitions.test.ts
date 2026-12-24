@@ -87,7 +87,7 @@ test("the run lists show a workflow run that the app does not define", { timeout
       const graph = await rt.app.start(GRAPH, 2);
 
       assert.ok(durable.kind === "STARTED" && graph.kind === "STARTED");
-      assert.equal((await rt.runUntilIdle({ maxSteps: 500 })).kind, "OK");
+      assert.equal((await rt.runUntilIdle({ maxItems: 500 })).kind, "OK");
 
       const operator = Horsies.create(NO_WORKFLOW, { database: { url: databaseUrl } });
 

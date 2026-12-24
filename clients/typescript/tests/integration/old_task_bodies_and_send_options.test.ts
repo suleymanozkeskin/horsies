@@ -150,11 +150,11 @@ async function endOf(runtime: TestRuntime, task: Parameters<TestRuntime["app"]["
   assert.equal(sent.kind, "SENT");
 
   for (let round = 0; round < rounds; round += 1) {
-    assert.equal((await runtime.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+    assert.equal((await runtime.runUntilIdle({ maxItems: 200 })).kind, "OK");
     assert.equal((await runtime.clock.advance(Duration.seconds(3))).kind, "OK");
   }
 
-  assert.equal((await runtime.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+  assert.equal((await runtime.runUntilIdle({ maxItems: 200 })).kind, "OK");
 
   return (await runtime.app.wait(sent.run, { maxWait: Duration.seconds(5) })) as unknown as Record<string, unknown>;
 }
@@ -163,7 +163,7 @@ function reasonOf(end: Record<string, unknown>): { readonly code: string; readon
   assert.equal(end["kind"], "NOT_COMPLETED");
   const reason = end["reason"] as { readonly kind: string; readonly code: string; readonly detail: string };
 
-  assert.equal(reason.kind, "SYSTEM_FAILURE");
+  assert.equal(reason.kind, "BUILT_IN_FAILURE");
 
   return { code: reason.code, detail: reason.detail };
 }
@@ -517,7 +517,7 @@ describe("the options of a send that are not bounds", () => {
       const sent = await runtime.app.send(KeepForever, 1);
 
       assert.equal(sent.kind, "SENT");
-      assert.equal((await runtime.runUntilIdle({ maxSteps: 20 })).kind, "OK");
+      assert.equal((await runtime.runUntilIdle({ maxItems: 20 })).kind, "OK");
 
       if (sent.kind !== "SENT") {
         return;

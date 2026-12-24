@@ -1,7 +1,7 @@
 // The end of a failed step, node or child run from the code that the core wrote (`reviveFailedStep`): classified by the
 // cause lists of the core, as the Python client's `decode_error_outcome` classifies them. A cancel cause is
 // `Cancelled`, a deadline cause is `DeadlinePassed`, an unmet end join is `EndJoinNotMet` (from its stored detail), and
-// any other code of horsies is a `SystemFailure`.
+// any other code of horsies is a `BuiltInFailure`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -49,8 +49,8 @@ describe("reviveFailedStep", () => {
     assert.equal(reviveFailedStep("test", "END_JOIN_NOT_MET", undefined, undefined, [], FACTS).ok, false);
   });
 
-  it("a failure cause of a workflow run and a built-in code are SystemFailure", () => {
-    assert.deepEqual([reasonOf("FAILED_BY_OPERATOR")["kind"], reasonOf("UNHANDLED_EXCEPTION")["kind"]], ["SYSTEM_FAILURE", "SYSTEM_FAILURE"]);
+  it("a failure cause of a workflow run and a built-in code are BuiltInFailure", () => {
+    assert.deepEqual([reasonOf("FAILED_BY_OPERATOR")["kind"], reasonOf("UNHANDLED_EXCEPTION")["kind"]], ["BUILT_IN_FAILURE", "BUILT_IN_FAILURE"]);
   });
 
   for (const [members, sku] of [

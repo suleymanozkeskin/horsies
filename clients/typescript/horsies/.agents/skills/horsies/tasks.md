@@ -161,7 +161,7 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 - `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it.
-  `create` also refuses `STORED_INPUT_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
+  `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operationKey` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -331,7 +331,7 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
       return `declined ${outcome.declineCode}`;
     case "NOT_COMPLETED":
       switch (outcome.reason.kind) {
-        case "SYSTEM_FAILURE":
+        case "BUILT_IN_FAILURE":
           return `horsies ended it: ${outcome.reason.code}`;
         case "CANCELLED":
           return `cancelled: ${outcome.reason.code}`;
@@ -533,13 +533,13 @@ export async function runRetryExample(url: string): Promise<void> {
     const sent = await runtime.app.send(flakyTotal, { account: "a-1", cents: 700 });
 
     assert.ok(sent.kind === "SENT");
-    ignore(await runtime.runUntilIdle({ maxSteps: 100 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 100 }));
     assert.equal((await runtime.app.wait(sent.run, { maxWait: READ_ONCE })).kind, "STILL_OPEN");
 
     // Attempts 2 and 3 wait for their retry delay.
     for (let retry = 0; retry < 2; retry += 1) {
       ignore(await runtime.clock.advance(Duration.seconds(5)));
-      ignore(await runtime.runUntilIdle({ maxSteps: 100 }));
+      ignore(await runtime.runUntilIdle({ maxItems: 100 }));
     }
 
     const ended = await runtime.app.wait(sent.run, { maxWait: READ_ONCE });
@@ -577,7 +577,7 @@ export async function runKeyCancelRerunExample(url: string): Promise<void> {
     const delayed = await app.send(chargeCard, { account: "o-2", cents: 500 }, { delay: Duration.hours(1) });
 
     assert.ok(delayed.kind === "SENT");
-    ignore(await runtime.runUntilIdle({ maxSteps: 100 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 100 }));
 
     const cancelled = await app.cancel(delayed.run, { scope: "ONLY_IF_NOT_RUNNING", reason: "not needed" });
 

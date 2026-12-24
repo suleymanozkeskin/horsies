@@ -433,6 +433,9 @@ class RefusalCode(Enum):
     TASK_RUN_LIMIT_CONFLICT = 'TASK_RUN_LIMIT_CONFLICT'
     """A task is registered with another run limit or another scope than the database stores for its name."""
 
+    RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD = 'RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD'
+    """A run limit of these definitions waits for itself together with the workflow versions that another live worker serves. `detail` names the cycle."""
+
     WORKFLOW_FORM_CONFLICT = 'WORKFLOW_FORM_CONFLICT'
     """A workflow is registered in the other form (graph or durable function) than the database stores for its name."""
 
@@ -770,7 +773,7 @@ class RefusalCode(Enum):
     APPLY_REFUSED = 'APPLY_REFUSED'
     """The code of a domain or recovery class of refusal."""
 
-    STEP_LIMIT_REACHED = 'STEP_LIMIT_REACHED'
+    ITEM_LIMIT_REACHED = 'ITEM_LIMIT_REACHED'
     """The code of a domain or recovery class of refusal."""
 
     RERUN_SOURCE_IS_CHILD = 'RERUN_SOURCE_IS_CHILD'
@@ -1490,6 +1493,8 @@ class BuiltInCode(Enum):
 
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
 
+    TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
+
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
 
     TASK_TIMEOUT = 'TASK_TIMEOUT'
@@ -2111,7 +2116,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'point',
     'by',
     'stand_in',
-    'max_steps',
+    'max_items',
     'wake_up_crash_limit',
     'error_code',
 )
