@@ -508,15 +508,22 @@ class GraphChildNode[T](Node):
 class SignalWaitNode[S](Node):
     """A graph node that waits for a signal with no reply. If `until` passes first, the node fails
     (`SIGNAL_WAIT_TIMED_OUT`), the nodes that read its value are skipped, and `.ended()` joins go on."""
-    def value(self) -> S: ...
+    def value(self) -> S:
+        """Stands for the signal inside the input of a later node (the node must complete; elsewhere a defect)."""
+    def outcome(self) -> NodeOutcome[S, Never]:
+        """Stands for the outcome of the node inside the input of a later node."""
 
 @final
 class SleepNode(Node):
     """A graph node that waits for a length (from the time it is ready) or a time."""
+    def outcome(self) -> NodeOutcome[None, Never]:
+        """Stands for the outcome of the node inside the input of a later node."""
 
 @final
 class JoinNode(Node):
     """A graph node that holds a join."""
+    def outcome(self) -> NodeOutcome[None, Never]:
+        """Stands for the outcome of the node inside the input of a later node."""
 
 @final
 class AllOf(Join):
@@ -579,9 +586,11 @@ class GraphBuilder:
     def sleep(self, node_id: str, until: timedelta | datetime, *, waits_for: Join | None = None) -> SleepNode: ...
     def join(self, node_id: str, join: Join) -> JoinNode:
         """Names a join as a node, so several later nodes can wait for it."""
-    def end[T](self, *, output: WorkNode[T, object] | GraphChildNode[T], completes_when: Join) -> GraphEnd[T]:
+    def end[T](
+        self, *, output: WorkNode[T, object] | GraphChildNode[T] | SignalWaitNode[T], completes_when: Join
+    ) -> GraphEnd[T]:
         """Completes with the value of `output` when `completes_when` holds; else the run ends `NotCompleted
-        (EndJoinNotMet)`. Every sink node is in `completes_when`."""
+        (EndJoinNotMet)`. Every sink node is in `completes_when`. A sleep and a join have no value, so neither is an `output`."""
     def origin(self) -> Origin: ...
     def root_origin(self) -> Origin: ...
 
