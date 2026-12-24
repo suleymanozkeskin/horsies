@@ -46,7 +46,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    first_row, query_unnamed_in, query_unnamed_on, RowDecodeError, StatementLog,
+    first_row, query_leaf_in, query_leaf_on, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -147,7 +147,7 @@ async fn load_open_wait(
     deadline: WorkDeadline,
 ) -> Result<Option<OpenWait>, BrokerError> {
     let sql = open_wait_sql(leaves);
-    let rows = query_unnamed_in(
+    let rows = query_leaf_in(
         tx,
         log,
         LOAD_OPEN_WAIT,
@@ -169,7 +169,7 @@ pub(super) async fn load_open_wait_on(
     deadline: WorkDeadline,
 ) -> Result<Option<OpenWait>, BrokerError> {
     let sql = open_wait_sql(leaves);
-    let rows = query_unnamed_on(
+    let rows = query_leaf_on(
         conn,
         log,
         LOAD_OPEN_WAIT,
