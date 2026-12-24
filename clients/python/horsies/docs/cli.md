@@ -82,6 +82,7 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 73 | The child arguments cannot be used. |
 | 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. |
 | 75 | The child start failed, after a report that names the cause. |
+| 76 | A child that the preload process forked did not reparent to the worker. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped. |
 | 81 | The resident memory of a shared thread child went above its `recycle_above_memory_bytes` limit. The child ended itself. |
