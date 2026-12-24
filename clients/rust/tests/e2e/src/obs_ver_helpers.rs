@@ -16,7 +16,7 @@ use horsies::{
     CheckProblemCode, CheckSeverity, Client, ConfigProblem, EncodedError, EncodedValue,
     EventAtPosition, FeedEvent, FeedPosition, FeedReadOutcome, GraphRunRef, HorsiesError,
     LiveCheckAnswer, Reason, ReasonCode, RunId, TaskRunEvent, TaskRunId, TaskRunRef, WaitError,
-    WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunStatus,
+    WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunState,
 };
 use serde::Serialize;
 
@@ -36,11 +36,11 @@ pub async fn quarantine_of<W: WorkflowRef>(app: &Client, run: &W) -> Option<hors
         Err(reason) => panic!("state of {}: {reason}", run.id()),
     };
     match state.state {
-        WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine),
-        WorkflowRunStatus::Open(_)
-        | WorkflowRunStatus::Paused(_)
-        | WorkflowRunStatus::QuarantinedWhilePaused(_)
-        | WorkflowRunStatus::Ended(_) => None,
+        WorkflowRunState::Quarantined(quarantined) => Some(quarantined.quarantine),
+        WorkflowRunState::Open(_)
+        | WorkflowRunState::Paused(_)
+        | WorkflowRunState::QuarantinedWhilePaused(_)
+        | WorkflowRunState::Ended(_) => None,
     }
 }
 

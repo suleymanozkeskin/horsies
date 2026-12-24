@@ -6,7 +6,7 @@ use std::time::Duration;
 use horsies::{
     BatchSendOutcome, CancelScope, CommandOutcome, DefinitionRef, KeyedRun, KeyedSendOutcome, Once,
     PageRequest, QueueStateCode, RunEndKind, RunFilter, RunForKeyAnswer, RunSummary, SendOutcome,
-    SendReason, Task, TaskRunStatus, TestRuntime, TestSettings, WaitAnswer, WaitError,
+    SendReason, Task, TaskRunState, TestRuntime, TestSettings, WaitAnswer, WaitError,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use standard_programs::quick_start::domain::WelcomeEmailInput;
@@ -157,7 +157,7 @@ async fn a_cancelled_waiting_run_ends_cancelled_a_second_cancel_is_refused_as_en
                 "cancel",
             )?;
             match rt.app().state(&sent.run).await?.state {
-                TaskRunStatus::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
+                TaskRunState::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
                 other => return Err(format!("the cancelled run is {other}").into()),
             }
             match rt
@@ -212,7 +212,7 @@ async fn the_input_state_and_run_lists_read_what_the_send_stored() -> TestResult
             assert_eq!(rt.app().input(&sent.run).await?.user_name, "ada");
             assert!(matches!(
                 rt.app().state(&sent.run).await?.state,
-                TaskRunStatus::Open(_)
+                TaskRunState::Open(_)
             ));
             let page = rt
                 .app()

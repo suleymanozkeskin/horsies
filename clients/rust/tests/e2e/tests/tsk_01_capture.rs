@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, Deadline, Origin, OutputPosition, OutputWaitAnswer,
-    PublishedAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, TaskRunStatus, WaitAnswer,
+    PublishedAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, TaskRunState, WaitAnswer,
     WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -432,7 +432,7 @@ async fn scenario(mode: Mode) {
     // State facts of an ended run.
     let recovers_state = app.state(&runs["recovers"]).await.expect("recovers state");
     match &recovers_state.state {
-        TaskRunStatus::Ended(ended) => assert_eq!(ended.end, RunEndKind::Completed),
+        TaskRunState::Ended(ended) => assert_eq!(ended.end, RunEndKind::Completed),
         other => panic!("recovers state: {other:?}"),
     }
     assert_eq!(recovers_state.task_name, "tsk01_capture");
@@ -447,7 +447,7 @@ async fn scenario(mode: Mode) {
     for case in ["exhausts", "not_listed", "blocked"] {
         let ended = app.state(&runs[case]).await.expect("case state");
         match &ended.state {
-            TaskRunStatus::Ended(end) => assert_eq!(end.end, RunEndKind::Failed, "{case}"),
+            TaskRunState::Ended(end) => assert_eq!(end.end, RunEndKind::Failed, "{case}"),
             other => panic!("{case} state: {other:?}"),
         }
     }
@@ -718,7 +718,7 @@ async fn output_while_running(mode: Mode) {
     );
     let state = app.state(&run).await.expect("the state of the stream run");
     assert!(
-        matches!(state.state, TaskRunStatus::Open(_)),
+        matches!(state.state, TaskRunState::Open(_)),
         "{:?}",
         state.state
     );

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    AttemptFacts, Client, RunEndKind, RunId, StepFacts, StepKind, TaskRunStatus, WorkerStateCode,
+    AttemptFacts, Client, RunEndKind, RunId, StepFacts, StepKind, TaskRunState, WorkerStateCode,
     WorkflowRef,
 };
 use horsies_e2e::flt_helpers::{
@@ -293,7 +293,7 @@ async fn scenario(mode: Mode) {
             .unwrap_or_else(|reason| panic!("{key} after the short outage: {reason}"));
         // guarantee: W8
         assert!(
-            matches!(state.state, TaskRunStatus::Open(_)),
+            matches!(state.state, TaskRunState::Open(_)),
             "{key} after the short outage: {state:?}"
         );
     }

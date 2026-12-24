@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use horsies::{Client, SendOutcome, TaskRunOpenCode, TaskRunStatus, WaitAnswer};
+use horsies::{Client, SendOutcome, TaskRunOpenCode, TaskRunState, WaitAnswer};
 use horsies_e2e::harness::{
     Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
@@ -103,8 +103,8 @@ async fn wait_task_waiting(app: &Client, run: &program::QuickRef) {
     wait_until(
         async || match app.state(run).await {
             Ok(state) => match state.state {
-                TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting => Some(()),
-                TaskRunStatus::Open(_) | TaskRunStatus::Ended(_) => None,
+                TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting => Some(()),
+                TaskRunState::Open(_) | TaskRunState::Ended(_) => None,
             },
             Err(_) => None,
         },

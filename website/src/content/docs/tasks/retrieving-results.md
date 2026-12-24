@@ -229,7 +229,7 @@ The type checker knows this list from the ref. A task with no declared error has
 
 ## State
 
-`app.state(run)` reads the state of a run once. `Found(TaskRunState)` carries `state` (open with a code, or ended with its end), the task name, the queue, the origin, the times `sent_at` and `due_at`, the `deadline`, the `idempotency_key`, the `operation_key`, the `priority`, the `limit_place` and the `trace_id`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
+`app.state(run)` reads the state of a run once. `Found(TaskRunFacts)` carries `state` (open with a code, or ended with its end), the task name, the queue, the origin, the times `sent_at` and `due_at`, the `deadline`, the `idempotency_key`, the `operation_key`, the `priority`, the `limit_place` and the `trace_id`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
 
 ## Published Values
 

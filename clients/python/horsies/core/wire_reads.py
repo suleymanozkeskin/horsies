@@ -134,13 +134,13 @@ from horsies._runs import (
     RunEnded,
     TaskRunOpen,
     TaskRunQueue,
-    TaskRunStatus,
+    TaskRunState,
     TaskRunSummary,
     WorkflowRunOpen,
     WorkflowRunPaused,
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedWhilePaused,
-    WorkflowRunStatus,
+    WorkflowRunState,
     WorkflowRunSummary,
     AttemptCancelled,
     DurableRunRef,
@@ -214,14 +214,14 @@ from horsies._runs import (
     StepStateCode,
     TaskRunId,
     TaskRunRef,
-    TaskRunState,
+    TaskRunFacts,
     WorkerFacts,
     WorkerId,
     WorkerStateCode,
     WorkerWithoutSnapshot,
     WorkflowRunEvent,
     WorkflowRunId,
-    WorkflowRunState,
+    WorkflowRunFacts,
 )
 from horsies.core.zone_key import zone_key_of
 from horsies.core.check_problem_codes import check_problem_code_of
@@ -387,7 +387,7 @@ def workflow_status_of(
     pause_reason: str | None,
     end_kind: str | None,
     subject: str,
-) -> WorkflowRunStatus:
+) -> WorkflowRunState:
     """The state of a workflow run with the data of that state only. A state whose data the core did not give is a
     defect that names it."""
 
@@ -413,10 +413,10 @@ def workflow_status_of(
 
 
 # SAFETY: `detail` is the workflow state record of one of several answers; the core gives each answer its own generated class (`wire_ops`), and the classes of the answers that this function serves have the same attributes; the function reads only attributes that the generated classes declare.
-def decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
+def decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunFacts:
     run = detail.run
     form = wire_run_form(run.form, call.value)
-    return WorkflowRunState(
+    return WorkflowRunFacts(
         state=workflow_status_of(
             WorkflowRunStateCode(run.state_code),
             run=run.workflow_run_id,
@@ -442,7 +442,7 @@ def decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
     )
 
 
-def task_status_of(state_code: TaskRunStateCode, end_kind: str | None, subject: str) -> TaskRunStatus:
+def task_status_of(state_code: TaskRunStateCode, end_kind: str | None, subject: str) -> TaskRunState:
     match state_code:
         case TaskRunStateCode.ENDED:
             if end_kind is None:
@@ -470,7 +470,7 @@ def task_queue_of(queue: wo.ReadTaskStateAnsRunQueue | wc.CtxReadOtherRunAnsTask
 
 
 # SAFETY: `ans` is the task state record of a plain read or a context read; the core gives each answer its own generated class (`wire_ops`), and the classes of the answers that this function serves have the same attributes; the function reads only attributes that the generated classes declare.
-def decode_task_state_record(ans: Any, call: CallName) -> TaskRunState:
+def decode_task_state_record(ans: Any, call: CallName) -> TaskRunFacts:
     """Decode a task run state answer of a plain read or of a context read (both carry `run`, `state`, `limit_place`)."""
     run = ans.run
     live_facts = getattr(ans.state, 'facts', None)
@@ -478,7 +478,7 @@ def decode_task_state_record(ans: Any, call: CallName) -> TaskRunState:
         status = task_status_of(TaskRunStateCode(live_facts.state_code), None, f'ctx.{call.value}')
     else:
         status = RunEnded(end=run_end_kind_of(ans.state.end.outcome, f'ctx.{call.value}'))
-    return TaskRunState(
+    return TaskRunFacts(
         state=status,
         task_name=run.task_name,
         queue=task_queue_of(run.queue),
@@ -507,10 +507,10 @@ def build_state_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> tupl
 
 def decode_state_reply(
     answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef
-) -> StateReadOutcome[TaskRunState | WorkflowRunState]:
+) -> StateReadOutcome[TaskRunFacts | WorkflowRunFacts]:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('StateReadOutcome[TaskRunState | WorkflowRunState]', not_read(decode_refusal(meta), CallName.STATE, lambda r: r))
+        return cast('StateReadOutcome[TaskRunFacts | WorkflowRunFacts]', not_read(decode_refusal(meta), CallName.STATE, lambda r: r))
     if isinstance(run, TaskRunRef):
         return Found(decode_task_state_record(wo.decode_read_task_state_answer(meta, values), CallName.STATE))
     return Found(decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE))

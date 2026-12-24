@@ -31,7 +31,7 @@ from ._reasons import ChildStepReleased, EndJoinNotMet, InvalidCall, NewSegmentW
 from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, DurableRunRef,
     GraphRunRef, Origin, QuarantineId, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, StepEndKind,
-    RanOnTestRuntime, TaskRunId, TaskRunRef, TaskRunState, WorkerId, WorkflowRunId, WorkflowRunState,
+    RanOnTestRuntime, TaskRunId, TaskRunRef, TaskRunFacts, WorkerId, WorkflowRunId, WorkflowRunFacts,
 )
 
 # --- Task attempts
@@ -282,9 +282,9 @@ class AsyncWorkflowContext:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
-    async def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunState]: ...
+    async def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunFacts]: ...
     @overload
-    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunState]: ...
+    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunFacts]: ...
     async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]: ...
     async def publish[V](self, published: PublishedValue[V], value: V) -> None:
         """No outcome: horsies records a failure, and the run goes on. A value over the protocol maximum is a defect;

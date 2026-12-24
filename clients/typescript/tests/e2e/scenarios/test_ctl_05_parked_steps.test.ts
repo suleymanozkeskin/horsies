@@ -69,7 +69,7 @@ async function waitTaskCode<E>(
 async function waitRunState(
   app: H.Horsies,
   run: H.DurableRunRef<ps.ClaimIn, ps.StepDone, never>,
-  predicate: (status: H.WorkflowRunStatus) => boolean,
+  predicate: (status: H.WorkflowRunState) => boolean,
   what: string,
 ): Promise<void> {
   await harness.waitUntil(

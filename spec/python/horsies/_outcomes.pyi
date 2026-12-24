@@ -79,7 +79,7 @@ from ._runs import (
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
     FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind,
     RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
-    WorkflowRunEvent, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
+    WorkflowRunEvent, WorkflowRunFacts, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
 
 # --- A call that can only work or fail
@@ -1433,11 +1433,11 @@ type GraphWaitOutcome[T] = (
     | StillOpen[WorkflowRunStateCode] | _WaitFailure
 )
 type ChangeWaitOutcome = (
-    Seen[WorkflowRunState] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[InvalidCall[WaitChangeInvalid]]
+    Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[InvalidCall[WaitChangeInvalid]]
     | NotRead[DeployError[WaitChangeDeploy]] | NotRead[TransientError[WaitChangeTransient]]
 )
 type TokenChangeWaitOutcome = (
-    Seen[WorkflowRunState] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[TokenOfAnotherRun]
+    Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[TokenOfAnotherRun]
     | NotRead[InvalidCall[WaitChangeAfterInvalid]] | NotRead[DeployError[WaitChangeAfterDeploy]]
     | NotRead[TransientError[WaitChangeAfterTransient]]
 )
@@ -1673,7 +1673,7 @@ type GraphEndChange[T] = (
     | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | RunEndedValueTooLarge
     | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
-type StateChange = Seen[WorkflowRunState] | NotRead[TokenOfAnotherRun] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type StateChange = Seen[WorkflowRunFacts] | NotRead[TokenOfAnotherRun] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 type PublishedChange[V] = (
     Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget
     | NotRead[InvalidCall[RecordedPublishedInvalid]]

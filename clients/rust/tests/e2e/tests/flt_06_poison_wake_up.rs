@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use horsies::{
     ChildProcessExitKind, Client, CommandOutcome, ExecutionKind, FeedEvent, HistoryRow,
     IncidentSuspects, Quarantine, QuarantineId, QuarantineReason, Reason, ReasonCode, RunEndKind,
-    StateChangeCause, WaitError, WakeUpEndCode, WorkerId, WorkflowRunEvent, WorkflowRunStatus,
+    StateChangeCause, WaitError, WakeUpEndCode, WorkerId, WorkflowRunEvent, WorkflowRunState,
 };
 use horsies_e2e::flt_helpers::{check_fresh_read, start_run, wait_body_starts};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -66,7 +66,7 @@ async fn quarantine_of(app: &Client, run: &RunRef) -> Option<Quarantine> {
         Err(reason) => panic!("state of {}: {reason}", run.id()),
     };
     match state.state {
-        WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine),
+        WorkflowRunState::Quarantined(quarantined) => Some(quarantined.quarantine),
         _ => None,
     }
 }

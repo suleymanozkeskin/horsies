@@ -4,7 +4,7 @@ use horsies::{
     ChildProcessFacts, ChildProcessState, Client, CommandOutcome, DurableRunEndReason, HistoryRow,
     PauseReason, RunEndKind, RunId, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome,
     StateChangeCause, StepFacts, StepKind, StepStateCode, WaitError, WorkerEntry, WorkerStateCode,
-    WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEvent, WorkflowRunStatus,
+    WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEvent, WorkflowRunState,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -62,7 +62,7 @@ async fn wait_step(app: &Client, run: &ClaimRef, kind: StepKind, ended: bool, wh
 async fn wait_state<W: WorkflowRef>(
     app: &Client,
     run: &W,
-    wanted: impl Fn(&WorkflowRunStatus) -> bool,
+    wanted: impl Fn(&WorkflowRunState) -> bool,
     what: &str,
 ) {
     wait_until(
@@ -133,7 +133,7 @@ async fn pause_run(app: &Client, run: &ClaimRef, label: &str) {
         |state| {
             matches!(
                 state,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
             )
         },
         &format!("{label}: paused"),
@@ -200,7 +200,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
     assert!(
         matches!(
             &child_state.state,
-            WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Parent
+            WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Parent
         ),
         "C1: the child of a paused run: {child_state:?}"
     );
@@ -218,7 +218,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
     assert!(
         matches!(
             &state.state,
-            WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+            WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
         ),
         "C1: {state:?}"
     );
@@ -961,7 +961,7 @@ async fn ctl_05_a_run_quarantined_while_paused_can_be_failed() {
     wait_state(
         &app,
         &run,
-        |state| matches!(state, WorkflowRunStatus::QuarantinedWhilePaused(_)),
+        |state| matches!(state, WorkflowRunState::QuarantinedWhilePaused(_)),
         "qp: quarantined while paused",
     )
     .await;
@@ -1056,7 +1056,7 @@ async fn ctl_05_a_change_wait_resolves_during_pause() {
         |status| {
             matches!(
                 status,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
             )
         },
         "cw: paused",
@@ -1199,7 +1199,7 @@ async fn ctl_05_a_new_work_call_of_a_running_wake_up_suspends_while_paused() {
         |status| {
             matches!(
                 status,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
             )
         },
         "nw: paused",

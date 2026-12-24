@@ -7,8 +7,8 @@ use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, HorsiesError, IsolatedProcesses,
     Reason, ReasonCode, RunRef, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
-    StartCall, StartOutcome, StepError, TaskRunOpenCode, TaskRunQueue, TaskRunRef, TaskRunState,
-    TaskRunStatus, Worker, WorkerEntry, WorkerId, WorkerStateCode, WorkflowPolicy,
+    StartCall, StartOutcome, StepError, TaskRunFacts, TaskRunOpenCode, TaskRunQueue, TaskRunRef,
+    TaskRunState, Worker, WorkerEntry, WorkerId, WorkerStateCode, WorkflowPolicy,
 };
 use serde::Serialize;
 
@@ -110,9 +110,9 @@ pub async fn task_status_within<In, T, E>(
     run: &TaskRunRef<In, T, E>,
     code: TaskRunOpenCode,
     bound: Duration,
-) -> TaskRunStatus
+) -> TaskRunState
 where
-    TaskRunRef<In, T, E>: RunRef<State = TaskRunState>,
+    TaskRunRef<In, T, E>: RunRef<Facts = TaskRunFacts>,
 {
     let deadline = std::time::Instant::now() + bound;
     loop {
@@ -120,7 +120,7 @@ where
             Ok(state) => state.state,
             Err(reason) => panic!("state of a task run: {reason}"),
         };
-        let is_reached = matches!(&status, TaskRunStatus::Open(open) if open.code == code);
+        let is_reached = matches!(&status, TaskRunState::Open(open) if open.code == code);
         if is_reached || std::time::Instant::now() >= deadline {
             return status;
         }
@@ -237,7 +237,7 @@ pub fn check_lost_once(facts: &[AttemptFacts], worker: &horsies::WorkerId, subje
 }
 
 /// The task run waited on the queue `queue_name`.
-pub fn check_queue_state(state: &TaskRunState, queue_name: &str, subject: &str) {
+pub fn check_queue_state(state: &TaskRunFacts, queue_name: &str, subject: &str) {
     match &state.queue {
         TaskRunQueue::OnQueue(on) => assert_eq!(on.name, queue_name, "{subject}: queue {on:?}"),
         TaskRunQueue::InlineStepRun | TaskRunQueue::DatabaseStepRun => {

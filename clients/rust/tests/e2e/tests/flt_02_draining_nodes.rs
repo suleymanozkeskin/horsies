@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use horsies::{
     Client, CommandOutcome, NoError, Reason, ReasonCode, RunEndKind, StepFacts, TaskRunId,
-    WaitError, WorkflowRunOpenCode, WorkflowRunStatus,
+    WaitError, WorkflowRunOpenCode, WorkflowRunState,
 };
 use horsies_e2e::flt_helpers::{
     RECOVERED_WORK_BOUND, check_fresh_read, check_lost_once, is_lost_with_worker, start_run,
@@ -50,7 +50,7 @@ async fn wait_ending(app: &Client, run: &DrainRef, subject: &str) {
             Err(reason) => panic!("{subject}: state: {reason}"),
         };
         match state.state {
-            WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending => Some(()),
+            WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending => Some(()),
             _ => None,
         }
     };

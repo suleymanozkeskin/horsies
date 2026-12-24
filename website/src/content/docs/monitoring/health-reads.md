@@ -299,7 +299,7 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 
 ## `app.state(run)`
 
-`app.state(run)` takes the run that `send` returned (`Sent(run)`) or a run reference of a task or a workflow. A task run gives `TaskRunState` with `state`, `task_name`, `queue`, `origin`, `sent_at`, `due_at`, `deadline`, `idempotency_key`, `operation_key`, `priority`, `limit_place` and `trace_id`. The `state` of an ended run is `RunEnded(end=...)`.
+`app.state(run)` takes the run that `send` returned (`Sent(run)`) or a run reference of a task or a workflow. A task run gives `TaskRunFacts` with `state`, `task_name`, `queue`, `origin`, `sent_at`, `due_at`, `deadline`, `idempotency_key`, `operation_key`, `priority`, `limit_place` and `trace_id`. The `state` of an ended run is `RunEnded(end=...)`.
 
 ## `app.ops.database_time()`
 

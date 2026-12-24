@@ -246,8 +246,8 @@ def test_a_notice_handler_that_runs_nothing_when_it_is_called_is_refused_at_regi
 @pytest.mark.parametrize(
     'cls',
     [
-        horsies.TaskRunState,
-        horsies.WorkflowRunState,
+        horsies.TaskRunFacts,
+        horsies.WorkflowRunFacts,
         horsies.WorkerFacts,
         horsies.WorkerWithoutSnapshot,
         horsies.HealthReport,

@@ -3,8 +3,8 @@ use std::time::Duration;
 use horsies::{
     Client, CommandOutcome, Graph, GraphRunRef, KeyedStartOutcome, LimitKey, LimitRole, Once,
     PageRequest, Quarantine, QuarantineReason, Reason, RunEndKind, RunFilter, RunSummary,
-    RunningSteps, TaskRunStatus, WorkflowCommandReason, WorkflowRunId, WorkflowRunOpenCode,
-    WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    RunningSteps, TaskRunState, WorkflowCommandReason, WorkflowRunId, WorkflowRunOpenCode,
+    WorkflowRunQuarantinedCode, WorkflowRunState,
 };
 
 use crate::domain::{
@@ -26,19 +26,19 @@ fn to_ops_error(reason: &impl Reason) -> GenomicsOpsError {
     }
 }
 
-fn workflow_state_label(state: &WorkflowRunStatus) -> &'static str {
+fn workflow_state_label(state: &WorkflowRunState) -> &'static str {
     match state {
-        WorkflowRunStatus::Open(open) => match open.code {
+        WorkflowRunState::Open(open) => match open.code {
             WorkflowRunOpenCode::Active => "active",
             WorkflowRunOpenCode::Ending => "ending",
         },
-        WorkflowRunStatus::Paused(_) => "paused",
-        WorkflowRunStatus::Quarantined(quarantined) => match quarantined.code {
+        WorkflowRunState::Paused(_) => "paused",
+        WorkflowRunState::Quarantined(quarantined) => match quarantined.code {
             WorkflowRunQuarantinedCode::Quarantined => "quarantined",
             WorkflowRunQuarantinedCode::QuarantinedWhileEnding => "quarantined_while_ending",
         },
-        WorkflowRunStatus::QuarantinedWhilePaused(_) => "quarantined_while_paused",
-        WorkflowRunStatus::Ended(_) => "ended",
+        WorkflowRunState::QuarantinedWhilePaused(_) => "quarantined_while_paused",
+        WorkflowRunState::Ended(_) => "ended",
     }
 }
 
@@ -46,15 +46,15 @@ fn workflow_state_label(state: &WorkflowRunStatus) -> &'static str {
 fn end_of_summary(summary: &RunSummary) -> Option<RunEndKind> {
     match summary {
         RunSummary::Task(row) => match &row.state {
-            TaskRunStatus::Open(_) => None,
-            TaskRunStatus::Ended(ended) => Some(ended.end),
+            TaskRunState::Open(_) => None,
+            TaskRunState::Ended(ended) => Some(ended.end),
         },
         RunSummary::Workflow(row) => match &row.state {
-            WorkflowRunStatus::Ended(ended) => Some(ended.end),
-            WorkflowRunStatus::Open(_)
-            | WorkflowRunStatus::Paused(_)
-            | WorkflowRunStatus::Quarantined(_)
-            | WorkflowRunStatus::QuarantinedWhilePaused(_) => None,
+            WorkflowRunState::Ended(ended) => Some(ended.end),
+            WorkflowRunState::Open(_)
+            | WorkflowRunState::Paused(_)
+            | WorkflowRunState::Quarantined(_)
+            | WorkflowRunState::QuarantinedWhilePaused(_) => None,
         },
     }
 }
@@ -274,20 +274,20 @@ pub async fn inspect_cohort_tree(
                 Some(RunEndKind::Failed) | Some(RunEndKind::DeadlinePassed) => {}
                 None => match summary {
                     RunSummary::Workflow(row) => match row.state {
-                        WorkflowRunStatus::Open(open) => match open.code {
+                        WorkflowRunState::Open(open) => match open.code {
                             WorkflowRunOpenCode::Active => active_children += 1,
                             WorkflowRunOpenCode::Ending => {}
                         },
-                        WorkflowRunStatus::Quarantined(quarantined) => quarantined_children.push(
+                        WorkflowRunState::Quarantined(quarantined) => quarantined_children.push(
                             quarantined_child_info(row.run.to_string(), quarantined.quarantine),
                         ),
-                        WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => {
+                        WorkflowRunState::QuarantinedWhilePaused(quarantined) => {
                             quarantined_children.push(quarantined_child_info(
                                 row.run.to_string(),
                                 quarantined.quarantine,
                             ))
                         }
-                        WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => {}
+                        WorkflowRunState::Paused(_) | WorkflowRunState::Ended(_) => {}
                     },
                     RunSummary::Task(_) => {}
                 },

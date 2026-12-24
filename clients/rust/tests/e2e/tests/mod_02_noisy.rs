@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BuiltInCode, ChildProcessState, Client, DrainClock,
-    DrainClockRunning, RunEndKind, TaskRunStatus, WaitAnswer, WakeUpEndCode, WorkerEntry,
+    DrainClockRunning, RunEndKind, TaskRunState, WaitAnswer, WakeUpEndCode, WorkerEntry,
     WorkerStateCode,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -154,7 +154,7 @@ async fn scenario(mode: Mode) {
     .await;
     let task_end = app.state(&culprit).await.expect("state of the culprit");
     assert!(
-        matches!(&task_end.state, TaskRunStatus::Ended(ended) if ended.end == RunEndKind::Completed),
+        matches!(&task_end.state, TaskRunState::Ended(ended) if ended.end == RunEndKind::Completed),
         "{task_end:?}"
     );
     let fresh = fresh_producer(program::definitions(mode), &url);

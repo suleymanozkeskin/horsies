@@ -143,7 +143,7 @@ pub trait RunOps: Sized {
     type OpsFail;
     type OpsEnd;
     type OpsCode: Copy;
-    type OpsState;
+    type OpsFacts;
     type OpsHow: Send;
     type OpsCancel: FromAnyRefusal;
     /// The reasons of `ChangeOf::end` of this kind of run.
@@ -171,7 +171,7 @@ pub trait RunOps: Sized {
     fn state<'a>(
         shared: &'a CallRunner,
         run: &'a Self,
-    ) -> BoxedCall<'a, Result<Self::OpsState, ReadReason>>;
+    ) -> BoxedCall<'a, Result<Self::OpsFacts, ReadReason>>;
     fn input<'a>(
         shared: &'a ClientShared,
         run: &'a Self,
@@ -217,7 +217,7 @@ pub trait RunOps: Sized {
     /// The state of this kind of run from a recorded read. `Err`: the answer of the core is no state of this kind.
     fn recorded_state_of(
         read: horsies_core::host::RecordedRead,
-    ) -> Result<Self::OpsState, horsies_core::host::RecordedRead>;
+    ) -> Result<Self::OpsFacts, horsies_core::host::RecordedRead>;
     /// The outcome that a step of this kind of run has in a step read. `None`: the step has no outcome yet.
     fn step_outcome(step: &PublicWorkflowStep) -> Result<Option<Self::OpsStep>, StepReadFailure>;
 }
@@ -292,7 +292,7 @@ macro_rules! run_ops_impl {
             type OpsFail = $fail;
             type OpsEnd = $end;
             type OpsCode = $code;
-            type OpsState = $state;
+            type OpsFacts = $state;
             type OpsHow = $how;
             type OpsCancel = $cancel;
             type OpsChangeEnd = $change_end;
@@ -367,7 +367,7 @@ run_ops_impl!(
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
     name: task_name_str,
     form: RefRunKind::Task,
-    in: In, out: T, fail: E, end: TaskRunEndReason, code: TaskRunStateCode, state: TaskRunState,
+    in: In, out: T, fail: E, end: TaskRunEndReason, code: TaskRunStateCode, state: TaskRunFacts,
     how: CancelScope, cancel: TaskCancelReason, change_end: ChangeOfTaskEndReason, step: Result<T, StepError<E, NodeEndReason>>,
     named: task_name_str,
     wait: reads::wait_task::<T, E>, state_fn: reads::state_task, input: reads::input_task::<In>,
@@ -383,7 +383,7 @@ run_ops_impl!(
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
     name: workflow_name_str,
     form: RefRunKind::Workflow(RefFormWire::DurableFunction),
-    in: In, out: T, fail: E, end: DurableRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
+    in: In, out: T, fail: E, end: DurableRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunFacts,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<E, ChildStepEndReason>>,
     named: named_workflow,
     wait: reads::wait_workflow::<T, E, DurableRunEndReason>, state_fn: reads::state_workflow, input: reads::input_workflow::<In>,
@@ -399,7 +399,7 @@ run_ops_impl!(
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned],
     name: workflow_name_str,
     form: RefRunKind::Workflow(RefFormWire::Graph),
-    in: In, out: T, fail: NoError, end: GraphRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
+    in: In, out: T, fail: NoError, end: GraphRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunFacts,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<NoError, GraphChildStepEndReason>>,
     named: named_workflow,
     wait: reads::wait_workflow::<T, NoError, GraphRunEndReason>, state_fn: reads::state_workflow, input: reads::input_workflow::<In>,

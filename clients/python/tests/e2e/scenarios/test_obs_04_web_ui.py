@@ -65,7 +65,7 @@ async def assert_worker_load(app: horsies.AsyncHorsies, asgi: horsies.AsgiApp, p
     assert seats and seats == [facts.seats_total] * len(seats), (load, facts)
 
 
-def web_state_name(state: horsies.WorkflowRunStatus) -> str:
+def web_state_name(state: horsies.WorkflowRunState) -> str:
     match state:
         case horsies.WorkflowRunOpen(code=code) | horsies.WorkflowRunQuarantined(code=code):
             return code.value

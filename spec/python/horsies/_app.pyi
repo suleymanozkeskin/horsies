@@ -58,7 +58,7 @@ from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, OutputPosition, PageCursor, QuarantineId, QuarantineReason, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TraceLink,
-    TaskRunRef, TaskRunState, TaskRunStateCode, WorkerId, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
+    TaskRunRef, TaskRunFacts, TaskRunStateCode, WorkerId, WorkflowRunId, WorkflowRunFacts, WorkflowRunStateCode,
 )
 
 # --- Configuration
@@ -1256,9 +1256,9 @@ class AsyncNoWaitApp:
         self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]
     ) -> NoWaitRepeatSignalOutcome[S]: ...
     @overload
-    async def state(self, run: AnyTaskRunRef) -> StateReadOutcome[TaskRunState]: ...
+    async def state(self, run: AnyTaskRunRef) -> StateReadOutcome[TaskRunFacts]: ...
     @overload
-    async def state(self, run: AnyWorkflowRunRef) -> StateReadOutcome[WorkflowRunState]: ...
+    async def state(self, run: AnyWorkflowRunRef) -> StateReadOutcome[WorkflowRunFacts]: ...
     async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> PublishedReadOutcome[V]:
         """The latest value published under this name."""
     async def workflow_run(self, id: WorkflowRunId) -> WorkflowRunOfIdOutcome:

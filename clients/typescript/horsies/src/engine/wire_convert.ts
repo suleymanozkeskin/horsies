@@ -53,16 +53,16 @@ import type {
   Quarantine,
   TaskRunId,
   TaskRunQueue,
-  TaskRunState,
+  TaskRunFacts,
   TaskRunStateCode,
-  TaskRunStatus,
+  TaskRunState,
   WorkflowRunStateCode,
-  WorkflowRunStatus,
+  WorkflowRunState,
   ValueErased,
   WorkflowFailureCause,
   WorkflowRunEvent,
   WorkflowRunId,
-  WorkflowRunState,
+  WorkflowRunFacts,
 } from "./types.ts";
 
 /** The drain clock of a child process, from its wire form: each wire kind is its own public kind. */
@@ -253,7 +253,7 @@ export function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflo
 }
 
 /** The state of a task run as a status: open with its state code, or ended with its end. */
-export function taskRunStatus(code: TaskRunStateCode, end: RunEndKind | undefined, subject: string): TaskRunStatus {
+export function taskRunStatus(code: TaskRunStateCode, end: RunEndKind | undefined, subject: string): TaskRunState {
   if (code !== "ENDED") {
     return { kind: "OPEN", code, text: `OPEN ${code}` };
   }
@@ -292,7 +292,7 @@ export function workflowRunStatus(
     readonly quarantine: Quarantine | undefined;
   },
   subject: string,
-): WorkflowRunStatus {
+): WorkflowRunState {
   const missing = (what: string): HorsiesDefect =>
     new HorsiesDefect(subject, `the core read a workflow run in ${code} and named no ${what}`);
 
@@ -334,7 +334,7 @@ export function workflowRunStatus(
 }
 
 /** Decode a task run state wire answer (plain read or durable read) into the public state. */
-export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
+export function decodeTaskRunFacts(ans: ReadTaskStateAns): TaskRunFacts {
   const run = ans.run;
   const state = ans.state.kind === "live" ? ans.state.facts.stateCode : "ENDED";
   const end = ans.state.kind === "ended" ? ans.state.end.outcome : undefined;
@@ -363,7 +363,7 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
 }
 
 /** Decode a workflow run state wire answer (plain read or durable read) into the public state. */
-export function decodeWorkflowRunState(ans: ReadWorkflowStateAns, call: CallName): WorkflowRunState {
+export function decodeWorkflowRunFacts(ans: ReadWorkflowStateAns, call: CallName): WorkflowRunFacts {
   const run = ans.run;
 
   const idempotencyKey =

@@ -7,7 +7,7 @@ use horsies::{
     Client, CommandOutcome, DurableRunEndReason, GraphRunEndReason, Origin, PauseReason,
     RunEndKind, RunId, RunningSteps, StateChangeCause, StepFacts, StepStateCode, WaitAnswer,
     WaitError, WorkflowCommandReason, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline,
-    WorkflowRunEndFailure, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunStatus,
+    WorkflowRunEndFailure, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -124,7 +124,7 @@ async fn open_stage_gates(url: &str, label: &str) {
 async fn wait_state<W: WorkflowRef>(
     app: &Client,
     run: &W,
-    wanted: impl Fn(&WorkflowRunStatus) -> bool,
+    wanted: impl Fn(&WorkflowRunState) -> bool,
     what: &str,
 ) {
     wait_until(
@@ -348,7 +348,7 @@ async fn let_finish_run(app: &Client, mode: Mode, url: &str, label: &'static str
         |state| {
             matches!(
                 state,
-                WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending
+                WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending
             )
         },
         &format!("{label}: ENDING while steps run"),
@@ -418,7 +418,7 @@ async fn let_finish_fail_run(app: &Client, mode: Mode, url: &str, label: &'stati
     assert!(
         matches!(
             &seen.state,
-            WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending
+            WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending
         ),
         "{label}: not ENDING while steps run: {}",
         seen.state
@@ -446,7 +446,7 @@ async fn fail_paused_run(app: &Client, mode: Mode, url: &str, label: &'static st
         |state| {
             matches!(
                 state,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
             )
         },
         &format!("{label}: paused"),
@@ -485,7 +485,7 @@ async fn paused_run(app: &Client, mode: Mode, url: &str, label: &'static str) ->
         |state| {
             matches!(
                 state,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
             )
         },
         &format!("{label}: paused"),
@@ -501,7 +501,7 @@ async fn paused_run(app: &Client, mode: Mode, url: &str, label: &'static str) ->
         |state| {
             matches!(
                 state,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Parent
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Parent
             )
         },
         &format!("{label}: child transform paused by parent"),
@@ -513,7 +513,7 @@ async fn paused_run(app: &Client, mode: Mode, url: &str, label: &'static str) ->
         |state| {
             matches!(
                 state,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Parent
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Parent
             )
         },
         &format!("{label}: child load paused by parent"),
@@ -546,7 +546,7 @@ async fn paused_run(app: &Client, mode: Mode, url: &str, label: &'static str) ->
     assert!(
         matches!(
             &state.state,
-            WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+            WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
         ),
         "{label}: state while paused: {state:?}"
     );

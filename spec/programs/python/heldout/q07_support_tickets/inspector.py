@@ -24,8 +24,8 @@ from horsies import (
     WorkflowRunPaused,
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedWhilePaused,
+    WorkflowRunFacts,
     WorkflowRunState,
-    WorkflowRunStatus,
 )
 
 from .domain import (
@@ -40,7 +40,7 @@ from .domain import (
 from .step_inspector import EncodedWorkflowRef, error_data_text, inspect_failed_steps
 
 
-def workflow_state_label(status: WorkflowRunStatus) -> str:
+def workflow_state_label(status: WorkflowRunState) -> str:
     """The state of a workflow run as text, for a reply or a log line."""
     match status:
         case WorkflowRunOpen(code=code) | WorkflowRunQuarantined(code=code):
@@ -53,7 +53,7 @@ def workflow_state_label(status: WorkflowRunStatus) -> str:
             return f"ENDED ({end.value})"
 
 
-def current_quarantine(status: WorkflowRunStatus) -> Quarantine | None:
+def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
     """The quarantine of a workflow run in a quarantined state; None when the run is not quarantined."""
     match status:
         case WorkflowRunQuarantined(quarantine=quarantine) | WorkflowRunQuarantinedWhilePaused(quarantine=quarantine):
@@ -70,7 +70,7 @@ def create_id_only_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfi
 
 async def resolve_workflow_run(
     app: AsyncHorsies, run_id: WorkflowRunId
-) -> Ok[tuple[EncodedWorkflowRef, WorkflowRunState]] | Err[InspectionRefusal]:
+) -> Ok[tuple[EncodedWorkflowRef, WorkflowRunFacts]] | Err[InspectionRefusal]:
     """The typed ref and the state of the workflow run that `run_id` names, whatever its form."""
     match await app.workflow_run(run_id):
         case Found(ref):
@@ -124,7 +124,7 @@ async def _summarize_outcome(app: AsyncHorsies, ref: EncodedWorkflowRef) -> str:
             return f"REFUSED ({reason.code.value}): {reason.detail}"
 
 
-def _summarize_quarantine(state: WorkflowRunState) -> QuarantineSummary | None:
+def _summarize_quarantine(state: WorkflowRunFacts) -> QuarantineSummary | None:
     quarantine = current_quarantine(state.state)
     if quarantine is None:
         return None

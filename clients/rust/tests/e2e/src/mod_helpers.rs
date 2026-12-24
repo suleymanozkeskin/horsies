@@ -9,7 +9,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BuiltInCode, Client, Definitions, HorsiesError,
     PageRequest, Reason, RunFilter, RunRef, SendOutcome, SharedProcessSpec, TaskCall, TaskRunId,
-    TaskRunRef, TaskRunStatus, WaitAnswer, WakeUpEndCode, Worker, WorkerEntry, WorkerStateCode,
+    TaskRunRef, TaskRunState, WaitAnswer, WakeUpEndCode, Worker, WorkerEntry, WorkerStateCode,
     WorkflowRef, WorkflowRunEvent,
 };
 use serde::Serialize;
@@ -313,9 +313,9 @@ pub async fn run_states(app: &Client, state: horsies::TaskRunOpenCode) -> Vec<St
 }
 
 /// The task run wait check: the task run is open in `WAITING` now.
-pub fn task_waiting(state: &horsies::TaskRunState) -> bool {
+pub fn task_waiting(state: &horsies::TaskRunFacts) -> bool {
     matches!(
         &state.state,
-        TaskRunStatus::Open(open) if open.code == horsies::TaskRunOpenCode::Waiting
+        TaskRunState::Open(open) if open.code == horsies::TaskRunOpenCode::Waiting
     )
 }

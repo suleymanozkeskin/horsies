@@ -170,7 +170,7 @@ import type {
   WorkflowResult,
   WorkflowRunId,
   WorkflowRunRef,
-  WorkflowRunState,
+  WorkflowRunFacts,
   WorkflowRunStateCode,
 } from "../api/types.ts";
 
@@ -754,7 +754,7 @@ export interface ChangeOfNamespace {
   state(
     run: AnyWorkflowRunRef,
     after?: ChangeToken | undefined,
-  ): WaitMember<Ok<Seen<WorkflowRunState>> | TokenOfAnotherRun | RecordedRefusal, "ChangeOf">;
+  ): WaitMember<Ok<Seen<WorkflowRunFacts>> | TokenOfAnotherRun | RecordedRefusal, "ChangeOf">;
   /** Waits for the next published value after `after` (absent: returns the latest value if already published, or waits
    * for the first publish). */
   published<V>(

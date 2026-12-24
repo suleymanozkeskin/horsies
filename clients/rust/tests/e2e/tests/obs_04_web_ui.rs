@@ -7,7 +7,7 @@ use horsies::{
     CommandOutcome, PublishedAnswer, RunEndKind, RunId, RunningSteps, SignalOutcome, StartOutcome,
     StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi, WebUiRequest,
     WorkerEntry, WorkflowCommand, WorkflowRef, WorkflowRunId, WorkflowRunQuarantinedCode,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{
@@ -116,19 +116,19 @@ fn workflow_id_of_json(text: &str) -> WorkflowRunId {
         .unwrap_or_else(|cause| panic!("workflow run id {text:?}: {cause}"))
 }
 
-fn web_state_name(state: &WorkflowRunStatus) -> &'static str {
+fn web_state_name(state: &WorkflowRunState) -> &'static str {
     match state {
-        WorkflowRunStatus::Open(open) => match open.code {
+        WorkflowRunState::Open(open) => match open.code {
             horsies::WorkflowRunOpenCode::Active => "ACTIVE",
             horsies::WorkflowRunOpenCode::Ending => "ENDING",
         },
-        WorkflowRunStatus::Paused(_) => "PAUSED",
-        WorkflowRunStatus::Quarantined(quarantined) => match quarantined.code {
+        WorkflowRunState::Paused(_) => "PAUSED",
+        WorkflowRunState::Quarantined(quarantined) => match quarantined.code {
             WorkflowRunQuarantinedCode::Quarantined => "QUARANTINED",
             WorkflowRunQuarantinedCode::QuarantinedWhileEnding => "QUARANTINED_WHILE_ENDING",
         },
-        WorkflowRunStatus::QuarantinedWhilePaused(_) => "QUARANTINED_WHILE_PAUSED",
-        WorkflowRunStatus::Ended(ended) => match ended.end {
+        WorkflowRunState::QuarantinedWhilePaused(_) => "QUARANTINED_WHILE_PAUSED",
+        WorkflowRunState::Ended(ended) => match ended.end {
             RunEndKind::Completed => "COMPLETED",
             RunEndKind::Failed => "FAILED",
             RunEndKind::Cancelled => "CANCELLED",
@@ -702,7 +702,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     .await;
     let bad_state = app.state(&bad_run).await.expect("state of obs04_bad");
     let bad_quarantine = match &bad_state.state {
-        WorkflowRunStatus::Quarantined(quarantined)
+        WorkflowRunState::Quarantined(quarantined)
             if quarantined.code == WorkflowRunQuarantinedCode::Quarantined =>
         {
             &quarantined.quarantine

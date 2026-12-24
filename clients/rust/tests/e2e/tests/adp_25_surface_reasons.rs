@@ -24,11 +24,11 @@ use horsies::{
     RunFilter, RunForKeyAnswer, RunId, RunKey, RunRef, RunStateCode, RunSummary, RunningSteps,
     Schedule, ScheduleCreateOutcome, SchedulePattern, SendHeld, SendOutcome, SignalDelivery,
     SignalOrStartOutcome, SignalOrStartReason, SignalOutcome, SignalReason, StartOutcome, StepKind,
-    Task, TaskRunOpenCode, TaskRunQueue, TaskRunStatus, UnblockReason, UnregisterOutcome,
+    Task, TaskRunOpenCode, TaskRunQueue, TaskRunState, UnblockReason, UnregisterOutcome,
     VersionMoveOutcome, VersionMoveReason, WaitError, WorkerEntry, WorkerFacts, WorkerId,
     WorkerStateCode, WorkflowCommand, WorkflowCommandReason, WorkflowForm, WorkflowRerunReason,
-    WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunState, WorkflowRunStateCode,
-    WorkflowRunStatus,
+    WorkflowRunFacts, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunState,
+    WorkflowRunStateCode,
 };
 use horsies_core::text_forms::{FeedPositionText, WorkerIdText};
 use horsies_e2e::flt_helpers::start_run;
@@ -128,9 +128,9 @@ fn command_set(commands: &[WorkflowCommand]) -> HashSet<WorkflowCommand> {
     commands.iter().copied().collect()
 }
 
-async fn workflow_state<W>(app: &Client, run: &W) -> WorkflowRunState
+async fn workflow_state<W>(app: &Client, run: &W) -> WorkflowRunFacts
 where
-    W: horsies::WorkflowRef + RunRef<State = WorkflowRunState>,
+    W: horsies::WorkflowRef + RunRef<Facts = WorkflowRunFacts>,
 {
     app.state(run).await.expect("the workflow run state")
 }
@@ -283,7 +283,7 @@ async fn surface_02_ending_run_refuses_signal_fail_and_keyed_calls() {
         async || match app.state(&run).await {
             Ok(state) => matches!(
                 &state.state,
-                WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending
+                WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending
             )
             .then_some(()),
             Err(_) => None,
@@ -391,7 +391,7 @@ async fn surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unblock_retu
     assert!(
         matches!(
             &before_kill.state,
-            WorkflowRunStatus::Paused(state) if state.pause_reason == PauseReason::Operator
+            WorkflowRunState::Paused(state) if state.pause_reason == PauseReason::Operator
         ),
         "state after the unblock of a paused run: {before_kill:?}"
     );
@@ -402,7 +402,7 @@ async fn surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unblock_retu
 
     let held = wait_until(
         async || match workflow_state(&app, &run).await.state {
-            WorkflowRunStatus::QuarantinedWhilePaused(held) => Some(held),
+            WorkflowRunState::QuarantinedWhilePaused(held) => Some(held),
             _ => None,
         },
         STEP_BOUND,
@@ -419,7 +419,7 @@ async fn surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unblock_retu
     let state = workflow_state(&app, &run).await;
     assert_eq!(
         state.state,
-        WorkflowRunStatus::QuarantinedWhilePaused(held.clone()),
+        WorkflowRunState::QuarantinedWhilePaused(held.clone()),
         "{state:?}"
     );
     assert_eq!(
@@ -444,7 +444,7 @@ async fn surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unblock_retu
     let paused_state = workflow_state(&app, &run).await;
     // guarantee: R41p
     assert!(
-        matches!(&paused_state.state, WorkflowRunStatus::Paused(state) if state.pause_reason == PauseReason::Operator),
+        matches!(&paused_state.state, WorkflowRunState::Paused(state) if state.pause_reason == PauseReason::Operator),
         "{paused_state:?}"
     );
     assert_eq!(
@@ -1795,16 +1795,16 @@ async fn list_run_rows(app: &Client, filter: impl Into<RunFilter>) -> Vec<RunSum
     panic!("more than {} pages of runs", invariants::PAGE_BOUND);
 }
 
-fn is_open(state: &WorkflowRunState, code: WorkflowRunOpenCode) -> bool {
-    matches!(&state.state, WorkflowRunStatus::Open(open) if open.code == code)
+fn is_open(state: &WorkflowRunFacts, code: WorkflowRunOpenCode) -> bool {
+    matches!(&state.state, WorkflowRunState::Open(open) if open.code == code)
 }
 
-fn is_paused_by_operator(status: &WorkflowRunStatus) -> bool {
-    matches!(status, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator)
+fn is_paused_by_operator(status: &WorkflowRunState) -> bool {
+    matches!(status, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator)
 }
 
-fn is_completed_end(status: &WorkflowRunStatus) -> bool {
-    matches!(status, WorkflowRunStatus::Ended(ended) if ended.end == RunEndKind::Completed)
+fn is_completed_end(status: &WorkflowRunState) -> bool {
+    matches!(status, WorkflowRunState::Ended(ended) if ended.end == RunEndKind::Completed)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1815,7 +1815,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     let task_trace: u128 = 0x0af7_6519_16cd_43dd_8448_eb21_1c80_319c;
     let workflow_trace: u128 = 0x4bf9_2f35_77b3_4da6_a3ce_929d_0e0e_4736;
 
-    // TaskRunState of a waiting task: priority set by the call, deadline set, queue, origin, and trace id.
+    // TaskRunFacts of a waiting task: priority set by the call, deadline set, queue, origin, and trace id.
     let paused_queue = app
         .queues()
         .pause("default", "surface: read a waiting task state")
@@ -1835,7 +1835,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     .await;
     let waiting = app.state(&sent).await.expect("the task run state");
     assert!(
-        matches!(&waiting.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        matches!(&waiting.state, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting),
         "{waiting:?}"
     );
     assert_eq!(waiting.task_name, "sr_echo", "{waiting:?}");
@@ -1872,11 +1872,11 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     );
     let ended = app.state(&sent).await.expect("the ended task run state");
     assert!(
-        matches!(&ended.state, TaskRunStatus::Ended(end) if end.end == RunEndKind::Completed),
+        matches!(&ended.state, TaskRunState::Ended(end) if end.end == RunEndKind::Completed),
         "{ended:?}"
     );
 
-    // A keyed task keeps its idempotency key in TaskRunState.
+    // A keyed task keeps its idempotency key in TaskRunFacts.
     let paused_again = app
         .queues()
         .pause("default", "surface: read a keyed waiting task")
@@ -1918,7 +1918,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
         }
     );
 
-    // WorkflowRunState of an active durable run, then its end request fields.
+    // WorkflowRunFacts of an active durable run, then its end request fields.
     let active_run = in_span(
         workflow_trace,
         start_run(&app, || program::SrWaitGo::call(label_of("state-active"))),
@@ -1995,7 +1995,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
         }
     );
 
-    // WorkflowRunState of a paused run and its listed summary row; then resume and complete it.
+    // WorkflowRunFacts of a paused run and its listed summary row; then resume and complete it.
     let paused_run = start_run(&app, || program::SrWaitGo::call(label_of("state-paused"))).await;
     wait_suspended_in(
         &app,
@@ -2076,7 +2076,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     assert!(
         matches!(
             &quarantined.state,
-            WorkflowRunStatus::Quarantined(state)
+            WorkflowRunState::Quarantined(state)
                 if state.code == WorkflowRunQuarantinedCode::Quarantined && state.quarantine == held
         ),
         "{quarantined:?}"
@@ -2124,7 +2124,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     };
     assert_eq!(failed_row.name, "sr_raise_task", "{failed_row:?}");
     assert!(
-        matches!(&failed_row.state, TaskRunStatus::Ended(end) if end.end == RunEndKind::Failed),
+        matches!(&failed_row.state, TaskRunState::Ended(end) if end.end == RunEndKind::Failed),
         "{failed_row:?}"
     );
 

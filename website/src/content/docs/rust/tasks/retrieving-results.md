@@ -2,7 +2,7 @@
 title: Retrieving Results
 summary: Wait for a task run with Client::wait, read its outcome with WaitAnswer and WaitError, read its state, input, attempts, history, output and published values.
 related: [sending-tasks, errors, ../configuration/app-config, ../../concepts/task-lifecycle]
-tags: [rust, result, TaskRunRef, WaitAnswer, WaitError, RunOutcome, TaskRunState]
+tags: [rust, result, TaskRunRef, WaitAnswer, WaitError, RunOutcome, TaskRunFacts]
 ---
 
 # Retrieving Results
@@ -54,7 +54,7 @@ A declared error of the task comes back as itself in `WaitError::Failed`, not wr
 
 | Call | Gives |
 |---|---|
-| `app.state(&run)` | `Ok(TaskRunState)` or `Ok(WorkflowRunState)`: state, queue, origin, times, deadline, idempotency key, operation key, limit place and trace id. A workflow run adds `allowed_commands`. |
+| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, queue, origin, times, deadline, idempotency key, operation key, limit place and trace id. A workflow run adds `allowed_commands`. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
 | `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. A task run has no history read. |
@@ -63,7 +63,7 @@ A declared error of the task comes back as itself in `WaitError::Failed`, not wr
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: the run ref from an id alone. |
 | `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`. |
 
-A task run is `TaskRunStatus::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`; or `TaskRunStatus::Ended(RunEnded { end })`. `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form such as `OPEN RUNNING` or `ENDED COMPLETED`.
+A task run is `TaskRunState::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`; or `TaskRunState::Ended(RunEnded { end })`. `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form such as `OPEN RUNNING` or `ENDED COMPLETED`.
 
 <!-- rust-check: skip partial -- reads the state and the attempts of a task run -->
 ```rust

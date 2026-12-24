@@ -16,13 +16,13 @@ import type {
   StepFacts,
   StepSkipped,
   TaskRunId,
-  TaskRunStatus,
-  WorkflowRunStatus,
+  TaskRunState,
+  WorkflowRunState,
 } from "horsies";
 import { disputeEndAuditHook, marketplaceDisputeWorkflow } from "./disputes.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */
-function stateText(status: TaskRunStatus | WorkflowRunStatus): string {
+function stateText(status: TaskRunState | WorkflowRunState): string {
   switch (status.kind) {
     case "OPEN":
     case "QUARANTINED":

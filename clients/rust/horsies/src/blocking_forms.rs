@@ -1020,7 +1020,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
         self.runtime
             .run("Client::wait_change", self.inner.wait_change(run, max_wait))
     }
@@ -1030,7 +1030,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
         self.runtime.run(
             "Client::wait_change_after",
             self.inner.wait_change_after(run, after, max_wait),
@@ -1086,7 +1086,7 @@ impl Client {
         )
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         self.runtime.run("Client::state", self.inner.state(run))
     }
     pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
@@ -1332,7 +1332,7 @@ impl NoWaitApp {
             self.inner.signal_or_start(call, key, signal),
         )
     }
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         self.runtime.run("NoWaitApp::state", self.inner.state(run))
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
@@ -1697,7 +1697,7 @@ impl WorkflowContext {
             self.inner.signal_or_start(call, key, signal),
         )
     }
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadReason> {
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, RecordedReadReason> {
         self.runtime
             .run("WorkflowContext::state", self.inner.state(run))
     }

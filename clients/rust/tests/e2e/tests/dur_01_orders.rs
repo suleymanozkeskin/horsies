@@ -5,7 +5,7 @@ use chrono::Utc;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, DurableFunction, EndedBy, Origin, ReasonCode,
     ReplyWaitAnswer, RunEndKind, RunId, SignalDelivery, SignalOutcome, Signaled, StartOutcome,
-    StepError, StepKind, StepStateCode, TaskRunOpenCode, TaskRunStatus, WaitError, WorkerId,
+    StepError, StepKind, StepStateCode, TaskRunOpenCode, TaskRunState, WaitError, WorkerId,
     WorkerStateCode, WorkflowRunEvent,
 };
 use horsies_e2e::flt_helpers::{task_status_within, worker_beat};
@@ -832,7 +832,7 @@ async fn dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began_waits
     let step = queue_claims::quick_ref(mix::task_step_run_id(&app, &run, 1).await);
     let status = task_status_within(&app, &step, TaskRunOpenCode::Claimed, STEP_BOUND).await;
     assert!(
-        matches!(&status, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Claimed),
+        matches!(&status, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Claimed),
         "{status}"
     );
     let claimed = invariants::attempts(&app, &step).await;
@@ -860,7 +860,7 @@ async fn dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began_waits
     let status = task_status_within(&app, &step, TaskRunOpenCode::Waiting, STEP_BOUND).await;
     // guarantee: D05p
     assert!(
-        matches!(&status, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        matches!(&status, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting),
         "{status}"
     );
     assert_eq!(

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use horsies::{BlockingTask, CancelScope, Task, TaskRunEndCancel, TaskRunStatus};
+use horsies::{BlockingTask, CancelScope, Task, TaskRunEndCancel, TaskRunState};
 use horsies_test_worker::harness::{Must, Suite, cancelled, failed, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::markers;
@@ -100,7 +100,7 @@ async fn an_isolated_async_body_sees_the_cancel() {
     );
     let state = suite.app.state(&sent.run).await.must("state");
     assert!(
-        matches!(state.state, TaskRunStatus::Ended(_)),
+        matches!(state.state, TaskRunState::Ended(_)),
         "a cancelled run is ended: {state:?}"
     );
 }

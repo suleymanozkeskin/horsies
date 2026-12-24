@@ -223,7 +223,7 @@ async def test_the_blocking_app_reads_the_task_name_state_and_times_of_a_complet
         assert isinstance(sent, horsies.Sent), sent
         await _idle(rt)
 
-        def _read_with_the_blocking_app() -> tuple[horsies.TaskRunState, horsies.AttemptEnded]:
+        def _read_with_the_blocking_app() -> tuple[horsies.TaskRunFacts, horsies.AttemptEnded]:
             created = horsies.Horsies.create(DEFS, database=horsies.Database(url=db_url))
             assert isinstance(created, horsies.Ok), created
             with created.value as blocking_app:

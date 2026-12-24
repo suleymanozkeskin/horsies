@@ -7,7 +7,7 @@ use horsies::{
     CommandOutcome, DurableRunEndReason, GraphRunEndReason, KeyedRerunOutcome, Once, Origin,
     PageRequest, RerunOutcome, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps, SendOutcome,
     StartOutcome, TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRerunReason,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -178,7 +178,7 @@ async fn check_ended<W: WorkflowRef>(app: &horsies::Client, run: &W, end: RunEnd
         .await
         .unwrap_or_else(|reason| panic!("state of {}: {reason}", run.id()));
     match state.state {
-        WorkflowRunStatus::Ended(ref ended) => {
+        WorkflowRunState::Ended(ref ended) => {
             // guarantee: S4
             assert_eq!(ended.end, end, "{}: state {}", run.id(), state.state)
         }

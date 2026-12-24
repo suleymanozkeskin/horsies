@@ -254,7 +254,7 @@ async def test_a_required_task_that_ran_when_its_worker_died_fails_the_graph(db_
 
 async def _cancel_from_the_body_then_lose_the_worker(
     db_url: str, graph: horsies.Graph[Num, int], task: horsies.Task[Num, int, FlowError]
-) -> tuple[horsies.WorkflowRunStatus, horsies.StepState[int, FlowError], horsies.Applied]:
+) -> tuple[horsies.WorkflowRunState, horsies.StepState[int, FlowError], horsies.Applied]:
     """The body of `task` cancels its own graph (running steps finish) and returns; the worker dies before the end commits."""
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:

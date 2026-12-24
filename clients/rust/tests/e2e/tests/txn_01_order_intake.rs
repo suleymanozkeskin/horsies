@@ -8,8 +8,7 @@ use horsies::{
     CallAnswer, Client, CommandOutcome, DeferredSendKeyed, DurableRunRef, GraphRunRef,
     KeyedSendOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind, RunEnded, RunRef,
     RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome, StartHeld,
-    StartOutcome, StepKind, TaskRunOpenCode, TaskRunRef, TaskRunStatus, WaitError,
-    WorkflowRunEvent,
+    StartOutcome, StepKind, TaskRunOpenCode, TaskRunRef, TaskRunState, WaitError, WorkflowRunEvent,
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{
@@ -312,7 +311,7 @@ async fn scenario(mode: Mode) {
             Ok(state) => assert!(
                 matches!(
                     state.state,
-                    TaskRunStatus::Ended(RunEnded {
+                    TaskRunState::Ended(RunEnded {
                         end: RunEndKind::Completed,
                         ..
                     })
@@ -556,7 +555,7 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
     );
     let read = visible.expect("the sent run");
     assert!(
-        matches!(&read.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        matches!(&read.state, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting),
         "{read:?}"
     );
     assert_eq!(read.origin, Origin::SentByCaller, "{read:?}");

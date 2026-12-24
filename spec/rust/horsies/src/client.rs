@@ -32,8 +32,8 @@ use crate::runs::{
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
     RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId,
-    TaskRunOpenCode, TaskRunRef, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId,
-    WorkflowRunState,
+    TaskRunOpenCode, TaskRunRef, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunFacts,
+    WorkflowRunId,
 };
 use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
@@ -1799,7 +1799,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
         unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
@@ -1808,7 +1808,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
         unimplemented!("API design crate")
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
@@ -1849,7 +1849,7 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
-    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         unimplemented!("API design crate")
     }
     pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {

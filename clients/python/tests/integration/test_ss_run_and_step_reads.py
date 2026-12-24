@@ -104,7 +104,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
     return await open_runtime(DEFINITIONS, db_url)
 
 
-async def _task_state(runtime: horsies.TestRuntime, ref: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
+async def _task_state(runtime: horsies.TestRuntime, ref: horsies.AnyTaskRunRef) -> horsies.TaskRunFacts:
     found = await runtime.app.state(ref)
     assert isinstance(found, horsies.Found), found
     return found.value

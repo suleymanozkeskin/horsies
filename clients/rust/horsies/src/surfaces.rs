@@ -556,14 +556,14 @@ pub(crate) fn run_summary_of(summary: &PublicRunSummary) -> RunSummary {
         (RunSubject::TaskRun(id), RunState::Task(code)) => {
             let code = crate::mirror::task_run_state_code_of_core(code);
             let state = match (code, summary.end) {
-                (TaskRunStateCode::Ended, Some(end)) => TaskRunStatus::Ended(RunEnded {
+                (TaskRunStateCode::Ended, Some(end)) => TaskRunState::Ended(RunEnded {
                     end: crate::mirror::run_end_kind_of_core(end),
                 }),
                 (TaskRunStateCode::Ended, None) => crate::link::defect(
                     "list_runs".to_owned(),
                     "an ended task run has no end kind".to_owned(),
                 ),
-                (open, _) => TaskRunStatus::Open(TaskRunOpen {
+                (open, _) => TaskRunState::Open(TaskRunOpen {
                     code: task_open_code(open),
                 }),
             };
@@ -600,35 +600,35 @@ pub(crate) fn run_summary_of(summary: &PublicRunSummary) -> RunSummary {
                 ),
             };
             let state = match code {
-                WorkflowRunStateCode::Active => WorkflowRunStatus::Open(WorkflowRunOpen {
+                WorkflowRunStateCode::Active => WorkflowRunState::Open(WorkflowRunOpen {
                     code: WorkflowRunOpenCode::Active,
                 }),
-                WorkflowRunStateCode::Ending => WorkflowRunStatus::Open(WorkflowRunOpen {
+                WorkflowRunStateCode::Ending => WorkflowRunState::Open(WorkflowRunOpen {
                     code: WorkflowRunOpenCode::Ending,
                 }),
-                WorkflowRunStateCode::Paused => WorkflowRunStatus::Paused(WorkflowRunPaused {
+                WorkflowRunStateCode::Paused => WorkflowRunState::Paused(WorkflowRunPaused {
                     pause_reason: pause_reason(),
                 }),
                 WorkflowRunStateCode::Quarantined => {
-                    WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
+                    WorkflowRunState::Quarantined(WorkflowRunQuarantined {
                         code: WorkflowRunQuarantinedCode::Quarantined,
                         quarantine: quarantine(),
                     })
                 }
                 WorkflowRunStateCode::QuarantinedWhileEnding => {
-                    WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
+                    WorkflowRunState::Quarantined(WorkflowRunQuarantined {
                         code: WorkflowRunQuarantinedCode::QuarantinedWhileEnding,
                         quarantine: quarantine(),
                     })
                 }
                 WorkflowRunStateCode::QuarantinedWhilePaused => {
-                    WorkflowRunStatus::QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused {
+                    WorkflowRunState::QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused {
                         quarantine: quarantine(),
                         pause_reason: pause_reason(),
                     })
                 }
                 WorkflowRunStateCode::Ended => match summary.end {
-                    Some(end) => WorkflowRunStatus::Ended(RunEnded {
+                    Some(end) => WorkflowRunState::Ended(RunEnded {
                         end: crate::mirror::run_end_kind_of_core(end),
                     }),
                     None => crate::link::defect(

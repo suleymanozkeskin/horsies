@@ -23,7 +23,7 @@ use crate::reasons::*;
 use crate::runs::{
     AttemptWorker, ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId,
     RunEndKind, RunOutcome, RunRef, RunningSteps, Seen, StepEndKind, StopRequested, TaskRunId,
-    TaskRunRef, Timestamp, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    TaskRunRef, Timestamp, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
 };
 use crate::sealed::Sealed;
 
@@ -132,7 +132,7 @@ impl NoWaitApp {
     ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
-    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         unimplemented!("API design crate")
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
@@ -495,14 +495,14 @@ impl ChangeOf {
     /// or a published value.
     pub fn state<W: WorkflowRef>(
         run: &W,
-    ) -> ChangeMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
+    ) -> ChangeMember<Result<Seen<WorkflowRunFacts>, RecordedReadReason>> {
         unimplemented!("API design crate")
     }
     /// Waits for a workflow run's next state change after `after`.
     pub fn state_after<W: WorkflowRef>(
         run: &W,
         after: ChangeToken,
-    ) -> ChangeMember<Result<Seen<WorkflowRunState>, ChangeOfStateAfterReason>> {
+    ) -> ChangeMember<Result<Seen<WorkflowRunFacts>, ChangeOfStateAfterReason>> {
         unimplemented!("API design crate")
     }
     /// Answers the latest published value at once if one exists, else waits for the first one.
@@ -1250,7 +1250,7 @@ impl WorkflowContext {
     ) -> Result<SignaledOrStarted<S::Run, R>, RecordedSignalOrStartReason> {
         unimplemented!("API design crate")
     }
-    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadReason> {
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, RecordedReadReason> {
         unimplemented!("API design crate")
     }
     pub async fn published<R: RunRef, V: Value>(

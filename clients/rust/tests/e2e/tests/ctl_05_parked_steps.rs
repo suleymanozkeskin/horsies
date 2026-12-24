@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, CommandOutcome, PauseReason, SendOutcome, StartOutcome,
-    StepKind, TaskRunOpenCode, TaskRunRef, TaskRunState, TaskRunStatus, WaitAnswer, WorkflowRef,
-    WorkflowRunStatus,
+    StepKind, TaskRunFacts, TaskRunOpenCode, TaskRunRef, TaskRunState, WaitAnswer, WorkflowRef,
+    WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -25,7 +25,7 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 async fn wait_run_state<W: WorkflowRef>(
     app: &Client,
     run: &W,
-    wanted: impl Fn(&WorkflowRunStatus) -> bool,
+    wanted: impl Fn(&WorkflowRunState) -> bool,
     what: &str,
 ) {
     wait_until(
@@ -45,12 +45,12 @@ async fn wait_task_code<E>(
     code: TaskRunOpenCode,
     what: &str,
 ) where
-    TaskRunRef<ClaimIn, StepDone, E>: horsies::RunRef<State = TaskRunState>,
+    TaskRunRef<ClaimIn, StepDone, E>: horsies::RunRef<Facts = TaskRunFacts>,
 {
     wait_until(
         async || match app.state(run).await {
             Ok(state) => {
-                matches!(&state.state, TaskRunStatus::Open(open) if open.code == code).then_some(())
+                matches!(&state.state, TaskRunState::Open(open) if open.code == code).then_some(())
             }
             Err(reason) => panic!("state of task run: {reason}"),
         },
@@ -212,7 +212,7 @@ async fn scenario_claimed(mode: Mode) {
     wait_run_state(
         &app,
         &run,
-        |status| matches!(status, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator),
+        |status| matches!(status, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator),
         "the parked run paused",
     )
     .await;
@@ -272,7 +272,7 @@ async fn scenario_claimed(mode: Mode) {
     }
     let state = app.state(&step_ref).await.expect("step state");
     assert!(
-        matches!(&state.state, TaskRunStatus::Ended(ended) if ended.end == horsies::RunEndKind::Completed),
+        matches!(&state.state, TaskRunState::Ended(ended) if ended.end == horsies::RunEndKind::Completed),
         "{:?}",
         state.state
     );
@@ -350,7 +350,7 @@ async fn scenario_waiting(mode: Mode) {
     wait_run_state(
         &app,
         &run,
-        |status| matches!(status, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator),
+        |status| matches!(status, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator),
         "the parked run paused",
     )
     .await;
@@ -412,7 +412,7 @@ async fn scenario_waiting(mode: Mode) {
     let state = app.state(&step_ref).await.expect("step state");
     // guarantee: G6
     assert!(
-        matches!(&state.state, TaskRunStatus::Ended(ended) if ended.end == horsies::RunEndKind::Completed),
+        matches!(&state.state, TaskRunState::Ended(ended) if ended.end == horsies::RunEndKind::Completed),
         "end of the parked step task run: parked step task run: {:?}",
         state.state
     );
@@ -477,7 +477,7 @@ async fn scenario_retry(mode: Mode) {
     wait_run_state(
         &app,
         &run,
-        |status| matches!(status, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator),
+        |status| matches!(status, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator),
         "the retry run paused",
     )
     .await;

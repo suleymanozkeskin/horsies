@@ -284,7 +284,7 @@ async def _attempts(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> tupl
     return found.value
 
 
-async def _task_state(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
+async def _task_state(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.TaskRunFacts:
     found = await rt.app.state(run)
     assert isinstance(found, horsies.Found), found
     return found.value

@@ -164,7 +164,7 @@ export async function taskStatusWithin(
   run: invariants.AnyTaskRunRef,
   code: H.TaskRunStateCode,
   options: { readonly bound: H.Duration },
-): Promise<H.TaskRunStatus> {
+): Promise<H.TaskRunState> {
   const deadline = monotonicMs() + durationMs(options.bound);
 
   for (;;) {

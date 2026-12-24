@@ -317,8 +317,8 @@ if TYPE_CHECKING:
         QuarantineId,
         SignalAwaitingReply,
         SignalSent,
-        TaskRunState,
-        WorkflowRunState,
+        TaskRunFacts,
+        WorkflowRunFacts,
     )
 
 
@@ -804,10 +804,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunState]: ...
+    async def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunFacts]: ...
 
     @overload
-    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunState]: ...
+    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunFacts]: ...
 
     async def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
         meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
@@ -1734,10 +1734,10 @@ class WorkflowContext:
         )
 
     @overload
-    def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunState]: ...
+    def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunFacts]: ...
 
     @overload
-    def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunState]: ...
+    def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunFacts]: ...
 
     def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
         meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())

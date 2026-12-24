@@ -9,7 +9,7 @@ use horsies::{
     KeyedSendOutcome, Once, ParseInvalid, PublishedAnswer, Reason, ReasonCode, ReplyWaitAnswer,
     RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
     StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 use tokio_postgres::types::ToSql;
 
@@ -295,13 +295,13 @@ pub async fn cancel_invoice(app: &Client, run_id: &str, note: &str) -> Reply {
 }
 
 /// The text of a workflow run state for the status reply.
-fn run_state_text(status: &WorkflowRunStatus) -> String {
+fn run_state_text(status: &WorkflowRunState) -> String {
     match status {
-        WorkflowRunStatus::Open(open) => format!("{:?}", open.code),
-        WorkflowRunStatus::Paused(_) => "Paused".to_string(),
-        WorkflowRunStatus::Quarantined(quarantined) => format!("{:?}", quarantined.code),
-        WorkflowRunStatus::QuarantinedWhilePaused(_) => "QuarantinedWhilePaused".to_string(),
-        WorkflowRunStatus::Ended(ended) => format!("{:?}", ended.end),
+        WorkflowRunState::Open(open) => format!("{:?}", open.code),
+        WorkflowRunState::Paused(_) => "Paused".to_string(),
+        WorkflowRunState::Quarantined(quarantined) => format!("{:?}", quarantined.code),
+        WorkflowRunState::QuarantinedWhilePaused(_) => "QuarantinedWhilePaused".to_string(),
+        WorkflowRunState::Ended(ended) => format!("{:?}", ended.end),
     }
 }
 

@@ -1347,7 +1347,7 @@ async function withTracing<T>(
   }
 }
 
-async function taskState(app: H.Horsies, run: H.TaskRunRef<unknown, unknown, unknown>): Promise<H.TaskRunState> {
+async function taskState(app: H.Horsies, run: H.TaskRunRef<unknown, unknown, unknown>): Promise<H.TaskRunFacts> {
   const read = await app.state(run);
 
   mustBe(read, "FOUND");
@@ -1355,7 +1355,7 @@ async function taskState(app: H.Horsies, run: H.TaskRunRef<unknown, unknown, unk
   return read.value;
 }
 
-async function workflowState(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<H.WorkflowRunState> {
+async function workflowState(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<H.WorkflowRunFacts> {
   const read = await app.state(run as invariants.AnyDurableRunRef);
 
   mustBe(read, "FOUND");
@@ -1364,7 +1364,7 @@ async function workflowState(app: H.Horsies, run: invariants.AnyWorkflowRunRef):
 }
 
 /** The public facts of a workflow run status, with no text form. */
-function statusFacts(status: H.WorkflowRunStatus): readonly string[] {
+function statusFacts(status: H.WorkflowRunState): readonly string[] {
   switch (status.kind) {
     case "OPEN":
       return [status.kind, status.code];
@@ -1388,7 +1388,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.liveWorkerId(app, worker.pid);
 
-        // TaskRunState of a waiting task: priority set by the call, deadline set, queue, origin, and trace id.
+        // TaskRunFacts of a waiting task: priority set by the call, deadline set, queue, origin, and trace id.
         const pausedQueue = await app.queues.pause("default", { reason: "surface: read a waiting task state" });
 
         mustBe(pausedQueue, "APPLIED");
@@ -1427,7 +1427,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         mustBe(endedTask.state, "ENDED");
         assert.equal(endedTask.state.end, "COMPLETED", JSON.stringify(endedTask));
 
-        // A keyed task keeps its idempotency key in TaskRunState.
+        // A keyed task keeps its idempotency key in TaskRunFacts.
         const pausedAgain = await app.queues.pause("default", { reason: "surface: read a keyed waiting task" });
 
         mustBe(pausedAgain, "APPLIED");
@@ -1446,7 +1446,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
           label: "state-keyed-task",
         });
 
-        // WorkflowRunState of an active durable run, then its end request fields.
+        // WorkflowRunFacts of an active durable run, then its end request fields.
         const { result: started, traceId: workflowTrace } = await traced("surface-wf-state", () =>
           harness.whenRangeOpen(() => app.start(prog.waitGo, { label: "state-active" })));
 
@@ -1490,7 +1490,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         mustBe(signaled, "SIGNALED");
         assert.deepEqual(await completedValue(app.wait(activeRun, { maxWait: BOUND })), { label: "state-active" });
 
-        // WorkflowRunState of a paused run and its listed summary row; then resume and complete it.
+        // WorkflowRunFacts of a paused run and its listed summary row; then resume and complete it.
         const pausedStart = await harness.whenRangeOpen(() => app.start(prog.waitGo, { label: "state-paused" }));
 
         mustBe(pausedStart, "STARTED");

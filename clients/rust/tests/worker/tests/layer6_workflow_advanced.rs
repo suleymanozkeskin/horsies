@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use horsies::{
     DurableFunction, DurableRunEndReason, NotCompleted, PublishedAnswer, ReplyWaitAnswer,
-    RunningSteps, WaitError, WorkflowRunStatus,
+    RunningSteps, WaitError, WorkflowRunState,
 };
 use horsies_test_support::poll;
 use horsies_test_worker::harness::{Must, Suite, failed, succeeded};
@@ -54,7 +54,7 @@ async fn test_durable_function_signal_reply_publish_and_end_hook() {
         .must("pause workflow");
     let paused = suite.app.state(&started.run).await.must("state");
     assert!(
-        matches!(paused.state, WorkflowRunStatus::Paused(_)),
+        matches!(paused.state, WorkflowRunState::Paused(_)),
         "a paused run reads as paused: {paused:?}"
     );
     suite

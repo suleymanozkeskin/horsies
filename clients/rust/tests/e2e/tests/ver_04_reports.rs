@@ -8,7 +8,7 @@ use std::time::Duration;
 use horsies::{
     CheckProblemCode, Client, CommandOutcome, LiveCheckAnswer, QuarantineReason, Reason,
     ReasonCode, RunEndKind, RunningSteps, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome,
-    WaitAnswer, WorkflowRunEvent, WorkflowRunStatus,
+    WaitAnswer, WorkflowRunEvent, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
@@ -226,7 +226,7 @@ async fn scenario(mode: Mode) {
     );
     let m2_state = app.state(&m2).await.expect("state of M2");
     assert!(
-        matches!(&m2_state.state, WorkflowRunStatus::Open(_)),
+        matches!(&m2_state.state, WorkflowRunState::Open(_)),
         "{m2_state:?}"
     );
     let m2_history = invariants::history(&app, &m2).await;

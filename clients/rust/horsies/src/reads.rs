@@ -327,7 +327,7 @@ pub(crate) async fn state_task(
     runner: &CallRunner,
     id: &TaskRunId,
     name: &str,
-) -> Result<TaskRunState, ReadReason> {
+) -> Result<TaskRunFacts, ReadReason> {
     let expected = checked!(expected_for(CallName::State, name), ReadReason);
     match runner
         .run::<ReadTaskState>(ReadTaskState {
@@ -346,7 +346,7 @@ pub(crate) async fn state_workflow(
     runner: &CallRunner,
     id: &WorkflowRunId,
     named: NamedWorkflow<'_>,
-) -> Result<WorkflowRunState, ReadReason> {
+) -> Result<WorkflowRunFacts, ReadReason> {
     let expected = checked!(expected_for(CallName::State, named.name), ReadReason);
     match runner
         .run::<ReadWorkflowState>(ReadWorkflowState {
@@ -647,7 +647,7 @@ fn state_seen(
     seen: horsies_core::operations::reads::Seen<
         Box<horsies_core::operations::reads::public_state::PublicWorkflowRunState>,
     >,
-) -> Seen<WorkflowRunState> {
+) -> Seen<WorkflowRunFacts> {
     Seen {
         value: workflow_run_state_of(&seen.value),
         token: change_token_of(seen.token),
@@ -661,7 +661,7 @@ pub(crate) async fn wait_change(
     id: &WorkflowRunId,
     named: NamedWorkflow<'_>,
     max_wait: Duration,
-) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
+) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
     let call = CallName::WaitChange;
     let expected = checked!(expected_for(call, named.name), StateWaitReason);
     let max_wait = checked!(wire::max_wait(call, max_wait), StateWaitReason);
@@ -690,7 +690,7 @@ pub(crate) async fn wait_change_after(
     named: NamedWorkflow<'_>,
     after: &ChangeToken,
     max_wait: Duration,
-) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
+) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
     let call = CallName::WaitChange;
     let expected = checked!(expected_for(call, named.name), StateWaitAfterReason);
     let token = checked!(core_change_token(call, after), StateWaitAfterReason);

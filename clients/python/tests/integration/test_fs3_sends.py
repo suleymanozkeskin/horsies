@@ -56,7 +56,7 @@ def _blocking_app(db_url: str, **kwargs: Any) -> horsies.Horsies:
     return created.value
 
 
-async def _state(runtime: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
+async def _state(runtime: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.TaskRunFacts:
     found = await runtime.app.state(run)
     assert isinstance(found, horsies.Found), found
     return found.value

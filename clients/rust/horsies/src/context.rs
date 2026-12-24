@@ -32,7 +32,7 @@ use crate::run_ops::WorkflowOps as _;
 use crate::runs::{
     AttemptWorker, ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId,
     RunEndKind, RunOutcome, RunRef, RunningSteps, Seen, StepEndKind, StopCause, StopRequested,
-    TaskRunId, TaskRunRef, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    TaskRunId, TaskRunRef, Timestamp, WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
 };
 use crate::sealed::Sealed;
 
@@ -191,7 +191,7 @@ impl NoWaitApp {
     ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
         crate::calls::signal_or_start(&self.runner, &self.specs, call, key, signal).await
     }
-    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         R::state(&self.runner, run).await
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
@@ -1434,7 +1434,7 @@ impl ChangeOf {
     /// or a published value.
     pub fn state<W: WorkflowRef>(
         run: &W,
-    ) -> ChangeMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
+    ) -> ChangeMember<Result<Seen<WorkflowRunFacts>, RecordedReadReason>> {
         ChangeMember::of_change(
             ChangeKind::State {
                 run: crate::recorded_calls::OtherRun::of(run),
@@ -1447,7 +1447,7 @@ impl ChangeOf {
     pub fn state_after<W: WorkflowRef>(
         run: &W,
         after: ChangeToken,
-    ) -> ChangeMember<Result<Seen<WorkflowRunState>, ChangeOfStateAfterReason>> {
+    ) -> ChangeMember<Result<Seen<WorkflowRunFacts>, ChangeOfStateAfterReason>> {
         ChangeMember::of_change(
             ChangeKind::State {
                 run: crate::recorded_calls::OtherRun::of(run),
@@ -2431,7 +2431,7 @@ impl WorkflowContext {
     ) -> Result<SignaledOrStarted<S::Run, R>, RecordedSignalOrStartReason> {
         crate::recorded_calls::signal_or_start(&self.inner, call, key, signal).await
     }
-    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadReason> {
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, RecordedReadReason> {
         crate::recorded_calls::state(&self.inner, run).await
     }
     pub async fn published<R: RunRef, V: Value>(

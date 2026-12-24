@@ -26,19 +26,19 @@ meaning = "One row of a run list. A task run and a workflow run are two variants
 
 [record.TaskRunSummary]
 fields = ["run", "form", "name", "state", "sent_at"]
-types = { run = "TaskRunId", form = "RunForm.TASK", state = "TaskRunStatus" }
+types = { run = "TaskRunId", form = "RunForm.TASK", state = "TaskRunState" }
 
 [record.WorkflowRunSummary]
 fields = ["run", "form", "name", "workflow_version", "state", "sent_at"]
-types = { run = "WorkflowRunId", form = "RunForm.DURABLE_FUNCTION or RunForm.GRAPH", state = "WorkflowRunStatus" }
-decision = "A listed workflow row carries the same WorkflowRunStatus as the state read, so a paused row names its pause reason; the core's list row has no pause reason yet (core/src/operations/ops/public_runs.rs PublicRunSummary): the core needs this change."
+types = { run = "WorkflowRunId", form = "RunForm.DURABLE_FUNCTION or RunForm.GRAPH", state = "WorkflowRunState" }
+decision = "A listed workflow row carries the same WorkflowRunState as the state read, so a paused row names its pause reason; the core's list row has no pause reason yet (core/src/operations/ops/public_runs.rs PublicRunSummary): the core needs this change."
 
-[union.TaskRunStatus]
+[union.TaskRunState]
 variants = [{ name = "TaskRunOpen", kind = "OPEN", text = "OPEN {code}" }, { name = "RunEnded", kind = "ENDED", text = "ENDED {end}" }]
 meaning = "The state of a task run: open (with its state code), or ended (with its end)."
 text_form = "OPEN RUNNING; ENDED COMPLETED"
 
-[union.WorkflowRunStatus]
+[union.WorkflowRunState]
 variants = [
   { name = "WorkflowRunOpen", kind = "OPEN", text = "OPEN {code}" },
   { name = "WorkflowRunPaused", kind = "PAUSED", text = "PAUSED {pause_reason}" },
@@ -76,14 +76,14 @@ meaning = "A quarantined workflow run that was running (QUARANTINED) or ending (
 fields = ["quarantine", "pause_reason"]
 meaning = "A quarantined workflow run that was paused; unblock returns it to PAUSED with `pause_reason`."
 
-[record.TaskRunState]
+[record.TaskRunFacts]
 fields = ["state", "task_name", "queue", "origin", "sent_at", "due_at", "deadline", "idempotency_key", "operation_key", "priority", "limit_place", "trace_id"]
-types = { state = "TaskRunStatus", queue = "TaskRunQueue" }
+types = { state = "TaskRunState", queue = "TaskRunQueue" }
 meaning = "The state read of a task run (app.state on a task run)."
 
-[record.WorkflowRunState]
+[record.WorkflowRunFacts]
 fields = ["state", "allowed_commands", "workflow_name", "workflow_version", "form", "origin", "started_at", "due_at", "deadline", "idempotency_key", "limit_place", "end_requested_at", "end_window_ends_at", "pending_version_move", "trace_id"]
-types = { state = "WorkflowRunStatus" }
+types = { state = "WorkflowRunState" }
 meaning = "The state read of a workflow run (app.state on a workflow run)."
 
 [union.KeyedRun]

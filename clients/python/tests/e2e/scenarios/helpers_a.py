@@ -78,7 +78,7 @@ async def state_at_next_beat(
 
 async def task_status_within(
     app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, code: horsies.TaskRunStateCode, *, bound: timedelta
-) -> horsies.TaskRunStatus:
+) -> horsies.TaskRunState:
     """The status of `run` once it is open with `code`; a run that is not so when `bound` ends gives the status that it
     has then, for the assertion of the caller."""
     deadline = time.monotonic() + bound.total_seconds()

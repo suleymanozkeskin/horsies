@@ -7,7 +7,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, CommandOutcome, EndedBy, NodeEndFailure, NodeEndReason,
     Origin, PublishedAnswer, PublishedWaitAnswer, QuarantineReason, RunEndKind, RunningSteps,
-    StartOutcome, StepError, StepFacts, StepKind, WorkflowRunEvent, WorkflowRunStatus,
+    StartOutcome, StepError, StepFacts, StepKind, WorkflowRunEvent, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{wait_for_end, wait_for_open_step};
@@ -431,7 +431,7 @@ async fn scenario_oversize(mode: Mode) -> String {
     let quarantine = wait_until(
         async || match app.state(&big_run).await {
             Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine.clone()),
+                WorkflowRunState::Quarantined(quarantined) => Some(quarantined.quarantine.clone()),
                 _ => None,
             },
             Err(reason) => panic!("state of the oversize run: {reason}"),

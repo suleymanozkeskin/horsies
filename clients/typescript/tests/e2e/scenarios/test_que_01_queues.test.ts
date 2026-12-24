@@ -246,7 +246,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
     JSON.stringify(rushEnd),
   );
 
-  // TaskRunState.queue names each step's queue, the child graph's tasks on their own queue.
+  // TaskRunFacts.queue names each step's queue, the child graph's tasks on their own queue.
   const sweepNumbers = (await invariants.steps(app, sweep.run))
     .filter((step) => step.kind === "TASK")
     .map((step) => step.number);

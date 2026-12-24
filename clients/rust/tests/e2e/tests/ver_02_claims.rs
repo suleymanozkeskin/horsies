@@ -11,7 +11,7 @@ use horsies::{
     QuarantineReason, Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline, RunEndKind,
     RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind,
     UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent, WorkflowRunOpenCode,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -1011,7 +1011,7 @@ async fn body_guards_concurrent_flow(mode: Mode) {
     let status = wait_until(
         async || match app.state(&concurrent).await {
             Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined),
+                WorkflowRunState::Quarantined(quarantined) => Some(quarantined),
                 _ => None,
             },
             Err(_) => None,
@@ -1223,7 +1223,7 @@ async fn ending_poison_flow(mode: Mode) {
         async || match app.state(&run).await {
             Ok(state) => matches!(
                 state.state,
-                WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending
+                WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending
             )
             .then_some(()),
             Err(_) => None,
@@ -1751,7 +1751,7 @@ async fn paused_quarantine(mode: Mode) {
     let held = wait_until(
         async || match app.state(&run).await {
             Ok(state) => match state.state {
-                WorkflowRunStatus::QuarantinedWhilePaused(held) => Some(held),
+                WorkflowRunState::QuarantinedWhilePaused(held) => Some(held),
                 _ => None,
             },
             Err(_) => None,
@@ -1777,7 +1777,7 @@ async fn paused_quarantine(mode: Mode) {
     let state = app.state(&run).await;
     // guarantee: R41p
     assert!(
-        matches!(&state, Ok(found) if matches!(&found.state, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator)),
+        matches!(&state, Ok(found) if matches!(&found.state, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator)),
         "state after the unblock of a paused run: {state:?}"
     );
     // Waits of a paused run may still resolve, so wake-ups are allowed. New work is not: the inline step that
@@ -1785,7 +1785,7 @@ async fn paused_quarantine(mode: Mode) {
     tokio::time::sleep(Duration::from_secs(2)).await;
     let still = app.state(&run).await;
     assert!(
-        matches!(&still, Ok(found) if matches!(&found.state, WorkflowRunStatus::Paused(_))),
+        matches!(&still, Ok(found) if matches!(&found.state, WorkflowRunState::Paused(_))),
         "{still:?}"
     );
     let starts = ledger::body_starts(&url, Some("ending_poison"))

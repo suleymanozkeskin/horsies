@@ -31,7 +31,7 @@ use crate::reasons::*;
 use crate::recorded_calls::{OtherRun, value_of_another_run};
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any};
 use crate::run_ops::StoredError;
-use crate::runs::{ChangeToken, Seen, WorkflowRunState};
+use crate::runs::{ChangeToken, Seen, WorkflowRunFacts};
 use crate::state_map::{EndRead, EndResult, declared_end, end_result_of};
 use crate::wire;
 
@@ -301,7 +301,7 @@ pub(crate) fn decode_state<N: FromAnyRefusal>(
     kind: &ChangeKind,
     answer: ChangeAnswer,
     _codec: &dyn CoreValueCodec,
-) -> Result<Seen<WorkflowRunState>, N> {
+) -> Result<Seen<WorkflowRunFacts>, N> {
     let ChangeKind::State { run, after } = kind else {
         crate::link::defect(
             "ChangeOf::state".to_owned(),

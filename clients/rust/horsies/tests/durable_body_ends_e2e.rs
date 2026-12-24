@@ -16,7 +16,7 @@ use horsies::{
     AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Deadline, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, HorsiesError, RunDeadline,
     RunStop, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    WorkflowContext, WorkflowRunStatus, blocking,
+    WorkflowContext, WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -246,7 +246,7 @@ async fn text_of_end(
 ) -> String {
     let _steps = runtime.run_until_idle(100).await.expect("idle");
     match runtime.app().state(run).await.expect("a state").state {
-        WorkflowRunStatus::Quarantined(quarantined) => format!(
+        WorkflowRunState::Quarantined(quarantined) => format!(
             "{:?}: {}",
             quarantined.quarantine.reason, quarantined.quarantine.detail
         ),
@@ -323,7 +323,7 @@ async fn quarantine_after(refused: RefusedCall) -> String {
             let _steps = runtime.run_until_idle(100).await.expect("idle");
             Ok(
                 match runtime.app().state(&run).await.expect("a state").state {
-                    WorkflowRunStatus::Quarantined(held) => {
+                    WorkflowRunState::Quarantined(held) => {
                         format!("{:?}: {}", held.quarantine.reason, held.quarantine.detail)
                     }
                     _ => panic!("the run is not held"),

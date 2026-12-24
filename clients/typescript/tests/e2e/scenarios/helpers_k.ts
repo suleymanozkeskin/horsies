@@ -47,7 +47,7 @@ export async function checkTaskEndReads(
 export async function waitState(
   app: H.Horsies,
   run: invariants.AnyWorkflowRunRef,
-  wanted: H.WorkflowRunStatus,
+  wanted: H.WorkflowRunState,
   options: { readonly what: string },
 ): Promise<void> {
   await harness.waitUntil(

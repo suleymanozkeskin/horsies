@@ -9,7 +9,7 @@ use horsies::{
     AttemptFacts, ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason,
     GraphChildStepEndReason, GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId,
     SignalDelivery, SignalOutcome, StartOutcome, StepError, StepFacts, WaitAnswer, WaitError,
-    WorkflowRef, WorkflowRunId, WorkflowRunStatus,
+    WorkflowRef, WorkflowRunId, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -241,7 +241,7 @@ async fn state_end_kind<W: WorkflowRef>(app: &Client, run: &W) -> RunEndKind {
         Err(reason) => panic!("state of {}: {reason}", run.id()),
     };
     match state.state {
-        WorkflowRunStatus::Ended(ended) => ended.end,
+        WorkflowRunState::Ended(ended) => ended.end,
         other => panic!("{}: state {other}", run.id()),
     }
 }

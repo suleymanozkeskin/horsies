@@ -10,7 +10,7 @@ use chrono::{TimeZone, Utc};
 use horsies::{
     AttemptStop, Deadline, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, HorsiesError, NoError, RunDeadline, RunStop, StepError, Task, TaskCall, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, Value, WorkflowContext, WorkflowRunStatus,
+    TestRuntime, TestRuntimeReason, TestSettings, Value, WorkflowContext, WorkflowRunState,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -174,7 +174,7 @@ async fn end_of<In: Value, T: Value + std::fmt::Debug>(
             let _steps = runtime.run_until_idle(5_000).await.expect("idle");
             Ok(
                 match runtime.app().state(&run).await.expect("a state").state {
-                    WorkflowRunStatus::Quarantined(quarantined) => quarantined.quarantine.detail,
+                    WorkflowRunState::Quarantined(quarantined) => quarantined.quarantine.detail,
                     _ => format!(
                         "{:?}",
                         runtime.app().wait(&run, Duration::from_secs(5)).await

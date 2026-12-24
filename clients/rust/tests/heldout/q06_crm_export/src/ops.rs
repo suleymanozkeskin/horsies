@@ -1,7 +1,7 @@
 use horsies::{
     CancelScope, Client, CommandApplied, CommandOutcome, PageRequest, Reason, RunEndKind,
     RunFilter, RunSummary, Task, TaskCancelReason, TaskRunId, TaskRunOpenCode, TaskRunQueue,
-    TaskRunStatus,
+    TaskRunState,
 };
 
 use super::domain::{
@@ -26,16 +26,16 @@ fn lifecycle_from_end(end: RunEndKind) -> ExportLifecycle {
     }
 }
 
-fn lifecycle_from_task_state(state: &TaskRunStatus) -> ExportLifecycle {
+fn lifecycle_from_task_state(state: &TaskRunState) -> ExportLifecycle {
     match state {
-        TaskRunStatus::Open(open) => match open.code {
+        TaskRunState::Open(open) => match open.code {
             TaskRunOpenCode::Waiting | TaskRunOpenCode::WaitsForWorkflowRun => {
                 ExportLifecycle::Waiting
             }
             TaskRunOpenCode::Claimed | TaskRunOpenCode::Running => ExportLifecycle::Running,
             TaskRunOpenCode::Cancelling => ExportLifecycle::StoppingInProgress,
         },
-        TaskRunStatus::Ended(ended) => lifecycle_from_end(ended.end),
+        TaskRunState::Ended(ended) => lifecycle_from_end(ended.end),
     }
 }
 

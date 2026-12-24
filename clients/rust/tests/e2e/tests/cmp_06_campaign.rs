@@ -9,7 +9,7 @@ use horsies::{
     AttemptEnd, AttemptFacts, ChildStepEndReason, Client, DurableRunEndReason, FeedEvent,
     GraphChildStepEndReason, Origin, RunEndKind, RunId, StartOutcome, StepError, StepFacts,
     StepStateCode, TaskRunId, WaitAnswer, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
-    WorkflowRunId, WorkflowRunStatus,
+    WorkflowRunId, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
@@ -74,11 +74,11 @@ impl Child {
     async fn state_is_open(&self, app: &Client) -> bool {
         match self {
             Child::Durable(run) => match app.state(run).await {
-                Ok(state) => matches!(state.state, WorkflowRunStatus::Open(_)),
+                Ok(state) => matches!(state.state, WorkflowRunState::Open(_)),
                 Err(reason) => panic!("state of {}: {reason}", self.id()),
             },
             Child::Graph(run) => match app.state(run).await {
-                Ok(state) => matches!(state.state, WorkflowRunStatus::Open(_)),
+                Ok(state) => matches!(state.state, WorkflowRunState::Open(_)),
                 Err(reason) => panic!("state of {}: {reason}", self.id()),
             },
         }

@@ -186,7 +186,7 @@ async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> tuple[set
     assert isinstance(second_state, horsies.Found), second_state
     second_created = (
         second_state.value.sent_at
-        if isinstance(second_state.value, horsies.TaskRunState)
+        if isinstance(second_state.value, horsies.TaskRunFacts)
         else second_state.value.started_at
     )
     # guarantee: P8-9

@@ -23,7 +23,7 @@ from horsies import (
     WorkflowRunPaused,
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedWhilePaused,
-    WorkflowRunStatus,
+    WorkflowRunState,
     WorkflowRunSummary,
 )
 
@@ -32,7 +32,7 @@ from .commands import move_run_to_v2, unblock_run
 from .domain import RepairAction, RunRepairReport
 
 
-def current_quarantine(status: WorkflowRunStatus) -> Quarantine | None:
+def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
     """The quarantine of a workflow run in a quarantined state; None when the run is not quarantined."""
     match status:
         case WorkflowRunQuarantined(quarantine=quarantine) | WorkflowRunQuarantinedWhilePaused(quarantine=quarantine):

@@ -325,12 +325,12 @@ pub mod t24 {
 
 #[cfg(feature = "t25_end_of_an_open_task_run")]
 pub mod t25 {
-    use horsies::{RunEndKind, TaskRunState, TaskRunStatus};
+    use horsies::{RunEndKind, TaskRunFacts, TaskRunState};
     /// A run-state read is a closed union by state: an open task run has no end; only `RunEnded` holds one (E0609).
-    pub fn case(state: &TaskRunState) -> Option<RunEndKind> {
+    pub fn case(state: &TaskRunFacts) -> Option<RunEndKind> {
         match &state.state {
-            TaskRunStatus::Open(open) => Some(open.end),
-            TaskRunStatus::Ended(ended) => Some(ended.end),
+            TaskRunState::Open(open) => Some(open.end),
+            TaskRunState::Ended(ended) => Some(ended.end),
         }
     }
 }
@@ -1294,7 +1294,7 @@ pub mod own_run_ref {
         type ChildEndReason = ();
         type NodeEndReason = ();
         type StateCode = ();
-        type State = ();
+        type Facts = ();
         type CancelHow = ();
         type CancelReason = horsies::TaskCancelReason;
         type NoWaitCancelReason = horsies::NoWaitTaskCancelReason;

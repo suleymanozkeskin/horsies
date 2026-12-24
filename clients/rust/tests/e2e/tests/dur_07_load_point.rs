@@ -240,7 +240,7 @@ async fn check_load_end(
             .await
             .unwrap_or_else(|reason| panic!("state of member run: {reason}"));
         assert!(
-            matches!(read.state, horsies::TaskRunStatus::Ended(ref ended) if ended.end == RunEndKind::Completed),
+            matches!(read.state, horsies::TaskRunState::Ended(ref ended) if ended.end == RunEndKind::Completed),
             "member run state: {:?}",
             read.state
         );

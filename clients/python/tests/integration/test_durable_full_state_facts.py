@@ -110,8 +110,8 @@ async def test_durable_state_reads_and_observed_end_carry_the_core_facts(db_url:
 
     task_state = _SEEN.task_state
     assert isinstance(task_state, horsies.Found), task_state
-    # SAFETY: the body stored the `ctx.state` answer of the task run; it is a `Found` with a `TaskRunState`
-    task_found = cast('horsies.Found[horsies.TaskRunState]', task_state)
+    # SAFETY: the body stored the `ctx.state` answer of the task run; it is a `Found` with a `TaskRunFacts`
+    task_found = cast('horsies.Found[horsies.TaskRunFacts]', task_state)
     assert task_found.value.task_name == 'fs_task'
     assert task_found.value.queue == horsies.OnQueue('fs_main')
     assert task_found.value.state == horsies.TaskRunOpen(horsies.TaskRunStateCode.WAITING)
@@ -121,8 +121,8 @@ async def test_durable_state_reads_and_observed_end_carry_the_core_facts(db_url:
 
     workflow_state = _SEEN.workflow_state
     assert isinstance(workflow_state, horsies.Found), workflow_state
-    # SAFETY: the body stored the `ctx.state` answer of the durable-function run; it is a `Found` with a `WorkflowRunState`
-    workflow_found = cast('horsies.Found[horsies.WorkflowRunState]', workflow_state)
+    # SAFETY: the body stored the `ctx.state` answer of the durable-function run; it is a `Found` with a `WorkflowRunFacts`
+    workflow_found = cast('horsies.Found[horsies.WorkflowRunFacts]', workflow_state)
     assert workflow_found.value.workflow_name == 'fs_child'
     assert workflow_found.value.workflow_version == 1
     assert workflow_found.value.started_at > _EPOCH

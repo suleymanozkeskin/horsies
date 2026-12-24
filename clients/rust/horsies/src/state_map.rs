@@ -112,14 +112,14 @@ fn task_open_code(code: TaskRunStateCode) -> TaskRunOpenCode {
 }
 
 /// The state of a task run as the v10 union: open (with its code) or ended (with its end).
-pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
+pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunFacts {
     use horsies_core::operations::reads::public_state::PublicTaskRunLifecycle as Lifecycle;
     let facts = &state.run;
     let status = match &state.state {
-        Lifecycle::Live(live) => TaskRunStatus::Open(TaskRunOpen {
+        Lifecycle::Live(live) => TaskRunState::Open(TaskRunOpen {
             code: task_open_code(mirror::task_run_state_code_of_core(live.state_code)),
         }),
-        Lifecycle::Ended(ended) => TaskRunStatus::Ended(RunEnded {
+        Lifecycle::Ended(ended) => TaskRunState::Ended(RunEnded {
             end: mirror::run_end_kind_of_core(ended.outcome),
         }),
     };
@@ -130,7 +130,7 @@ pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
         horsies_core::operations::reads::RunQueue::InlineStep => TaskRunQueue::InlineStepRun,
         horsies_core::operations::reads::RunQueue::DatabaseStep => TaskRunQueue::DatabaseStepRun,
     };
-    TaskRunState {
+    TaskRunFacts {
         state: status,
         task_name: facts.task_name.clone(),
         queue,
@@ -150,7 +150,7 @@ pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
 // Workflow run state
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn workflow_status_of(state: &PublicWorkflowRunState, run: &WorkflowRunId) -> WorkflowRunStatus {
+fn workflow_status_of(state: &PublicWorkflowRunState, run: &WorkflowRunId) -> WorkflowRunState {
     let facts = &state.run;
     let code = mirror::workflow_run_state_code_of_core(facts.state_code);
     let pause = || match facts.pause_reason {
@@ -168,35 +168,35 @@ fn workflow_status_of(state: &PublicWorkflowRunState, run: &WorkflowRunId) -> Wo
         ),
     };
     match code {
-        WorkflowRunStateCode::Active => WorkflowRunStatus::Open(WorkflowRunOpen {
+        WorkflowRunStateCode::Active => WorkflowRunState::Open(WorkflowRunOpen {
             code: WorkflowRunOpenCode::Active,
         }),
-        WorkflowRunStateCode::Ending => WorkflowRunStatus::Open(WorkflowRunOpen {
+        WorkflowRunStateCode::Ending => WorkflowRunState::Open(WorkflowRunOpen {
             code: WorkflowRunOpenCode::Ending,
         }),
-        WorkflowRunStateCode::Paused => WorkflowRunStatus::Paused(WorkflowRunPaused {
+        WorkflowRunStateCode::Paused => WorkflowRunState::Paused(WorkflowRunPaused {
             pause_reason: pause(),
         }),
         WorkflowRunStateCode::Quarantined => {
-            WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
+            WorkflowRunState::Quarantined(WorkflowRunQuarantined {
                 code: WorkflowRunQuarantinedCode::Quarantined,
                 quarantine: quarantine(),
             })
         }
         WorkflowRunStateCode::QuarantinedWhileEnding => {
-            WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
+            WorkflowRunState::Quarantined(WorkflowRunQuarantined {
                 code: WorkflowRunQuarantinedCode::QuarantinedWhileEnding,
                 quarantine: quarantine(),
             })
         }
         WorkflowRunStateCode::QuarantinedWhilePaused => {
-            WorkflowRunStatus::QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused {
+            WorkflowRunState::QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused {
                 quarantine: quarantine(),
                 pause_reason: pause(),
             })
         }
         WorkflowRunStateCode::Ended => match facts.end_kind {
-            Some(end) => WorkflowRunStatus::Ended(RunEnded {
+            Some(end) => WorkflowRunState::Ended(RunEnded {
                 end: mirror::run_end_kind_of_core(end),
             }),
             None => defect(
@@ -208,10 +208,10 @@ fn workflow_status_of(state: &PublicWorkflowRunState, run: &WorkflowRunId) -> Wo
 }
 
 /// The state of a workflow run.
-pub(crate) fn workflow_run_state_of(state: &PublicWorkflowRunState) -> WorkflowRunState {
+pub(crate) fn workflow_run_state_of(state: &PublicWorkflowRunState) -> WorkflowRunFacts {
     let facts = &state.run;
     let run = workflow_run_of(facts.workflow_run_id);
-    WorkflowRunState {
+    WorkflowRunFacts {
         state: workflow_status_of(state, &run),
         workflow_name: facts.workflow_name.clone(),
         form: match facts.form {

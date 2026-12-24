@@ -28,11 +28,11 @@ import {
   type StopRequested,
   type TaskResult,
   type TaskRunId,
-  type TaskRunState,
+  type TaskRunFacts,
   type WorkflowContext,
   type WorkflowRunId,
   type WorkflowResult,
-  type WorkflowRunStatus,
+  type WorkflowRunState,
   type RunRefOf,
 } from "horsies";
 
@@ -192,7 +192,7 @@ export const attemptResultNeedsADeclaredError = implement(
 declare const QUARANTINE: Quarantine;
 declare const STOP: StopRequested;
 
-export function openTaskRunHasNoEnd(state: TaskRunState): RunEndKind {
+export function openTaskRunHasNoEnd(state: TaskRunFacts): RunEndKind {
   if (state.state.kind === "OPEN") {
     // @ts-expect-error NEG v10-18: an open task run has no end; the end exists only in the `ENDED` state.
     return state.state.end;
@@ -201,7 +201,7 @@ export function openTaskRunHasNoEnd(state: TaskRunState): RunEndKind {
 }
 
 // @ts-expect-error NEG v10-19: an ended state holds its end only; a quarantine belongs to a quarantined state.
-export const endedWithQuarantine: WorkflowRunStatus = { kind: "ENDED", end: "FAILED", quarantine: QUARANTINE };
+export const endedWithQuarantine: WorkflowRunState = { kind: "ENDED", end: "FAILED", quarantine: QUARANTINE };
 
 export async function heldSendHasNoKeyConflict(app: Horsies, connection: CallerConnection): Promise<void> {
   const done = await app.inTransaction(connection, { database: "orders" }, async (tx) => tx.send(notify, ORDER));

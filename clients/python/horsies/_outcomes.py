@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from ._context import EndRunCancelled, NewSegment
     from ._errors import Error
     from ._reasons import ApplyRefused, AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply, LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, BuiltInFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound
-    from ._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef, EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent, FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode, WorkflowRunEvent, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause
+    from ._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef, EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent, FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode, WorkflowRunEvent, WorkflowRunFacts, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause
     from horsies.core.held_calls import HeldApply
 
 @final
@@ -1347,9 +1347,9 @@ type DurableWaitOutcome[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[W
 
 type GraphWaitOutcome[T] = Completed[T] | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | StillOpen[WorkflowRunStateCode] | _WaitFailure
 
-type ChangeWaitOutcome = Seen[WorkflowRunState] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[InvalidCall[WaitChangeInvalid]] | NotRead[DeployError[WaitChangeDeploy]] | NotRead[TransientError[WaitChangeTransient]]
+type ChangeWaitOutcome = Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[InvalidCall[WaitChangeInvalid]] | NotRead[DeployError[WaitChangeDeploy]] | NotRead[TransientError[WaitChangeTransient]]
 
-type TokenChangeWaitOutcome = Seen[WorkflowRunState] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[TokenOfAnotherRun] | NotRead[InvalidCall[WaitChangeAfterInvalid]] | NotRead[DeployError[WaitChangeAfterDeploy]] | NotRead[TransientError[WaitChangeAfterTransient]]
+type TokenChangeWaitOutcome = Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[TokenOfAnotherRun] | NotRead[InvalidCall[WaitChangeAfterInvalid]] | NotRead[DeployError[WaitChangeAfterDeploy]] | NotRead[TransientError[WaitChangeAfterTransient]]
 
 type ReplyWaitOutcome[V] = Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunDroppedByRetention] | NotRead[ValueErased] | NotRead[InvalidCall[WaitReplyInvalid]] | NotRead[DeployError[WaitReplyDeploy]] | NotRead[TransientError[WaitReplyTransient]]
 
@@ -1491,7 +1491,7 @@ type DurableEndChange[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[Wor
 
 type GraphEndChange[T] = Completed[T] | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | RunEndedValueTooLarge | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
-type StateChange = Seen[WorkflowRunState] | NotRead[TokenOfAnotherRun] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type StateChange = Seen[WorkflowRunFacts] | NotRead[TokenOfAnotherRun] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
 type PublishedChange[V] = Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedPublishedInvalid]]
 
@@ -1537,7 +1537,7 @@ _LATE_NAMES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('horsies._app', ('ConfigProblem', 'ReplayQuarantineGroup', 'ReplayReport', 'ShortSample')),
     ('horsies._context', ('EndRunCancelled', 'NewSegment')),
     ('horsies._errors', ('Error',)),
-    ('horsies._runs', ('AnyRunRef', 'AnyTaskRunRef', 'AnyWorkflowRunRef', 'AttemptFacts', 'ChangeToken', 'DurableRunRef', 'EncodedError', 'EncodedTaskRunRef', 'EncodedValue', 'EncodedWorkflowRunRef', 'EndHooksStarted', 'EventAtPosition', 'FeedEvent', 'FeedPosition', 'Fire', 'GraphRunRef', 'HealthReport', 'KeyedRun', 'OutputChunk', 'Page', 'QueueState', 'RegisteredWorkflow', 'ReplyNotComingCause', 'RunEndKind', 'RunLimitState', 'RunPage', 'ScheduleState', 'SignalSent', 'StepFacts', 'StopCause', 'TaskRunStateCode', 'WorkflowRunEvent', 'WorkflowRunState', 'WorkflowRunStateCode')),
+    ('horsies._runs', ('AnyRunRef', 'AnyTaskRunRef', 'AnyWorkflowRunRef', 'AttemptFacts', 'ChangeToken', 'DurableRunRef', 'EncodedError', 'EncodedTaskRunRef', 'EncodedValue', 'EncodedWorkflowRunRef', 'EndHooksStarted', 'EventAtPosition', 'FeedEvent', 'FeedPosition', 'Fire', 'GraphRunRef', 'HealthReport', 'KeyedRun', 'OutputChunk', 'Page', 'QueueState', 'RegisteredWorkflow', 'ReplyNotComingCause', 'RunEndKind', 'RunLimitState', 'RunPage', 'ScheduleState', 'SignalSent', 'StepFacts', 'StopCause', 'TaskRunStateCode', 'WorkflowRunEvent', 'WorkflowRunFacts', 'WorkflowRunStateCode')),
 )
 
 

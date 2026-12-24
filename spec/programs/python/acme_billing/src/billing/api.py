@@ -55,7 +55,7 @@ from horsies import (
     WorkflowRunPaused,
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedWhilePaused,
-    WorkflowRunStatus,
+    WorkflowRunState,
 )
 
 from billing.app import create_api_app
@@ -80,7 +80,7 @@ from billing.workflows.invoice_lifecycle import invoice_lifecycle
 from billing.workflows.nightly_reconcile import nightly_reconcile
 
 
-def workflow_state_label(status: WorkflowRunStatus) -> str:
+def workflow_state_label(status: WorkflowRunState) -> str:
     """The state of a workflow run as text, for a reply or a log line."""
     match status:
         case WorkflowRunOpen(code=code) | WorkflowRunQuarantined(code=code):

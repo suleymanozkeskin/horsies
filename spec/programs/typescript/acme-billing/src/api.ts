@@ -19,7 +19,7 @@ import {
   type Sent,
   type SignalAwaitingReply,
   type TaskRunRef,
-  type WorkflowRunStatus,
+  type WorkflowRunState,
 } from "horsies";
 
 import { createApiApp } from "./app";
@@ -269,7 +269,7 @@ export async function cancelInvoice(runId: string, note: string): Promise<Reply>
 }
 
 /** The state of a workflow run as reply text: its state code, or how it ended. */
-function stateText(status: WorkflowRunStatus): string {
+function stateText(status: WorkflowRunState): string {
   switch (status.kind) {
     case "OPEN":
     case "QUARANTINED":

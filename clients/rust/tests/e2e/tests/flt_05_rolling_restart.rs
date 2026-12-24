@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, NoError, RunEndKind,
-    SendOutcome, StepKind, StepRun, TaskCall, TaskRunOpenCode, TaskRunStatus, Timestamp,
-    WaitAnswer, WorkerEntry, WorkerId, WorkerStateCode, WorkflowRunEvent,
+    SendOutcome, StepKind, StepRun, TaskCall, TaskRunOpenCode, TaskRunState, Timestamp, WaitAnswer,
+    WorkerEntry, WorkerId, WorkerStateCode, WorkflowRunEvent,
 };
 use horsies_e2e::flt_helpers::{
     RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read, start_run, worker_beat,
@@ -470,7 +470,7 @@ async fn stopping_worker(stop: StopKind) {
     let new_attempts = invariants::attempts(&app, &quick).await;
     // guarantee: L12
     assert!(
-        matches!(&state.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting)
+        matches!(&state.state, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting)
             && new_attempts.is_empty(),
         "new run during the stop: {state:?} {new_attempts:?}"
     );

@@ -7,7 +7,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, DurableRunEndReason,
     GraphRunEndReason, Origin, RunEndKind, RunId, RunningSteps, StartOutcome, StepError, StepFacts,
-    StepKind, WaitError, WorkflowRunId, WorkflowRunStatus,
+    StepKind, WaitError, WorkflowRunId, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, suspended_in_step_of_kind, wait_body_keys, wait_for_end};
@@ -224,7 +224,7 @@ impl Child {
         }
     }
 
-    async fn state_end(&self, app: &Client) -> WorkflowRunStatus {
+    async fn state_end(&self, app: &Client) -> WorkflowRunState {
         let state = match self {
             Child::Durable(run) => app.state(run).await,
             Child::Graph(run) => app.state(run).await,
@@ -495,7 +495,7 @@ async fn scenario(mode: Mode) {
         // guarantee: W8
         assert_eq!(waited, expected.text, "{name}: wait read");
         match child.state_end(&app).await {
-            WorkflowRunStatus::Ended(ended) => {
+            WorkflowRunState::Ended(ended) => {
                 // guarantee: D13p
                 assert_eq!(ended.end, expected.end, "{name}: state")
             }

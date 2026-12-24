@@ -17,14 +17,14 @@ from horsies import (
     WorkflowRunPaused,
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedWhilePaused,
-    WorkflowRunStatus,
+    WorkflowRunState,
 )
 
 from .domain import LogRecordLink
 from .inspector import resolve_workflow_run
 
 
-def workflow_state_label(status: WorkflowRunStatus) -> str:
+def workflow_state_label(status: WorkflowRunState) -> str:
     """The state of a workflow run as text, for a reply or a log line."""
     match status:
         case WorkflowRunOpen(code=code) | WorkflowRunQuarantined(code=code):

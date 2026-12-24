@@ -39,7 +39,7 @@ use crate::runs::{
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QueueState, RegisteredWorkflow, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState,
     StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, Timestamp, TraceLink,
-    WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
 };
 use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
@@ -2404,7 +2404,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
         crate::reads::wait_change(&self.shared, run.id(), run.named_workflow(), max_wait).await
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
@@ -2413,7 +2413,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
         crate::reads::wait_change_after(
             &self.shared,
             run.id(),
@@ -2462,7 +2462,7 @@ impl Client {
             .await
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
-    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         R::state(&self.runner(), run).await
     }
     pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {

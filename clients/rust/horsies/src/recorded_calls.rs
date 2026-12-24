@@ -71,7 +71,7 @@ use crate::registry::CallSpecs;
 use crate::run_ops::RefRunKind;
 use crate::runs::{
     CancelScope, DurableRunRef, QuarantineId, RunEndKind, RunRef, RunStateCode, RunningSteps,
-    TaskRunRef, TaskRunState, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    TaskRunFacts, TaskRunRef, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
 };
 use crate::wire;
 
@@ -961,7 +961,7 @@ async fn read_other_run<N: FromAnyRefusal>(
 }
 
 /// The state of a task run from a recorded read.
-pub(crate) fn task_state_of(read: RecordedRead) -> Result<TaskRunState, RecordedRead> {
+pub(crate) fn task_state_of(read: RecordedRead) -> Result<TaskRunFacts, RecordedRead> {
     match read {
         RecordedRead::TaskState { state } => Ok(crate::state_map::task_run_state_of(&state)),
         other @ (RecordedRead::WorkflowState { .. }
@@ -973,7 +973,7 @@ pub(crate) fn task_state_of(read: RecordedRead) -> Result<TaskRunState, Recorded
 }
 
 /// The state of a workflow run (a durable function or a graph) from a recorded read.
-pub(crate) fn workflow_state_of(read: RecordedRead) -> Result<WorkflowRunState, RecordedRead> {
+pub(crate) fn workflow_state_of(read: RecordedRead) -> Result<WorkflowRunFacts, RecordedRead> {
     match read {
         RecordedRead::WorkflowState { state } => {
             Ok(crate::state_map::workflow_run_state_of(&state))
@@ -990,7 +990,7 @@ pub(crate) fn workflow_state_of(read: RecordedRead) -> Result<WorkflowRunState, 
 pub(crate) async fn state<R: RunRef>(
     inner: &DurableInner,
     run: &R,
-) -> Result<R::State, RecordedReadReason> {
+) -> Result<R::Facts, RecordedReadReason> {
     let call = CallName::State;
     let target = OtherRun::of(run);
     let read =

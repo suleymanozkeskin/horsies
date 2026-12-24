@@ -8,7 +8,7 @@ use horsies::{
     FeedEvent, GraphRunEndReason, KeyedSendOutcome, KeyedSendReason, LimitKey, LimitRole, Once,
     PageRequest, Reason, ReasonCode, RunEndKind, RunFilter, RunId, RunSummary, SendOutcome,
     SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, StepRun,
-    StepState, StepStateCode, TaskRunStatus, WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef,
+    StepState, StepStateCode, TaskRunState, WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef,
     WorkflowRunEvent,
 };
 use horsies_e2e::flt_helpers::start_run;
@@ -400,7 +400,7 @@ async fn scenario(mode: Mode) {
         .await
         .expect("the delayed run state");
     match delayed_state.state {
-        TaskRunStatus::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
+        TaskRunState::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
         other => panic!("delayed send: state {other:?}, expected ENDED CANCELLED"),
     }
     let step_state = app

@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, Config, Database, Definitions, EncodedWorkflowRunRef,
-    HistoryRow, ReadReason, RunEndKind, StepFacts, TaskRunEndReason, TaskRunState, TaskRunStatus,
-    WaitAnswer, WaitError, WorkflowRunEvent, WorkflowRunState, WorkflowRunStatus,
+    HistoryRow, ReadReason, RunEndKind, StepFacts, TaskRunEndReason, TaskRunFacts, TaskRunState,
+    WaitAnswer, WaitError, WorkflowRunEvent, WorkflowRunFacts, WorkflowRunState,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -371,15 +371,15 @@ fn wait_json<T, S: std::fmt::Debug, E, N: EndReason>(
     }
 }
 
-fn task_state_json(result: Result<TaskRunState, ReadReason>) -> Value {
+fn task_state_json(result: Result<TaskRunFacts, ReadReason>) -> Value {
     match result {
         Ok(state) => match state.state {
-            TaskRunStatus::Ended(ended) => json!({
+            TaskRunState::Ended(ended) => json!({
                 "ended": true,
                 "end": code_of(ended.end),
                 "state": "ENDED",
             }),
-            TaskRunStatus::Open(open) => json!({
+            TaskRunState::Open(open) => json!({
                 "ended": false,
                 "end": null,
                 "state": code_of(open.code),
@@ -389,30 +389,30 @@ fn task_state_json(result: Result<TaskRunState, ReadReason>) -> Value {
     }
 }
 
-fn workflow_state_json(result: Result<WorkflowRunState, ReadReason>) -> Value {
+fn workflow_state_json(result: Result<WorkflowRunFacts, ReadReason>) -> Value {
     match result {
         Ok(state) => match state.state {
-            WorkflowRunStatus::Ended(ended) => json!({
+            WorkflowRunState::Ended(ended) => json!({
                 "ended": true,
                 "end": code_of(ended.end),
                 "state": "ENDED",
             }),
-            WorkflowRunStatus::Open(open) => json!({
+            WorkflowRunState::Open(open) => json!({
                 "ended": false,
                 "end": null,
                 "state": code_of(open.code),
             }),
-            WorkflowRunStatus::Paused(_) => json!({
+            WorkflowRunState::Paused(_) => json!({
                 "ended": false,
                 "end": null,
                 "state": "PAUSED",
             }),
-            WorkflowRunStatus::Quarantined(quarantined) => json!({
+            WorkflowRunState::Quarantined(quarantined) => json!({
                 "ended": false,
                 "end": null,
                 "state": code_of(quarantined.code),
             }),
-            WorkflowRunStatus::QuarantinedWhilePaused(_) => json!({
+            WorkflowRunState::QuarantinedWhilePaused(_) => json!({
                 "ended": false,
                 "end": null,
                 "state": "QUARANTINED_WHILE_PAUSED",

@@ -7,9 +7,9 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, Client, CommandOutcome, DurableRunEndReason, Origin, Quarantine,
     QuarantineId, QuarantineReason, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps,
-    SignalOutcome, StartOutcome, StateChangeCause, StepFacts, TaskRunOpenCode, TaskRunStatus,
+    SignalOutcome, StartOutcome, StateChangeCause, StepFacts, TaskRunOpenCode, TaskRunState,
     UnblockReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent,
-    WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
+    WorkflowRunId, WorkflowRunOpenCode, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -124,7 +124,7 @@ impl Child {
         };
         match state {
             Ok(found) => match found.state {
-                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine.clone()),
+                WorkflowRunState::Quarantined(quarantined) => Some(quarantined.quarantine.clone()),
                 _ => None,
             },
             Err(reason) => panic!("state of {}: {reason}", self.id()),
@@ -211,7 +211,7 @@ where
         Err(reason) => panic!("state of {}: {reason}", parent.id()),
     };
     match &state.state {
-        WorkflowRunStatus::Open(open) => {
+        WorkflowRunState::Open(open) => {
             // guarantee: R44p
             assert_eq!(
                 open.code,
@@ -1027,7 +1027,7 @@ async fn check_kept_open(app: &Client, run: &FrontierRef, kid: &FrontierRef, lab
     let task = app.state(&refs[0]).await;
     // guarantee: D34p
     assert!(
-        matches!(&task, Ok(found) if matches!(&found.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Running)),
+        matches!(&task, Ok(found) if matches!(&found.state, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Running)),
         "open step of the quarantined run: {label}: {task:?}"
     );
     let attempts = invariants::attempts(app, &refs[0]).await;
@@ -1039,7 +1039,7 @@ async fn check_kept_open(app: &Client, run: &FrontierRef, kid: &FrontierRef, lab
     let state = app.state(kid).await;
     // guarantee: D34p
     assert!(
-        matches!(&state, Ok(found) if matches!(&found.state, WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Active)),
+        matches!(&state, Ok(found) if matches!(&found.state, WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Active)),
         "child of the quarantined run: {label}: {state:?}"
     );
 }
