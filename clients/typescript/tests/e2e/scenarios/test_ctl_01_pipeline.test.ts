@@ -465,9 +465,9 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
             await invariants.checkWorkflowNotCompleted(app, tree.root, "CANCELLED", "CANCELLED", "CANCELLED_BY_OPERATOR");
           }
 
-          await invariants.checkWorkflowNotCompleted(app, p4.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
-          await invariants.checkWorkflowNotCompleted(app, p6.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
-          await invariants.checkWorkflowNotCompleted(app, p7.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+          await invariants.checkWorkflowNotCompleted(app, p4.root, "FAILED", "BUILT_IN_FAILURE", "FAILED_BY_OPERATOR");
+          await invariants.checkWorkflowNotCompleted(app, p6.root, "FAILED", "BUILT_IN_FAILURE", "FAILED_BY_OPERATOR");
+          await invariants.checkWorkflowNotCompleted(app, p7.root, "FAILED", "BUILT_IN_FAILURE", "FAILED_BY_OPERATOR");
           await invariants.checkWorkflowNotCompleted(app, p5.root, "DEADLINE_PASSED", "DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED");
 
           for (const tree of [p2, p3, p4, p5, p6, p7]) {

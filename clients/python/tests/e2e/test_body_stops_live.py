@@ -220,7 +220,7 @@ async def test_a_body_that_calls_sys_exit_ends_its_attempt_as_an_unhandled_excep
             await wait_for_live_worker(app)
             out = await end(app, await sent(app, task, 3), seconds=40)
     assert failure_code(out) is horsies.BuiltInCode.UNHANDLED_EXCEPTION
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure)
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure)
     assert out.reason.detail == 'SystemExit: 3'
 
 

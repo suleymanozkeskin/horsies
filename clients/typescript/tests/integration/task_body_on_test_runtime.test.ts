@@ -91,7 +91,7 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
 function failureOf(text: string): { readonly code: string; readonly detail: string } {
   const answer = JSON.parse(text) as { readonly reason?: { readonly kind?: string; readonly code?: string; readonly detail?: string } };
 
-  assert.equal(answer.reason?.kind, "SYSTEM_FAILURE", text);
+  assert.equal(answer.reason?.kind, "BUILT_IN_FAILURE", text);
 
   return { code: String(answer.reason?.code), detail: String(answer.reason?.detail) };
 }
@@ -118,7 +118,7 @@ async function runMode(
         rt.loseNextReply("SEND");
       }
 
-      const ran = await rt.runUntilIdle({ maxSteps: 200 });
+      const ran = await rt.runUntilIdle({ maxItems: 200 });
 
       assert.equal(ran.kind, "OK");
       const answer = (await rt.app.wait(sent.run, { maxWait: Duration.seconds(5) })) as unknown as Record<string, unknown>;
@@ -227,7 +227,7 @@ describe("TestRuntime outcomes", () => {
     });
   });
 
-  test("runUntilIdle gives Err with STEP_LIMIT_REACHED and the clock gives Ok", async () => {
+  test("runUntilIdle gives Err with ITEM_LIMIT_REACHED and the clock gives Ok", async () => {
     await withTempDatabase("att_rt", async (url) => {
       const created = await TestRuntime.create(Definitions({ tasks: [WORK_BODY] }), { url });
 
@@ -247,15 +247,15 @@ describe("TestRuntime outcomes", () => {
 
         assert.equal(advanced.kind, "OK");
         assertDone(await rt.app.send(Work, { mode: "clean" }));
-        const limited = await rt.runUntilIdle({ maxSteps: 1 });
+        const limited = await rt.runUntilIdle({ maxItems: 1 });
 
         assert.equal(limited.kind, "ERR");
 
         if (limited.kind === "ERR") {
-          assert.equal(limited.error.kind, "STEP_LIMIT_REACHED");
+          assert.equal(limited.error.kind, "ITEM_LIMIT_REACHED");
         }
 
-        const stepped = await rt.step();
+        const stepped = await rt.runNext();
 
         assert.equal(stepped.kind === "OK" || stepped.kind === "ERR", true);
       } finally {

@@ -73,10 +73,10 @@ async def _route_problems(runtime: horsies.TestRuntime) -> dict[str, str]:
     checked = await runtime.app.ops.check_live()
     if isinstance(checked, horsies.LiveCheckPassed):
         return {}
-    assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+    assert isinstance(checked, horsies.LiveCheckReport), checked
     return {
         problem.subject.text: problem.detail
-        for problem in checked.problems
+        for problem in (*checked.problems, *checked.findings)
         if problem.code is horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE
     }
 

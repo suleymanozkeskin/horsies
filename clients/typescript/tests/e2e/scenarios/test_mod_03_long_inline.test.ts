@@ -66,7 +66,7 @@ async function runScenario(mode: Mode): Promise<void> {
         };
 
         assert.equal(longOutcome?.kind, "NOT_COMPLETED", JSON.stringify(longOutcome));
-        assert.equal(longOutcome?.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(longOutcome));
+        assert.equal(longOutcome?.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(longOutcome));
         assert.equal(longOutcome?.reason?.code, "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", JSON.stringify(longOutcome));
       }
 

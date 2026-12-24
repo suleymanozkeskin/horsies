@@ -111,7 +111,7 @@ async def test_a_send_of_each_task_class_stores_that_class_and_the_task_grace(db
     async with await _open(db_url) as rt:
         runs = [await rt.app.send(task, Num(1)) for task in (_isolated, _shared_async, _shared_thread)]
         assert all(isinstance(run, horsies.Sent) for run in runs), runs
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         grace = _query(
             db_url,
             'SELECT n.name, convert_from(o.options, \'UTF8\')::jsonb->>\'cancel_grace_micros\' '
@@ -135,7 +135,7 @@ async def test_a_delayed_send_and_a_send_with_a_deadline_leave_the_class_of_the_
         assert isinstance(delayed, horsies.Sent) and isinstance(with_deadline, horsies.Sent)
         advanced = await rt.clock.advance(timedelta(minutes=11))
         assert isinstance(advanced, horsies.Ok), advanced
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         ends = [
             await rt.app.wait(run.run, max_wait=timedelta(seconds=5)) for run in (delayed, with_deadline)
         ]
@@ -170,7 +170,7 @@ async def test_a_graph_and_a_child_graph_store_their_wake_up_classes_and_their_n
         assert isinstance(started, horsies.Started), started
         plain = await rt.app.start(_graph_shared, Num(6))
         assert isinstance(plain, horsies.Started), plain
-        _ = await rt.run_until_idle(max_steps=2_000)
+        _ = await rt.run_until_idle(max_items=2_000)
         ends = [await rt.app.wait(run.run, max_wait=timedelta(seconds=5)) for run in (started, plain)]
         graph_modes = [
             _mode_of_graph(db_url, name) for name in ('ecs_graph_shared', 'ecs_parent_of_child', 'ecs_graph_isolated')
@@ -192,10 +192,10 @@ async def test_a_forever_key_still_gives_the_first_run_after_its_record_was_drop
         key = horsies.Once.forever('ecs-forever')
         first = await rt.app.send_keyed(_isolated, Num(4), key=key)
         assert isinstance(first, horsies.Sent) and not first.already_sent, first
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         assert await rt.app.wait(first.run, max_wait=timedelta(seconds=5)) == horsies.Completed(4)
         assert isinstance(await rt.clock.advance(timedelta(days=60)), horsies.Ok)
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         record = await rt.app.state(first.run)
         again = await rt.app.send_keyed(_isolated, Num(4), key=key)
         runs_after = _query(db_url, 'SELECT count(*) FROM horsies.horsies_task_runs')
@@ -211,12 +211,12 @@ async def test_an_expired_key_starts_a_new_run_and_the_first_run_stays_readable(
         key = horsies.Once('ecs-timed', keep=timedelta(minutes=5))
         first = await rt.app.send_keyed(_isolated, Num(1), key=key)
         assert isinstance(first, horsies.Sent), first
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         assert isinstance(await rt.clock.advance(timedelta(minutes=10)), horsies.Ok)
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         second = await rt.app.send_keyed(_isolated, Num(2), key=key)
         assert isinstance(second, horsies.Sent) and not second.already_sent and second.run.id != first.run.id, second
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         first_end = await rt.app.wait(first.run, max_wait=timedelta(seconds=5))
         second_end = await rt.app.wait(second.run, max_wait=timedelta(seconds=5))
         first_state = await rt.app.state(first.run)
@@ -235,7 +235,7 @@ async def test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_z
         kept = horsies.Once('ecs-keep', keep=timedelta(minutes=5))
         first = await rt.app.send_keyed(_isolated, Num(1), key=kept)
         assert isinstance(first, horsies.Sent), first
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         assert await rt.app.wait(first.run, max_wait=timedelta(seconds=5)) == horsies.Completed(1)
         assert isinstance(await rt.clock.advance(timedelta(minutes=3)), horsies.Ok)
         inside = await rt.app.send_keyed(_isolated, Num(1), key=kept)
@@ -246,7 +246,7 @@ async def test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_z
         freed = horsies.Once('ecs-zero', keep=timedelta(0))
         zero_first = await rt.app.send_keyed(_isolated, Num(3), key=freed)
         assert isinstance(zero_first, horsies.Sent), zero_first
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         zero_second = await rt.app.send_keyed(_isolated, Num(3), key=freed)
     assert isinstance(zero_second, horsies.Sent) and not zero_second.already_sent, zero_second
     assert zero_second.run.id != zero_first.run.id

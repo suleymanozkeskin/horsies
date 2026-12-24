@@ -562,14 +562,14 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
       };
     case "SCHEDULE_NAME_TAKEN":
       return { kind: "SCHEDULE_NAME_TAKEN", subject, detail };
-    case "STEP_LIMIT_REACHED":
+    case "ITEM_LIMIT_REACHED":
       return {
-        kind: "STEP_LIMIT_REACHED",
-        code: "STEP_LIMIT_REACHED",
+        kind: "ITEM_LIMIT_REACHED",
+        code: "ITEM_LIMIT_REACHED",
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        steps: recordCount(p, "steps"),
+        items: recordCount(p, "items"),
       };
     case "RERUN_SOURCE_IS_CHILD":
       return {

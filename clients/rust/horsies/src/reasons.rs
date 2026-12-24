@@ -195,6 +195,9 @@ pub enum DeployCode {
     ChildSlotDefectsRepeated,
     /// The settled memory of a ready child process is at or above the memory limit of its kind.
     ChildBaselineOverLimit,
+    /// The preload process of the children did not load the app that they would share. Only a Python worker with
+    /// `child_preload=ChildPreload.APP` meets it. `detail` names the cause.
+    AppPreloadRefused,
     /// `LISTEN` on the session URL was accepted and the `NOTIFY` did not arrive in time.
     SessionUrlKeepsNoSessionState,
     /// `LISTEN` on the relay of an app database was accepted and a `NOTIFY` did not arrive in time.
@@ -844,8 +847,8 @@ domain_reasons! {
     TaskRunIsStepOfWorkflowRun { workflow_run: WorkflowRunId } => AfterCallChange;
     /// The run holds a signal with this dedup key and another payload.
     SignalDedupKeyConflict { first_sent_at: Timestamp } => AfterCallChange;
-    /// (test runtime) `run_until_idle` ran `max_steps` steps and work is still due. Steps already run stay committed.
-    StepLimitReached { steps: u32 } => AfterCallChange;
+    /// (test runtime) `run_until_idle` ran `max_items` items and work is still due. Items that ran stay committed.
+    ItemLimitReached { items: u32 } => AfterCallChange;
     /// A child workflow run is rerun through its root run.
     RerunSourceIsChild { root: WorkflowRunId } => AfterCallChange;
     /// The [`ChangeToken`](crate::ChangeToken) belongs to another run than the target run.
@@ -1334,14 +1337,14 @@ macro_rules! coded_end_reasons {
 /// `detail` is `None` when the core gave no message.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct SystemFailure<C = FailureCause> {
+pub struct BuiltInFailure<C = FailureCause> {
     pub code: C,
     pub ended_at: Timestamp,
     pub subject: ReasonSubject,
     pub detail: Option<String>,
 }
 
-impl<C: CodeSet> Reason for SystemFailure<C> {
+impl<C: CodeSet> Reason for BuiltInFailure<C> {
     fn code(&self) -> ReasonCode {
         self.code.into()
     }
@@ -1356,7 +1359,7 @@ impl<C: CodeSet> Reason for SystemFailure<C> {
     }
 }
 
-impl<C: CodeSet> fmt::Display for SystemFailure<C> {
+impl<C: CodeSet> fmt::Display for BuiltInFailure<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.detail {
             Some(detail) => write!(f, "{}: {}", self.code, detail),
@@ -1365,9 +1368,9 @@ impl<C: CodeSet> fmt::Display for SystemFailure<C> {
     }
 }
 
-impl<C: CodeSet> std::error::Error for SystemFailure<C> {}
+impl<C: CodeSet> std::error::Error for BuiltInFailure<C> {}
 
-impl<C: CodeSet> serde::Serialize for SystemFailure<C> {
+impl<C: CodeSet> serde::Serialize for BuiltInFailure<C> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(serde::Serialize)]
         struct Wire<'a> {
@@ -1391,7 +1394,7 @@ impl<C: CodeSet> serde::Serialize for SystemFailure<C> {
 }
 
 impl<'de, C: CodeSet + TryFrom<ReasonCode, Error = CodeOutsideSet>> serde::Deserialize<'de>
-    for SystemFailure<C>
+    for BuiltInFailure<C>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
@@ -1414,7 +1417,7 @@ impl<'de, C: CodeSet + TryFrom<ReasonCode, Error = CodeOutsideSet>> serde::Deser
                 wire.retry
             )));
         }
-        Ok(SystemFailure {
+        Ok(BuiltInFailure {
             code,
             ended_at: wire.ended_at,
             subject: wire.subject,

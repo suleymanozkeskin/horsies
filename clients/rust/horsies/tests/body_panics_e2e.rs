@@ -21,7 +21,7 @@ fn describe<T, E: horsies::HorsiesError>(outcome: &Result<T, StepError<E>>) -> S
         Ok(_) => "COMPLETED".to_owned(),
         Err(StepError::Failed(error)) => error.code().to_owned(),
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            StepEndReason::SystemFailure(reason) => match &reason.detail {
+            StepEndReason::BuiltInFailure(reason) => match &reason.detail {
                 Some(detail) => format!("{}|{}", reason.code.text(), detail),
                 None => reason.code.text().to_owned(),
             },

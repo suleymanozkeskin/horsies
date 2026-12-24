@@ -260,8 +260,8 @@ fn value_payload_kind(
         "SignalBufferFull" => RefusalKind::SignalBufferFull {
             buffer_limit: count_of(&record.member("buffer_limit")?)?,
         },
-        "StepLimitReached" => RefusalKind::StepLimitReached {
-            steps: count_of(&record.member("steps")?)?,
+        "ItemLimitReached" => RefusalKind::ItemLimitReached {
+            items: count_of(&record.member("items")?)?,
         },
         "NewSegmentWithOpenSteps" => RefusalKind::NewSegmentWithOpenSteps {
             open_steps: count_of(&record.member("open_steps")?)?,

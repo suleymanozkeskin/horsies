@@ -144,7 +144,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    assert isinstance(await rt.run_until_idle(max_steps=500), horsies.Ok)
+    assert isinstance(await rt.run_until_idle(max_items=500), horsies.Ok)
 
 
 def _ids(db_url: str, table: str) -> list[str]:

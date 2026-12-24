@@ -82,7 +82,7 @@ export interface Finished {
 export function outcomeCode(outcome: unknown): string {
   const value = outcome as { readonly kind?: string; readonly reason?: { readonly kind?: string; readonly code?: string } };
 
-  if (value.kind === "NOT_COMPLETED" && value.reason?.kind === "SYSTEM_FAILURE") {
+  if (value.kind === "NOT_COMPLETED" && value.reason?.kind === "BUILT_IN_FAILURE") {
     return String(value.reason.code);
   }
 

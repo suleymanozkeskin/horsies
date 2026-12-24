@@ -172,7 +172,7 @@ function viewOfReason(reason: unknown): JsonObject {
       return typeof reason.detail === "string"
         ? { class: "outcome_returned", cause: viewOfReturnedCode(reason.detail) }
         : unmodelled(reason);
-    case "SYSTEM_FAILURE":
+    case "BUILT_IN_FAILURE":
       return { class: "system_failure", code };
     case "CANCELLED":
       switch (code) {

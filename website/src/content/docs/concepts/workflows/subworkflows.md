@@ -384,8 +384,8 @@ The type of the answer follows the form of the child:
 
 | Child | Answer |
 |-------|--------|
-| durable function | `Completed(value)`, the declared error of the function as itself, `NotCompleted(SystemFailure \| FailedOutcomeReturned \| Cancelled \| DeadlinePassed)` |
-| graph | `Completed(value)`, `NotCompleted(SystemFailure \| FailedOutcomeReturned \| Cancelled \| DeadlinePassed)`, `NotCompleted(EndJoinNotMet)` |
+| durable function | `Completed(value)`, the declared error of the function as itself, `NotCompleted(BuiltInFailure \| FailedOutcomeReturned \| Cancelled \| DeadlinePassed)` |
+| graph | `Completed(value)`, `NotCompleted(BuiltInFailure \| FailedOutcomeReturned \| Cancelled \| DeadlinePassed)`, `NotCompleted(EndJoinNotMet)` |
 
 A parent decides what a child's end means for its own run. A failed child does not end its parent by itself. A body that returns the `NotCompleted` of a child ends its own run as failed, with that child as the cause.
 

@@ -60,7 +60,10 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task charge): none (at most one attempt)
 [DEFAULT] retention (task charge): 7 days
 [DEFAULT] cancel_grace (task charge): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
+
+The last line gives the time after which another worker declares a lost worker of this app dead, and the time after which its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. The settings `selfStopAfter`, `beatInterval` and `livenessMargin` of the `Worker` make them. A module that exports only `definitions`, or an app with no `worker`, has no such line.
 
 Each problem and each finding is three lines on stderr:
 

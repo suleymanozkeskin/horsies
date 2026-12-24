@@ -65,7 +65,7 @@ def end_text(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return 'COMPLETED'
         case horsies.NotCompleted(horsies.EndJoinNotMet()):
             return 'FAILED EndJoinNotMet'
-        case horsies.NotCompleted(horsies.SystemFailure() as reason):
+        case horsies.NotCompleted(horsies.BuiltInFailure() as reason):
             return f'FAILED {reason.code.value}'
         case horsies.NotCompleted(horsies.FailedOutcomeReturned() as reason):
             return f'FAILED {reason.code.value}'

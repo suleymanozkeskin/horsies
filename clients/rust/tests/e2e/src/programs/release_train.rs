@@ -155,7 +155,7 @@ pub fn describe_graph_outcome(outcome: NodeOutcome<Built, NoError, GraphNodeEndR
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(never) => match never {},
         NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
-            GraphNodeEndReason::SystemFailure(reason) => {
+            GraphNodeEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
             GraphNodeEndReason::FailedOutcomeReturned(reason) => {
@@ -179,7 +179,7 @@ pub fn describe_test_outcome(outcome: NodeOutcome<Tested, SuiteFailed, NodeEndRe
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(_) => "DECLARED TEST_FAILED".to_owned(),
         NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
-            NodeEndReason::SystemFailure(reason) => {
+            NodeEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
             NodeEndReason::FailedOutcomeReturned(reason) => {
@@ -200,7 +200,7 @@ pub fn describe_lint_outcome(outcome: NodeOutcome<Linted, LintFailed, NodeEndRea
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(_) => "DECLARED LINT_FAILED".to_owned(),
         NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
-            NodeEndReason::SystemFailure(reason) => {
+            NodeEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
             NodeEndReason::FailedOutcomeReturned(reason) => {

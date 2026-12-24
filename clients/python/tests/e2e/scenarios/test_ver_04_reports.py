@@ -114,9 +114,9 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
 
         # The live check of the build without the report names the run that waits to be built.
         checked = await app_no_report.ops.check_live()
-        assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+        assert isinstance(checked, horsies.LiveCheckReport), checked
         unbuilt = [
-            (p.code, p.severity, p.subject.text, p.detail) for p in checked.problems if p.subject.text != 'server'
+            (p.code, p.severity, p.subject.text, p.detail) for p in (*checked.problems, *checked.findings) if p.subject.text != 'server'
         ]
         # (The build also drops the version and the tasks of the report, and the check names those too.)
         workflow_version = 'workflow ver04_monthly_report version 1'

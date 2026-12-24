@@ -22,7 +22,7 @@ use horsies_core::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
 use horsies_core::operations::wire::WIRE_META_MAXIMUM;
 use horsies_core::testing::wire::TEST_WIRE_META_MAXIMUM;
 use horsies_core::testing::{
-    DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM,
+    DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_ITEMS_MAXIMUM, RUN_UNTIL_IDLE_ITEMS_MINIMUM,
 };
 use horsies_core::values::{
     KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_VALUE_JSON_DEPTH,
@@ -145,8 +145,8 @@ fn wire_bound_entries() -> Vec<ConstEntry> {
             CHILD_NESTING_WALK_DEPTH_MAXIMUM,
         ),
         int_const("DEFAULT_WAKE_UP_CRASH_LIMIT", DEFAULT_WAKE_UP_CRASH_LIMIT),
-        int_const("RUN_UNTIL_IDLE_STEPS_MINIMUM", RUN_UNTIL_IDLE_STEPS_MINIMUM),
-        int_const("RUN_UNTIL_IDLE_STEPS_MAXIMUM", RUN_UNTIL_IDLE_STEPS_MAXIMUM),
+        int_const("RUN_UNTIL_IDLE_ITEMS_MINIMUM", RUN_UNTIL_IDLE_ITEMS_MINIMUM),
+        int_const("RUN_UNTIL_IDLE_ITEMS_MAXIMUM", RUN_UNTIL_IDLE_ITEMS_MAXIMUM),
     ]
 }
 

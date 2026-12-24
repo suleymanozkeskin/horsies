@@ -332,7 +332,7 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                         end.ended_at,
                     );
                 }
-                EndRead::Other(EndWire::SystemFailure {
+                EndRead::Other(EndWire::BuiltInFailure {
                     cause: FailureCause::from(client_code),
                     detail: end.error_message.clone(),
                     ended_at: end.ended_at,
@@ -417,7 +417,7 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
             code,
             message,
             ended_at,
-        } => EndRead::Other(EndWire::SystemFailure {
+        } => EndRead::Other(EndWire::BuiltInFailure {
             cause: failure_cause_of(code),
             detail: message.clone(),
             ended_at: *ended_at,
@@ -472,7 +472,7 @@ pub(crate) fn step_end_read(
             declared_end(code, data.as_ref())
         }
         PublicStepOutcome::SystemFailure { code, message } => {
-            EndRead::Other(EndWire::SystemFailure {
+            EndRead::Other(EndWire::BuiltInFailure {
                 cause: failure_cause_of(code),
                 detail: message.clone(),
                 ended_at,

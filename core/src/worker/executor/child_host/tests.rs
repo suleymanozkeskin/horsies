@@ -312,7 +312,7 @@ fn an_error_above_the_bound_keeps_its_code_in_the_over_bound_data() {
 /// An error envelope at the bound is stored as it is.
 #[test]
 fn an_error_within_the_bound_is_stored_whole() {
-    let error = TaskError::built_in(OperationalCode::TaskException, "boom");
+    let error = TaskError::built_in(OperationalCode::UnhandledException, "boom");
     let whole = envelope_of(error_end_under(RESULT_TASK_NAME, error.clone(), u64::MAX));
     let at_the_bound = u64::try_from(whole.len()).expect("a length fits u64");
 
@@ -373,13 +373,13 @@ fn the_largest_panic_envelope_fits_the_least_stored_size() {
 
 #[test]
 fn a_task_error_becomes_the_error_envelope() {
-    let error = TaskError::built_in(OperationalCode::TaskException, "boom");
+    let error = TaskError::built_in(OperationalCode::UnhandledException, "boom");
     let envelope = envelope_of(result_end(RESULT_TASK_NAME, RawTaskResult::Err(error)));
     assert!(
         envelope.starts_with(r#"{"__h_task_result__":true,"ok":null,"err":{"#),
         "{envelope}"
     );
-    assert!(envelope.contains("TASK_EXCEPTION"), "{envelope}");
+    assert!(envelope.contains("UNHANDLED_EXCEPTION"), "{envelope}");
 }
 
 #[test]

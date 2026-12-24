@@ -39,7 +39,7 @@ where
     match read {
         Err(WaitError::Failed(error)) => error.code().to_owned(),
         Err(WaitError::NotCompleted(not_completed)) => match not_completed.reason {
-            TaskRunEndReason::SystemFailure(failure) => failure.code.to_string(),
+            TaskRunEndReason::BuiltInFailure(failure) => failure.code.to_string(),
             other => panic!("expected a system failure, got {other:?}"),
         },
         other => panic!("expected a task error, got {other:?}"),

@@ -9,7 +9,7 @@
 //!   (`InvalidConfig` is no refusal: [`CreateRefusal::InvalidConfig`]);
 //! - `clock.advance`: `InvalidCall | DeployError | TransientError`;
 //! - `clock.now`, `step`, `lose_worker`: `DeployError | TransientError`;
-//! - `run_until_idle`: `StepLimitReached | DeployError | TransientError`.
+//! - `run_until_idle`: `ItemLimitReached | DeployError | TransientError`.
 
 #![deny(
     clippy::too_many_lines,
@@ -44,7 +44,7 @@ pub const ADVANCE_REFUSALS: &[RefusalCode] = INFRASTRUCTURE_CODES;
 pub const SERVICE_REFUSALS: &[RefusalCode] = SERVICE_CODES;
 
 /// The codes that `run_until_idle` may answer.
-pub const RUN_UNTIL_IDLE_REFUSALS: &[RefusalCode] = refusal_set!(SERVICE_CODES; StepLimitReached);
+pub const RUN_UNTIL_IDLE_REFUSALS: &[RefusalCode] = refusal_set!(SERVICE_CODES; ItemLimitReached);
 
 /// The site of every test runtime statement: the clock and the schema work
 /// repeat safely, so a lost reply reads as a lost read.
@@ -263,17 +263,17 @@ pub fn lose_worker_refusal(error: StepError) -> Refusal {
 
 /// The refusal of a failed `run_until_idle`. A defect is raised.
 ///
-/// `MaxStepsOutOfRange` is no refusal of v9: the bound is the type of the
+/// `MaxItemsOutOfRange` is no refusal of v9: the bound is the type of the
 /// client, so the wire checks it before the call and this function never
 /// sees it.
 pub fn run_until_idle_refusal(error: RunUntilIdleError) -> Refusal {
     let detail = error.to_string();
     let failure = match error {
-        RunUntilIdleError::StepLimitReached { max_steps } => {
-            Failure::refused(RefusalKind::StepLimitReached { steps: max_steps }, &detail)
+        RunUntilIdleError::ItemLimitReached { max_items } => {
+            Failure::refused(RefusalKind::ItemLimitReached { items: max_items }, &detail)
         }
         RunUntilIdleError::Step { cause, .. } => cause.failure(&site()),
-        RunUntilIdleError::MaxStepsOutOfRange { .. } => step_defect(&detail),
+        RunUntilIdleError::MaxItemsOutOfRange { .. } => step_defect(&detail),
     };
     refusal_of(failure, RUN_UNTIL_IDLE_REFUSALS)
 }

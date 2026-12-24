@@ -96,7 +96,7 @@ def definition_of(prog: Program, node: str) -> inv.AnyDefinition:
 def is_system_failure(outcome: object, code: horsies.BuiltInCode) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
         isinstance(outcome, horsies.NotCompleted)
-        and isinstance(outcome.reason, horsies.SystemFailure)
+        and isinstance(outcome.reason, horsies.BuiltInFailure)
         and outcome.reason.code is code
     )
 

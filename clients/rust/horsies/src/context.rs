@@ -790,11 +790,8 @@ pub enum StopRequestAnswer {
 // Wait members and the answers of the waits
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The arrival of a signal or of the end request of the run, as a member of a wait ([`Signal::arrival`],
-/// [`EndRequest::arrival`]). `A` is what the wait answers when it comes.
-///
-/// [`Signal::arrival`]: crate::Signal::arrival
-/// [`EndRequest::arrival`]: crate::EndRequest::arrival
+/// The arrival of a signal or of the end request of the run, as a member of a wait (`Signal::arrival`,
+/// `EndRequest::arrival`). `A` is what the wait answers when it comes.
 #[derive(Debug)]
 pub struct SignalArrival<A> {
     pub(crate) kind: SignalKind,
@@ -1106,15 +1103,14 @@ pub(crate) mod ops {
     }
 
     pub trait EarlySignalsOps {
-        /// The answer of a wait whose members answer `M` together: `First` holds `M`, then one variant for each signal in
-        /// order, or the `until` bound.
-        type Answer<M>;
         fn early_wires(&self, call: CallName) -> Result<Vec<SignalArrivalWire>, InvalidCall>;
         fn decode_early<M>(
             &self,
             answer: WaitAllAnswer,
             all: impl FnOnce(Vec<WaitAllMemberAnswer>) -> M,
-        ) -> Self::Answer<M>;
+        ) -> <Self as EarlySignals>::Answer<M>
+        where
+            Self: EarlySignals;
     }
 }
 
@@ -1537,7 +1533,9 @@ pub trait BoundedWaitMembers:
 /// The signals that end a `wait_all_or_signal` or `wait_all_list_or_signal` early: one [`SignalArrival`], or a tuple of
 /// 2 to 7. `Answer<M>` is the answer of the wait: `First` holds the answers `M` of all members, then one variant for
 /// each signal in order ([`FirstOf2`] to [`FirstOf8`]).
-pub trait EarlySignals: Sealed + ops::EarlySignalsOps {}
+pub trait EarlySignals: Sealed + ops::EarlySignalsOps {
+    type Answer<M>;
+}
 
 /// One pending member of `wait_all` and `stop_steps`: a [`Pending`] step or a [`ChildPending`] child. Sealed: a
 /// program cannot add a pending kind.
@@ -1808,8 +1806,6 @@ fn early_signal_outside_the_wait(member: usize) -> ! {
 }
 
 impl<S> ops::EarlySignalsOps for SignalArrival<S> {
-    type Answer<M> = FirstOf2<M, S>;
-
     fn early_wires(&self, call: CallName) -> Result<Vec<SignalArrivalWire>, InvalidCall> {
         Ok(vec![durable_calls::signal_arrival_wire_of(
             call, &self.kind,
@@ -1820,7 +1816,7 @@ impl<S> ops::EarlySignalsOps for SignalArrival<S> {
         &self,
         answer: WaitAllAnswer,
         all: impl FnOnce(Vec<WaitAllMemberAnswer>) -> M,
-    ) -> FirstOf2<M, S> {
+    ) -> <Self as EarlySignals>::Answer<M> {
         match EndOfWaitAll::of(answer) {
             EndOfWaitAll::AllEnded(members) => FirstOf2::First(all(members)),
             EndOfWaitAll::TimeReached(reached) => FirstOf2::TimeReached(reached),
@@ -1831,13 +1827,13 @@ impl<S> ops::EarlySignalsOps for SignalArrival<S> {
         }
     }
 }
-impl<S> EarlySignals for SignalArrival<S> {}
+impl<S> EarlySignals for SignalArrival<S> {
+    type Answer<M> = FirstOf2<M, S>;
+}
 
 macro_rules! early_signals {
     ($name:ident { $($idx:tt => $variant:ident: $param:ident),+ }) => {
         impl<$($param),+> ops::EarlySignalsOps for ($(SignalArrival<$param>,)+) {
-            type Answer<M> = $name<M, $($param),+>;
-
             fn early_wires(&self, call: CallName) -> Result<Vec<SignalArrivalWire>, InvalidCall> {
                 Ok(vec![$(durable_calls::signal_arrival_wire_of(call, &self.$idx.kind)?,)+])
             }
@@ -1846,7 +1842,7 @@ macro_rules! early_signals {
                 &self,
                 answer: WaitAllAnswer,
                 all: impl FnOnce(Vec<WaitAllMemberAnswer>) -> M,
-            ) -> Self::Answer<M> {
+            ) -> <Self as EarlySignals>::Answer<M> {
                 match EndOfWaitAll::of(answer) {
                     EndOfWaitAll::AllEnded(members) => $name::First(all(members)),
                     EndOfWaitAll::TimeReached(reached) => $name::TimeReached(reached),
@@ -1857,7 +1853,9 @@ macro_rules! early_signals {
                 }
             }
         }
-        impl<$($param),+> EarlySignals for ($(SignalArrival<$param>,)+) {}
+        impl<$($param),+> EarlySignals for ($(SignalArrival<$param>,)+) {
+            type Answer<M> = $name<M, $($param),+>;
+        }
     };
 }
 
@@ -2841,7 +2839,7 @@ impl<In, T, E> RunEndHookInput<In, T, E> {
             Ok(_) => RunEndKind::Completed,
             Err(StepError::Failed(_)) => RunEndKind::Failed,
             Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-                DurableRunEndReason::SystemFailure(_)
+                DurableRunEndReason::BuiltInFailure(_)
                 | DurableRunEndReason::FailedOutcomeReturned(_) => RunEndKind::Failed,
                 DurableRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
                 DurableRunEndReason::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
@@ -2869,7 +2867,7 @@ impl<In, T> GraphRunEndHookInput<In, T> {
             Ok(_) => RunEndKind::Completed,
             Err(StepError::Failed(never)) => match *never {},
             Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-                GraphRunEndReason::SystemFailure(_)
+                GraphRunEndReason::BuiltInFailure(_)
                 | GraphRunEndReason::FailedOutcomeReturned(_)
                 | GraphRunEndReason::EndJoinNotMet(_) => RunEndKind::Failed,
                 GraphRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
@@ -2902,7 +2900,7 @@ impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, 
             StepEnd::Ended(Err(StepError::Failed(_))) => StepEndKind::Failed,
             StepEnd::Ended(Err(StepError::NotCompleted(not_completed))) => {
                 match not_completed.reason.to_wire() {
-                    EndWire::SystemFailure { .. }
+                    EndWire::BuiltInFailure { .. }
                     | EndWire::FailedOutcomeReturned { .. }
                     | EndWire::EndJoinNotMet { .. } => StepEndKind::Failed,
                     EndWire::Cancelled { .. } => StepEndKind::Cancelled,
@@ -3058,7 +3056,7 @@ mod end_kind_tests {
 
     #[test]
     fn a_run_end_hook_input_names_how_the_run_ended() {
-        let failure = EndWire::SystemFailure {
+        let failure = EndWire::BuiltInFailure {
             cause: WorkflowRunEndFailure::ALL[0].into(),
             detail: None,
             ended_at: at(),

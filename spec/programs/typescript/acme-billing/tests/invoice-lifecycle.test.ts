@@ -105,7 +105,7 @@ async function openRuntime(): Promise<TestRuntime> {
 }
 
 async function runUntilIdle(rt: TestRuntime): Promise<void> {
-  const idle = await rt.runUntilIdle({ maxSteps: MAX_STEPS });
+  const idle = await rt.runUntilIdle({ maxItems: MAX_STEPS });
   if (idle.kind !== "OK") {
     assert.fail(`not idle: ${idle.error.code}`);
   }

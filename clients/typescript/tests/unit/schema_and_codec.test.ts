@@ -294,10 +294,10 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     if (systemFailure.kind === "NOT_COMPLETED") {
       const reason = systemFailure.reason;
 
-      assert.equal(reason.kind, "SYSTEM_FAILURE");
+      assert.equal(reason.kind, "BUILT_IN_FAILURE");
       assert.equal(reason.code, "TASK_TIMEOUT");
       assert.equal(reason.detail, "attempt exceeded timeout");
-      assert.equal(reason.kind === "SYSTEM_FAILURE" ? reason.endedAt.toISOString() : "", "2026-06-15T10:04:00.000Z");
+      assert.equal(reason.kind === "BUILT_IN_FAILURE" ? reason.endedAt.toISOString() : "", "2026-06-15T10:04:00.000Z");
     }
 
     assert.throws(
@@ -572,10 +572,10 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
   const STEP_ENDS: readonly (readonly [what: string, end: Record<string, unknown>, endKind: string, reason: string | undefined])[] = [
     ["a declared error", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "DECLINED", data: { reason: "no" } } }, "FAILED", undefined],
-    ["a failure of horsies", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "TASK_TIMEOUT", message: "m" } }, "FAILED", "SYSTEM_FAILURE"],
+    ["a failure of horsies", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "TASK_TIMEOUT", message: "m" } }, "FAILED", "BUILT_IN_FAILURE"],
     ["a returned failed outcome", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "FAILED_OUTCOME_RETURNED", data: RETURNED_OUTCOME } }, "FAILED", "FAILED_OUTCOME_RETURNED"],
     ["an unmet end join of a child graph", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "END_JOIN_NOT_MET", data: { not_completed_node_ids: ["a"], total_not_completed: 1 } } }, "FAILED", "END_JOIN_NOT_MET"],
-    ["a fail command on the child run", { step_state: "FAILED", end_cause: { kind: "WORKFLOW_FAILURE", code: "FAILED_BY_OPERATOR", reason: "r" }, outcome: NO_OUTCOME }, "FAILED", "SYSTEM_FAILURE"],
+    ["a fail command on the child run", { step_state: "FAILED", end_cause: { kind: "WORKFLOW_FAILURE", code: "FAILED_BY_OPERATOR", reason: "r" }, outcome: NO_OUTCOME }, "FAILED", "BUILT_IN_FAILURE"],
     ["a cancel", { step_state: "CANCELLED", end_cause: { kind: "CANCEL", code: "CANCELLED_BY_RUN" }, outcome: NO_OUTCOME }, "CANCELLED", "CANCELLED"],
     ["a cancel of the child run", { step_state: "FAILED", end_cause: { kind: "CANCEL", code: "CANCELLED_BY_OPERATOR" }, outcome: { kind: "ERROR", code: "CANCELLED_BY_OPERATOR" } }, "CANCELLED", "CANCELLED"],
     ["a full run limit", { step_state: "FAILED", end_cause: { kind: "CANCEL", code: "REFUSED_BY_RUN_LIMIT" }, outcome: { kind: "ERROR", code: "RUN_LIMIT_FULL", message: "run limit is full" } }, "CANCELLED", "CANCELLED"],

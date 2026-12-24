@@ -4,7 +4,7 @@ from horsies import (
     CheckProblemCode,
     Definitions,
     Err,
-    LiveCheckFoundProblems,
+    LiveCheckReport,
     LiveCheckPassed,
     NotChecked,
     NotTested,
@@ -81,8 +81,8 @@ async def run_pre_deploy_gate(
     match await app.ops.check_live():
         case LiveCheckPassed():
             pass
-        case LiveCheckFoundProblems(problems=problems):
-            for prob in problems:
+        case LiveCheckReport(problems, findings):
+            for prob in (*problems, *findings):
                 other_problems.append(f"[{prob.code.value}] {prob.subject}: {prob.detail}")
         case NotChecked(refused):
             other_problems.append(f"[LIVE_CHECK_REFUSED:{refused.code.value}] {refused.detail}")

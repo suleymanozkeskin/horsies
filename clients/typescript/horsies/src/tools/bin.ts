@@ -192,9 +192,9 @@ async function runLiveCheck(
     switch (outcome.kind) {
       case "LIVE_CHECK_PASSED":
         return writeReport(renderLive("PASSED", outcome.installation, staticFindings, []));
-      case "LIVE_CHECK_FOUND_PROBLEMS":
+      case "LIVE_CHECK_REPORT":
         return writeReport(
-          renderLive("FOUND_PROBLEMS", outcome.installation, staticFindings, outcome.problems.map((problem) => nativeProblemOf(problem))),
+          renderLive("FOUND_PROBLEMS", outcome.installation, staticFindings, [...outcome.problems, ...outcome.findings].map((found) => nativeProblemOf(found))),
         );
       case "NOT_CHECKED":
         return writeReport(
@@ -361,7 +361,7 @@ async function run(): Promise<number | CommandEnd> {
 
 /** Runs the check of the app or the definitions of the module and writes its report. Gives its exit status. */
 async function runCheck(mod: Record<string, unknown>, modulePath: string, live: boolean, exits: CheckExits): Promise<number> {
-  const { renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
+  const { lostWorkerLineOf, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
   const served = appExportOf(mod);
   const { check } = await import("../engine/app.ts");
   const exported = definitionsExportOf(mod);
@@ -384,7 +384,7 @@ async function runCheck(mod: Record<string, unknown>, modulePath: string, live: 
 
   switch (result.kind) {
     case "ERR":
-      return writeReport(renderStaticCheckReport(false, 0, 0, result.error.problems.map((problem) => nativeProblemOf(problem)), []));
+      return writeReport(renderStaticCheckReport(false, 0, 0, result.error.problems.map((problem) => nativeProblemOf(problem)), [], null));
     case "OK": {
       const staticFindings = result.value.findings.map((finding) => nativeProblemOf(finding));
 
@@ -399,6 +399,7 @@ async function runCheck(mod: Record<string, unknown>, modulePath: string, live: 
           result.value.buildersRun,
           staticFindings,
           toReportDefaults(result.value.defaults),
+          served === undefined ? null : lostWorkerLineOf(childPartsOfApp(served.app).client),
         ),
       );
     }

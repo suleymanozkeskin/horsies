@@ -50,7 +50,7 @@ async def _send_and_run[T, E: horsies.Error](
 ) -> horsies.TaskRunRef[str, T, E]:
     sent = await rt.app.send(task, 'x')
     assert isinstance(sent, horsies.Sent), sent
-    idle = await rt.run_until_idle(max_steps=200)
+    idle = await rt.run_until_idle(max_items=200)
     assert isinstance(idle, horsies.Ok), idle
     return sent.run
 
@@ -75,7 +75,7 @@ async def test_a_body_that_returns_a_text_fails_with_the_code_return_not_a_task_
     async with await _open(db_url) as rt:
         run = await _send_and_run(rt, _returns_text)
         out = await rt.app.wait(run, max_wait=timedelta(seconds=5))
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     assert out.reason.code is horsies.BuiltInCode.RETURN_NOT_A_TASK_RESULT
 
 

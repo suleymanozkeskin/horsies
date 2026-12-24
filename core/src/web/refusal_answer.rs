@@ -119,7 +119,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         | RefusalKind::RepeatRefusedFirstCallNotCommitted
         | RefusalKind::RunLimitFull { .. }
         | RefusalKind::SignalBufferFull { .. }
-        | RefusalKind::StepLimitReached { .. }
+        | RefusalKind::ItemLimitReached { .. }
         | RefusalKind::ApplyRefused { .. }
         | RefusalKind::CallerTransactionFailed { .. }
         | RefusalKind::RerunSourceIsChild { .. }
@@ -273,6 +273,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::ChildBootAttemptsExhausted
             | DeployCode::ChildSlotDefectsRepeated
             | DeployCode::ChildBaselineOverLimit
+            | DeployCode::AppPreloadRefused
             | DeployCode::DatabaseServerVersionUnsupported => {
                 (SERVER_ERROR, ApiCode::UnexpectedRefusal)
             }

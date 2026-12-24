@@ -119,7 +119,7 @@ describe("a blocked shared event loop names its culprit on the runtime of the te
           if (end.kind === "NOT_COMPLETED") {
             const reason = end.reason as unknown as { readonly kind: string; readonly code: string };
 
-            assert.equal(reason.kind, "SYSTEM_FAILURE", JSON.stringify(end));
+            assert.equal(reason.kind, "BUILT_IN_FAILURE", JSON.stringify(end));
             assert.equal(reason.code, "TASK_BLOCKED_EVENT_LOOP", JSON.stringify(end));
           }
         } finally {

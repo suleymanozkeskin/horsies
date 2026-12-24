@@ -30,7 +30,7 @@ from horsies import (
     Signaled,
     Started,
     StillOpen,
-    SystemFailure,
+    BuiltInFailure,
 )
 
 from .app import build_caller_app
@@ -125,7 +125,7 @@ async def wait_for_order(app: AsyncHorsies, run: OrderRun) -> None:
             raise SystemExit(f"order {order_id} failed: payment expired")
         case ShippingFailed(reason=reason):
             raise SystemExit(f"order failed: shipping failed ({reason})")
-        case NotCompleted(SystemFailure(code=code, detail=detail)):
+        case NotCompleted(BuiltInFailure(code=code, detail=detail)):
             raise SystemExit(f"order failed ({code}): {detail}")
         case NotCompleted(Cancelled(code=code)):
             raise SystemExit(f"order cancelled: {code}")

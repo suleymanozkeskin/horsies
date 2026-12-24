@@ -94,7 +94,7 @@ Rules of a graph:
   A node that reads `value()` of another node needs a `waits_for` that requires that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). A node that reads `outcome()` must wait for that node (`NODE_INPUT_NOT_A_DEPENDENCY`): use `node.ended()`, or a failure skips the reader.
   A static input that does not fit the input type of its task is refused at `check` (`NODE_INPUT_TYPE_MISMATCH`).
 - Joins: `AllOf(*members)`, `AnyOf(*members)`, `QuorumOf(min, *members)`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
-- `NodeOutcome[T, E]` is `Completed`, a declared error `E`, `NotCompleted(SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | NodeSkipped)`, or `NodeNotEnded`.
+- `NodeOutcome[T, E]` is `Completed`, a declared error `E`, `NotCompleted(BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | NodeSkipped)`, or `NodeNotEnded`.
 - `g.end(output=node, completes_when=join)`: every sink node must be in `completes_when`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted(EndJoinNotMet)`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
@@ -133,7 +133,7 @@ async def order_flow(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult
         case NotCompleted() as failure:
             return failure
     match await ctx.wait(Approval.arrival(), until=timedelta(hours=4)):
-        case First(SignalReceived(payload=Approval(by=approver)) as received):
+        case SignalReceived(payload=Approval(by=approver)) as received:
             await ctx.reply(received, f'approved by {approver}')
         case TimeReached():
             return Err(Rejected(why='no approval in 4 hours'))
@@ -319,26 +319,26 @@ async def run_workflow_example(url: str) -> None:
         app = runtime.app
         graph_start = await app.start(basket_totals, Basket(('a', 'bbb', 'xx')))
         assert isinstance(graph_start, Started)
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         totals = await app.wait(graph_start.run, max_wait=timedelta(0))
         assert isinstance(totals, Completed) and totals.value == 4  # 'xx' is out of stock and adds nothing
 
         flow_start = await app.start(order_flow, Basket(('aa', 'b')))
         assert isinstance(flow_start, Started)
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         signaled = await app.signal(flow_start.run, Approval(by='ann'))
         assert isinstance(signaled, Signaled)
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         reply = await app.wait_reply(signaled.sent, max_wait=timedelta(0))
         assert isinstance(reply, Replied) and reply.value == 'approved by ann'
         horsies.ignore(await runtime.clock.advance(timedelta(minutes=11)))  # the ten-minute sleep ends
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         flow_done = await app.wait(flow_start.run, max_wait=timedelta(0))
         assert isinstance(flow_done, Completed) and flow_done.value == 3
 
         pair_start = await app.start(parallel_sizes, Basket(('aa', 'bbb')))
         assert isinstance(pair_start, Started)
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         pair_done = await app.wait(pair_start.run, max_wait=timedelta(0))
         assert isinstance(pair_done, Completed) and pair_done.value == 10
 ```

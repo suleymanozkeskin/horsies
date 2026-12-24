@@ -149,7 +149,7 @@ export function inlineResult(outcome: StepOutcome<Held, never>): InlineResult {
     return { key: outcome.value.key };
   }
 
-  if (outcome.kind === "NOT_COMPLETED" && outcome.reason.kind === "SYSTEM_FAILURE") {
+  if (outcome.kind === "NOT_COMPLETED" && outcome.reason.kind === "BUILT_IN_FAILURE") {
     return { code: String(outcome.reason.code) };
   }
 

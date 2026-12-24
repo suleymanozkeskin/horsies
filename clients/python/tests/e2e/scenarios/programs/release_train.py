@@ -167,7 +167,7 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return 'FAILED EndJoinNotMet'
         case horsies.NotCompleted(horsies.NodeSkipped()):
             return 'SKIPPED'
-        case horsies.NotCompleted(horsies.SystemFailure() as reason):
+        case horsies.NotCompleted(horsies.BuiltInFailure() as reason):
             return f'FAILED {reason.code.value}'
         case horsies.NotCompleted(horsies.Cancelled() as reason):
             return f'CANCELLED {reason.code.value}'

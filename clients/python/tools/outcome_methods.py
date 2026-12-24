@@ -179,7 +179,7 @@ class Reason:
 
     @property
     def detail(self) -> str | None:
-        """Text for a log line. `None` when the core gave no message (a `SystemFailure` that carries none)."""
+        """Text for a log line. `None` when the core gave no message (a `BuiltInFailure` that carries none)."""
         return self._detail
 
     def _values(self) -> tuple[object, ...]:
@@ -203,7 +203,7 @@ class Reason:
 
 REASON_WITH_DETAIL = '''\
 class _ReasonWithDetail(Reason):
-    """A reason whose `detail` is always text. Only `SystemFailure` can lack one (the core gave no message)."""
+    """A reason whose `detail` is always text. Only `BuiltInFailure` can lack one (the core gave no message)."""
 
     __slots__ = ()
 

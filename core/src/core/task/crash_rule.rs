@@ -1,10 +1,10 @@
-//! The crash rule of a task: what horsies does with an attempt that ends in a
-//! worker crash (`WORKER_CRASHED`), derived from the stored retry policy by
-//! the worker's own reader and admission rule.
+//! The crash rule of a task: what horsies does with an attempt that
+//! crashed its child process (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`), derived from
+//! the stored retry policy by the worker's own reader and admission rule.
 //!
-//! - The crash is not retried (no retry policy, or `WORKER_CRASHED` not in
+//! - The crash is not retried (no retry policy, or `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` not in
 //!   `retry_for`): the task ends `FAILED` on the crash.
-//! - The crash is retried (`WORKER_CRASHED` in `retry_for`): a crash starts a
+//! - The crash is retried (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS` in `retry_for`): a crash starts a
 //!   new attempt, up to `max_retries + 1` attempts.
 //!
 //! The rule says nothing about other codes: a task that retries another code
@@ -15,10 +15,11 @@
 use std::fmt;
 
 use super::options::{TaskOptions, MAX_RETRIES};
+use crate::catalog::BuiltInCode;
 use crate::worker::retry::{admit_retry, read_stored_options, RetryAdmission, StoredRetry};
 
-/// The code text of a worker crash.
-const WORKER_CRASHED: &str = "WORKER_CRASHED";
+/// The code text of an attempt that crashed its child process.
+const CRASH_CODE: &str = BuiltInCode::AttemptCrashedItsChildProcess.as_str();
 
 /// The most attempts of a task: the first run and [`MAX_RETRIES`] retries
 /// (the `attempt BETWEEN 1 AND 32767` check of the attempt table).
@@ -75,11 +76,11 @@ impl ProcessLossRetryCoverage {
     }
 }
 
-/// What a worker crash does to a task.
+/// What a crash of its child process does to a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrashRule {
     /// The crash is not retried: the task ends `FAILED` with
-    /// `WORKER_CRASHED`.
+    /// `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`.
     EndsFailed,
     /// The crash is retried: a crash starts a new attempt, up to this many
     /// attempts in all.
@@ -102,7 +103,7 @@ impl CrashRule {
         // only whether the policy names the code.
         let retries = i32::try_from(rule.max_retries())
             .expect("a stored retry rule has max_retries from 1 to the retry bound");
-        match admit_retry(0, retries, retry, Some(WORKER_CRASHED)) {
+        match admit_retry(0, retries, retry, Some(CRASH_CODE)) {
             RetryAdmission::Admitted(admitted) => {
                 Self::RetriedUpTo(AttemptCount::of_valid_max_retries(admitted.max_retries()))
             }
@@ -142,7 +143,7 @@ impl fmt::Display for CrashRule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::error::{BuiltInTaskCode, OperationalCode, OutcomeCode, TaskErrorCode};
+    use crate::core::task::error::{BuiltInTaskCode, OutcomeCode, TaskErrorCode};
     use crate::core::task::options::RetryPolicy;
     use crate::core::task::ExecutionMode;
 
@@ -163,7 +164,7 @@ mod tests {
     }
 
     fn crashed() -> TaskErrorCode {
-        TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(OperationalCode::WorkerCrashed))
+        TaskErrorCode::from_built_in_code(BuiltInCode::AttemptCrashedItsChildProcess)
     }
 
     fn timeout() -> TaskErrorCode {
@@ -196,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_without_worker_crashed_ends_failed_on_a_crash() {
+    fn a_policy_without_the_crash_code_ends_failed_on_a_crash() {
         let text = policy_text(r#""TASK_TIMEOUT""#, 3);
         assert_eq!(
             CrashRule::of_stored_options(Some(&text)),
@@ -205,8 +206,8 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_with_worker_crashed_retries_up_to_max_retries_plus_one() {
-        let text = policy_text(r#""TASK_TIMEOUT", "WORKER_CRASHED""#, 3);
+    fn a_policy_with_the_crash_code_retries_up_to_max_retries_plus_one() {
+        let text = policy_text(r#""TASK_TIMEOUT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS""#, 3);
         let rule = CrashRule::of_stored_options(Some(&text));
         assert_eq!(
             rule.to_string(),
@@ -216,9 +217,14 @@ mod tests {
 
     #[test]
     fn the_bounds_of_the_attempt_count() {
-        let fewest = CrashRule::of_stored_options(Some(&policy_text(r#""WORKER_CRASHED""#, 1)));
-        let most =
-            CrashRule::of_stored_options(Some(&policy_text(r#""WORKER_CRASHED""#, MAX_RETRIES)));
+        let fewest = CrashRule::of_stored_options(Some(&policy_text(
+            r#""ATTEMPT_CRASHED_ITS_CHILD_PROCESS""#,
+            1,
+        )));
+        let most = CrashRule::of_stored_options(Some(&policy_text(
+            r#""ATTEMPT_CRASHED_ITS_CHILD_PROCESS""#,
+            MAX_RETRIES,
+        )));
         assert_eq!(fewest, CrashRule::RetriedUpTo(AttemptCount(2)));
         assert_eq!(most, CrashRule::RetriedUpTo(AttemptCount(MAX_ATTEMPTS)));
     }
@@ -226,7 +232,7 @@ mod tests {
     #[test]
     fn a_policy_the_worker_refuses_ends_failed() {
         for max_retries in [0, MAX_RETRIES + 1] {
-            let text = policy_text(r#""WORKER_CRASHED""#, max_retries);
+            let text = policy_text(r#""ATTEMPT_CRASHED_ITS_CHILD_PROCESS""#, max_retries);
             assert_eq!(
                 CrashRule::of_stored_options(Some(&text)),
                 CrashRule::EndsFailed

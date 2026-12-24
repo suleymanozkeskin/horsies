@@ -69,7 +69,7 @@ describe("the close of a test runtime while a body runs", () => {
       app = runtime.app;
       assert.equal((await app.send(SENDS_LATER, null)).kind, "SENT");
 
-      const running = runtime.runUntilIdle({ maxSteps: 50 });
+      const running = runtime.runUntilIdle({ maxItems: 50 });
 
       await bodyRuns.opened;
 

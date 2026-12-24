@@ -26,7 +26,7 @@ MAX_STEPS = 500
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    res = await rt.run_until_idle(max_steps=MAX_STEPS)
+    res = await rt.run_until_idle(max_items=MAX_STEPS)
     assert isinstance(res, horsies.Ok), f'run_until_idle refused: {res}'
 
 

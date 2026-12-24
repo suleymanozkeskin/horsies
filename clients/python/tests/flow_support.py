@@ -116,7 +116,7 @@ async def open_runtime(definitions: horsies.Definitions, db_url: str) -> horsies
 
 
 async def run_idle(runtime: horsies.TestRuntime) -> int:
-    result = await runtime.run_until_idle(max_steps=5_000)
+    result = await runtime.run_until_idle(max_items=5_000)
     assert isinstance(result, horsies.Ok), result
     return result.value
 

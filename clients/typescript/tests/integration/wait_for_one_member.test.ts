@@ -81,9 +81,9 @@ describe("ctx.wait", () => {
         const { run } = assertKind(await runtime.app.start(oneOfEach, 4), "STARTED");
 
         assertDone(await runtime.app.signal(run, GO, { n: 7 }));
-        assertDone(await runtime.runUntilIdle({ maxSteps: 1_000 }));
+        assertDone(await runtime.runUntilIdle({ maxItems: 1_000 }));
         assertOk(await runtime.clock.advance(Duration.hours(2)));
-        assertDone(await runtime.runUntilIdle({ maxSteps: 1_000 }));
+        assertDone(await runtime.runUntilIdle({ maxItems: 1_000 }));
 
         const ended = assertKind(await runtime.app.wait(run, { maxWait: Duration.seconds(5) }), "COMPLETED");
 

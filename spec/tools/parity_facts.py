@@ -33,7 +33,7 @@ from typing import Any, Protocol, cast
 
 import model as model_module
 
-CODED = ("TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed",
+CODED = ("TransientError", "DeployError", "InvalidCall", "BuiltInFailure", "Cancelled", "DeadlinePassed",
          "CallerTransactionFailed")
 CATALOG_NAMES = ("TransientCode", "DeployCode", "CallerTransactionCode", "InvalidCallCode", "BuiltInCode",
                  "WorkflowFailureCause", "CancelCause", "DeadlineCause", "QuarantineReason", "CheckProblemCode",

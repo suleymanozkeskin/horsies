@@ -120,7 +120,7 @@ async def test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_a
         sent = await rt.app.send(tasks[kind], 7)
         assert isinstance(sent, horsies.Sent), sent
         for _ in range(4):
-            assert isinstance(await rt.run_until_idle(max_steps=200), horsies.Ok)
+            assert isinstance(await rt.run_until_idle(max_items=200), horsies.Ok)
             assert isinstance(await rt.clock.advance(timedelta(seconds=3)), horsies.Ok)
         end = await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
     seen = [row for row in _SEEN if row[0] == kind]
