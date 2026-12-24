@@ -1895,6 +1895,35 @@ fn a_value_of_a_node_that_is_no_dependency_is_not_the_waits_for_code() {
 }
 
 rule_case!(
+    a_node_after_the_end_of_a_node_that_must_complete_is_ended_node_required_by_end_join,
+    EndedNodeRequiredByEndJoin,
+    |f| {
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![
+                    node(1, "work", vec![]),
+                    node(2, "cleanup", vec![GraphEdge::ended(1)]),
+                ],
+                both_end(),
+            ),
+        );
+    }
+);
+
+#[test]
+fn a_node_after_the_end_of_a_node_that_may_fail_has_no_problem() {
+    let found = blueprint_problems_of(bp(
+        vec![
+            node(1, "work", vec![]),
+            node(2, "cleanup", vec![GraphEdge::ended(1)]),
+        ],
+        GraphEndRule::all_of(Some(2), vec![GraphEdge::ended(1), GraphEdge::succeeded(2)]),
+    ));
+    assert_eq!(found, Vec::new());
+}
+
+rule_case!(
     a_quorum_of_zero_is_quorum_not_above_zero,
     QuorumNotAboveZero,
     |f| {
@@ -2751,6 +2780,28 @@ fn a_discarded_outcome_is_a_finding_and_does_not_stop_create() {
         crate::check::CheckSeverity::Finding
     );
     assert_eq!(passed.findings[0].subject.as_str(), "task t.a");
+}
+
+#[test]
+fn a_target_with_no_name_and_an_unread_stop_request_are_findings() {
+    use crate::check::{CheckSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem};
+    for code in [
+        ClientCheckCode::WaitTargetNotNamed,
+        ClientCheckCode::StopRequestNotRead,
+    ] {
+        let subject = CheckSubject::Task {
+            name: "t.a".to_owned(),
+        };
+        let problem = ClientCheckProblem::new(code, subject, "line 4");
+        assert_eq!(
+            problem.listed().severity,
+            CheckSeverity::Finding,
+            "{code:?}"
+        );
+        let mut fixture = Fixture::clean();
+        fixture.host_problems = vec![problem];
+        assert_eq!(fixture.problems(), Vec::new(), "{code:?}");
+    }
 }
 
 #[test]

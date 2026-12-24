@@ -29,10 +29,10 @@ from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDef
 from horsies._outcomes import Err, Ok, StopRequested
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection, StepWork
 from horsies.core.check_problem_codes import check_problem_code_of
-from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubject, run_client_checks
+from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
 from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
-from horsies.core.client_checks.graph_check import GraphBlueprint, first_misfit_of_a_node_input
+from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.body_log import AppCode, log_raised, task_body
@@ -1169,29 +1169,47 @@ def _calls_of(scan: DurableBodyScan, field: Literal['step_calls', 'observed_call
     return [(item['kind'], item['name']) for item in scan[field]]
 
 
-def _enrich_workflow_version_targets(
-    app_defs: BridgeDict,
-    definitions: Definitions,
-    blueprints: list[GraphBlueprint],
-    body_scans: list[DurableBodyScan],
+def _add_scanned_graph_targets(
+    step_definitions: list[dict[str, str]],
+    named: list[tuple[str, str]],
+    in_checked_graphs: list[tuple[str, str]],
 ) -> None:
+    """Adds the targets that the scan of a builder names to the step definitions of its version, on whatever branch their
+    node is. A target that the definitions do not list is added too, so the core refuses it
+    (`DEFINITION_REFERENCED_NOT_LISTED`). A target of a checked graph is not added here: `_merge_listed_targets` added a
+    listed one, and the core refuses an unlisted one at its node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`)."""
+    known = {(item['kind'], item['name']) for item in step_definitions} | set(in_checked_graphs)
+    for kind, name in dict.fromkeys(named):
+        if (kind, name) not in known:
+            step_definitions.append({'kind': kind, 'name': name})
+
+
+def _enrich_workflow_version_targets(app_defs: BridgeDict, definitions: Definitions, found: ClientCheckFindings) -> None:
+    """Adds what the host checks found to the wait targets of each version: the targets of the checked graphs, and the
+    targets that the scans of the bodies and of the graph builders name."""
     listed_tasks = {t.name for t in definitions._tasks}
     listed_workflows = {wf.name for wf in definitions._workflows}
     by_key = {_version_key(v): v for v in _version_entries(app_defs)}
+    in_checked_graphs: dict[tuple[str, int], list[tuple[str, str]]] = {}
 
-    for bp in blueprints:
+    for bp in found.blueprints:
         key = (bp['workflow_name'], bp['version'])
         ver = by_key.get(key)
         if ver is None:
             continue
-        _merge_listed_targets(
-            _wait_targets_of(ver, 'step_definitions'),
-            _blueprint_targets(bp['blueprint_json'], key),
-            listed_tasks,
-            listed_workflows,
-        )
+        targets = _blueprint_targets(bp['blueprint_json'], key)
+        in_checked_graphs.setdefault(key, []).extend(targets)
+        _merge_listed_targets(_wait_targets_of(ver, 'step_definitions'), targets, listed_tasks, listed_workflows)
 
-    for scan in body_scans:
+    for key, named in found.builder_targets.items():
+        if key in by_key:
+            _add_scanned_graph_targets(
+                _wait_targets_of(by_key[key], 'step_definitions'),
+                [(target.kind, target.name) for target in named],
+                in_checked_graphs.get(key, []),
+            )
+
+    for scan in found.body_scans:
         key = (scan['workflow_name'], scan['version'])
         ver = by_key.get(key)
         if ver is None:
@@ -1218,15 +1236,14 @@ def _enrich_workflow_version_targets(
 def compile_check_inputs(definitions: Definitions) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
-    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
-    _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
+    _enrich_workflow_version_targets(app_defs, definitions, found)
     code = compile_app_code(definitions)
     return {
         'code': code,
         'definitions': app_defs,
-        'host_problems': host_problems,
-        'blueprints': blueprints,
-        'body_scans': body_scans,
+        'host_problems': found.host_problems,
+        'blueprints': found.blueprints,
+        'body_scans': found.body_scans,
         'record_unions': found.record_unions,
     }
 
@@ -1245,8 +1262,7 @@ def compile_client_inputs(
 ) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
-    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
-    _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
+    _enrich_workflow_version_targets(app_defs, definitions, found)
     code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
     config = compile_client_config(
         database=database,
@@ -1261,9 +1277,9 @@ def compile_client_inputs(
         'config': config,
         'code': code,
         'definitions': app_defs,
-        'host_problems': host_problems,
-        'blueprints': blueprints,
-        'body_scans': body_scans,
+        'host_problems': found.host_problems,
+        'blueprints': found.blueprints,
+        'body_scans': found.body_scans,
         'record_unions': found.record_unions,
     }
 
@@ -1271,15 +1287,14 @@ def compile_client_inputs(
 def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
-    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
-    _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
+    _enrich_workflow_version_targets(app_defs, definitions, found)
     code = compile_app_code(definitions)
     return {
         'code': code,
         'definitions': app_defs,
-        'host_problems': host_problems,
-        'blueprints': blueprints,
-        'body_scans': body_scans,
+        'host_problems': found.host_problems,
+        'blueprints': found.blueprints,
+        'body_scans': found.body_scans,
         'record_unions': found.record_unions,
     }
 

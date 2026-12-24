@@ -40,7 +40,7 @@ pub(crate) enum NodeNames<'a> {
 impl NodeNames<'_> {
     /// The words for the node with the number `step_seq`. A number that no node
     /// with an id has stays a number. Pure.
-    fn of(self, step_seq: i32) -> String {
+    pub(crate) fn of(self, step_seq: i32) -> String {
         match self {
             Self::Ids(graph) => match node_id_at(graph, step_seq) {
                 Some(node_id) => node_words(node_id),

@@ -114,6 +114,7 @@ type TextKind = Literal[
     'key field',
     'wait target name',
     'end hook target name',
+    'schedule set name',
     'schedule name',
     'schedule target name',
     'pattern text',

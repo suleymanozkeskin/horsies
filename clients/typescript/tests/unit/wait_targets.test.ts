@@ -18,7 +18,7 @@ import {
   Retention,
   Retry,
 } from "../../horsies/src/index.ts";
-import type { TargetMethod } from "../../horsies/src/check/body_rules.ts";
+import type { NodeMethod, TargetMethod } from "../../horsies/src/check/body_rules.ts";
 import type { CallTarget, ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import { makeTaskRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
@@ -26,7 +26,9 @@ import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import {
   durableStepTargets,
   identifierForm,
+  unnamedTargetFindings,
   unresolvedTargetReason,
+  unresolvedTargets,
   type SeenCallSites,
   type TargetCandidate,
   type TargetCandidates,
@@ -42,11 +44,11 @@ const CANDIDATES: TargetCandidates = {
 
 const SELF = "order_flow";
 
-function callOf(method: TargetMethod, target: CallTarget): ContextTargetCall {
+function callOf(method: TargetMethod | NodeMethod, target: CallTarget): ContextTargetCall {
   return { method, target, position: { kind: "NOT_KNOWN" } };
 }
 
-function call(method: TargetMethod, path: string): ContextTargetCall {
+function call(method: TargetMethod | NodeMethod, path: string): ContextTargetCall {
   return callOf(method, { kind: "PATH", path });
 }
 
@@ -111,6 +113,33 @@ describe("the step targets of a durable function", () => {
     assert.deepEqual(targetsOf({ kind: "NOT_SCANNED" }), []);
     assert.deepEqual(targetsOf({ kind: "NOT_SCANNED" }, [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
     assert.notEqual(unresolvedTargetReason({ kind: "NOT_SCANNED" }, CANDIDATES), undefined);
+  });
+
+  it("a node call names its target as a step or child call does", () => {
+    const sites = scanned([call("task", "sendEmail"), call("child", "deps.refundFlow"), call("task", "refundFlow")]);
+
+    assert.deepEqual(targetsOf(sites), ["TASK:send_email", "WORKFLOW:refund_flow"]);
+    assert.deepEqual(
+      unresolvedTargets(sites, CANDIDATES, "builder").map((entry) => entry.reason),
+      [
+        "the builder calls task with `refundFlow`, and no listed task is declared under that name; list the task in the definitions and call it by the name of its declaration, or declare the possible targets in waitsOn",
+      ],
+    );
+  });
+
+  it("beside a waitsOn there is one finding for each call that names no listed definition, and one for a context passed on", () => {
+    const picked = callOf("startStep", { kind: "SET_IN_BODY", path: "picked" });
+    const texts = unnamedTargetFindings(scanned([call("runStep", "sendEmail"), picked, call("runChild", "other")], "PASSED_ON"), CANDIDATES, "body");
+
+    assert.equal(texts.length, 3);
+    assert.match(texts[0] ?? "", /^the body gives its context to code that the check does not read;/u);
+    assert.match(texts[1] ?? "", /^the body calls startStep\(picked\) .* the check cannot name the task;/u);
+    assert.match(texts[2] ?? "", /^the body calls runChild\(other\) .* the check cannot name the workflow;/u);
+  });
+
+  it("a body that names each target, and one that was not scanned, have no such finding", () => {
+    assert.deepEqual(unnamedTargetFindings(scanned([call("runStep", "sendEmail")]), CANDIDATES, "body"), []);
+    assert.deepEqual(unnamedTargetFindings({ kind: "NOT_SCANNED" }, CANDIDATES, "body"), []);
   });
 
   it("a target is listed once", () => {
@@ -254,8 +283,16 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
       workflows: [implement(declaredFlow, body)],
     });
 
-    assert.equal(check(base).kind, "OK");
-    assert.equal(check(withUnrelated).kind, "OK");
+    for (const definitions of [base, withUnrelated]) {
+      const checked = check(definitions);
+
+      assert.equal(checked.kind, "OK");
+      assert.deepEqual(
+        checked.value.findings.map((finding) => [finding.code, finding.severity]),
+        [["WAIT_TARGET_NOT_NAMED", "FINDING"]],
+      );
+      assert.match(checked.value.findings[0]?.detail ?? "", /^the body calls runStep\(picked\) at line \d+, column \d+ of the body,/u);
+    }
 
     const edgesOf = (definitions: Definitions): readonly unknown[] | undefined => {
       // SAFETY: the bundle is the JSON object that the serializer writes.

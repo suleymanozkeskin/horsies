@@ -13,6 +13,18 @@ from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTigh
 JsonEntry = dict[str, object]
 
 
+class TasksBehindALookup:
+    """The palette tasks behind an attribute that is found at run time: the scan of `horsies check` runs no code of the
+    program, so it cannot name a task that this object gives."""
+
+    def __init__(self, tasks: object) -> None:  # SAFETY: the lookup forwards each attribute of any task set
+        self._tasks = tasks
+
+    def __getattr__(self, name: str) -> object:  # SAFETY: the value is a task of the palette; the caller reads this object as the task set
+        # kein-slop: ignore[no-dynamic-getattr] -- the dynamic read is the subject: a target that no static read can name
+        return getattr(self._tasks, name)
+
+
 class BodyRaised(Exception):
     """The scripted raise of a body that ends with `BodyRaises`: the run blocks."""
 

@@ -85,17 +85,36 @@ def test_the_problems_of_several_graphs_are_all_in_one_report() -> None:
 
 
 def test_a_graph_that_is_its_own_child_is_one_problem_and_the_check_ends() -> None:
-    holder: dict[str, horsies.Graph[_StepIn, int]] = {}
-
     def nests_itself(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
-        inner = g.child('inner', holder['self'], data)
+        inner = g.child('inner', nesting, data)
         return g.end(output=inner, completes_when=AllOf(inner))
 
-    holder['self'] = _graph('pt_nests_itself', nests_itself)
-    problems = _problems(_check(holder['self']))
+    nesting = _graph('pt_nests_itself', nests_itself)
+    problems = _problems(_check(nesting))
     assert [(code, subject) for code, subject, _ in problems] == [
         ('GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR', 'workflow pt_nests_itself version 1 node inner')
     ]
+
+
+def test_a_cleanup_node_behind_a_node_that_the_end_needs_is_refused_and_one_behind_a_node_that_may_fail_is_not() -> None:
+    def never_cleans_up(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        work = g.task('work', _g_step, data)
+        report = g.task('report', _g_step, data, waits_for=AllOf(work))
+        cleanup = g.task('cleanup', _g_step, data, waits_for=AllOf(work.ended()))
+        return g.end(output=report, completes_when=AllOf(report, cleanup))
+
+    def cleans_up(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        work = g.task('work', _g_step, data)
+        report = g.task('report', _g_step, data, waits_for=AllOf(work))
+        cleanup = g.task('cleanup', _g_step, data, waits_for=AllOf(work.ended()))
+        return g.end(output=cleanup, completes_when=AllOf(cleanup, report.ended()))
+
+    problems = _problems(_check(_graph('pt_never_cleans_up', never_cleans_up)))
+    assert [(code, subject) for code, subject, _ in problems] == [
+        ('ENDED_NODE_REQUIRED_BY_END_JOIN', 'workflow pt_never_cleans_up version 1')
+    ]
+    assert 'cleanup' in problems[0][2] and 'work' in problems[0][2]
+    assert isinstance(_check(_graph('pt_cleans_up', cleans_up)), horsies.Ok)
 
 
 def test_a_lone_surrogate_in_a_node_id_is_one_text_not_utf8_not_a_raise() -> None:

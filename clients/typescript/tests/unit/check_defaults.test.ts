@@ -140,7 +140,11 @@ describe("check lists the defaults that each definition uses", () => {
         tasks: [
           implement(explicit, async (_attempt, input) => ok(input)),
           implement(isoDefault, async (_attempt, input) => ok(input)),
-          implement(isoLeave, async (_attempt, input) => ok(input)),
+          implement(isoLeave, async (attempt, input) => {
+            const request = attempt.stopRequest();
+
+            return request.kind === "STOP_REQUESTED" ? request : ok(input);
+          }),
         ],
       }),
     );

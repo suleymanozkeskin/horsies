@@ -267,7 +267,7 @@ export function program(mode: Mode): Program {
         "audit",
         audit,
         { expenseId: value.expenseId },
-        { waitsFor: AllOf([manager.ended(), finance.ended()]) },
+        { waitsFor: AllOf([manager, finance.ended()]) },
       );
 
       return g.end({ output: paid, completesWhen: AllOf([paid, audited, booked.ended()]) });

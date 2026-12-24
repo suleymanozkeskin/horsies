@@ -238,6 +238,27 @@ const STEP_METHODS: &[(&str, StepTarget)] = &[
     ("start_child_with_end_hooks", StepTarget::Child),
 ];
 
+/// The methods of the graph builder that make a node with a target. The second argument is the call of the target: the
+/// first is the node id. Their names are common words, so only a call on the builder counts.
+const NODE_METHODS: &[(&str, StepTarget)] = &[
+    ("task", StepTarget::Task),
+    ("task_with_end_hooks", StepTarget::Task),
+    ("task_after", StepTarget::Task),
+    ("task_after_with_end_hooks", StepTarget::Task),
+    ("child", StepTarget::Child),
+    ("child_with_end_hooks", StepTarget::Child),
+    ("child_after", StepTarget::Child),
+    ("child_after_with_end_hooks", StepTarget::Child),
+];
+
+/// The index of the first token of the second argument, or the length of `arguments` when there is none.
+fn second_argument_start(arguments: &[TokenTree]) -> usize {
+    arguments
+        .iter()
+        .position(|token| is_punct(Some(token), ','))
+        .map_or(arguments.len(), |comma| comma + 1)
+}
+
 /// What the first argument of a send method names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SentTarget {
@@ -348,30 +369,48 @@ pub(crate) struct SegmentTarget {
     pub(crate) span: Span,
 }
 
+/// A step, child or node call whose argument names no target: it is not `X::call(..)` or a name bound to it.
+#[derive(Debug, Clone)]
+pub(crate) struct UnnamedCall {
+    pub(crate) method: String,
+    target: StepTarget,
+    pub(crate) span: Span,
+}
+
+impl UnnamedCall {
+    /// The constructor of the client's `UnnamedCall` for the kind of definition that the call names.
+    fn constructor(&self) -> proc_macro2::Ident {
+        let name = match self.target {
+            StepTarget::Task | StepTarget::InlineTask => "task",
+            StepTarget::Child => "workflow",
+        };
+        proc_macro2::Ident::new(name, Span::call_site())
+    }
+}
+
 /// What the scan of one body found.
 #[derive(Debug, Default)]
 pub(crate) struct BodyScan {
     pub(crate) findings: Vec<Finding>,
     /// Each patch that `patch_applies` names as a constant path or `Patch::new("..")`.
     pub(crate) patches: Vec<TokenStream>,
-    /// The type path of each task or database step that a step method names as `X::call(..)` or `X::inline_call(..)`.
+    /// The type path of each task or database step that a step method or a node method names as `X::call(..)` or
+    /// `X::inline_call(..)`.
     pub(crate) task_targets: Vec<TokenStream>,
     /// The type paths of `task_targets` that the body runs as inline steps.
     pub(crate) inline_targets: Vec<TokenStream>,
-    /// The type path of each child workflow that `run_child` or `start_child` names as `X::call(..)`.
+    /// The type path of each child workflow that `run_child`, `start_child` or a node method names as `X::call(..)`.
     pub(crate) child_targets: Vec<TokenStream>,
     /// The type path of each task that a send method of the context names as `X::call(..)`. Another argument gives no
     /// fact: a send makes no wait edge, so the check asks for no declaration of it.
     pub(crate) sent_tasks: Vec<TokenStream>,
     /// As `sent_tasks`, for the workflows that a start method of the context names.
     pub(crate) started_workflows: Vec<TokenStream>,
-    /// The step methods whose argument is not `X::call(..)` or a name bound to it, so no task is named.
-    pub(crate) unresolved_task_sites: usize,
-    /// As `unresolved_task_sites`, for `run_child` and `start_child`.
-    pub(crate) unresolved_child_sites: usize,
-    /// The places where the context is used other than as `ctx.method(..)`: the body may pass it to a function whose
-    /// calls the scan cannot see.
-    pub(crate) context_passed_on: usize,
+    /// The step, child and node calls that name no target.
+    pub(crate) unnamed_calls: Vec<UnnamedCall>,
+    /// The places where the context or the builder is used other than as `ctx.method(..)`: the body may pass it to a
+    /// function whose calls the scan cannot see.
+    pub(crate) passed_on: Vec<Span>,
     /// The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf::..`).
     pub(crate) observing_sites: usize,
     pub(crate) segment_targets: Vec<SegmentTarget>,
@@ -430,7 +469,7 @@ pub(crate) fn scan_body(body: TokenStream, kind: ImplKind, context_name: Option<
     scanner.scan
 }
 
-fn is_punct(token: Option<&TokenTree>, character: char) -> bool {
+pub(crate) fn is_punct(token: Option<&TokenTree>, character: char) -> bool {
     matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == character)
 }
 
@@ -610,7 +649,7 @@ impl Scanner<'_> {
         let is_macro = is_punct(after, '!');
         let names_context = segments.len() == 1 && self.context_name == Some(segments[0].as_str());
         if names_context && !is_punct(after, '.') {
-            self.scan.context_passed_on += 1;
+            self.scan.passed_on.push(span);
         }
         // A name that is no receiver and takes no new value is moved or bound again (a pattern, a parameter of a
         // closure): it holds its call no more.
@@ -723,14 +762,26 @@ impl Scanner<'_> {
         if name == "patch_applies" {
             self.read_patch_argument(&argument_tokens);
         }
-        let mut first_argument_token = 0;
-        if let Some((_method, target)) = STEP_METHODS.iter().find(|(method, _)| *method == name) {
-            self.read_step_target(*target, &argument_tokens);
-            // The step takes the call that a name holds. The name keeps it: another arm can give it to its own step.
-            first_argument_token = usize::from(
-                name_of_value(&argument_tokens)
-                    .is_some_and(|name| self.held_calls.contains_key(&name)),
-            );
+        let names_a_node = self.kind == ImplKind::Graph && is_context_call;
+        let target = STEP_METHODS
+            .iter()
+            .find(|(method, _)| *method == name)
+            .map(|(_, target)| (*target, 0))
+            .or_else(|| {
+                let (_, target) = NODE_METHODS
+                    .iter()
+                    .find(|(method, _)| names_a_node && *method == name)?;
+                Some((*target, second_argument_start(&argument_tokens)))
+            });
+        // The token of a name whose call the step or the node takes. The name keeps it: another arm can give it to its own
+        // step.
+        let mut kept_name = None;
+        if let Some((target, start)) = target {
+            let argument = &argument_tokens[start..];
+            self.read_step_target(target, argument, &name, tokens[at].span());
+            kept_name = name_of_value(argument)
+                .is_some_and(|name| self.held_calls.contains_key(&name))
+                .then_some(start);
         }
         if is_context_call
             && let Some((_method, target)) = SEND_METHODS.iter().find(|(method, _)| *method == name)
@@ -748,12 +799,14 @@ impl Scanner<'_> {
         if depth + 1 > NESTING_BOUND {
             return Err(ScanFailure::NestedTooDeep);
         }
-        self.walk_from(
-            &argument_tokens,
-            first_argument_token,
-            inner_region,
-            depth + 1,
-        )?;
+        let read_from = match kept_name {
+            Some(name_at) => {
+                self.walk_from(&argument_tokens[..name_at], 0, inner_region, depth + 1)?;
+                name_at + 1
+            }
+            None => 0,
+        };
+        self.walk_from(&argument_tokens, read_from, inner_region, depth + 1)?;
         Ok(open + 1)
     }
 
@@ -813,10 +866,17 @@ impl Scanner<'_> {
         })
     }
 
-    /// The first argument of a step method: `X::call(..)`, `X::inline_call(..)` or a name that holds one gives a fact
-    /// `X`: a task target for a step method (an inline step also gives an inline target), and a child target for
-    /// `run_child` and `start_child` (with or without end hooks). Any other argument is an unresolved site of that kind.
-    fn read_step_target(&mut self, target: StepTarget, argument: &[TokenTree]) {
+    /// The argument of a step method or a node method that names its target: `X::call(..)`, `X::inline_call(..)` or a name
+    /// that holds one gives a fact `X`: a task target for a step and for a task node (an inline step also gives an inline
+    /// target), and a child target for a child call and for a child node (with or without end hooks). Any other argument
+    /// is an unnamed call of `method` at `span`.
+    fn read_step_target(
+        &mut self,
+        target: StepTarget,
+        argument: &[TokenTree],
+        method: &str,
+        span: Span,
+    ) {
         let named = self.call_type_path_of(argument);
         match (target, named) {
             (StepTarget::Child, Some(type_path)) => self.scan.child_targets.push(type_path),
@@ -825,9 +885,12 @@ impl Scanner<'_> {
                 self.scan.inline_targets.push(type_path.clone());
                 self.scan.task_targets.push(type_path);
             }
-            (StepTarget::Child, None) => self.scan.unresolved_child_sites += 1,
-            (StepTarget::Task | StepTarget::InlineTask, None) => {
-                self.scan.unresolved_task_sites += 1;
+            (StepTarget::Child | StepTarget::Task | StepTarget::InlineTask, None) => {
+                self.scan.unnamed_calls.push(UnnamedCall {
+                    method: method.to_owned(),
+                    target,
+                    span,
+                });
             }
         }
     }
@@ -932,7 +995,7 @@ fn read_const_literal(body: &[TokenTree], name: &str) -> Option<String> {
 }
 
 /// The name of the first parameter of the function, the group of its parameters and the group of its body.
-fn read_body_function(
+pub(crate) fn read_body_function(
     items: &[TokenTree],
     function: &str,
 ) -> Option<(Option<String>, proc_macro2::Group)> {
@@ -1079,9 +1142,17 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
     let started_workflows = &scan.started_workflows;
     let facts = match scan.end {
         ScanEnd::Finished => {
-            let unresolved_task_sites = scan.unresolved_task_sites;
-            let unresolved_child_sites = scan.unresolved_child_sites;
-            let context_passed_on = scan.context_passed_on;
+            let unnamed_calls = scan.unnamed_calls.iter().map(|call| {
+                let (constructor, method) = (call.constructor(), &call.method);
+                quote::quote_spanned!(call.span=>
+                    ::horsies::UnnamedCall::#constructor(#method, ::core::line!(), ::core::column!())
+                )
+            });
+            let passed_on = scan.passed_on.iter().map(|span| {
+                quote::quote_spanned!(*span=>
+                    ::horsies::PlaceInFile::new(::core::line!(), ::core::column!())
+                )
+            });
             let observing_sites = scan.observing_sites;
             quote::quote!(
                 #[doc(hidden)]
@@ -1090,9 +1161,8 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
                     &[ #(#task_targets::NAME),* ],
                     &[ #(#inline_targets::NAME),* ],
                     &[ #(#child_targets::NAME),* ],
-                    #unresolved_task_sites,
-                    #unresolved_child_sites,
-                    #context_passed_on,
+                    &[ #(#unnamed_calls),* ],
+                    &[ #(#passed_on),* ],
                 )
                 .with_sent_targets(
                     &[ #(#sent_tasks::NAME),* ],
@@ -1146,6 +1216,15 @@ mod tests {
     fn scan(kind: ImplKind, body: &str) -> BodyScan {
         let tokens = TokenStream::from_str(body).expect("the body parses");
         scan_body(tokens, kind, Some("ctx"))
+    }
+
+    /// The methods of the calls that name no task, or no child workflow.
+    fn unnamed(scan: &BodyScan, constructor: &str) -> Vec<String> {
+        scan.unnamed_calls
+            .iter()
+            .filter(|call| call.constructor() == constructor)
+            .map(|call| call.method.clone())
+            .collect()
     }
 
     fn codes(scan: &BodyScan) -> Vec<&'static str> {
@@ -1334,8 +1413,8 @@ mod tests {
             .collect();
         assert_eq!(tasks, ["Charge"]);
         assert_eq!(children, ["Settle"]);
-        assert_eq!(found.unresolved_task_sites, 1);
-        assert_eq!(found.unresolved_child_sites, 0);
+        assert_eq!(unnamed(&found, "task").len(), 1);
+        assert_eq!(unnamed(&found, "workflow").len(), 0);
     }
 
     #[test]
@@ -1353,7 +1432,7 @@ mod tests {
             ["Settle", "Refund", "Watch"]
         );
         assert_eq!(text(&found.task_targets), Vec::<String>::new());
-        assert_eq!(found.unresolved_task_sites, 0);
+        assert_eq!(unnamed(&found, "task").len(), 0);
     }
 
     #[test]
@@ -1367,7 +1446,7 @@ mod tests {
         };
         assert_eq!(text(&found.task_targets), ["Charge", "Quote", "Fee", "Tax"]);
         assert_eq!(text(&found.inline_targets), ["Quote", "Fee", "Tax"]);
-        assert_eq!(found.unresolved_task_sites, 1);
+        assert_eq!(unnamed(&found, "task").len(), 1);
     }
 
     #[test]
@@ -1384,8 +1463,8 @@ mod tests {
             .collect();
         assert_eq!(tasks, ["Charge"]);
         assert_eq!(children, ["Settle"]);
-        assert_eq!(found.unresolved_task_sites, 1);
-        assert_eq!(found.unresolved_child_sites, 1);
+        assert_eq!(unnamed(&found, "task").len(), 1);
+        assert_eq!(unnamed(&found, "workflow").len(), 1);
     }
 
     #[test]
@@ -1402,8 +1481,8 @@ mod tests {
             .collect();
         assert_eq!(tasks, ["Charge"]);
         assert_eq!(children, ["Settle"]);
-        assert_eq!(found.unresolved_task_sites, 1);
-        assert_eq!(found.unresolved_child_sites, 0);
+        assert_eq!(unnamed(&found, "task").len(), 1);
+        assert_eq!(unnamed(&found, "workflow").len(), 0);
     }
 
     #[test]
@@ -1440,7 +1519,7 @@ mod tests {
         (
             text(&found.task_targets),
             text(&found.child_targets),
-            found.unresolved_task_sites + found.unresolved_child_sites,
+            found.unnamed_calls.len(),
         )
     }
 
@@ -1500,9 +1579,41 @@ mod tests {
             ImplKind::DurableFunction,
             "{ ctx.sleep(d).await; ctx.now().await; }",
         );
-        assert_eq!(only_methods.context_passed_on, 0);
+        assert!(only_methods.passed_on.is_empty());
         let passed = scan(ImplKind::DurableFunction, "{ helper(&ctx).await; }");
-        assert_eq!(passed.context_passed_on, 1);
+        assert_eq!(passed.passed_on.len(), 1);
+    }
+
+    #[test]
+    fn a_node_target_is_the_call_in_the_second_argument_of_a_builder_method() {
+        let found = scan(
+            ImplKind::Graph,
+            "{ let a = ctx.task(\"a\", Fetch::call(i)); let sum = Total::call(i); let b = if x { ctx.task(format!(\"b{}\", 1), sum) } else { ctx.task_after(\"b\", sum, AllOf::new()) }; ctx.child_after_with_end_hooks(\"c\", Settle::call(i).retention(r), join, hooks); ctx.sleep(\"d\", pick(i)); other.task(\"e\", pick(i)); }",
+        );
+        let text = |targets: &[TokenStream]| -> Vec<String> {
+            targets.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(text(&found.task_targets), ["Fetch", "Total", "Total"]);
+        assert_eq!(text(&found.child_targets), ["Settle"]);
+        assert!(found.unnamed_calls.is_empty(), "{:?}", found.unnamed_calls);
+        assert!(found.passed_on.is_empty());
+    }
+
+    #[test]
+    fn a_node_call_with_another_argument_is_an_unnamed_call_of_its_kind() {
+        let found = scan(
+            ImplKind::Graph,
+            "{ ctx.task(\"a\", pick(i)); ctx.child(\"b\", held.call, i); ctx.task_after(id); }",
+        );
+        assert!(found.task_targets.is_empty() && found.child_targets.is_empty());
+        assert_eq!(unnamed(&found, "task"), ["task", "task_after"]);
+        assert_eq!(unnamed(&found, "workflow"), ["child"]);
+    }
+
+    #[test]
+    fn a_node_method_name_on_the_context_of_a_durable_body_names_no_target() {
+        let found = scan(ImplKind::DurableFunction, "{ ctx.task(\"a\", pick(i)); }");
+        assert!(found.unnamed_calls.is_empty());
     }
 
     #[test]

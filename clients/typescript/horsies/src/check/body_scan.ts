@@ -1,5 +1,6 @@
-// The body scan of the TypeScript client: it reads the source text of a durable body, of a `record` compute or of a
-// graph builder (`Function.prototype.toString()`), and lists the findings of the floor lists of `body_rules.ts`.
+// The body scan of the TypeScript client: it reads the source text of a durable body, of a `record` compute, of a graph
+// builder or of a task body (`Function.prototype.toString()`), and lists the findings of the floor lists of
+// `body_rules.ts` and the calls of the first parameter: the context, the builder or the attempt.
 //
 // The module is pure. It does no I/O and holds no state. The parser is a parameter: the caller gives a function that
 // parses JavaScript text to an ESTree `Program` with locations. (The production parser of the design is the native
@@ -14,11 +15,13 @@ import {
   BODY_SCAN_SOURCE_MAXIMUM_BYTES,
   BUILDER_RULES,
   DURABLE_BODY_RULES,
+  isNodeMethod,
   isTargetMethod,
   RECORD_IO_RULES,
   TARGET_METHODS,
   type BodyFindingCode,
   isSendMethod,
+  type NodeMethod,
   type PathRule,
   type SendMethod,
   type SiteForm,
@@ -37,8 +40,9 @@ export type ParseProgram = (source: string) => AstNode;
 /** What the scan reads: the source text and the kind of body. */
 export interface BodyScanInput {
   readonly source: string;
-  /** `DURABLE_BODY`: a durable function body. `GRAPH_BUILDER`: the `build` method of a graph. */
-  readonly bodyKind: "DURABLE_BODY" | "GRAPH_BUILDER";
+  /** `DURABLE_BODY`: a durable function body. `GRAPH_BUILDER`: the `build` method of a graph. `TASK_BODY`: the body of a
+   * task, which has no floor list. */
+  readonly bodyKind: "DURABLE_BODY" | "GRAPH_BUILDER" | "TASK_BODY";
 }
 
 /** Where a finding is, in the source text of the body (line from 1, column from 0). */
@@ -62,7 +66,7 @@ export interface UnreadableBody {
   readonly detail: string;
 }
 
-/** What the first argument of a step or child call is. */
+/** What the argument that names the target of a call is. */
 export type CallTarget =
   /** A path of names that the body does not set (`sendEmail`, `tasks.sendEmail`). */
   | { readonly kind: "PATH"; readonly path: string }
@@ -71,9 +75,10 @@ export type CallTarget =
   /** No argument, or an expression that is no path of names. */
   | { readonly kind: "EXPRESSION" };
 
-/** A context call that names a step target by its first argument. */
+/** A call of the context that names a step target by its first argument, or a call of the builder that names the target
+ * of its node by its second one. */
 export interface ContextTargetCall {
-  readonly method: TargetMethod;
+  readonly method: TargetMethod | NodeMethod;
   readonly target: CallTarget;
   readonly position: SourcePosition;
 }
@@ -97,7 +102,8 @@ const OBSERVING_METHODS: ReadonlySet<string> = new Set(["state", "published"]);
 /** A member of `ChangeOf`, which waits for a change of another run: `ChangeOf.end`, `horsies.ChangeOf.published`. */
 const CHANGE_OF_MEMBER = /(?:^|\.)ChangeOf\.\w+$/u;
 
-/** The context calls of the body that the core scan facts are made from. */
+/** The calls of the first parameter that the core scan facts are made from: the context of a durable body, the builder of a
+ * graph, or the attempt of a task. */
 export interface BodyCallFacts {
   readonly stepCalls: readonly ContextTargetCall[];
   readonly inlineStepCalls: readonly ContextTargetCall[];
@@ -106,10 +112,14 @@ export interface BodyCallFacts {
   /** The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf.end(..)`), by the
    * text of the called member. */
   readonly observingCalls: readonly string[];
+  /** The calls of a graph builder that make a node with a target. */
+  readonly nodeCalls: readonly ContextTargetCall[];
+  /** The members of the first parameter that the body names (`stopRequest` of `attempt.stopRequest()`), once each. */
+  readonly memberNames: ReadonlySet<string>;
   /**
    * `METHOD_CALLS_ONLY`: the context name appears only as the object of a member (`ctx.runStep(..)`, `ctx.run`), so the
    * context calls above are every call of the body. `PASSED_ON`: it appears in another place (an argument, an
-   * assignment, a computed member, a destructured parameter), or a step or child method is taken without a call
+   * assignment, a computed member, a destructured parameter), or a method that names a target is taken without a call
    * (`const run = ctx.runStep`), so a call that the scan cannot see may exist.
    */
   readonly contextUse: "METHOD_CALLS_ONLY" | "PASSED_ON";
@@ -207,6 +217,37 @@ function callTargetOf(argument: AstNode | undefined, namesOfBody: ReadonlySet<st
   }
 
   return { kind: namesOfBody.has(headOf(path)) ? "SET_IN_BODY" : "PATH", path };
+}
+
+/** What the argument at `position` is as the target of a call. After a spread argument, no position is known. Pure. */
+function targetArgument(args: readonly AstNode[], position: number, namesOfBody: ReadonlySet<string>): CallTarget {
+  const isKnown = !args.slice(0, position + 1).some((argument) => argument.type === "SpreadElement");
+
+  return callTargetOf(isKnown ? args[position] : undefined, namesOfBody);
+}
+
+/** The floor lists of a kind of body. Pure. */
+function rulesOf(bodyKind: BodyScanInput["bodyKind"]): typeof DURABLE_BODY_RULES {
+  switch (bodyKind) {
+    case "DURABLE_BODY":
+      return DURABLE_BODY_RULES;
+    case "GRAPH_BUILDER":
+      return BUILDER_RULES;
+    case "TASK_BODY":
+      return [];
+  }
+}
+
+/** Whether the scan of a kind of body reads the method from its calls, so that the method as a value hides calls. Pure. */
+function isReadByItsCall(bodyKind: BodyScanInput["bodyKind"], name: string): boolean {
+  switch (bodyKind) {
+    case "DURABLE_BODY":
+      return isTargetMethod(name);
+    case "GRAPH_BUILDER":
+      return isNodeMethod(name);
+    case "TASK_BODY":
+      return false;
+  }
 }
 
 /** The patch that the first argument of a `patchApplies` call gives. Pure. */
@@ -450,13 +491,15 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const declared = declaredNames(parsed.fn);
   const params = nodesOf(field(parsed.fn, "params"));
   const contextName = firstParameterName(parsed.fn);
-  const groups = input.bodyKind === "GRAPH_BUILDER" ? BUILDER_RULES : DURABLE_BODY_RULES;
+  const groups = rulesOf(input.bodyKind);
   const findings: BodyFinding[] = [];
   const stepCalls: ContextTargetCall[] = [];
   const inlineStepCalls: ContextTargetCall[] = [];
   const sendCalls: ContextSendCall[] = [];
   const askedPatches: AskedPatch[] = [];
   const observingCalls: string[] = [];
+  const nodeCalls: ContextTargetCall[] = [];
+  const memberNames = new Set<string>();
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
   const callees = new WeakSet<AstNode>();
@@ -501,6 +544,12 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
       return visitContextCall(frame, path);
     }
 
+    if (isContextCall && input.bodyKind === "GRAPH_BUILDER") {
+      visitBuilderCall(node, path);
+
+      return undefined;
+    }
+
     if (declared.names.has(head)) {
       return undefined;
     }
@@ -516,6 +565,16 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     }
 
     return undefined;
+  };
+
+  const visitBuilderCall = (node: AstNode, path: string): void => {
+    const method = path.slice(path.indexOf(".") + 1);
+
+    if (isNodeMethod(method)) {
+      const target = targetArgument(nodesOf(field(node, "arguments")), 1, declared.names);
+
+      nodeCalls.push({ method, target, position: positionOf(node, parsed.shift) });
+    }
   };
 
   const visitContextCall = (frame: Frame, path: string): readonly Frame[] | undefined => {
@@ -556,12 +615,13 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     return frames;
   };
 
-  /** Whether the member is a step or child method that is taken as a value: its later calls are not calls of the context. */
+  /** Whether the member is a method that names a target and is taken as a value: its later calls are not calls of the
+   * context or the builder. */
   const takesTargetMethod = (member: AstNode): boolean => {
     const property = field(member, "property");
     const name = isNode(property) ? stringField(property, "name") : undefined;
 
-    return name !== undefined && isTargetMethod(name) && !callees.has(member);
+    return name !== undefined && isReadByItsCall(input.bodyKind, name) && !callees.has(member);
   };
 
   const visitContextName = (node: AstNode): void => {
@@ -570,6 +630,13 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
 
       if (isNode(object)) {
         memberObjects.add(object);
+
+        const property = field(node, "property");
+        const name = isNode(property) ? stringField(property, "name") : undefined;
+
+        if (name !== undefined && contextName !== undefined && pathOf(object) === contextName) {
+          memberNames.add(name);
+        }
       }
     }
 
@@ -613,7 +680,11 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
 
   findings.sort(comparePositions);
 
-  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, contextUse } };
+  return {
+    kind: "SCANNED",
+    findings,
+    facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, nodeCalls, memberNames, contextUse },
+  };
 }
 
 function comparePositions(left: BodyFinding, right: BodyFinding): number {

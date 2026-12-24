@@ -1,15 +1,17 @@
-// The wait targets of a durable function: the definitions whose runs a run of it may wait for.
+// The wait targets of a durable function or a graph: the definitions whose runs a run of it may wait for.
 //
 // A wait target is a promise that the core keeps: a step whose target is not listed is refused at run time, and
 // the cycle check of the run limits reads the listed targets. The list is strictly what the definition declares in
 // `waitsOn` plus the targets that the body scan can name at call sites. An unnameable call, an unreadable body, or a
 // context passed on never expands to every definition in the build; `check` and `create` refuse it with
-// `WAIT_TARGETS_NOT_DECLARED` unless `waitsOn` declares the possible targets. A call that writes a name under which no
+// `WAIT_TARGETS_NOT_DECLARED` unless `waitsOn` declares the possible targets. Beside a `waitsOn`, each such call is the
+// finding `WAIT_TARGET_NOT_NAMED`: the check cannot compare it with the list. A call that writes a name under which no
 // definition is listed is `STEP_CALL_NOT_IN_DEFINITIONS`.
 
-import { TARGET_METHODS, type TargetMethod } from "../check/body_rules.ts";
+import { targetKindOf, type TargetMethod } from "../check/body_rules.ts";
 import type { ContextTargetCall } from "../check/body_scan.ts";
 import { declarationReader, NOT_KNOWN, type Declaration, type ReadSource } from "../check/declared_names.ts";
+import { positionInBody } from "../check/host_problems.ts";
 import type { SourceSite } from "./caller_site.ts";
 
 export interface WaitTargetDto {
@@ -30,7 +32,7 @@ export interface TargetCandidates {
   readonly workflows: readonly TargetCandidate[];
 }
 
-/** What the scan of the body saw. */
+/** What the scan of the body or of the builder saw. */
 export type SeenCallSites =
   | {
       readonly kind: "SCANNED";
@@ -143,13 +145,13 @@ function targetsOfScannedCalls(
   candidates: TargetCandidates,
 ): WaitTargetDto[] {
   return calls.flatMap((call): WaitTargetDto[] => {
-    const kind = TARGET_METHODS[call.method].target;
+    const kind = targetKindOf(call.method);
 
     return targetsOf(kind, matchCall(candidatesOf(kind, candidates), call));
   });
 }
 
-/** The step and child targets that the scanned call sites name, once each. Pure. */
+/** The step, child and node targets that the scanned call sites name, once each. Pure. */
 export function namedStepTargets(sites: SeenCallSites, candidates: TargetCandidates): WaitTargetDto[] {
   switch (sites.kind) {
     case "NOT_SCANNED":
@@ -179,36 +181,87 @@ export function inlineStepTasks(sites: SeenCallSites, candidates: TargetCandidat
 /** The word for a definition of each kind in a text for its author. */
 const WORD_OF_KIND: Readonly<Record<WaitTargetDto["kind"], string>> = { TASK: "task", WORKFLOW: "workflow" };
 
+/** The word for the scanned function in a text for its author: the body of a durable function, or the builder of a graph. */
+export type ScannedFunction = "body" | "builder";
+
+/** The word for the first parameter of the scanned function. */
+const WORD_OF_PARAMETER: Readonly<Record<ScannedFunction, string>> = { body: "context", builder: "builder object" };
+
+/** The word for the targets of the calls of the scanned function. */
+const WORD_OF_TARGETS: Readonly<Record<ScannedFunction, string>> = { body: "step and child targets", builder: "node targets" };
+
 /** Why the scan cannot tell which definition of the kind `of` the call names, and what the author can do. Pure. */
-function unnamedTargetReason(call: ContextTargetCall, of: WaitTargetDto["kind"]): string {
+function unnamedTargetReason(call: ContextTargetCall, of: WaitTargetDto["kind"], word: ScannedFunction): string {
   const { target } = call;
   const kind = WORD_OF_KIND[of];
 
   switch (target.kind) {
     case "EXPRESSION":
-      return `the body calls ${call.method} with an expression that names no ${kind}; name the ${kind} at the call or declare the possible targets in waitsOn`;
+      return `the ${word} calls ${call.method} with an expression that names no ${kind}; name the ${kind} at the call or declare the possible targets in waitsOn`;
     case "SET_IN_BODY":
-      return `the body calls ${call.method} with \`${target.path}\`, a name that the body sets itself, so the scan cannot tell which ${kind} it holds; name the ${kind} at the call or declare the possible targets in waitsOn`;
+      return `the ${word} calls ${call.method} with \`${target.path}\`, a name that the ${word} sets itself, so the scan cannot tell which ${kind} it holds; name the ${kind} at the call or declare the possible targets in waitsOn`;
     case "PATH":
-      return `the body calls ${call.method} with \`${target.path}\`, and no listed ${kind} is declared under that name; list the ${kind} in the definitions and call it by the name of its declaration, or declare the possible targets in waitsOn`;
+      return `the ${word} calls ${call.method} with \`${target.path}\`, and no listed ${kind} is declared under that name; list the ${kind} in the definitions and call it by the name of its declaration, or declare the possible targets in waitsOn`;
   }
 }
 
-/** Why a body has a step or child target that is not in its step definitions. */
+/** Why a body or a builder has a target that is not in its step definitions. */
 export type UnresolvedTarget =
   /** The call writes a name, and no listed definition has it. `target` holds the name as the body writes it. */
   | { readonly kind: "NOT_LISTED"; readonly target: WaitTargetDto; readonly reason: string }
   /** The scan cannot tell which definition the body calls. */
   | { readonly kind: "NOT_NAMED"; readonly reason: string };
 
-/** Each step or child target of the body that no listed definition answers, in the order of the calls. Pure. */
-export function unresolvedTargets(sites: SeenCallSites, candidates: TargetCandidates): readonly UnresolvedTarget[] {
+/** The calls whose target no listed definition answers, in the order of the calls. Pure. */
+function unansweredCalls(calls: readonly ContextTargetCall[], candidates: TargetCandidates): readonly ContextTargetCall[] {
+  return calls.filter((call) => matchCall(candidatesOf(targetKindOf(call.method), candidates), call).length === 0);
+}
+
+/**
+ * The texts of `WAIT_TARGET_NOT_NAMED` for a scanned function that declares `waitsOn`: one for each call whose target the
+ * scan cannot name, and one when the function passes its first parameter on. None for a source that was not scanned: its
+ * own finding names the cause. Pure.
+ */
+export function unnamedTargetFindings(
+  sites: SeenCallSites,
+  candidates: TargetCandidates,
+  word: ScannedFunction,
+): readonly string[] {
+  switch (sites.kind) {
+    case "NOT_SCANNED":
+      return [];
+    case "SCANNED": {
+      const passedOn =
+        sites.contextUse === "PASSED_ON"
+          ? [
+              `the ${word} gives its ${WORD_OF_PARAMETER[word]} to code that the check does not read; waitsOn must list each task and workflow that this code can call, or the run is quarantined`,
+            ]
+          : [];
+
+      const calls = unansweredCalls(sites.calls, candidates).map((call) => {
+        const kind = WORD_OF_KIND[targetKindOf(call.method)];
+        const written = call.target.kind === "EXPRESSION" ? "..." : call.target.path;
+
+        return `the ${word} calls ${call.method}(${written}) at ${positionInBody(call.position)}, and the check cannot name the ${kind}; waitsOn must list each ${kind} that this call can have, or the run is quarantined`;
+      });
+
+      return [...passedOn, ...calls];
+    }
+  }
+}
+
+/** Each step, child or node target that no listed definition answers, in the order of the calls. Pure. */
+export function unresolvedTargets(
+  sites: SeenCallSites,
+  candidates: TargetCandidates,
+  word: ScannedFunction = "body",
+): readonly UnresolvedTarget[] {
   switch (sites.kind) {
     case "NOT_SCANNED":
       return [
         {
           kind: "NOT_NAMED",
-          reason: "the body could not be scanned, so its step and child targets cannot be named; declare the possible targets in waitsOn",
+          reason: `the ${word} could not be scanned, so its ${WORD_OF_TARGETS[word]} cannot be named; declare the possible targets in waitsOn`,
         },
       ];
     case "SCANNED": {
@@ -216,26 +269,21 @@ export function unresolvedTargets(sites: SeenCallSites, candidates: TargetCandid
         return [
           {
             kind: "NOT_NAMED",
-            reason: "the body passes its context on, so its step and child targets cannot be named; declare the possible targets in waitsOn",
+            reason: `the ${word} passes its ${WORD_OF_PARAMETER[word]} on, so its ${WORD_OF_TARGETS[word]} cannot be named; declare the possible targets in waitsOn`,
           },
         ];
       }
 
-      return sites.calls.flatMap((call): UnresolvedTarget[] => {
-        const kind = TARGET_METHODS[call.method].target;
-
-        if (matchCall(candidatesOf(kind, candidates), call).length > 0) {
-          return [];
-        }
-
-        const reason = unnamedTargetReason(call, kind);
+      return unansweredCalls(sites.calls, candidates).map((call): UnresolvedTarget => {
+        const kind = targetKindOf(call.method);
+        const reason = unnamedTargetReason(call, kind, word);
 
         switch (call.target.kind) {
           case "PATH":
-            return [{ kind: "NOT_LISTED", target: { kind, name: call.target.path }, reason }];
+            return { kind: "NOT_LISTED", target: { kind, name: call.target.path }, reason };
           case "EXPRESSION":
           case "SET_IN_BODY":
-            return [{ kind: "NOT_NAMED", reason }];
+            return { kind: "NOT_NAMED", reason };
         }
       });
     }

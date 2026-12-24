@@ -1,5 +1,6 @@
 """`WAIT_TARGETS_NOT_DECLARED`: an unnameable step or child call in a durable body is refused at check unless
-`waits_on` declares the possible targets, and the version's wait edges stay stable when an unrelated task is added."""
+`waits_on` declares the possible targets, and the version's wait edges stay stable when an unrelated task is added. With a
+`waits_on`, each such call is a finding (`WAIT_TARGET_NOT_NAMED`)."""
 
 from __future__ import annotations
 
@@ -136,10 +137,34 @@ def test_unnameable_child_call_without_waits_on_is_refused() -> None:
 def test_unnameable_call_with_waits_on_passes_with_stable_edges() -> None:
     base = horsies.Definitions(tasks=(_target_task,), workflows=(_declared_step,))
     with_extra = horsies.Definitions(tasks=(_target_task, _unrelated_task), workflows=(_declared_step,))
-    assert isinstance(horsies.check(base), horsies.Ok)
-    assert isinstance(horsies.check(with_extra), horsies.Ok)
+    for definitions in (base, with_extra):
+        checked = horsies.check(definitions)
+        assert isinstance(checked, horsies.Ok), checked
+        (finding,) = checked.value.findings
+        assert (finding.code, finding.severity) == (horsies.CheckProblemCode.WAIT_TARGET_NOT_NAMED, 'FINDING')
+        assert 'ctx.run_step(picked)' in finding.detail, finding.detail
     assert _step_edges(base, 'wt_py_declared_step') == [{'kind': 'TASK', 'name': 'wt_py_target_task'}]
     assert _step_edges(with_extra, 'wt_py_declared_step') == [{'kind': 'TASK', 'name': 'wt_py_target_task'}]
+
+
+@horsies.durable_function(
+    'wt_py_named_step',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=_QUEUE,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(1),
+    waits_on=(_unrelated_task,),
+)
+async def _named_step(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+    res = await ctx.run_step(_target_task, x)
+    return horsies.Ok(res.value if isinstance(res, horsies.Completed) else -1)
+
+
+def test_a_body_that_names_each_target_has_no_finding_beside_a_waits_on() -> None:
+    checked = horsies.check(horsies.Definitions(tasks=(_target_task, _unrelated_task), workflows=(_named_step,)))
+    assert isinstance(checked, horsies.Ok), checked
+    assert checked.value.findings == ()
 
 
 # --- A body that observes a run: a read of it, or a wait for its change
@@ -157,7 +182,7 @@ async def _reads_a_run(
 async def _waits_for_an_end(
     ctx: horsies.AsyncWorkflowContext, run: horsies.DurableRunRef[int, int, Never]
 ) -> horsies.WorkflowResult[int]:
-    horsies.ignore(await ctx.wait_first(horsies.ChangeOf.end(run), until=timedelta(minutes=1)))
+    await ctx.wait_first(horsies.ChangeOf.end(run), until=timedelta(minutes=1))
     return horsies.Ok(1)
 
 
@@ -167,7 +192,7 @@ async def _waits_for_an_end(
 async def _waits_for_a_declared_end(
     ctx: horsies.AsyncWorkflowContext, run: horsies.DurableRunRef[int, int, Never]
 ) -> horsies.WorkflowResult[int]:
-    horsies.ignore(await ctx.wait_first(horsies.ChangeOf.end(run), until=timedelta(minutes=1)))
+    await ctx.wait_first(horsies.ChangeOf.end(run), until=timedelta(minutes=1))
     return horsies.Ok(1)
 
 
@@ -177,7 +202,7 @@ async def _waits_for_a_declared_end(
 async def _waits_for_a_run_that_is_not_listed(
     ctx: horsies.AsyncWorkflowContext, run: horsies.TaskRunId
 ) -> horsies.WorkflowResult[int]:
-    horsies.ignore(await ctx.wait_first(horsies.ChangeOf.end(_target_task.ref(run)), until=timedelta(minutes=1)))
+    await ctx.wait_first(horsies.ChangeOf.end(_target_task.ref(run)), until=timedelta(minutes=1))
     return horsies.Ok(1)
 
 

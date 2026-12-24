@@ -5327,7 +5327,10 @@ export type CheckProblemCode =
   | "SCHEDULE_LIMIT_KEY_INVALID"
   | "WAIT_TARGETS_NOT_DECLARED"
   | "NAME_TEXT_INVALID"
-  | "ERROR_DATA_MEMBER_RESERVED";
+  | "ERROR_DATA_MEMBER_RESERVED"
+  | "ENDED_NODE_REQUIRED_BY_END_JOIN"
+  | "WAIT_TARGET_NOT_NAMED"
+  | "STOP_REQUEST_NOT_READ";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
@@ -5377,7 +5380,8 @@ export interface DefinitionDefaults {
   readonly used: readonly [UsedDefault, ...UsedDefault[]];
 }
 /** `check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
- * not read (for example a body with no source) and an outcome that a body drops.
+ * not read (for example a body with no source), a target that the check cannot name beside a `waitsOn`, and a stop
+ * request that a body does not ask for.
  * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
  * the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`. */
 export interface CheckPassed {
