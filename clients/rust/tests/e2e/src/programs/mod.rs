@@ -137,6 +137,7 @@ pub mod queue_places;
 pub mod queue_wakes;
 pub mod queues;
 pub mod quotes;
+pub mod raced_waits;
 pub mod records;
 pub mod recovery_bound;
 pub mod recovery_chain;
@@ -290,6 +291,10 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::Repricing => (
             repricing::definitions(selection.mode),
             repricing::worker(selection.mode),
+        ),
+        Program::RacedWaits => (
+            raced_waits::definitions(selection.mode),
+            raced_waits::worker(selection.mode),
         ),
         Program::MemberPlaces => (member_places::definitions(), member_places::worker()),
         Program::RetryRoute => (retry_route::definitions(), retry_route::worker()),
