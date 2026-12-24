@@ -19,12 +19,16 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::step_ends::{write_step_ends_in, StepEnd};
+use super::step_ends::{end_step_rows_sql, write_step_ends_in, StepEnd, END_STEP_ROWS};
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::{CancelCause, EndingTaskPolicy, WorkflowEventKind};
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::test_support::queue_plans::{
+    assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of, plan_in_a_core_session,
+    whole_relation_reads,
+};
 use crate::test_support::{test_deadline, LogCapture};
 use crate::workflow_engine::durable::waits::{WaitAllAnswer, WaitMember, WaitUntil};
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
@@ -69,12 +73,12 @@ async fn harness() -> GraphTestHarness {
     h
 }
 
-/// Runs the due wake-up of `workflow` with `body`, and counts its statements.
-async fn counted_turn<F>(
+/// Runs the due wake-up of `workflow` with `body`, and keeps its statement log.
+async fn logged_turn<F>(
     h: &GraphTestHarness,
     workflow: &str,
     body: F,
-) -> (DurableTurnOutcome, Statements)
+) -> (DurableTurnOutcome, LogCapture)
 where
     F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
 {
@@ -98,13 +102,26 @@ where
         .expect("the wake-up")
     };
     assert_eq!(capture.events_past_bound(), 0, "the capture holds them all");
+    (report.outcome, capture)
+}
+
+/// Runs the due wake-up of `workflow` with `body`, and counts its statements.
+async fn counted_turn<F>(
+    h: &GraphTestHarness,
+    workflow: &str,
+    body: F,
+) -> (DurableTurnOutcome, Statements)
+where
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+{
+    let (outcome, capture) = logged_turn(h, workflow, body).await;
     let mut statements = Statements::new();
     for event in capture.events() {
         if let Some(name) = event.field("statement") {
             *statements.entry(name.to_owned()).or_default() += 1;
         }
     }
-    (report.outcome, statements)
+    (outcome, statements)
 }
 
 /// The statements that no end batch runs.
@@ -458,4 +475,172 @@ async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
         matches!(&written, Err(BrokerError::ReadContract(breach)) if breach.subject().contains("[7]")),
         "{written:?}"
     );
+}
+
+/// The runs of the tests that count the prepares of the statements of a queued
+/// step: more than the connections of the pool of the harness.
+const RUNS_OF_ONE_LEAF: usize = 20;
+
+/// The update of the ended steps names the steps leaf of its run, and a
+/// connection holds it prepared for the leaf. Many runs on one leaf prepare it
+/// at least once and at most once for each connection of the pool: not once
+/// for each wake-up.
+#[tokio::test]
+async fn the_update_of_the_ended_steps_is_prepared_once_for_a_connection_and_a_leaf() {
+    let h = harness().await;
+    for _run in 0..RUNS_OF_ONE_LEAF {
+        let _run_id = h.start_graph(PARENT, 1, b"{}").await;
+        let _started = counted_turn(&h, PARENT, waits_for_tasks(1)).await;
+        end_tasks(&h, 1).await;
+        let (outcome, statements) = counted_turn(&h, PARENT, waits_for_tasks(1)).await;
+        assert!(
+            matches!(outcome, DurableTurnOutcome::Completed { .. }),
+            "{outcome:?}"
+        );
+        assert!(
+            statements.contains_key(END_STEP_ROWS),
+            "the wake-up wrote no end of a step: {statements:?}"
+        );
+    }
+    let connections = h.pool.status().max_size;
+    assert!(
+        connections < RUNS_OF_ONE_LEAF,
+        "the test has more runs than {connections} prepares can explain"
+    );
+    let prepared = h.pool.leaf_statements_prepared_of(END_STEP_ROWS);
+    let most = u64::try_from(connections).expect("the size of the pool fits u64");
+    assert!(
+        (1..=most).contains(&prepared),
+        "{prepared} prepares for {RUNS_OF_ONE_LEAF} runs on at most {connections} connections"
+    );
+}
+
+/// The statements that the wake-ups of a run with a queued step send, and that a
+/// connection holds prepared for the leaves of the run. The first wake-up stores the
+/// step limit of the segment and writes the step: its row, and one more open step on
+/// the run. The second wake-up writes the counters of the run with the end of the
+/// step. Both read the steps of the segment.
+const HELD_STATEMENTS_OF_A_QUEUED_STEP: [&str; 5] = [
+    "durable_phase1_store_segment_step_limit",
+    "durable_insert_queued_task_step",
+    "durable_task_bump_open_steps",
+    "durable_load_active_segment_steps",
+    "durable_phase1_update_run_counters",
+];
+
+/// The wake-ups of many runs on one leaf, each run with one queued step, prepare
+/// each held statement at least once and at most once for each connection of the
+/// pool: not once for each run.
+#[tokio::test]
+async fn the_statements_of_a_queued_step_are_prepared_once_for_a_connection_and_a_leaf() {
+    let h = harness().await;
+    for _run in 0..RUNS_OF_ONE_LEAF {
+        let _run_id = h.start_graph(PARENT, 1, b"{}").await;
+        let _started = counted_turn(&h, PARENT, waits_for_tasks(1)).await;
+        end_tasks(&h, 1).await;
+        let (outcome, _statements) = counted_turn(&h, PARENT, waits_for_tasks(1)).await;
+        assert!(
+            matches!(outcome, DurableTurnOutcome::Completed { .. }),
+            "{outcome:?}"
+        );
+    }
+    let connections = h.pool.status().max_size;
+    assert!(
+        connections < RUNS_OF_ONE_LEAF,
+        "the test has more runs than {connections} prepares can explain"
+    );
+    let most = u64::try_from(connections).expect("the size of the pool fits u64");
+    for statement in HELD_STATEMENTS_OF_A_QUEUED_STEP {
+        let prepared = h.pool.leaf_statements_prepared_of(statement);
+        assert!(
+            (1..=most).contains(&prepared),
+            "{statement}: {prepared} prepares for {RUNS_OF_ONE_LEAF} runs on at most \
+             {connections} connections"
+        );
+    }
+}
+
+/// A connection keeps the plan that the server made at the first use of a held
+/// statement: perhaps for leaves with no row. The plan for any values of each held
+/// statement of a queued step reads no leaf of the run as a whole.
+#[tokio::test]
+async fn the_kept_plans_of_the_statements_of_a_queued_step_read_no_leaf_as_a_whole() {
+    let h = harness().await;
+    let run = h.start_graph(PARENT, 1, b"{}").await;
+    let [limit, insert, bump, steps, counters] = HELD_STATEMENTS_OF_A_QUEUED_STEP;
+
+    let (_waits, first) = logged_turn(&h, PARENT, waits_for_tasks(1)).await;
+    end_tasks(&h, 1).await;
+    let (_ended, second) = logged_turn(&h, PARENT, waits_for_tasks(1)).await;
+
+    let mut texts = logged_texts_of(&first, &[limit, insert, bump, steps]);
+    texts.extend(logged_texts_of(&second, &[counters]));
+    let client = h.db.connect().await;
+    assert_no_whole_read_of_a_leaf_of_the_run(&client, run, &texts).await;
+}
+
+/// Checks that the plan of the update of the ended steps of `leaf`, for any
+/// values and under the settings of a kept session, reads the leaf and never
+/// reads the whole of it.
+async fn assert_the_update_of_ended_steps_reads_no_whole_leaf(
+    client: &tokio_postgres::Client,
+    leaf: &str,
+    state: &str,
+) {
+    let plan = plan_in_a_core_session(client, &end_step_rows_sql(leaf)).await;
+    assert!(
+        plan.iter().any(|line| line.contains(leaf)),
+        "{state}: the plan does not name the leaf: {plan:#?}"
+    );
+    let whole: Vec<&str> = whole_relation_reads(&plan)
+        .into_iter()
+        .filter(|line| line.contains(leaf))
+        .collect();
+    assert!(
+        whole.is_empty(),
+        "{state}: the update of the ended steps reads a whole leaf {whole:?}: {plan:#?}"
+    );
+}
+
+/// The count of the rows of the steps leaf `leaf`.
+async fn steps_in(client: &tokio_postgres::Client, leaf: &str) -> i64 {
+    client
+        .query_one(&format!("SELECT count(*) FROM horsies.{leaf}"), &[])
+        .await
+        .expect("count the steps of the leaf")
+        .get(0)
+}
+
+/// A connection holds the update of the ended steps prepared for a steps leaf,
+/// and the server can keep the plan that it made for an empty leaf. The plan
+/// for any values reads no leaf as a whole: an empty leaf with no statistics,
+/// and a grown leaf with statistics.
+///
+/// The steps leaf of a run differs from the leaf of its row only in the name
+/// of its table, and it is empty until the code of the run starts a step.
+#[tokio::test]
+async fn the_kept_plan_of_the_update_of_the_ended_steps_reads_no_leaf_as_a_whole() {
+    let h = harness().await;
+    let client = h.db.connect().await;
+    let run = h.start_graph(PARENT, 1, b"{}").await;
+    let leaf = h
+        .run_leaf_of(run)
+        .await
+        .replace("horsies_workflow_runs", "horsies_workflow_run_steps");
+    assert_eq!(steps_in(&client, &leaf).await, 0, "the run started no step");
+    assert_the_update_of_ended_steps_reads_no_whole_leaf(&client, &leaf, "an empty leaf").await;
+
+    let _started = counted_turn(&h, PARENT, waits_for_tasks(STEPS[2])).await;
+    let grown = steps_in(&client, &leaf).await;
+    assert!(grown > 0, "the wake-up wrote no step into {leaf}");
+    client
+        .batch_execute(&format!("ANALYZE horsies.{leaf}"))
+        .await
+        .expect("the statistics of the leaf");
+    assert_the_update_of_ended_steps_reads_no_whole_leaf(
+        &client,
+        &leaf,
+        "a grown leaf with statistics",
+    )
+    .await;
 }

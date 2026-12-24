@@ -42,8 +42,8 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, one_row, query_in, query_leaf_on, query_on,
-    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, first_row, one_row, query_in, query_leaf_in, query_leaf_on,
+    query_on, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -2573,7 +2573,7 @@ async fn update_group_b_in(
         };
         let (ids, generations, clears) = update_values(&update_items);
         let sql = begin_update_steps_sql(&leaf);
-        let result = query_unnamed_in(
+        let result = query_leaf_in(
             tx,
             log,
             BEGIN_UPDATE_STEPS_STATEMENT,

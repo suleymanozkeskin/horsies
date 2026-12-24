@@ -602,7 +602,7 @@ async fn store_segment_step_limit_in(
          WHERE id = $1 AND retention_class_id = $2",
         cx.leaves.run_leaf
     );
-    execute_unnamed_in(
+    execute_leaf_in(
         tx,
         cx.log,
         "durable_phase1_store_segment_step_limit",
@@ -1869,7 +1869,7 @@ pub(super) async fn write_counters_in(
          WHERE id = $1 AND retention_class_id = $2",
         leaves.run_leaf
     );
-    execute_unnamed_in(
+    execute_leaf_in(
         tx,
         log,
         "durable_phase1_update_run_counters",
