@@ -27,9 +27,12 @@
 //!
 //! A change of the contract is [`ContractChange`]. An added function, table,
 //! view, nullable column or column with a default is not one: an older build
-//! does not read it. Function bodies and comments are not compared.
+//! does not read it. Function bodies and comments are not compared, with one
+//! exception: a table that holds its CHECKs as the rules of a row rule
+//! function (`<table>_row_rules`, `core/baseline/0002_row_rules.sql`) gives
+//! one CHECK item for each rule, with the text of the rule in the function.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use tokio_postgres::Client;
@@ -861,6 +864,12 @@ pub enum ComputeSnapshotError {
     },
     #[error("the catalog read of {subject} returned more than {MAX_CATALOG_ROWS} rows")]
     CatalogTooLarge { subject: &'static str },
+    #[error("the row rule function of the table {table} has {refusals} refusals and {rules} of them were read as rules: its text is not in the form that tools/row-rules/generate.py writes")]
+    RowRulesUnread {
+        table: String,
+        refusals: i64,
+        rules: i64,
+    },
     #[error("the snapshot is invalid: {cause}")]
     Snapshot { cause: SnapshotError },
 }
@@ -967,6 +976,85 @@ const CONSTRAINTS_SQL: &str = "SELECT c.relname::text,
       AND NOT c.relispartition
     LIMIT $1";
 
+/// The rules of the row rule functions of the current schema
+/// (`core/baseline/0002_row_rules.sql`): the table, the name of the
+/// constraint that the refusal of the rule names, the text of the rule, and
+/// the count of the refusals in the source of the function.
+///
+/// A table with a row rule function holds its rules there and has one CHECK
+/// that calls the function, so no constraint of the catalog carries the text
+/// of a rule. A function from which the read takes no rule gives one row
+/// with no name and no text.
+const ROW_RULES_SQL: &str = r"SELECT c.relname::text,
+        r.found[2],
+        r.found[1],
+        (SELECT count(*) FROM regexp_matches(p.prosrc, 'CONSTRAINT = ''[a-z0-9_]+''', 'g'))
+    FROM pg_constraint AS k
+    JOIN pg_class AS c ON c.oid = k.conrelid
+    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    JOIN pg_proc AS p ON p.pronamespace = n.oid AND p.proname = c.relname || '_row_rules'
+    LEFT JOIN LATERAL regexp_matches(
+        p.prosrc,
+        'IF NOT \((.*?)\) THEN\n\s+RAISE EXCEPTION USING ERRCODE = ''check_violation''[^\n]*\n\s+CONSTRAINT = ''([a-z0-9_]+)''',
+        'g') AS r(found) ON true
+    WHERE n.nspname = current_schema()
+      AND k.contype = 'c'
+      AND k.conname = c.relname || '_row_rules'
+      AND NOT c.relispartition
+    LIMIT $1";
+
+/// One row of [`ROW_RULES_SQL`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RowRuleRow {
+    table: String,
+    /// The constraint name of the rule; `None` in the row of a function from
+    /// which the read took no rule.
+    name: Option<String>,
+    /// The text of the rule; `None` with `name`.
+    text: Option<String>,
+    /// The refusals in the source of the row rule function of the table.
+    refusals: i64,
+}
+
+/// The rules of `rows` as CHECK constraints of their tables: a row that
+/// breaks a rule is refused under the name of the constraint of the rule, so
+/// a changed rule is a changed line of the snapshot.
+///
+/// Fails closed with [`ComputeSnapshotError::RowRulesUnread`] for the first
+/// table, by name, whose function has a refusal that the read did not take
+/// as a rule. Pure.
+fn row_rule_items(rows: Vec<RowRuleRow>) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
+    let mut items = Vec::new();
+    // table -> (the refusals of its function, the rules read from it)
+    let mut read: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+    for row in rows {
+        let counts = read.entry(row.table.clone()).or_insert((row.refusals, 0));
+        match (row.name, row.text) {
+            (Some(name), Some(text)) => {
+                counts.1 += 1;
+                items.push(ContractItem::Constraint(ConstraintItem {
+                    table: row.table,
+                    name,
+                    kind: ConstraintKind::Check,
+                    definition: format!("CHECK ({})", single_line(&text)),
+                }));
+            }
+            (None, _) | (Some(_), None) => {}
+        }
+    }
+    let unread = read
+        .into_iter()
+        .find(|(_, (refusals, rules))| refusals != rules || *rules == 0);
+    match unread {
+        Some((table, (refusals, rules))) => Err(ComputeSnapshotError::RowRulesUnread {
+            table,
+            refusals,
+            rules,
+        }),
+        None => Ok(items),
+    }
+}
+
 /// One line of text: runs of white space become one space.
 fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<&str>>().join(" ")
@@ -1071,6 +1159,20 @@ async fn read_constraints(client: &Client) -> Result<Vec<ContractItem>, ComputeS
     Ok(items)
 }
 
+async fn read_row_rules(client: &Client) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
+    const SUBJECT: &str = "row rules";
+    let mut rows = Vec::new();
+    for row in catalog_rows(client, SUBJECT, ROW_RULES_SQL).await? {
+        rows.push(RowRuleRow {
+            table: row_text(&row, 0, SUBJECT)?,
+            name: row_value(&row, 1, SUBJECT)?,
+            text: row_value(&row, 2, SUBJECT)?,
+            refusals: row_value(&row, 3, SUBJECT)?,
+        });
+    }
+    row_rule_items(rows)
+}
+
 /// Reads the rows of `sql` (table, name, definition) as table objects.
 async fn read_table_objects(
     client: &Client,
@@ -1103,8 +1205,8 @@ async fn read_type_attributes(client: &Client) -> Result<Vec<ContractItem>, Comp
 }
 
 /// Reads the functions, columns, composite type attributes, constraints,
-/// unique indexes and triggers of the current schema of the connected
-/// database. It only reads.
+/// rules of the row rule functions, unique indexes and triggers of the
+/// current schema of the connected database. It only reads.
 pub async fn read_catalog_items(
     client: &Client,
 ) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
@@ -1112,6 +1214,7 @@ pub async fn read_catalog_items(
     items.extend(read_columns(client).await?);
     items.extend(read_type_attributes(client).await?);
     items.extend(read_constraints(client).await?);
+    items.extend(read_row_rules(client).await?);
     let indexes = read_table_objects(client, "unique indexes", UNIQUE_INDEXES_SQL).await?;
     items.extend(indexes.into_iter().map(ContractItem::UniqueIndex));
     let triggers = read_table_objects(client, "triggers", TRIGGERS_SQL).await?;

@@ -15,21 +15,17 @@
 -- 4. SAMPLE: per table, 20,000 random rows over every column that a CHECK of the table reads; the AND of all CHECKs of
 -- each form is compared.
 \set ON_ERROR_STOP on
+-- check_proof.checks (the stored CHECKs of a schema) and check_proof.classes (the value classes of a column)
+\ir check_proof_lib.sql
 CREATE SCHEMA ccp;
 SET search_path = rd, ccp;
 
-CREATE FUNCTION ccp.checks(p_schema text) RETURNS TABLE (tbl text, conname text, expr text, conkey smallint[])
-    LANGUAGE sql STABLE AS $$
-    SELECT c.relname::text, k.conname::text, pg_get_expr(k.conbin, k.conrelid), k.conkey
-    FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = p_schema AND k.contype = 'c' AND c.relkind IN ('r', 'p') AND NOT c.relispartition $$;
-
 CREATE TABLE ccp.pairs AS
 SELECT r.tbl, r.conname, r.expr AS er, c.expr AS ec, r.conkey
-FROM ccp.checks('rd') r JOIN ccp.checks('cp') c USING (tbl, conname);
+FROM check_proof.checks('rd') r JOIN check_proof.checks('cp') c USING (tbl, conname);
 
 -- 1. NAMES
-SELECT 'NAMES rd=' || (SELECT count(*) FROM ccp.checks('rd')) || ' cp=' || (SELECT count(*) FROM ccp.checks('cp'))
+SELECT 'NAMES rd=' || (SELECT count(*) FROM check_proof.checks('rd')) || ' cp=' || (SELECT count(*) FROM check_proof.checks('cp'))
        || ' paired=' || (SELECT count(*) FROM ccp.pairs)
        || ' changed=' || (SELECT count(*) FROM ccp.pairs WHERE er <> ec)
        || ' unchanged=' || (SELECT count(*) FROM ccp.pairs WHERE er = ec);
@@ -71,52 +67,7 @@ FROM ccp.pairs WHERE er <> ec;
 SELECT 'TEXTDIFF ' || tbl || '.' || conname || ' readable=' || ccp.normalize(er, ec) || ' compact=' || ec
 FROM ccp.pairs WHERE er <> ec AND ccp.normalize(er, ec) <> replace(ec, 'cp.horsies_', 'horsies_');
 
--- 3. ROWS: the value classes of a column, as text literals (NULL element: SQL NULL)
-CREATE FUNCTION ccp.classes(p_type text, p_expr text) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
-DECLARE
-    v_ints bigint[];
-    v_lo bigint;
-    v_hi bigint;
-BEGIN
-    IF p_type IN ('smallint', 'integer', 'bigint') THEN
-        v_lo := CASE p_type WHEN 'smallint' THEN -32768 WHEN 'integer' THEN -2147483648 ELSE -9223372036854775807 END;
-        v_hi := CASE p_type WHEN 'smallint' THEN 32767 WHEN 'integer' THEN 2147483647 ELSE 9223372036854775807 END;
-        SELECT array_agg(DISTINCT x ORDER BY x) INTO v_ints FROM (
-            SELECT (m[1])::bigint + d AS x
-            FROM regexp_matches(p_expr, '(?:^|[^0-9a-z_.])([0-9]{1,18})(?![0-9])', 'g') AS m, (VALUES (-1), (0), (1)) dd(d)
-            UNION SELECT 0) s;
-        RETURN ARRAY[NULL::text] || ARRAY(SELECT x::text FROM unnest(v_ints) x WHERE x BETWEEN v_lo AND v_hi);
-    ELSIF p_type = 'timestamp with time zone' THEN
-        RETURN ARRAY[NULL, '2026-12-07 11:00:00+00', '2026-12-07 12:00:00+00', '2026-12-07 13:00:00+00'];
-    ELSIF p_type = 'uuid' THEN
-        RETURN ARRAY[NULL, '019af000-0000-7000-8000-000000000001', '019af000-0000-7000-8000-000000000002'];
-    ELSIF p_type = 'interval' THEN
-        RETURN ARRAY[NULL, '-00:00:01', '00:00:00', '00:00:01', '1 day', '1 day 00:00:01', '30 days',
-                     '30 days 00:00:01', '365 days', '366 days'];
-    ELSIF p_type = 'boolean' THEN
-        RETURN ARRAY[NULL, 'true', 'false'];
-    ELSIF p_type = 'text' OR p_type LIKE 'character%' THEN
-        RETURN ARRAY[NULL, '', 'a', 'ab_c.d-1', repeat('x', 300)];
-    ELSIF p_type = 'bytea' THEN
-        RETURN ARRAY[NULL, '\x', '\x00', '\x' || repeat('ab', 300)];
-    ELSIF p_type IN ('smallint[]', 'integer[]', 'bigint[]') THEN
-        -- a two-dimensional value makes the operator <@ raise an error (equal in both forms, but it stops the count):
-        -- it is left out of the classes of a CHECK that uses <@
-        IF strpos(p_expr, '<@') > 0 THEN
-            RETURN ARRAY[NULL, '{}', '{1}', '{1,2,3}', '{0}', '{4,11}', '{1,NULL}', '[0:0]={1}'];
-        END IF;
-        RETURN ARRAY[NULL, '{}', '{1}', '{1,2,3}', '{0}', '{4,11}', '{1,NULL}', '{{1},{2}}', '[0:0]={1}'];
-    ELSIF p_type = 'uuid[]' THEN
-        RETURN ARRAY[NULL, '{}', '{019af000-0000-7000-8000-000000000001}',
-                     '{019af000-0000-7000-8000-000000000001,019af000-0000-7000-8000-000000000002,NULL}'];
-    ELSIF p_type = 'timestamp with time zone[]' THEN
-        RETURN ARRAY[NULL, '{}', '{"2026-12-07 12:00:00+00"}', '{"2026-12-07 12:00:00+00",NULL}'];
-    ELSIF p_type IN ('bytea[]', 'text[]') THEN
-        RETURN ARRAY[NULL, '{}', '{a}', '{a,NULL}', '{' || repeat('x', 1100) || '}'];
-    END IF;
-    RAISE EXCEPTION 'ccp.classes: no classes for type %', p_type;
-END $$;
-
+-- 3. ROWS
 -- one CHECK: the rows over its columns, the readable and the compact result of each row
 CREATE FUNCTION ccp.prove(p_tbl text, p_conname text, p_er text, p_ec text, p_conkey smallint[], p_cap integer)
     RETURNS text LANGUAGE plpgsql AS $$
@@ -133,18 +84,18 @@ BEGIN
     INSERT INTO ccp_cols
     SELECT row_number() OVER (ORDER BY attnum), attname::text, format_type(atttypid, atttypmod)
     FROM pg_attribute WHERE attrelid = ('rd.' || p_tbl)::regclass AND attnum = ANY (p_conkey);
-    SELECT count(*), exp(sum(ln(cardinality(ccp.classes(typ, p_er))))) INTO v_n, v_product FROM ccp_cols;
+    SELECT count(*), exp(sum(ln(cardinality(check_proof.classes(typ, p_er))))) INTO v_n, v_product FROM ccp_cols;
     IF round(v_product) <= p_cap THEN
         v_mode := 'all';
         SELECT string_agg(format('u%s.v::%s AS %I', n, typ, name), ', ' ORDER BY n),
-               string_agg(format('unnest(ccp.classes(%L, %L)) AS u%s(v)', typ, p_er, n), ' CROSS JOIN ' ORDER BY n)
+               string_agg(format('unnest(check_proof.classes(%L, %L)) AS u%s(v)', typ, p_er, n), ' CROSS JOIN ' ORDER BY n)
             INTO v_select, v_source FROM ccp_cols;
     ELSE
         v_mode := 'sample';
         SELECT string_agg(format('(k%s[1 + floor(random() * cardinality(k%s))::int])::%s AS %I', n, n, typ, name),
                           ', ' ORDER BY n),
                'generate_series(1, ' || p_cap || ') g'
-               || string_agg(format(', ccp.classes(%L, %L) AS k%s', typ, p_er, n), '' ORDER BY n)
+               || string_agg(format(', check_proof.classes(%L, %L) AS k%s', typ, p_er, n), '' ORDER BY n)
             INTO v_select, v_source FROM ccp_cols;
     END IF;
     EXECUTE format('SELECT count(*), count(*) FILTER (WHERE r), count(*) FILTER (WHERE r IS DISTINCT FROM c) '
@@ -172,7 +123,7 @@ BEGIN
         INTO v_er, v_ec FROM ccp.pairs WHERE tbl = p_tbl;
     SELECT 'SELECT ' || string_agg(format('(k%s[1 + floor(random() * cardinality(k%s))::int])::%s AS %I', n, n, typ, name),
                                    ', ' ORDER BY n),
-           string_agg(format(', ccp.classes(%L, %L) AS k%s', typ, v_er, n), '' ORDER BY n)
+           string_agg(format(', check_proof.classes(%L, %L) AS k%s', typ, v_er, n), '' ORDER BY n)
         INTO v_sql, v_from
     FROM (SELECT row_number() OVER (ORDER BY attnum) AS n, attname::text AS name, format_type(atttypid, atttypmod) AS typ
           FROM pg_attribute WHERE attrelid = ('rd.' || p_tbl)::regclass AND attnum = ANY (v_keys)) c;

@@ -4669,6 +4669,16 @@ cell = "type-contract/core-schema"
 guarantee = "type-contract"
 client = "core"
 runner = "cargo"
+id = "horsies-core --exact sql_tests::v57::v57_row_rules_equivalence_proof"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "type-contract/core-schema"
+guarantee = "type-contract"
+client = "core"
+runner = "cargo"
 id = "horsies-core --exact sql_tests::v57::v57_ddl_checks_compact"
 requires = ["postgres-createdb"]
 kind = "LINK"
