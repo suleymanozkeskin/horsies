@@ -29,6 +29,14 @@ pub enum NextDue {
 }
 
 impl NextDue {
+    /// The earlier one of two due times. Pure.
+    pub(crate) fn earlier(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::At(one), Self::At(two)) => Self::At(one.min(two)),
+            (at @ Self::At(_), Self::NoneWaits) | (Self::NoneWaits, at) => at,
+        }
+    }
+
     /// The due time that is `seconds_away` from `answered_at`, the arrival of
     /// the answer of the database. A due time that passed since the read is
     /// `answered_at`. `None`, and a due time past the range of the clock of
@@ -55,10 +63,15 @@ pub enum LeftInRoutes {
     MoreCanBeDue,
     /// The pass claimed every due entry that it could lock.
     NoneDue(NextDue),
-    /// The pass claimed nothing, and it left out at least one queue whose permits
-    /// are all taken: a due entry of that queue can wait for a permit. The time is
-    /// the first later due time in the queues that it read.
+    /// The pass claimed nothing, and a due entry can wait: its queue or the cluster has no
+    /// free permit, or another session held the entry locked. The time is the first later
+    /// due time in the queues that it read.
     QueueWithoutPermit(NextDue),
+    /// The pass claimed nothing for a due entry, although a permit is free: another session
+    /// held the row of the permit locked, and a pass never waits for it. No notice tells when
+    /// that session lets go without a use of the permit. The time is as for
+    /// [`LeftInRoutes::QueueWithoutPermit`].
+    FreePermitHeld(NextDue),
     /// The pass read no entry: the worker is not live, no permit is free, the
     /// pass had no seat, or the worker stops.
     #[default]
