@@ -47,17 +47,24 @@ async fn wait_for_a_step(
 /// Runs the body of `begun` up to its linger, and returns the next due time
 /// that the linger statement read.
 async fn next_due_of_linger(fx: &DurableFixture, begun: &BegunWakeUp, until: WaitUntil) -> NextDue {
+    linger_turn(fx, begun, until, StatementLog::Off).await
+}
+
+/// As [`next_due_of_linger`], with the statement log `log` for the statements
+/// of the turn.
+async fn linger_turn(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    until: WaitUntil,
+    log: StatementLog,
+) -> NextDue {
     let options = DurableRunOptions {
         linger: LingerWindow::open_for(READ_DELAY),
         ..DurableRunOptions::for_test_url(fx.db.url())
     };
-    let report = run_durable_wake_up(
-        Arc::clone(&fx.pool),
-        StatementLog::Off,
-        begun,
-        &options,
-        move |ctx| Box::pin(wait_for_a_step(ctx, until)),
-    )
+    let report = run_durable_wake_up(Arc::clone(&fx.pool), log, begun, &options, move |ctx| {
+        Box::pin(wait_for_a_step(ctx, until))
+    })
     .await
     .expect("the body runs up to its wait");
     let DurableTurnOutcome::Lingering {
@@ -126,6 +133,154 @@ async fn a_linger_of_a_run_with_no_bound_and_no_timer_reads_no_due_time() {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let next_due = next_due_of_linger(&fx, &begun, WaitUntil::NoTimeBound).await;
     assert_eq!(next_due, NextDue::NoDueTime);
+}
+
+/// The turns of the test that counts the prepares of the leaf statements of
+/// a wake-up: more than the connections of the pool of the fixture times the
+/// most forms of one statement.
+const TURNS: u64 = 40;
+
+/// The statements of a turn up to its linger that name a leaf of the run and
+/// that a connection holds prepared, each with the count of its forms: the
+/// read of the run row runs with and without the row lock.
+const HELD_STATEMENTS: [(&str, u64); 4] = [
+    (super::linger::READ_LINGER, 1),
+    ("durable_load_run_row", 2),
+    ("durable_waits_load_open_wait", 1),
+    ("durable_load_active_segment_outcomes", 1),
+];
+
+/// A turn of a wake-up runs statements that name the leaves of its run, and a
+/// connection holds each of them prepared for those leaves. Many turns of one
+/// run prepare each statement at least once, and at most once for each form
+/// and each connection of the pool: not once for each turn.
+#[tokio::test]
+async fn the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+
+    for _turn in 0..TURNS {
+        let _next_due = next_due_of_linger(&fx, &begun, WaitUntil::NoTimeBound).await;
+    }
+
+    let connections =
+        u64::try_from(fx.pool.status().max_size).expect("the size of the pool fits u64");
+    for (statement, forms) in HELD_STATEMENTS {
+        let prepared = fx.pool.leaf_statements_prepared_of(statement);
+        let most = connections * forms;
+        assert!(
+            most < TURNS,
+            "{statement}: the test has more turns than {most} prepares can explain"
+        );
+        assert!(
+            (1..=most).contains(&prepared),
+            "{statement}: {prepared} prepares for {TURNS} turns, with {forms} forms on at most \
+             {connections} connections"
+        );
+    }
+}
+
+/// The texts of the held statements ([`HELD_STATEMENTS`]) that the first two
+/// turns of `begun` up to their linger send, each with its statement name,
+/// read from the statement log of the turns. The first turn writes the steps
+/// of the body. The second turn finds them in the record, and only such a
+/// turn reads the outcomes of the segment.
+async fn held_statement_texts(fx: &DurableFixture, begun: &BegunWakeUp) -> Vec<(String, String)> {
+    let capture = crate::test_support::LogCapture::new();
+    let _installed = capture.set_default();
+    for _turn in ["writes the steps", "finds the steps in the record"] {
+        let _next_due = linger_turn(fx, begun, WaitUntil::NoTimeBound, StatementLog::Info).await;
+    }
+    assert_eq!(
+        capture.events_past_bound(),
+        0,
+        "the capture kept every event"
+    );
+    let mut texts: Vec<(String, String)> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| {
+            let name = event.field("statement")?.to_owned();
+            HELD_STATEMENTS
+                .iter()
+                .any(|(held, _forms)| *held == name)
+                .then_some((name, event.message))
+        })
+        .collect();
+    texts.sort();
+    texts.dedup();
+    texts
+}
+
+/// A connection keeps the plan that the server made at the first use of a
+/// held statement: perhaps for leaves with no row. For each held statement of
+/// a turn, the plan for any values reads no leaf of the run as a whole: for
+/// the leaves of a new run with no statistics, and for the same leaves with
+/// statistics.
+#[tokio::test]
+async fn the_kept_plans_of_the_leaf_statements_of_a_turn_read_no_leaf_as_a_whole() {
+    use crate::test_support::queue_plans::{plan_in_a_core_session, whole_relation_reads};
+
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let texts = held_statement_texts(&fx, &begun).await;
+    for (held, _forms) in HELD_STATEMENTS {
+        assert!(
+            texts.iter().any(|(name, _sql)| name == held),
+            "the turn sent no {held}: {texts:?}"
+        );
+    }
+
+    let client = fx.db.connect().await;
+    let run_leaf: String = client
+        .query_one(
+            "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+             JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the leaf of the run")
+        .get(0);
+    // The leaves of one run differ only in the name of their table: each
+    // name ends with the class and the period of the run.
+    let of_the_run = run_leaf
+        .strip_prefix("horsies_workflow_runs")
+        .expect("the leaf of the run is a leaf of horsies_workflow_runs")
+        .to_owned();
+    for statistics in [false, true] {
+        if statistics {
+            let leaves = client
+                .query(
+                    "SELECT c.relname::text FROM pg_class c \
+                     WHERE c.relnamespace = 'horsies'::regnamespace AND c.relkind = 'r' \
+                       AND right(c.relname, length($1)) = $1",
+                    &[&of_the_run],
+                )
+                .await
+                .expect("the leaves of the run");
+            for leaf in &leaves {
+                let name: String = leaf.get(0);
+                client
+                    .batch_execute(&format!("ANALYZE horsies.{name}"))
+                    .await
+                    .expect("the statistics of a leaf of the run");
+            }
+        }
+        for (name, sql) in &texts {
+            let plan = plan_in_a_core_session(&client, sql).await;
+            let whole: Vec<&str> = whole_relation_reads(&plan)
+                .into_iter()
+                .filter(|line| line.contains(of_the_run.as_str()))
+                .collect();
+            assert!(
+                whole.is_empty(),
+                "{name}, statistics {statistics}: it reads a whole leaf {whole:?}: {plan:#?}"
+            );
+        }
+    }
 }
 
 /// Runs a child run and waits for it.
