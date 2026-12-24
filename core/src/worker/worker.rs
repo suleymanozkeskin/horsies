@@ -62,8 +62,8 @@ use crate::worker::probation::{
     WakeUpOccupantFacts,
 };
 use crate::worker::recovery::{
-    run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperPassReport,
-    ReaperRelayInputs, TaskEndDeadWorkerReleaser,
+    run_reaper_pass, NextSettlement, ReaperPassContext, ReaperPassMemory, ReaperPassOptions,
+    ReaperPassReport, ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::relay::{
     log_relay_failures, relay_held_commands, AppOutboxListenStopped, AppOutboxRelays, PassLimits,
@@ -1436,6 +1436,16 @@ impl WorkerCoordinator {
     /// The wait of the purge loop between two turns.
     pub(crate) fn purge_every(&self) -> Duration {
         self.reaper_options.purge_every
+    }
+
+    /// When the settle span of a dead peer ends next after `now`, as this worker
+    /// counts it. Never waits.
+    pub(crate) fn next_settlement_after(&self, now: StdInstant) -> NextSettlement {
+        self.pass_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .dead_worker_clock
+            .next_settlement_after(now)
     }
 
     fn pass_memory_snapshot(&self) -> ReaperPassMemory {
