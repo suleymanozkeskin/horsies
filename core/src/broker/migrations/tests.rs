@@ -106,7 +106,7 @@ fn embedded_baseline_files_match_core_baseline_directory() {
 }
 
 #[test]
-fn readable_form_omits_compact_checks_and_has_distinct_checksum() {
+fn readable_form_omits_the_row_rules_and_has_a_distinct_checksum() {
     let readable_names: Vec<&str> = READABLE_BASELINE_SQL_FILE_TEXTS
         .iter()
         .map(|(name, _)| *name)
@@ -122,11 +122,11 @@ fn readable_form_omits_compact_checks_and_has_distinct_checksum() {
         ]
     );
     assert_ne!(
-        baseline_checksum(BaselineForm::Compact),
+        baseline_checksum(BaselineForm::RowRules),
         baseline_checksum(BaselineForm::Readable),
-        "compact and readable baseline forms must have distinct SHA-384 checksums"
+        "the default and the readable baseline form must have distinct SHA-384 checksums"
     );
-    assert_eq!(baseline_checksum(BaselineForm::Compact).len(), 48);
+    assert_eq!(baseline_checksum(BaselineForm::RowRules).len(), 48);
     assert_eq!(baseline_checksum(BaselineForm::Readable).len(), 48);
 }
 
@@ -206,7 +206,7 @@ fn row_with_minimum(version: i64, checksum: &[u8], minimum: i64) -> StoredMigrat
 /// current with its recorded family.
 #[test]
 fn each_bookkeeping_state_is_classified_by_its_own_cause() {
-    let baseline = embedded_baseline(BaselineForm::Compact);
+    let baseline = embedded_baseline(BaselineForm::RowRules);
     let own = baseline.version;
     let own_checksum = baseline.checksum.to_vec();
     let altered = vec![0xAA_u8; CHECKSUM_BYTES];
@@ -466,7 +466,7 @@ fn schema_install_errors_map_cleanly_to_broker_errors() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
+async fn fresh_default_install_creates_baseline_and_bookkeeping() {
     let database = TestDatabase::create_empty().await;
     let pool = core_pool_for_test_url(database.url());
 
@@ -477,7 +477,7 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
         StatementLog::Off,
     )
     .await
-    .expect("fresh compact install succeeds");
+    .expect("fresh default install succeeds");
     assert_eq!(ran, InstallRan::Migrations);
 
     // Migration ledger row: the install is one transaction, so the ledger
@@ -493,7 +493,7 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
     assert_eq!(row.get::<_, i64>(0), BASELINE_MIGRATION_VERSION);
     assert_eq!(
         row.get::<_, Vec<u8>>(1),
-        baseline_checksum(BaselineForm::Compact)
+        baseline_checksum(BaselineForm::RowRules)
     );
     assert!(row.get::<_, i64>(2) >= 0);
     let ledger_columns: Vec<String> = database
@@ -568,34 +568,38 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
         ]
     );
 
-    // Compact CHECK form applied and preserves readable comment in pg_description.
-    let check_row = database
-        .client()
-        .query_one(
-            "SELECT pg_get_constraintdef(c.oid), obj_description(c.oid, 'pg_constraint')
-             FROM pg_constraint c
-             WHERE c.conname = 'horsies_task_names_mode_known'",
-            &[],
-        )
-        .await
-        .expect("read compact CHECK definition");
-    let def: String = check_row.get(0);
-    let comment: Option<String> = check_row.get(1);
-    assert!(
-        def.contains("'{1,2,3}'::smallint[]"),
-        "compact install should apply compact array CHECK: {def}"
+    // The row rules are applied: a table has one CHECK, which calls its row rule function.
+    assert_eq!(
+        checks_of_task_names(database.client()).await,
+        ["horsies_task_names_row_rules"]
     );
     assert_eq!(
-        comment.as_deref(),
-        Some("readable form: execution_mode IN (1, 2, 3)")
+        row_rule_calls(database.client()).await.len(),
+        ROW_RULE_FUNCTIONS
     );
 
     pool.close();
     database.drop().await;
 }
 
+/// The names of the CHECKs of `horsies.horsies_task_names`, in name order.
+async fn checks_of_task_names(client: &tokio_postgres::Client) -> Vec<String> {
+    client
+        .query(
+            "SELECT c.conname::text FROM pg_constraint c \
+             WHERE c.conrelid = 'horsies.horsies_task_names'::regclass AND c.contype = 'c' \
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the CHECKs of horsies_task_names")
+        .iter()
+        .map(|check| check.get(0))
+        .collect()
+}
+
 #[tokio::test]
-async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_checksum() {
+async fn fresh_readable_install_omits_the_row_rules_and_differs_from_the_default_checksum() {
     let database = TestDatabase::create_empty().await;
     let pool = core_pool_for_test_url(database.url());
 
@@ -621,23 +625,14 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
         .get(0);
     assert_eq!(checksum, baseline_checksum(BaselineForm::Readable));
 
-    let check_row = database
-        .client()
-        .query_one(
-            "SELECT pg_get_constraintdef(c.oid), obj_description(c.oid, 'pg_constraint')
-             FROM pg_constraint c
-             WHERE c.conname = 'horsies_task_names_mode_known'",
-            &[],
-        )
-        .await
-        .expect("read readable CHECK definition");
-    let def: String = check_row.get(0);
-    let comment: Option<String> = check_row.get(1);
+    // The readable form keeps the CHECKs of the schema file and has no row rule function.
     assert!(
-        !def.contains("'{1,2,3}'::smallint[]"),
-        "readable install must not rewrite CHECKs into compact form: {def}"
+        checks_of_task_names(database.client())
+            .await
+            .contains(&"horsies_task_names_mode_known".to_owned()),
+        "the readable install must keep the CHECKs of 0001_schema.sql"
     );
-    assert_eq!(comment, None);
+    assert!(row_rule_calls(database.client()).await.is_empty());
 
     // Second readable install is idempotent.
     let second = install_schema_with_form_on(
@@ -651,7 +646,7 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
     .expect("second readable install succeeds");
     assert_eq!(second, InstallRan::NoMigration);
 
-    // Compact install against a readable-installed DB refuses with MigrationEdited.
+    // The default install against a readable-installed DB refuses with MigrationEdited.
     let refused = install_schema_on(
         &pool,
         ClientFamily::Rust,
@@ -659,7 +654,7 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
         StatementLog::Off,
     )
     .await
-    .expect_err("compact install against readable DB must refuse checksum mismatch");
+    .expect_err("the default install against a readable DB must refuse the checksum mismatch");
     assert!(
         matches!(
             refused,
@@ -772,7 +767,7 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
         }) => {
             assert_eq!(version, BASELINE_MIGRATION_VERSION);
             assert_eq!(stored_checksum, mutated);
-            assert_eq!(own_checksum, baseline_checksum(BaselineForm::Compact));
+            assert_eq!(own_checksum, baseline_checksum(BaselineForm::RowRules));
         }
         other => panic!("expected MigrationEdited refusal, got {other:?}"),
     }
@@ -1377,8 +1372,9 @@ const QUALIFIED_BODY_FUNCTIONS: &[&str] = &[
 /// The search path setting of a bound function.
 const BOUND_SEARCH_PATH: &str = "search_path=horsies, pg_temp";
 
-/// The row rule functions of `0002_row_rules.sql`, one per table.
-const ROW_RULE_FUNCTIONS: usize = 10;
+/// The row rule functions of `0002_row_rules.sql`, one for each table of
+/// `0001_schema.sql` that has a CHECK.
+const ROW_RULE_FUNCTIONS: usize = 57;
 
 /// Whether `name` is a row rule function: a statement calls it once per
 /// written row, and its body names no object of the schema, so it binds no
@@ -1490,13 +1486,28 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
 
     let calls = row_rule_calls(client).await;
     assert_eq!(calls.len(), ROW_RULE_FUNCTIONS);
-    client
-        .batch_execute(&format!(
-            "BEGIN; SET LOCAL search_path = ''; {}; ROLLBACK;",
-            calls.join("; ")
-        ))
-        .await
-        .expect("the row rule functions run with an empty search path");
+    for call in &calls {
+        client
+            .batch_execute("BEGIN; SET LOCAL search_path = ''")
+            .await
+            .expect("a transaction with an empty search path");
+        let answer = client.batch_execute(call).await;
+        client
+            .batch_execute("ROLLBACK")
+            .await
+            .expect("end the transaction of the call");
+        // The rules of some tables refuse a row of NULLs: that refusal shows
+        // that the function ran its rules. A name that the empty search path
+        // does not resolve gives another error.
+        match answer {
+            Ok(()) => {}
+            Err(refused) => assert_eq!(
+                refused.code(),
+                Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+                "{call}: {refused}"
+            ),
+        }
+    }
 
     pool.close();
     database.drop().await;
@@ -1542,7 +1553,7 @@ async fn uuid_time_extracts_the_millisecond_prefix_of_boundary_client_and_engine
 }
 
 #[tokio::test]
-async fn task_functions_install_on_both_compact_and_readable_forms() {
+async fn task_functions_install_on_both_forms() {
     const EXPECTED_FUNCTIONS: &[&str] = &[
         "horsies_arm_wake_up",
         "horsies_begin_wake_up",
@@ -1587,7 +1598,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_workflow_fact_leaf_name",
     ];
 
-    for form in [BaselineForm::Compact, BaselineForm::Readable] {
+    for form in [BaselineForm::RowRules, BaselineForm::Readable] {
         let database = TestDatabase::create_empty().await;
         let pool = core_pool_for_test_url(database.url());
 

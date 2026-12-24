@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 77 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 124 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -20,8 +20,7 @@ A worker installs the schema when it connects. A producer (an app handle with no
 |------|-------|
 | `0000_bookkeeping.sql` | The migration chain, the client family, the replication wait helper, the installation identity |
 | `0001_schema.sql` | The tables, the indexes, the sequences and the CHECK constraints |
-| `0002_compact_checks.sql` | Generated. It rewrites constant `IN` lists of CHECK constraints into array constants. The readable form stays in a comment on each constraint |
-| `0002_row_rules.sql` | Generated. For ten tables that a task send, a claim and a task end write, it puts the CHECK constraints of the table into one function, and the table keeps one CHECK that calls the function ([Rules of the Schema](#rules-of-the-schema)) |
+| `0002_row_rules.sql` | Generated. For each table of `0001_schema.sql` that has a CHECK constraint, it puts the CHECK constraints of the table into one function, and the table keeps one CHECK that calls the function ([Rules of the Schema](#rules-of-the-schema)) |
 | `0003_bookkeeping_helpers.sql` | The owed-notice functions |
 | `0004_task_functions.sql` | The functions of task runs: attempts, claims, ends, limits |
 | `0005_workflow_functions.sql` | The functions of workflow runs: wake-ups, steps, signals, quarantine |
@@ -72,7 +71,7 @@ A restored copy of a database has the installation id of the original. `horsies 
 
 - Two columns have a default: `horsies_run_limits.scope` (`1`) and `horsies_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert of the engine names every other value, including the trace identity columns, and names `recorded_at` too.
 - A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `horsies_task_run_ends`.
-- Ten tables hold their CHECK constraints as the rules of one function, `<table>_row_rules`: `horsies_route_priorities`, `horsies_attempt_queue`, `horsies_idempotency_keys`, `horsies_task_runs`, `horsies_task_run_ends`, `horsies_task_run_output`, `horsies_task_run_published_values`, `horsies_task_run_superseded_attempts`, `horsies_attempt_drain_releases` and `horsies_feed_pending`. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the function with the columns that a rule reads. The function refuses a row that breaks a rule with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
+- Each table of `0001_schema.sql` that has a CHECK constraint (57 tables) holds its CHECK constraints as the rules of one function, `<table>_row_rules`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the function with the columns that a rule reads. The function refuses a row that breaks a rule with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
 - Each function binds `search_path` to `horsies, pg_temp`. A function that the planner inlines names its objects with the schema. A `<table>_row_rules` function names no object of the schema and binds no search path.
@@ -1774,12 +1773,10 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 77 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 124 functions. A function that a client calls is part of the install, not an API. 57 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 67 are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
-- `horsies_attempt_drain_releases_row_rules`
-- `horsies_attempt_queue_row_rules`
 - `horsies_begin_wake_up`
 - `horsies_clock_timestamp`
 - `horsies_commit_waits_for_replication`
@@ -1795,7 +1792,6 @@ The schema has 77 functions. A function that a client calls is part of the insta
 - `horsies_feed_drop_decision`
 - `horsies_feed_event`
 - `horsies_feed_make_leaf`
-- `horsies_feed_pending_row_rules`
 - `horsies_feed_sequence`
 - `horsies_feed_workflow_event_data`
 - `horsies_give_back_unbegun_wake_up`
@@ -1804,7 +1800,6 @@ The schema has 77 functions. A function that a client calls is part of the insta
 - `horsies_hold_leaf`
 - `horsies_id_range_admit`
 - `horsies_id_range_admit_one`
-- `horsies_idempotency_keys_row_rules`
 - `horsies_insert_version_move_refused_at_ending`
 - `horsies_keep_wake_up_for_fresh_confirmation`
 - `horsies_lease_expiry_pass`
@@ -1828,7 +1823,6 @@ The schema has 77 functions. A function that a client calls is part of the insta
 - `horsies_return_attempt_permits`
 - `horsies_return_permits`
 - `horsies_return_wake_up_permits`
-- `horsies_route_priorities_row_rules`
 - `horsies_run_limit_arrive_attempt_locked`
 - `horsies_run_limit_arrive_locked`
 - `horsies_run_limit_arrive_wake_up_locked`
@@ -1844,11 +1838,6 @@ The schema has 77 functions. A function that a client calls is part of the insta
 - `horsies_step_span_id`
 - `horsies_steps_recorded_since`
 - `horsies_task_fact_leaf_name`
-- `horsies_task_run_ends_row_rules`
-- `horsies_task_run_output_row_rules`
-- `horsies_task_run_published_values_row_rules`
-- `horsies_task_run_superseded_attempts_row_rules`
-- `horsies_task_runs_row_rules`
 - `horsies_uuid_time`
 - `horsies_wake_up_claim_expiry_pass`
 - `horsies_workflow_fact_leaf_name`
