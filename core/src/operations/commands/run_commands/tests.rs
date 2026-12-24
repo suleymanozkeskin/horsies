@@ -671,7 +671,7 @@ fn every_reason_that_a_run_is_absent_has_its_class() {
 }
 
 #[test]
-fn a_lost_commit_reply_of_a_command_answers_its_record_from_the_repeat_site() {
+fn a_lost_commit_reply_of_a_command_says_that_the_same_call_reads_the_state() {
     let lost = StatementFailure::OutcomeUnknown {
         statement: "commit",
         cause: UnknownOutcomeCause::NoReplyWithinBound {
@@ -689,7 +689,7 @@ fn a_lost_commit_reply_of_a_command_answers_its_record_from_the_repeat_site() {
     };
     assert_eq!(
         failure_kind(error.failure(&site())),
-        RefusalKind::OutcomeUnknownCallAgain
+        RefusalKind::OutcomeUnknownReadsTheState
     );
 }
 
