@@ -4019,6 +4019,36 @@
       ]
     },
     {
+      "name": "code_DeployCode_APP_PRELOAD_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "APP_PRELOAD_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "code_DeployCode_BATCH_TOO_LARGE",
       "wire": [
         "FeedNotice",
