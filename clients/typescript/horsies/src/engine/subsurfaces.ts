@@ -481,7 +481,7 @@ export type SurfaceMaybeKind =
 
 /**
  * The expected `LostReply.retry` value for a subsurface `MAYBE_...` outcome.
- * Commands and schedule create/fire act on the state that they find (`SAME_CALL_READS_THE_STATE`);
+ * Commands and schedule create/fire use `OutcomeUnknownReadsTheState` (`SAME_CALL_READS_THE_STATE`);
  * feed writes use `OutcomeUnknownCallAgain` (`SAME_CALL_AGAIN`).
  */
 function expectedMaybeRetry(maybeKind: SurfaceMaybeKind): "SAME_CALL_READS_THE_STATE" | "SAME_CALL_AGAIN" {
@@ -546,32 +546,6 @@ export function failedOutcome(
 /** The command outcome of a core answer, for the commands of `app.ts` that still build their result themselves. */
 export function convertCommandApplied(ans: WireCommandAppliedAns): Applied | AlreadyInTargetState {
   return appliedOutcome(ans, undefined);
-}
-
-/** The command outcome of a repaired lost command, for `app.repeat` of `app.ts`. */
-export function decodeRepeatCommandApplied(repaired: RepeatAnsRepaired): Applied | AlreadyInTargetState {
-  // SAFETY: the repaired answer is a wire object of the command repeat; the member is checked here.
-  const answer: unknown = (repaired as { readonly answer?: unknown }).answer;
-
-  if (answer === null || typeof answer !== "object") {
-    throw new HorsiesDefect("app.repeat", "core fact missing: a repaired command answer has no answer member");
-  }
-
-  // SAFETY: the check above narrowed the answer member to a non-null object; its kind is read as unknown.
-  const record = answer as { readonly kind?: unknown; readonly appliedAt?: unknown };
-
-  switch (record.kind) {
-    case "applied":
-      if (typeof record.appliedAt !== "number") {
-        throw new HorsiesDefect("app.repeat", "core fact missing: an applied repaired command answer has no applied_at time");
-      }
-
-      return appliedOutcome({ kind: "applied", appliedAt: record.appliedAt }, undefined);
-    case "already_in_target_state":
-      return appliedOutcome({ kind: "already_in_target_state" }, undefined);
-    default:
-      throw new HorsiesDefect("app.repeat", `core fact unknown: a repaired command answer has kind ${String(record.kind)}`);
-  }
 }
 
 /** `FOUND` with `value`. */

@@ -65,6 +65,7 @@ pub(crate) fn split<N: FromAnyRefusal>(refusal: CoreRefusal) -> Split<N> {
         },
         RefusalForm::LostReplySameCall(reply) => Split::LostSameCall(reply),
         other @ (RefusalForm::ScheduleNameTaken
+        | RefusalForm::LostReplyReadsTheState(_)
         | RefusalForm::CoreOnly(_)
         | RefusalForm::Reason(_)) => Split::Reason(from_any(other.into())),
     }
@@ -1188,6 +1189,7 @@ pub(crate) fn repeat_refusal<N: FromAnyRefusal>(
             unexpected_split(call, "a key conflict or a same-call lost reply")
         }
         other @ (RefusalForm::ScheduleNameTaken
+        | RefusalForm::LostReplyReadsTheState(_)
         | RefusalForm::CoreOnly(_)
         | RefusalForm::Reason(_)) => Ok(from_any(other.into())),
     }
@@ -1596,25 +1598,7 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
                 | RepeatedAnswer::WorkflowStart(_)
                 | RepeatedAnswer::WorkflowStartBatch(_)
                 | RepeatedAnswer::Signal(_)
-                | RepeatedAnswer::SignalOrStart(_)
-                | RepeatedAnswer::CancelTaskRun(_)
-                | RepeatedAnswer::CancelWorkflowRun(_)
-                | RepeatedAnswer::PauseWorkflowRun(_)
-                | RepeatedAnswer::ResumeWorkflowRun(_)
-                | RepeatedAnswer::UnblockWorkflowRun(_)
-                | RepeatedAnswer::FailWorkflowRun(_)
-                | RepeatedAnswer::RequestWorkflowEnd(_)
-                | RepeatedAnswer::MoveWorkflowToVersion(_)
-                | RepeatedAnswer::CreateSchedule(_)
-                | RepeatedAnswer::ChangeSchedule(_)
-                | RepeatedAnswer::RemoveSchedule(_)
-                | RepeatedAnswer::PauseSchedule(_)
-                | RepeatedAnswer::ResumeSchedule(_)
-                | RepeatedAnswer::FireSchedule(_)
-                | RepeatedAnswer::PauseQueue(_)
-                | RepeatedAnswer::ResumeQueue(_)
-                | RepeatedAnswer::SetMaxOpen(_)
-                | RepeatedAnswer::DrainWorker(_)) => unexpected_repeat("repeat", &other),
+                | RepeatedAnswer::SignalOrStart(_)) => unexpected_repeat("repeat", &other),
             };
             let (id, already_rerun) = rerun_run_of(&facts);
             RerunOutcome::Rerun(Rerun {

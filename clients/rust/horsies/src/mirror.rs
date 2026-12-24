@@ -3683,6 +3683,7 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::OutcomeUnknown => None,
         horsies_core::refusal::RefusalCode::OutcomeUnknownCallAgain => None,
+        horsies_core::refusal::RefusalCode::OutcomeUnknownReadsTheState => None,
         horsies_core::refusal::RefusalCode::OutcomeUnknowable => {
             Some(ReasonCode::OutcomeUnknowable)
         }

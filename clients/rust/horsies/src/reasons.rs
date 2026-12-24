@@ -1081,27 +1081,6 @@ impl<K> LostReply<K> {
         }
     }
 
-    /// The lost reply of a command, a schedule create or a schedule fire (`SameCallReadsTheState`). A lost reply with
-    /// another retry value is a defect here.
-    pub(crate) fn reading_the_state(self, subject: &str) -> LostReply<RepairByReadingTheState> {
-        if self.retry != RetryCondition::SameCallReadsTheState {
-            crate::link::defect(
-                subject.to_owned(),
-                format!(
-                    "expected a lost reply with retry SAME_CALL_READS_THE_STATE, got {:?}",
-                    self.retry
-                ),
-            );
-        }
-        LostReply {
-            subject: self.subject,
-            detail: self.detail,
-            retry: RetryCondition::SameCallReadsTheState,
-            lost_text: self.lost_text,
-            repair: std::marker::PhantomData,
-        }
-    }
-
     /// The same lost reply with another repair marker, checked against the marker's expected retry condition.
     pub(crate) fn retyped_checked<K2: LostReplyRepair>(self, subject: &str) -> LostReply<K2> {
         if self.retry != K2::RETRY {

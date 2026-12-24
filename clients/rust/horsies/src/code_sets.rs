@@ -9755,6 +9755,7 @@ impl FromAnyRefusal for SendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -9847,6 +9848,7 @@ impl FromAnyRefusal for NoWaitSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -9935,6 +9937,7 @@ impl FromAnyRefusal for KeyedSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10029,6 +10032,7 @@ impl FromAnyRefusal for NoWaitKeyedSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10122,6 +10126,7 @@ impl FromAnyRefusal for BatchSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10222,6 +10227,7 @@ impl FromAnyRefusal for NoWaitBatchSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10321,6 +10327,7 @@ impl FromAnyRefusal for KeyedBatchSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10425,6 +10432,7 @@ impl FromAnyRefusal for NoWaitKeyedBatchSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10511,6 +10519,7 @@ impl FromAnyRefusal for StartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10603,6 +10612,7 @@ impl FromAnyRefusal for NoWaitStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10691,6 +10701,7 @@ impl FromAnyRefusal for KeyedStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10785,6 +10796,7 @@ impl FromAnyRefusal for NoWaitKeyedStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10878,6 +10890,7 @@ impl FromAnyRefusal for BatchStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -10978,6 +10991,7 @@ impl FromAnyRefusal for NoWaitBatchStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -11077,6 +11091,7 @@ impl FromAnyRefusal for KeyedBatchStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -11181,6 +11196,7 @@ impl FromAnyRefusal for NoWaitKeyedBatchStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -11298,6 +11314,7 @@ impl FromAnyRefusal for SignalReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -11414,6 +11431,7 @@ impl FromAnyRefusal for NoWaitSignalReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -11516,6 +11534,7 @@ impl FromAnyRefusal for SignalOrStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -11628,6 +11647,7 @@ impl FromAnyRefusal for NoWaitSignalOrStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -11739,6 +11759,7 @@ impl FromAnyRefusal for TaskRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -11855,6 +11876,7 @@ impl FromAnyRefusal for WorkflowRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -11965,6 +11987,7 @@ impl FromAnyRefusal for KeyedTaskRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -12081,6 +12104,7 @@ impl FromAnyRefusal for KeyedWorkflowRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -12163,6 +12187,7 @@ impl FromAnyRefusal for RepeatSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -12238,6 +12263,7 @@ impl FromAnyRefusal for MaybeReason {
             | AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -12332,6 +12358,7 @@ impl FromAnyRefusal for NoWaitRepeatSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -12426,6 +12453,7 @@ impl FromAnyRefusal for RepeatBatchSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -12525,6 +12553,7 @@ impl FromAnyRefusal for NoWaitRepeatBatchSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -12611,6 +12640,7 @@ impl FromAnyRefusal for RepeatStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -12704,6 +12734,7 @@ impl FromAnyRefusal for NoWaitRepeatStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -12798,6 +12829,7 @@ impl FromAnyRefusal for RepeatBatchStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -12897,6 +12929,7 @@ impl FromAnyRefusal for NoWaitRepeatBatchStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -13014,6 +13047,7 @@ impl FromAnyRefusal for RepeatSignalReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -13135,6 +13169,7 @@ impl FromAnyRefusal for NoWaitRepeatSignalReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -13238,6 +13273,7 @@ impl FromAnyRefusal for RepeatTaskRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -13348,6 +13384,7 @@ impl FromAnyRefusal for RepeatWorkflowRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -13426,6 +13463,7 @@ impl FromAnyRefusal for RunForKeyReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -13514,6 +13552,7 @@ impl FromAnyRefusal for TransactionSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -13601,6 +13640,7 @@ impl FromAnyRefusal for TransactionKeyedSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -13693,6 +13733,7 @@ impl FromAnyRefusal for TransactionBatchSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -13784,6 +13825,7 @@ impl FromAnyRefusal for TransactionKeyedBatchSendReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -13870,6 +13912,7 @@ impl FromAnyRefusal for TransactionStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -13957,6 +14000,7 @@ impl FromAnyRefusal for TransactionKeyedStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -14049,6 +14093,7 @@ impl FromAnyRefusal for TransactionBatchStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -14135,6 +14180,7 @@ impl FromAnyRefusal for TransactionSignalReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -14222,6 +14268,7 @@ impl FromAnyRefusal for TransactionSignalOrStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -14337,6 +14384,7 @@ impl FromAnyRefusal for TransactionTaskRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -14453,6 +14501,7 @@ impl FromAnyRefusal for TransactionWorkflowRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -14566,6 +14615,7 @@ impl FromAnyRefusal for TransactionKeyedRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -14646,6 +14696,7 @@ impl FromAnyRefusal for OutboxCallReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -14736,6 +14787,7 @@ impl FromAnyRefusal for OutboxBatchReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -14821,6 +14873,7 @@ impl FromAnyRefusal for CallAnswerReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -14926,6 +14979,7 @@ impl FromAnyRefusal for ReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15017,6 +15071,7 @@ impl FromAnyRefusal for WorkflowRunReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -15122,6 +15177,7 @@ impl FromAnyRefusal for ValueReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15225,6 +15281,7 @@ impl FromAnyRefusal for PublishedReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15325,6 +15382,7 @@ impl FromAnyRefusal for PageReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15431,6 +15489,7 @@ impl FromAnyRefusal for GraphStepsReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15539,6 +15598,7 @@ impl FromAnyRefusal for DurableStepReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15647,6 +15707,7 @@ impl FromAnyRefusal for GraphStepReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15750,6 +15811,7 @@ impl FromAnyRefusal for DurableStepEndHooksReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15860,6 +15922,7 @@ impl FromAnyRefusal for GraphStepEndHooksReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -15941,6 +16004,7 @@ impl FromAnyRefusal for ListRunsReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -16067,6 +16131,7 @@ impl FromAnyRefusal for WaitReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -16205,6 +16270,7 @@ impl FromAnyRefusal for StateWaitReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -16311,6 +16377,7 @@ impl FromAnyRefusal for StateWaitAfterReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -16401,6 +16468,7 @@ impl FromAnyRefusal for ReplyWaitReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -16507,6 +16575,7 @@ impl FromAnyRefusal for PublishedWaitReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -16615,6 +16684,7 @@ impl FromAnyRefusal for PublishedWaitAfterReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -16717,6 +16787,7 @@ impl FromAnyRefusal for OutputWaitReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -16833,6 +16904,7 @@ impl FromAnyRefusal for TaskCancelReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -16960,6 +17032,7 @@ impl FromAnyRefusal for NoWaitTaskCancelReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -17065,6 +17138,7 @@ impl FromAnyRefusal for RecordedTaskCancelReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -17173,6 +17247,7 @@ impl FromAnyRefusal for WorkflowCommandReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -17296,6 +17371,7 @@ impl FromAnyRefusal for NoWaitWorkflowCommandReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -17397,6 +17473,7 @@ impl FromAnyRefusal for RecordedWorkflowCommandReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -17514,6 +17591,7 @@ impl FromAnyRefusal for UnblockReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -17635,6 +17713,7 @@ impl FromAnyRefusal for NoWaitUnblockReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -17738,6 +17817,7 @@ impl FromAnyRefusal for RecordedUnblockReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -17845,6 +17925,7 @@ impl FromAnyRefusal for RequestEndReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -17968,6 +18049,7 @@ impl FromAnyRefusal for NoWaitRequestEndReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -18069,6 +18151,7 @@ impl FromAnyRefusal for RecordedRequestEndReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -18188,6 +18271,7 @@ impl FromAnyRefusal for VersionMoveReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -18319,6 +18403,7 @@ impl FromAnyRefusal for NoWaitVersionMoveReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -18428,6 +18513,7 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -18509,6 +18595,7 @@ impl FromAnyRefusal for ScheduleCreateReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -18608,6 +18695,7 @@ impl FromAnyRefusal for ScheduleChangeReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -18705,6 +18793,7 @@ impl FromAnyRefusal for ScheduleRemoveReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -18797,6 +18886,7 @@ impl FromAnyRefusal for SchedulePauseReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -18901,6 +18991,7 @@ impl FromAnyRefusal for ScheduleFireReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -18988,6 +19079,7 @@ impl FromAnyRefusal for ScheduleReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19079,6 +19171,7 @@ impl FromAnyRefusal for ScheduleFiresReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19165,6 +19258,7 @@ impl FromAnyRefusal for QueueReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19255,6 +19349,7 @@ impl FromAnyRefusal for QueueCommandReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19344,6 +19439,7 @@ impl FromAnyRefusal for LimitCommandReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19430,6 +19526,7 @@ impl FromAnyRefusal for LimitReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19517,6 +19614,7 @@ impl FromAnyRefusal for LimitRunsReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19604,6 +19702,7 @@ impl FromAnyRefusal for FeedRegisterReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19691,6 +19790,7 @@ impl FromAnyRefusal for FeedUnregisterReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19791,6 +19891,7 @@ impl FromAnyRefusal for FeedReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19870,6 +19971,7 @@ impl FromAnyRefusal for OpsReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -19968,6 +20070,7 @@ impl FromAnyRefusal for DrainReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -20052,6 +20155,7 @@ impl FromAnyRefusal for RegisteredWorkflowReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -20139,6 +20243,7 @@ impl FromAnyRefusal for OutboxInstallReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -20226,6 +20331,7 @@ impl FromAnyRefusal for ReplayTestReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -20316,6 +20422,7 @@ impl FromAnyRefusal for AttemptReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -20451,6 +20558,7 @@ impl FromAnyRefusal for RecordedNewRunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -20530,6 +20638,7 @@ impl FromAnyRefusal for RecordedKeyedNewRunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -20642,6 +20751,7 @@ impl FromAnyRefusal for RecordedSignalReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -20737,6 +20847,7 @@ impl FromAnyRefusal for RecordedSignalOrStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -20826,6 +20937,7 @@ impl FromAnyRefusal for RecordedReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -20920,6 +21032,7 @@ impl FromAnyRefusal for RecordedValueReadReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -21018,6 +21131,7 @@ impl FromAnyRefusal for ChangeOfTaskEndReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -21110,6 +21224,7 @@ impl FromAnyRefusal for ChangeOfWorkflowEndReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -21205,6 +21320,7 @@ impl FromAnyRefusal for ChangeOfStateAfterReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -21308,6 +21424,7 @@ impl FromAnyRefusal for ChangeOfPublishedAfterReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -21404,6 +21521,7 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -21478,6 +21596,7 @@ impl FromAnyRefusal for ChangeOfReplyReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -21605,6 +21724,7 @@ impl FromAnyRefusal for ServeReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -21694,6 +21814,7 @@ impl FromAnyRefusal for TestRuntimeReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -21781,6 +21902,7 @@ impl FromAnyRefusal for ClockAdvanceReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -21863,6 +21985,7 @@ impl FromAnyRefusal for ClockNowReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -21953,6 +22076,7 @@ impl FromAnyRefusal for RunUntilIdleReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -22034,6 +22158,7 @@ impl FromAnyRefusal for TestServiceReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -22118,6 +22243,7 @@ impl FromAnyRefusal for HeldNewRunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -22200,6 +22326,7 @@ impl FromAnyRefusal for HeldBatchReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -22287,6 +22414,7 @@ impl FromAnyRefusal for HeldKeyedBatchReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -22394,6 +22522,7 @@ impl FromAnyRefusal for HeldSignalReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::ItemLimitReached(_)
@@ -22491,6 +22620,7 @@ impl FromAnyRefusal for HeldSignalOrStartReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
@@ -22589,6 +22719,7 @@ impl FromAnyRefusal for HeldRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
@@ -22692,6 +22823,7 @@ impl FromAnyRefusal for HeldKeyedRerunReason {
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
             | AnyRefusal::CoreOnly(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)

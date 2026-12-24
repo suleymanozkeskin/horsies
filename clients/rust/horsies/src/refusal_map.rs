@@ -10,7 +10,7 @@
 //! - answers of a call: a key conflict ([`AnyRefusal::KeyConflict`]) and a taken schedule name
 //!   ([`AnyRefusal::ScheduleNameTaken`]);
 //! - the lost reply of a write ([`AnyRefusal::LostReplyRepeatable`] with the facts that a later `repeat` needs, and
-//!   [`AnyRefusal::LostReplySameCall`]);
+//!   [`AnyRefusal::LostReplySameCall`] and [`AnyRefusal::LostReplyReadsTheState`]);
 //! - refusals that the API model gives no reason (`CoreOnly`): the call that meets one gives no outcome, and the core
 //!   records the refusal (see [`CoreOnlyRefusal`]).
 
@@ -81,9 +81,10 @@ pub enum AnyRefusal {
         reply: LostReply<RepairByRepeat>,
         lost_call: LostCallFacts,
     },
-    /// The reply of a write that has a key (or a command, a schedule write, a feed write) was lost: the same call
-    /// again is safe.
+    /// The reply of a write that has a key (or a feed write) was lost: the same call again is safe.
     LostReplySameCall(LostReply<RepairBySameCall>),
+    /// The reply of a command, a schedule create or a schedule fire was lost: the same call again reads the state.
+    LostReplyReadsTheState(LostReply<RepairByReadingTheState>),
     CoreOnly(CoreOnlyRefusal),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
@@ -183,6 +184,8 @@ pub(crate) enum RefusalForm {
     },
     /// As [`AnyRefusal::LostReplySameCall`].
     LostReplySameCall(LostReply<RepairBySameCall>),
+    /// As [`AnyRefusal::LostReplyReadsTheState`].
+    LostReplyReadsTheState(LostReply<RepairByReadingTheState>),
     /// As [`AnyRefusal::CoreOnly`]: the API model gives it no reason.
     CoreOnly(CoreOnlyRefusal),
     /// A refusal with a reason. The set of the call takes it, or it is a defect ([`from_any`]).
@@ -198,6 +201,7 @@ impl From<RefusalForm> for AnyRefusal {
                 AnyRefusal::LostReplyRepeatable { reply, lost_call }
             }
             RefusalForm::LostReplySameCall(reply) => AnyRefusal::LostReplySameCall(reply),
+            RefusalForm::LostReplyReadsTheState(reply) => AnyRefusal::LostReplyReadsTheState(reply),
             RefusalForm::CoreOnly(refusal) => AnyRefusal::CoreOnly(refusal),
             RefusalForm::Reason(refusal) => refusal,
         }
@@ -233,6 +237,7 @@ macro_rules! struct_from_any {
                     Self::InvalidCall(found) => Some(found),
                     Self::LostReplyRepeatable { reply, .. } => Some(reply),
                     Self::LostReplySameCall(reply) => Some(reply),
+                    Self::LostReplyReadsTheState(reply) => Some(reply),
                     Self::KeyConflict { .. } | Self::ScheduleNameTaken | Self::CoreOnly(_) => None,
                 }
             }
@@ -247,6 +252,7 @@ macro_rules! struct_from_any {
                         RefusalForm::LostReplyRepeatable { reply, lost_call }
                     }
                     Self::LostReplySameCall(reply) => RefusalForm::LostReplySameCall(reply),
+                    Self::LostReplyReadsTheState(reply) => RefusalForm::LostReplyReadsTheState(reply),
                     Self::CoreOnly(refusal) => RefusalForm::CoreOnly(refusal),
                     refusal @ (Self::TransientError(_)
                     | Self::DeployError(_)
@@ -431,6 +437,9 @@ pub(crate) fn any_refusal_parts(
             detail,
             RetryCondition::SameCallAgain,
         )),
+        RefusalKind::OutcomeUnknownReadsTheState => AnyRefusal::LostReplyReadsTheState(
+            LostReply::new(subject, detail, RetryCondition::SameCallReadsTheState),
+        ),
         RefusalKind::RunOfAnotherDefinition { found } => {
             AnyRefusal::RunOfAnotherDefinition(RunOfAnotherDefinition {
                 found: named_target_of(&found),
@@ -1023,7 +1032,7 @@ mod tests {
     fn a_refusal_has_one_form_and_the_form_gives_the_same_refusal_back() {
         let run = core_refusal::RunId::Task(core_refusal::TaskRunId::new(uuid::Uuid::from_u128(9)));
         let lost_call = lost_call_of(horsies_core::operations::LostCallKeying::Unkeyed);
-        let cases: [(RefusalKind, fn(&RefusalForm) -> bool); 6] = [
+        let cases: [(RefusalKind, fn(&RefusalForm) -> bool); 7] = [
             (RefusalKind::KeyConflict { existing: run }, |form| {
                 matches!(form, RefusalForm::KeyConflict { .. })
             }),
@@ -1035,6 +1044,9 @@ mod tests {
             }),
             (RefusalKind::OutcomeUnknownCallAgain, |form| {
                 matches!(form, RefusalForm::LostReplySameCall(_))
+            }),
+            (RefusalKind::OutcomeUnknownReadsTheState, |form| {
+                matches!(form, RefusalForm::LostReplyReadsTheState(_))
             }),
             (RefusalKind::OutputAfterLimit, |form| {
                 matches!(form, RefusalForm::CoreOnly(_))
@@ -1107,10 +1119,6 @@ mod tests {
         let expected = [
             (LostCallKeying::Keyed, RetryCondition::SameCallAgain),
             (LostCallKeying::Unkeyed, RetryCondition::OnlyAsRepeat),
-            (
-                LostCallKeying::ReadsTheState,
-                RetryCondition::SameCallReadsTheState,
-            ),
         ];
         for (keying, retry) in expected {
             match any_refusal(core_refusal(RefusalKind::OutcomeUnknown {
