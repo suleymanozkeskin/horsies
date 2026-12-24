@@ -20,7 +20,7 @@ use crate::client::{CallerTransaction, Cluster};
 use crate::code_sets::*;
 use crate::context::{
     Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
-    SignalReceived, WaitMember, WorkflowContext,
+    SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
 use crate::outcomes::{MaybeSent, MaybeStarted};
@@ -561,7 +561,7 @@ impl<P, R> Signal<P, R> {
         unimplemented!("API design crate")
     }
     /// A wait member: the next signal of this name.
-    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
+    pub fn arrival(&self) -> SignalArrival<SignalReceived<P, R>> {
         unimplemented!("API design crate")
     }
 }
@@ -578,7 +578,7 @@ impl<P, R> Signal<P, R, MatchKeyRequired> {
         unimplemented!("API design crate")
     }
     /// A wait member: the next signal of this name with this match key.
-    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
+    pub fn arrival_matching(&self, match_key: &str) -> SignalArrival<SignalReceived<P, R>> {
         unimplemented!("API design crate")
     }
 }
@@ -628,7 +628,7 @@ impl<P, R> SignalCall<P, R, RepairByRepeat> {
 pub struct EndRequest;
 
 impl EndRequest {
-    pub fn arrival() -> WaitMember<EndRequested> {
+    pub fn arrival() -> SignalArrival<EndRequested> {
         unimplemented!("API design crate")
     }
 }

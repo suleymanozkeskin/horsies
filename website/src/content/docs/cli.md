@@ -110,6 +110,7 @@ The static check validates the definitions with no database connection. It runs 
 |--------|--------|
 | `check passed: <N> definitions, <M> builders` | stdout, when the check found no problem |
 | `[DEFAULT] <option> (<subject>): <value>` | stdout, after the passed line, for each default that a definition uses |
+| `[WORKER] a lost worker is declared dead after <time> (<sum>); its running work is recovered within <time> (<sum>)` | stdout, the last line of a passed check of an app that has a `Worker` |
 | `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, the first line of each problem |
 | `[FINDING] <CODE> (<subject>): <detail>` | stderr, the first line of each finding |
 | `  --> <file>:<line>:<column>`, or `  --> no source: <cause>` | stderr, the second line of each problem and finding: the place where you change the code |
@@ -143,9 +144,12 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] cancel_grace (task charge): 5 s
 [DEFAULT] queue (workflow order version 1): default (priority 50)
 [DEFAULT] retention (workflow order version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
-`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it prints **no** static `check passed:` or `[DEFAULT]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem needs a change before you deploy. A finding is advice.
+The `[WORKER]` line gives the [death span](/horsies/workers/heartbeats-recovery/#the-reaper) of the worker, and the longest time until its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. A check of a `Definitions` value, and of an app with no `Worker`, has no such line.
+
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it prints **no** static `check passed:`, `[DEFAULT]` or `[WORKER]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem needs a change before you deploy. A finding is advice.
 
 ```text
 installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f

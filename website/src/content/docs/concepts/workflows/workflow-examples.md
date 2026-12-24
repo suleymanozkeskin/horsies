@@ -30,7 +30,6 @@ from horsies import (
     Definitions,
     Err,
     Execution,
-    First,
     NewSegmentWithOpenSteps,
     NotCompleted,
     Ok,
@@ -184,10 +183,10 @@ async def expense_approval(ctx: AsyncWorkflowContext, input: ExpenseInput) -> Wo
                 pass
             case NotCompleted() as failure:
                 return failure
-        match await ctx.wait_first(Decision.arrival(match_key=input.request_id), until=window):
-            case First(SignalReceived(payload=Decision(approved=True, by=by))):
+        match await ctx.wait(Decision.arrival(match_key=input.request_id), until=window):
+            case SignalReceived(payload=Decision(approved=True, by=by)):
                 return Ok(f"approved by {by}")
-            case First(SignalReceived(payload=Decision(approved=False, by=by))):
+            case SignalReceived(payload=Decision(approved=False, by=by)):
                 return Err(Rejected(by=by))
             case TimeReached():
                 await ctx.publish(STAGE, f"escalated past {approver}")
@@ -440,9 +439,9 @@ A durable function has no automatic rollback. The body decides what each failure
 
 ## Pattern: Escalation by Time
 
-`ctx.wait_first(Decision.arrival(match_key=...), until=window)` waits for the decision or for the window. The answer names which came first.
+`ctx.wait(Decision.arrival(match_key=...), until=window)` waits for the decision or for the window. The answer names which came first.
 
-- `First(SignalReceived(payload=Decision(approved=True, by=by)))` is a decision. The match reads the payload in the pattern.
+- `SignalReceived(payload=Decision(approved=True, by=by))` is a decision. The match reads the payload in the pattern.
 - `TimeReached()` is the window. The body goes on with the next approver.
 - A loop over a fixed tuple makes the same calls in the same order in every replay. A loop over a value that changes between replays does not: read such a value with `await ctx.now()` or in a task, so that it is recorded.
 

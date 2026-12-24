@@ -13,9 +13,12 @@
     clippy::unused_result_ok
 )]
 
-use crate::check::defaults::DefinitionDefaults;
+use std::time::Duration;
+
+use crate::check::defaults::{seconds_text, DefinitionDefaults};
 use crate::check::exit_code::{CheckExitCode, NotRunCause};
 use crate::check::types::{CheckPassed, CheckProblem, CheckSeverity, ProblemLocation};
+use crate::worker::liveness::{LostWorkerTimes, RECOVERY_TURNS_OF_A_LOST_WORKER};
 
 /// The output stream of one report line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,11 +60,31 @@ impl CheckReportLine {
     }
 }
 
+/// What `check` prints about the times after which a lost worker of the
+/// checked app is declared dead and its running work is recovered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LostWorkerLine {
+    /// The app has no worker: `check` prints no line.
+    NoWorker,
+    /// The line of the worker, for stdout.
+    Line(String),
+}
+
 /// The rendered lines and exit status of a `check` or `check --live` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckReport {
     pub lines: Vec<CheckReportLine>,
     pub exit_code: CheckExitCode,
+}
+
+impl CheckReport {
+    /// Adds the line of the worker at the end of the report. Pure.
+    pub fn push_lost_worker_line(&mut self, line: LostWorkerLine) {
+        match line {
+            LostWorkerLine::NoWorker => {}
+            LostWorkerLine::Line(text) => self.lines.push(CheckReportLine::stdout(text)),
+        }
+    }
 }
 
 /// The text of one problem or finding: `[SEVERITY] CODE (subject): detail`. Pure.
@@ -102,6 +125,31 @@ pub fn format_problem_remedy_line(problem: &CheckProblem) -> String {
 /// The text of one default line: `[DEFAULT] option (subject): value`. Pure.
 pub fn format_default_line(subject: &str, option: &str, value: &str) -> String {
     format!("[DEFAULT] {} ({subject}): {value}", option.to_lowercase())
+}
+
+/// The text of the line of a worker: the death span, then the longest time from
+/// the last beat to the recovery of its running work, each with the times that it
+/// is the sum of. Pure.
+pub(crate) fn format_lost_worker_line(times: &LostWorkerTimes) -> String {
+    let timing = &times.timing;
+    let beat = duration_text(timing.beat_interval);
+    let kill = duration_text(timing.child_kill_wait);
+    format!(
+        "[WORKER] a lost worker is declared dead after {} (self_stop_after {} + beat_interval {beat} \
+         + kill of the children {kill} + liveness_margin {}); its running work is recovered within {} \
+         (+ beat_interval {beat} + kill of the children {kill} + {RECOVERY_TURNS_OF_A_LOST_WORKER} \
+         recovery turns of {})",
+        duration_text(timing.death_span()),
+        duration_text(timing.self_stop_after),
+        duration_text(timing.liveness_margin),
+        duration_text(times.recovered_within()),
+        duration_text(times.recovery_turn),
+    )
+}
+
+/// The text of `length`: whole seconds, or microseconds with a part below a second. Pure.
+fn duration_text(length: Duration) -> String {
+    seconds_text(u64::try_from(length.as_micros()).unwrap_or(u64::MAX))
 }
 
 fn push_problems(lines: &mut Vec<CheckReportLine>, problems: &[CheckProblem]) {
@@ -231,6 +279,8 @@ mod tests {
     use crate::check::defaults::UsedDefault;
     use crate::check::problem_code::CheckProblemCode;
     use crate::check::types::{NoSourceCause, SourceLocation};
+    use crate::core::config::recovery::RecoveryConfig;
+    use crate::worker::liveness::WorkerLivenessTiming;
 
     fn finding() -> CheckProblem {
         CheckProblem::new(
@@ -295,6 +345,59 @@ mod tests {
                 CheckReportLine::stdout(
                     "[DEFAULT] queue (task t): default (priority 50)".to_owned()
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_line_of_a_worker_gives_the_death_span_and_the_recovery_with_their_parts() {
+        assert_eq!(
+            format_lost_worker_line(
+                &LostWorkerTimes::from_recovery_config(&RecoveryConfig::default())
+                    .expect("the default times are valid")
+            ),
+            "[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + \
+             beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running \
+             work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + \
+             3 recovery turns of 30 s)"
+        );
+        let short = LostWorkerTimes {
+            timing: WorkerLivenessTiming {
+                beat_interval: Duration::from_secs(1),
+                self_stop_after: Duration::from_millis(2_500),
+                liveness_margin: Duration::from_secs(1),
+                child_kill_wait: Duration::from_secs(2),
+            },
+            recovery_turn: Duration::from_millis(500),
+        };
+        assert_eq!(
+            format_lost_worker_line(&short),
+            "[WORKER] a lost worker is declared dead after 6500000 us (self_stop_after 2500000 us + \
+             beat_interval 1 s + kill of the children 2 s + liveness_margin 1 s); its running work is \
+             recovered within 11 s (+ beat_interval 1 s + kill of the children 2 s + 3 recovery \
+             turns of 500000 us)"
+        );
+    }
+
+    #[test]
+    fn the_line_of_a_worker_ends_the_report_and_an_app_with_no_worker_has_none() {
+        let passed = CheckPassed {
+            definitions: 0,
+            builders_run: 0,
+            findings: Vec::new(),
+            defaults: Vec::new(),
+        };
+        let mut report = render_static_check_passed(&passed);
+        let without_worker = report.clone();
+        report.push_lost_worker_line(LostWorkerLine::NoWorker);
+        assert_eq!(report, without_worker);
+        report.push_lost_worker_line(LostWorkerLine::Line("the line".to_owned()));
+        assert_eq!(report.exit_code, CheckExitCode::Passed);
+        assert_eq!(
+            report.lines,
+            vec![
+                CheckReportLine::stdout("check passed: 0 definitions, 0 builders".to_owned()),
+                CheckReportLine::stdout("the line".to_owned()),
             ]
         );
     }

@@ -1,7 +1,7 @@
 //! The waits of a durable function on the change of another run (`ChangeOf`): the wire member of each kind of wait,
 //! and the decoders of the answers of the core (`ChangeAnswer`).
 //!
-//! A change member is a [`WaitMember`](crate::context::WaitMember) whose kind names the run and the fact. The decoder
+//! A change member is a [`ChangeMember`](crate::context::ChangeMember) whose kind names the run and the fact. The decoder
 //! of the member reads the answer of the core through the kind that it is given, so the run, the token and the
 //! value name exist in one place.
 
@@ -82,29 +82,22 @@ impl ChangeAfter {
     }
 }
 
-/// What a wait member waits for. A wait on the change of another run (end, state, published value, reply) has its own
-/// variants. The type is public inside a private module (not exported), so that the hooks of the run kinds can name it.
+/// Which change of another run a member waits for. The type is public inside a private module (not exported), so that
+/// the hooks of the run kinds can name it.
 #[derive(Debug, Clone)]
-pub enum WaitMemberKind {
-    /// The next signal of this name, with this match key or with none.
-    Signal {
-        name: &'static str,
-        match_key: Option<String>,
-    },
-    /// The end request of the run.
-    EndRequest,
+pub enum ChangeKind {
     /// The end of another run (`ChangeOf::end`).
-    ChangeEnd { run: OtherRun },
+    End { run: OtherRun },
     /// The state of a workflow run, after a token (`ChangeOf::state`, `ChangeOf::state_after`).
-    ChangeState { run: OtherRun, after: ChangeAfter },
+    State { run: OtherRun, after: ChangeAfter },
     /// A published value of another run, after a token (`ChangeOf::published`, `ChangeOf::published_after`).
-    ChangePublished {
+    Published {
         run: OtherRun,
         value_name: &'static str,
         after: ChangeAfter,
     },
     /// The reply to a signal that this run sent (`ChangeOf::reply`).
-    ChangeReply {
+    Reply {
         receiver: OtherRun,
         receiver_retention:
             horsies_core::operations::wire::families::sends::values::LocationRetentionWire,
@@ -160,19 +153,19 @@ fn observe_wire(
     })
 }
 
-/// The wire member of the change kinds of [`WaitMemberKind`]. A kind that is no change wait is a defect of the caller.
+/// The wire member of the change kinds of [`ChangeKind`]. A kind that is no change wait is a defect of the caller.
 pub(crate) fn change_member_wire_of(
     call: CallName,
-    kind: &WaitMemberKind,
+    kind: &ChangeKind,
 ) -> Result<WaitMemberWire, InvalidCall> {
     match kind {
-        WaitMemberKind::ChangeEnd { run } => {
+        ChangeKind::End { run } => {
             observe_wire(call, run, WatchedFact::End, SeenTokenWire::NotSeenYet {})
         }
-        WaitMemberKind::ChangeState { run, after } => {
+        ChangeKind::State { run, after } => {
             observe_wire(call, run, WatchedFact::State, after.wire())
         }
-        WaitMemberKind::ChangePublished {
+        ChangeKind::Published {
             run,
             value_name,
             after,
@@ -182,7 +175,7 @@ pub(crate) fn change_member_wire_of(
             WatchedFact::Published { value_name },
             after.wire(),
         ),
-        WaitMemberKind::ChangeReply {
+        ChangeKind::Reply {
             receiver,
             receiver_retention,
             dedup_digest,
@@ -197,11 +190,6 @@ pub(crate) fn change_member_wire_of(
                 },
             },
         }),
-        WaitMemberKind::Signal { .. } | WaitMemberKind::EndRequest => crate::link::defect(
-            format!("{call:?}"),
-            "the wire member of a change wait was asked for a member that is no change wait"
-                .to_owned(),
-        ),
     }
 }
 
@@ -310,11 +298,11 @@ fn token_text(token: CoreChangeToken) -> ChangeToken {
 
 /// The answer of `ChangeOf::state` and `ChangeOf::state_after`.
 pub(crate) fn decode_state<N: FromAnyRefusal>(
-    kind: &WaitMemberKind,
+    kind: &ChangeKind,
     answer: ChangeAnswer,
     _codec: &dyn CoreValueCodec,
 ) -> Result<Seen<WorkflowRunState>, N> {
-    let WaitMemberKind::ChangeState { run, after } = kind else {
+    let ChangeKind::State { run, after } = kind else {
         crate::link::defect(
             "ChangeOf::state".to_owned(),
             format!("a state decoder was given {kind:?}"),
@@ -350,11 +338,11 @@ pub(crate) fn decode_state<N: FromAnyRefusal>(
 
 /// The answer of `ChangeOf::published` and `ChangeOf::published_after`.
 pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
-    kind: &WaitMemberKind,
+    kind: &ChangeKind,
     answer: ChangeAnswer,
     codec: &dyn CoreValueCodec,
 ) -> Result<Seen<V>, N> {
-    let WaitMemberKind::ChangePublished { run, after, .. } = kind else {
+    let ChangeKind::Published { run, after, .. } = kind else {
         crate::link::defect(
             "ChangeOf::published".to_owned(),
             format!("a published decoder was given {kind:?}"),
@@ -428,11 +416,11 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
 
 /// The answer of `ChangeOf::reply`.
 pub(crate) fn decode_reply<R: Value>(
-    kind: &WaitMemberKind,
+    kind: &ChangeKind,
     answer: ChangeAnswer,
     codec: &dyn CoreValueCodec,
 ) -> Result<crate::context::ReplyAnswer<R>, ChangeOfReplyReason> {
-    let WaitMemberKind::ChangeReply { receiver, .. } = kind else {
+    let ChangeKind::Reply { receiver, .. } = kind else {
         crate::link::defect(
             "ChangeOf::reply".to_owned(),
             format!("a reply decoder was given {kind:?}"),
@@ -694,11 +682,11 @@ pub(crate) fn decode_end<
     M: EndReasonWire,
     N: FromAnyRefusal,
 >(
-    kind: &WaitMemberKind,
+    kind: &ChangeKind,
     answer: ChangeAnswer,
     codec: &dyn CoreValueCodec,
 ) -> Result<Result<T, StepError<E, M>>, N> {
-    let WaitMemberKind::ChangeEnd { run } = kind else {
+    let ChangeKind::End { run } = kind else {
         crate::link::defect(
             "ChangeOf::end".to_owned(),
             format!("an end decoder was given {kind:?}"),
@@ -810,8 +798,8 @@ mod tests {
         )
     }
 
-    fn state_kind(run: OtherRun, after: ChangeAfter) -> WaitMemberKind {
-        WaitMemberKind::ChangeState { run, after }
+    fn state_kind(run: OtherRun, after: ChangeAfter) -> ChangeKind {
+        ChangeKind::State { run, after }
     }
 
     fn plain_codec() -> Option<&'static dyn ValueCodec> {
@@ -861,7 +849,7 @@ mod tests {
     fn a_value_of_another_run_is_opened_with_the_role_and_the_root_that_the_core_names() {
         let tree = Uuid::from_u128(40);
         let tree_root = CoreCodecRoot::workflow_run(tree);
-        let published = |run| WaitMemberKind::ChangePublished {
+        let published = |run| ChangeKind::Published {
             run,
             value_name: "stage",
             after: ChangeAfter::NotGiven,
@@ -956,7 +944,7 @@ mod tests {
             value_name: "stage".to_owned(),
             definition: "order".to_owned(),
         });
-        let kind = WaitMemberKind::ChangePublished {
+        let kind = ChangeKind::Published {
             run: workflow(1),
             value_name: "stage",
             after: ChangeAfter::NotGiven,
@@ -1008,9 +996,8 @@ mod tests {
         };
         assert_eq!(expected.definition, RefDefinitionWire::NotKnown {});
         assert_eq!(expected.form, RefFormWire::DurableFunction);
-        let of_task =
-            change_member_wire_of(CallName::Wait, &WaitMemberKind::ChangeEnd { run: task(1) })
-                .expect("a member");
+        let of_task = change_member_wire_of(CallName::Wait, &ChangeKind::End { run: task(1) })
+            .expect("a member");
         let WaitMemberWire::Change {
             member:
                 ChangeOfWire::Observe {
@@ -1029,7 +1016,7 @@ mod tests {
 
     #[test]
     fn a_reply_that_cannot_come_gives_its_cause_and_the_end_of_the_receiver() {
-        let kind = WaitMemberKind::ChangeReply {
+        let kind = ChangeKind::Reply {
             receiver: workflow(4),
             receiver_retention:
                 horsies_core::operations::wire::families::sends::values::LocationRetentionWire::Forever,
@@ -1056,7 +1043,7 @@ mod tests {
 
     #[test]
     fn a_reply_value_is_read_as_its_type_and_an_erased_one_gives_value_erased() {
-        let kind = WaitMemberKind::ChangeReply {
+        let kind = ChangeKind::Reply {
             receiver: workflow(5),
             receiver_retention:
                 horsies_core::operations::wire::families::sends::values::LocationRetentionWire::Forever,
@@ -1096,7 +1083,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_task_run_reads_as_its_value_its_declared_error_or_its_end_reason() {
-        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let kind = ChangeKind::End { run: task(6) };
         let root =
             CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(6)));
         let completed = ChangeAnswer::Observed(ObservedFact::TaskEnded {
@@ -1174,7 +1161,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_task_run_cancelled_by_a_run_reads_its_cancel_cause() {
-        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let kind = ChangeKind::End { run: task(6) };
         let cancelled = ChangeAnswer::Observed(ObservedFact::TaskEnded {
             outcome: TaskEndOutcome::Cancelled,
             ended_at: instant(),
@@ -1235,7 +1222,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_task_run_with_an_erased_value_and_a_refused_member_give_their_reasons() {
-        let kind = WaitMemberKind::ChangeEnd { run: task(7) };
+        let kind = ChangeKind::End { run: task(7) };
         let root =
             CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(7)));
         let custom = encode_stored_bytes(
@@ -1331,7 +1318,7 @@ mod tests {
         let root = CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(
             Uuid::from_u128(9),
         ));
-        let kind = WaitMemberKind::ChangeEnd { run: workflow(9) };
+        let kind = ChangeKind::End { run: workflow(9) };
         let ended = ChangeAnswer::Observed(ObservedFact::WorkflowEnded {
             state: CoreState::Failed,
             ended_at: instant(),
@@ -1368,7 +1355,7 @@ mod tests {
 
     #[test]
     fn a_failure_code_that_no_catalog_lists_and_no_data_explains_is_an_unreadable_record() {
-        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let kind = ChangeKind::End { run: task(6) };
         let ended = ChangeAnswer::Observed(failed_task_end("REMOVED_CODE", None));
         let unreadable = unreadable_of(move || {
             let _ = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
@@ -1390,7 +1377,7 @@ mod tests {
         let encoded = encode_stored_bytes(Some(&RefusingCodec), b"1", &context, None)
             .expect("the codec writes");
         for (stored_value, cause) in [(encoded, "panicked"), (vec![0x07, b'1'], "header")] {
-            let kind = WaitMemberKind::ChangePublished {
+            let kind = ChangeKind::Published {
                 run: task(8),
                 value_name: "stage",
                 after: ChangeAfter::NotGiven,
@@ -1415,7 +1402,7 @@ mod tests {
 
     #[test]
     fn a_returned_failed_outcome_with_no_cause_data_is_an_unreadable_record() {
-        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let kind = ChangeKind::End { run: task(6) };
         let failed = ChangeAnswer::Observed(failed_task_end("FAILED_OUTCOME_RETURNED", None));
         let unreadable = unreadable_of(move || {
             let _ = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
@@ -1433,7 +1420,7 @@ mod tests {
 
     #[test]
     fn a_returned_failed_outcome_end_with_no_message_is_an_unreadable_record() {
-        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let kind = ChangeKind::End { run: task(6) };
         let root =
             CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(6)));
         let envelope = br#"{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcome","code":"UNHANDLED_EXCEPTION","message":null,"data_text":null,"ended_at_micros":null,"cause":null}"#;
@@ -1469,7 +1456,7 @@ mod tests {
     #[test]
     fn a_published_value_of_a_task_run_gives_a_token_with_the_value_name_id_of_the_fact() {
         let id = Uuid::from_u128(8);
-        let kind = WaitMemberKind::ChangePublished {
+        let kind = ChangeKind::Published {
             run: task(8),
             value_name: "stage",
             after: ChangeAfter::Token(CoreChangeToken::of_published(id, 7, 1)),

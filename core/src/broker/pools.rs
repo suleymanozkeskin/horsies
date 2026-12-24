@@ -873,6 +873,32 @@ pub(crate) fn core_pool_for_test_url(url: &str) -> CorePool {
     .expect("the URL of a test pool is accepted by the statement layer")
 }
 
+/// A core pool of one connection on the test database of `url`, whose checkout
+/// waits at most `checkout_wait_seconds`. Connects to nothing until the
+/// first checkout.
+#[cfg(test)]
+pub(crate) fn core_pool_of_one_for_test_url(url: &str, checkout_wait_seconds: u32) -> CorePool {
+    let mut config = PostgresConfig::from_database_url(url);
+    config.pool_size = 1;
+    config.max_overflow = 0;
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(checkout_wait_seconds);
+    let plan = pool_plan(
+        &config,
+        PoolRole::Main,
+        Reserve::NoReserve,
+        runtime_protocol(&config),
+    )
+    .expect("the size of a test pool is accepted by the statement layer");
+    open_pool(
+        &config.database_url,
+        plan,
+        &ConnectionEnvironment::isolated(),
+        &config.socket_settings(),
+        ConnectPurpose::Writes,
+    )
+    .expect("the URL of a test pool is accepted by the statement layer")
+}
+
 /// A worker profile core pool of `size` connections on the test database of
 /// `url`: it keeps [`WORKER_RESERVED_CONNECTIONS`] free from batch
 /// checkouts, as the pool of a worker. Connects to nothing until the first

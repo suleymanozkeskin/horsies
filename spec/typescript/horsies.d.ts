@@ -230,6 +230,7 @@ export type DeployCode =
   | "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
   | "CHILD_SLOT_DEFECTS_REPEATED"
   | "CHILD_BASELINE_OVER_LIMIT"
+  | "APP_PRELOAD_REFUSED"
   | "SESSION_URL_KEEPS_NO_SESSION_STATE"
   | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
   | "LISTENER_SUBSCRIPTION_LIMIT_REACHED"
@@ -4763,6 +4764,9 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
   /** Replies to a signal that a wait took. A second reply to one signal is a defect (`HorsiesDefect`). */
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;
+  /** Waits for one member, or for `until` (> 0 or a future time), and gives the answer of the member itself. It stops
+   * no work. For more than one member: `waitFirst` or `waitAll`. */
+  wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date }): Promise<A | TimeReached>;
   /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members, one form per count. The answer
    * names the member that came first by its position (`FIRST`, `SECOND`, ...; `value` is its answer), so two members
    * with the same answer type stay apart. `others` (absent: `"LET_RUN"`): what happens to the members that did not come
@@ -8181,8 +8185,9 @@ export type ServeDeploy =
   | "WORKER_ALLOWED_CPUS_UNREADABLE" | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE"
   | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED"
   | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED"
-  | "CHILD_BASELINE_OVER_LIMIT" | "SESSION_URL_KEEPS_NO_SESSION_STATE" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
-  | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK" | "QUEUE_NOT_REGISTERED";
+  | "CHILD_BASELINE_OVER_LIMIT" | "APP_PRELOAD_REFUSED" | "SESSION_URL_KEEPS_NO_SESSION_STATE"
+  | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED" | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK"
+  | "QUEUE_NOT_REGISTERED";
 export type ServeInvalid = "WORKER_CONFIG_MISSING" | "WORKER_ENTRY_NOT_RERUNNABLE";
 export type ServeFaults = TransientError<ServeTransient> | DeployError<ServeDeploy> | InvalidCall<ServeInvalid>;
 

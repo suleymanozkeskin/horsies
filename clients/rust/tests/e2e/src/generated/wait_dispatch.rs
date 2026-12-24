@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::blocking;
-use horsies::{SignalReceived, WaitMember, WorkflowContext};
+use horsies::{SignalArrival, SignalReceived, WorkflowContext};
 
 use crate::generated::interpreter::{
     MemberAnswer, Slot, WaitResult, first_of_1, first_of_2, first_of_3, first_of_4,
@@ -16,7 +16,7 @@ use crate::generated::palette_types::{
 pub fn arrival_member(
     signal: &str,
     match_key: &Option<String>,
-) -> WaitMember<SignalReceived<PaletteNodeValue, Infallible>> {
+) -> SignalArrival<SignalReceived<PaletteNodeValue, Infallible>> {
     match signal {
         "GenNote" => match match_key {
             Some(key) => KEYED_GEN_NOTE.arrival_matching(key),

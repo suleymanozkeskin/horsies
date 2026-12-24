@@ -205,7 +205,7 @@ pub trait RunOps: Sized {
     ) -> BoxedCall<'a, CommandOutcome<N>>;
     /// The answer of `ChangeOf::end` for this kind of run, read from the answer of the core.
     fn change_end_decode(
-        kind: &crate::context::WaitMemberKind,
+        kind: &crate::context::ChangeKind,
         answer: horsies_core::host::ChangeAnswer,
         codec: &dyn horsies_core::values::ValueCodec,
     ) -> Result<Result<Self::OpsOut, StepError<Self::OpsFail, Self::OpsEnd>>, Self::OpsChangeEnd>;
@@ -338,7 +338,7 @@ macro_rules! run_ops_impl {
                 Box::pin($cancel_fn(shared, run.id(), run.$named(), how, reason))
             }
             fn change_end_decode(
-                kind: &crate::context::WaitMemberKind,
+                kind: &crate::context::ChangeKind,
                 answer: horsies_core::host::ChangeAnswer,
                 codec: &dyn horsies_core::values::ValueCodec,
             ) -> Result<Result<$out, StepError<$fail, $end>>, $change_end> {

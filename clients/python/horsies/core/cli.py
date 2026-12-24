@@ -112,12 +112,15 @@ def _write_check_report(report: BridgeDict) -> int:
     return exit_code
 
 
-def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig]) -> int:
-    """Prints the result of the static check via the core renderer; exit code is problems (2), findings (1) or 0."""
+def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig], lost_worker_line: str | None) -> int:
+    """Prints the result of the static check via the core renderer; exit code is problems (2), findings (1) or 0.
+
+    `lost_worker_line` is the line of the core about a lost worker; `None` when nothing checked has a worker.
+    """
     match res:
         case Err(error):
             return _write_check_report(
-                _core.render_static_check_report(False, 0, 0, _problem_dicts(error.problems), [])
+                _core.render_static_check_report(False, 0, 0, _problem_dicts(error.problems), [], None)
             )
         case Ok(passed):
             return _write_check_report(
@@ -127,6 +130,7 @@ def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig]) -> int:
                     passed.builders_run,
                     _problem_dicts(passed.findings),
                     _default_dicts(passed),
+                    lost_worker_line,
                 )
             )
 
@@ -206,7 +210,7 @@ def _check_of_app(obj: object, *, live: bool) -> int:
         if live:
             sys.stderr.write('live check requires an AsyncHorsies or Horsies app, not Definitions\n')
             return EXIT_USAGE_INVALID
-        return _report_static_check(check(obj))
+        return _report_static_check(check(obj), None)
 
     if not isinstance(obj, (AsyncHorsies, Horsies)):
         sys.stderr.write(f'expected AsyncHorsies, Horsies, or Definitions; got {type(obj).__name__}\n')
@@ -214,7 +218,8 @@ def _check_of_app(obj: object, *, live: bool) -> int:
 
     static_res = check(obj._definitions)
     if not live or isinstance(static_res, Err):
-        return _report_static_check(static_res)
+        core = obj._core.client if isinstance(obj, Horsies) else obj._core
+        return _report_static_check(static_res, core.lost_worker_line())
 
     if isinstance(obj, Horsies):
         with obj:

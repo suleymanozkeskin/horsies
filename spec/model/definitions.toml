@@ -215,6 +215,9 @@ inputs = [
   { name = "claim_lease", type = "duration", default = "60 s" }, { name = "beat_interval", type = "duration", default = "30 s" },
   { name = "self_stop_after", type = "duration", default = "120 s" }, { name = "liveness_margin", type = "duration", default = "30 s" },
   { name = "shutdown_wait_limit", type = "duration", default = "300 s" }, { name = "parent_cpu", type = "ParentCpu", default = "SHARED" },
+  # The TypeScript and the Rust children have no import of the library to share: a TypeScript child loads its own V8 heap,
+  # and a Rust child is the program itself.
+  { name = "child_preload", type = "ChildPreload", default = "LIBRARY", languages = ["python"] },
 ]
 
 [config.scheduler]

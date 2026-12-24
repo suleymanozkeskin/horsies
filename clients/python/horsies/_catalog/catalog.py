@@ -506,6 +506,8 @@ class RefusalCode(Enum):
     CHILD_BASELINE_OVER_LIMIT = 'CHILD_BASELINE_OVER_LIMIT'
     """The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget."""
 
+    APP_PRELOAD_REFUSED = 'APP_PRELOAD_REFUSED'
+
     SESSION_URL_KEEPS_NO_SESSION_STATE = 'SESSION_URL_KEEPS_NO_SESSION_STATE'
     """`LISTEN` on the session URL was accepted and the `NOTIFY` did not arrive in time. The URL does not keep session state (for example a transaction pooler). Set a direct or session-pooled session URL."""
 
@@ -1806,6 +1808,8 @@ class DeployCode(Enum):
     CHILD_SLOT_DEFECTS_REPEATED = 'CHILD_SLOT_DEFECTS_REPEATED'
 
     CHILD_BASELINE_OVER_LIMIT = 'CHILD_BASELINE_OVER_LIMIT'
+
+    APP_PRELOAD_REFUSED = 'APP_PRELOAD_REFUSED'
 
     SESSION_URL_KEEPS_NO_SESSION_STATE = 'SESSION_URL_KEEPS_NO_SESSION_STATE'
 

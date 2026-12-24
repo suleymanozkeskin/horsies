@@ -336,6 +336,25 @@ class ParentCpu(Enum):
     OWN_CORE = 'OWN_CORE'
 
 
+class ChildPreload(Enum):
+    """What the children of the worker share on Linux, before they load the app. The worker starts one preload process,
+    which imports this once, and forks each child from it. On another platform each child starts as a new process and
+    this setting changes nothing.
+
+    - `LIBRARY` (the default): horsies and its dependencies. Each child imports the app itself.
+    - `APP`: the app too. The code of its modules runs once, in the preload process; a `ChildProcessStart` hook still
+      runs in each child. Build a client or a connection in that hook and not at import. `serve()` refuses with
+      `DeployError` `APP_PRELOAD_REFUSED` when the import of the app fails or leaves a thread or a socket open, and for
+      a worker that your own program starts: only `horsies worker <app>` can share the app.
+    - `NO_PRELOAD`: nothing. Each child starts as a new process, for example when code must patch a module before
+      horsies imports it.
+    """
+
+    LIBRARY = 'LIBRARY'
+    APP = 'APP'
+    NO_PRELOAD = 'NO_PRELOAD'
+
+
 @final
 class Worker:
     """Worker profile run by `app.serve()`. Requires at least one child process group (`WORKER_HAS_NO_CHILD_PROCESSES`)
@@ -344,7 +363,8 @@ class Worker:
     `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
     (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
     `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
-    (`ParentCpu.SHARED` by default): `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux (see `ParentCpu`).
+    (`ParentCpu.SHARED` by default): `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux (see `ParentCpu`). `child_preload`
+    (`ChildPreload.LIBRARY` by default): what the children share before they load the app, on Linux (see `ChildPreload`).
     """
 
     __slots__ = (
@@ -361,6 +381,7 @@ class Worker:
         '_liveness_margin',
         '_shutdown_wait_limit',
         '_parent_cpu',
+        '_child_preload',
         '_site',
     )
     _name: str
@@ -376,6 +397,7 @@ class Worker:
     _liveness_margin: timedelta
     _shutdown_wait_limit: timedelta
     _parent_cpu: ParentCpu
+    _child_preload: ChildPreload
     _site: SourceSite | None
 
     def __init__(
@@ -394,6 +416,7 @@ class Worker:
         liveness_margin: timedelta = _defaults.WORKER_LIVENESS_MARGIN,
         shutdown_wait_limit: timedelta = _defaults.WORKER_SHUTDOWN_WAIT_LIMIT,
         parent_cpu: ParentCpu = ParentCpu.SHARED,
+        child_preload: ChildPreload = ChildPreload.LIBRARY,
     ) -> None:
         self._name = name
         self._shared_async = shared_async
@@ -408,6 +431,7 @@ class Worker:
         self._liveness_margin = liveness_margin
         self._shutdown_wait_limit = shutdown_wait_limit
         self._parent_cpu = parent_cpu
+        self._child_preload = child_preload
         self._site = caller_site()
 
 

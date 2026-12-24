@@ -206,6 +206,7 @@ pub enum RefusalCode {
     ChildSlotDefectsRepeated,
     /// The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget.
     ChildBaselineOverLimit,
+    AppPreloadRefused,
     /// `LISTEN` on the session URL was accepted and the `NOTIFY` did not arrive in time. The URL does not keep session state (for example a transaction pooler). Set a direct or session-pooled session URL.
     SessionUrlKeepsNoSessionState,
     /// `LISTEN` on the relay of an app database was accepted and a `NOTIFY` through the app database URL did not arrive in time. The URL goes through a transaction pooler or reaches another database.
@@ -586,6 +587,7 @@ macro_rules! deploy_code_arms {
             DeployCode::ChildBootAttemptsExhausted => Self::ChildBootAttemptsExhausted,
             DeployCode::ChildSlotDefectsRepeated => Self::ChildSlotDefectsRepeated,
             DeployCode::ChildBaselineOverLimit => Self::ChildBaselineOverLimit,
+            DeployCode::AppPreloadRefused => Self::AppPreloadRefused,
             DeployCode::SessionUrlKeepsNoSessionState => Self::SessionUrlKeepsNoSessionState,
             DeployCode::AppDatabaseRelayListenNotDelivered => {
                 Self::AppDatabaseRelayListenNotDelivered

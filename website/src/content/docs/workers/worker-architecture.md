@@ -50,18 +50,33 @@ At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
 
 A Python worker on Linux starts one more process, the preload process. It imports the horsies library once and forks each child process. The children share the memory of the library, and they start faster. It runs no task and opens no database connection.
 
-- Each child imports your app itself, so the state of your modules is never shared between children.
+- Each child imports your app itself, so the state of your modules is never shared between children. `Worker(child_preload=)` changes this: see the table below.
 - The worker is the parent of each child. The end of the preload process touches no running child.
 - When the preload process ends, new children start as new processes until it runs again. The worker starts it again after 5 s, at most five times.
 - When it cannot start, the worker writes one WARNING record with the cause, and each child starts as a new process.
 - Its process name is `horsies-preload` (`ps -o comm`). Each forked child shows the same command line in `ps`, with the name of the Python program.
 - The memory that the kernel reports for a child includes the shared pages. To see what one more child costs, read `Private_Clean` and `Private_Dirty` in `/proc/<pid>/smaps_rollup`.
 
-On other platforms, and for the Rust and TypeScript clients, each child starts as a new process.
+`Worker(child_preload=)` says what the children share:
+
+| `ChildPreload` | The preload process imports | Use it when |
+|----------------|-----------------------------|-------------|
+| `LIBRARY` (default) | horsies and its dependencies | Always, if you have no reason for another one |
+| `APP` | Your app too | The imports of your app are large, and memory is the limit |
+| `NO_PRELOAD` | There is no preload process: each child starts as a new process | Code must run before horsies and its dependencies are imported, for example a patch of a module |
+
+With `ChildPreload.APP`:
+
+- The code of your modules runs once, in the preload process. All children get a copy of its result. A `child_process_start` hook still runs in each child.
+- Make a client, a connection or a thread in the `child_process_start` hook and not at import. When the import fails, or leaves a thread or a socket open, `serve` refuses with `DeployError` `APP_PRELOAD_REFUSED`, and the detail names the cause.
+- The check sees threads and sockets. It does not prove that each library works after a fork. Run your tasks on a test system first.
+- Start the worker with `horsies worker <app>`. A worker that your own program starts is refused with the same code.
+
+On other platforms `child_preload` has no effect. There, and for the Rust and TypeScript clients, each child starts as a new process: a Rust child is the program itself, and a TypeScript child loads its own copy of the library.
 
 ### The Files of a Running Worker
 
-A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the horsies library of the start of the worker, and the new code of your app.
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the horsies library of the start of the worker, and the new code of your app. With `ChildPreload.APP` it has the app code of the start of the worker too.
 
 The worker gives each child a list of its definitions. The child compares it with the definitions that its own program serves:
 
@@ -150,6 +165,7 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | Setting | Default | Bound | Meaning |
 |---------|---------|-------|---------|
 | `Worker(parent_cpu=)` | `ParentCpu.SHARED` | | `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux. |
+| `Worker(child_preload=)` | `ChildPreload.LIBRARY` | | Python only. What the child processes share on Linux before they load the app: see [The Preload Process on Linux](#the-preload-process-on-linux). |
 | `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. It also limits the wake-ups in a row of a run whose statement the database refuses. |
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
@@ -161,6 +177,7 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | Python | TypeScript | Rust |
 |--------|------------|------|
 | `Worker(parent_cpu=ParentCpu.OWN_CORE)` | `worker: { parentCpu: "OWN_CORE" }` | `Worker::new(name).parent_cpu(ParentCpu::OwnCore)` |
+| `Worker(child_preload=ChildPreload.APP)` | Not there: a child has no import to share | Not there: a child is the program itself |
 | `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
 | `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
 

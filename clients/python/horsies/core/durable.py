@@ -152,11 +152,12 @@ if TYPE_CHECKING:
         ChildAtParentEnd,
         NewSegment,
         Pending,
-        _ChangeMember,
         SignalArrival,
         SignalReceived,
         StepItem,
+        TimeReached,
         WaitMember,
+        _ChangeMember,
     )
     from horsies._definitions import (
         DatabaseStepTask,
@@ -1416,6 +1417,18 @@ def _database_step_retry(task: DatabaseStepTask[Any, Any, Any]) -> wc.CtxRunData
     return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
 
 
+type _MemberCame = (
+    wc.CtxWaitFirstAnsStepEnded | wc.CtxWaitFirstAnsSignalReceived | wc.CtxWaitFirstAnsEndRequested | wc.CtxWaitFirstAnsChanged
+)
+"""The answer of a wait whose member came before the time bound."""
+
+
+def _time_reached(ans: wc.CtxWaitFirstAnsTimeReached) -> TimeReached:
+    from horsies._context import TimeReached
+
+    return TimeReached(reached_at=ans.reached_at)
+
+
 class DurableContextEngine:
     """Shared request-encoding and answer-decoding logic for `AsyncWorkflowContext` and `WorkflowContext`.
 
@@ -2204,23 +2217,30 @@ class DurableContextEngine:
 
     def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> object:
         """`First(answer)` to `Eighth(answer)` for the member that came first, or `TimeReached`."""
-        from horsies._context import (
-            EndRequested,
-            SignalReceived,
-            TimeReached,
-            numbered_answer,
-        )
+        from horsies._context import numbered_answer
+
+        if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
+            return _time_reached(ans)
+        return numbered_answer(ans.member, self._answer_of_member(ans, members))
+
+    def decode_wait_answer(self, ans: wc.CtxWaitFirstAns, member: WaitMember[Any]) -> object:
+        """The answer of `member`, or `TimeReached`."""
+        if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
+            return _time_reached(ans)
+        return self._answer_of_member(ans, (member,))
+
+    def _answer_of_member(self, ans: _MemberCame, members: Sequence[WaitMember[Any]]) -> object:
+        """The answer of the member that came first."""
+        from horsies._context import EndRequested, SignalReceived
 
         match ans:
-            case wc.CtxWaitFirstAnsTimeReached(reached_at=at):
-                return TimeReached(reached_at=at)
             case wc.CtxWaitFirstAnsStepEnded(member=idx, outcome=out):
                 pending = _pending_member(_member_at(members, idx))
                 forget_refused_start(pending)
-                answer = _decode_wait_step_outcome(out, ok_type=pending._ok_type, error_map=pending._error_map)
+                return _decode_wait_step_outcome(out, ok_type=pending._ok_type, error_map=pending._error_map)
             case wc.CtxWaitFirstAnsSignalReceived(member=idx, signal=sig):
                 arr = _signal_arrival_member(_member_at(members, idx))
-                answer = SignalReceived(
+                return SignalReceived(
                     payload=_decoded_or_unreadable(
                         decode_bytes(sig.payload, arr._signal_cls),
                         'WAIT_ANSWER',
@@ -2233,18 +2253,17 @@ class DurableContextEngine:
                     raw_payload=sig.payload,
                     dedup_digest=sig.dedup_digest,
                 )
-            case wc.CtxWaitFirstAnsEndRequested(member=idx, requested=req):
-                answer = EndRequested._create(
+            case wc.CtxWaitFirstAnsEndRequested(requested=req):
+                return EndRequested._create(
                     requested_at=req.requested_at,
                     window_ends_at=req.window_ends_at,
                     reason=req.reason,
                     command_id=req.command_id,
                 )
             case wc.CtxWaitFirstAnsChanged(member=idx, answer=ch_ans):
-                answer = _decode_change_answer(ch_ans, _member_at(members, idx), value_codec=self._value_codec)
+                return _decode_change_answer(ch_ans, _member_at(members, idx), value_codec=self._value_codec)
             case _:
                 assert_never(ans)
-        return numbered_answer(idx, answer)
 
     def decode_wait_all_answer(
         self,

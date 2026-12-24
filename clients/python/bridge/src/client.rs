@@ -19,7 +19,7 @@ use horsies_core::check::{
     render_live_check_found_problems, render_live_check_not_run, render_live_check_passed,
     render_static_check_passed, render_static_check_refused, CheckExitCode,
     CheckPassed as CoreCheckPassed, CheckReport, CheckReportLine, CheckStream, ClientInputs,
-    DefinitionInputs, NotRunCause,
+    DefinitionInputs, LostWorkerLine, NotRunCause,
 };
 use horsies_core::client::{
     check_call_guards, CallForm, CancellationToken, ClientCore, ClientFamily, CloseOutcome,
@@ -375,6 +375,14 @@ impl CoreClient {
         }
     }
 
+    /// What `check` prints about a lost worker of the app; `None` for an app with no worker.
+    fn lost_worker_line(&self) -> Option<String> {
+        match self.client.lost_worker_line() {
+            LostWorkerLine::NoWorker => None,
+            LostWorkerLine::Line(text) => Some(text),
+        }
+    }
+
     /// Serves the worker of the app. From here on, the core records of the
     /// process go to the output of `Telemetry.logs` ([`RecordOutput`]).
     fn serve_async<'py>(
@@ -548,7 +556,7 @@ fn check_report_to_py<'py>(py: Python<'py>, report: &CheckReport) -> PyResult<Bo
 
 /// Renders a static `check` report via the core renderer.
 #[pyfunction]
-#[pyo3(signature = (ok, definitions, builders_run, problems, defaults))]
+#[pyo3(signature = (ok, definitions, builders_run, problems, defaults, lost_worker_line))]
 pub fn render_static_check_report<'py>(
     py: Python<'py>,
     ok: bool,
@@ -556,6 +564,7 @@ pub fn render_static_check_report<'py>(
     builders_run: u32,
     problems: &Bound<'py, pyo3::types::PyList>,
     defaults: &Bound<'py, pyo3::types::PyList>,
+    lost_worker_line: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let parsed_problems = parse_check_problems(problems)?;
     let report = if ok {
@@ -571,6 +580,9 @@ pub fn render_static_check_report<'py>(
                 text: format_default_line(&subject, &option, &value),
             });
         }
+        r.push_lost_worker_line(
+            lost_worker_line.map_or(LostWorkerLine::NoWorker, LostWorkerLine::Line),
+        );
         r
     } else {
         render_static_check_refused(&parsed_problems)

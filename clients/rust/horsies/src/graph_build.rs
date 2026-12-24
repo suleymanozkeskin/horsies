@@ -30,7 +30,7 @@ use horsies_core::values::{
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use crate::context::{SignalReceived, WaitMember, WaitMemberKind};
+use crate::context::{SignalArrival, SignalKind, SignalReceived};
 use crate::definitions::{EndHook, Graph, HorsiesError, StartCall, TaskCall, TimeBound, Value};
 use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, PlaceholderOf};
 use crate::graph::{GraphBuilder, GraphEnd, Join, JoinNode, SignalWaitNode, SleepNode, WorkNode};
@@ -656,7 +656,7 @@ impl GraphBuilderInner {
     pub(crate) fn add_signal_wait<P>(
         &mut self,
         node_id: String,
-        arrival: WaitMember<SignalReceived<P, std::convert::Infallible>>,
+        arrival: SignalArrival<SignalReceived<P, std::convert::Infallible>>,
         until: &impl TimeBound,
         waits_for: Option<Join>,
     ) -> SignalWaitNode<P> {
@@ -664,7 +664,7 @@ impl GraphBuilderInner {
         let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
         let (signal_name, match_key_rule, match_key_digest) = match arrival.kind {
             // The type of the signal gives a key exactly when its declaration requires one.
-            WaitMemberKind::Signal {
+            SignalKind::Signal {
                 name,
                 match_key: Some(key),
             } => (
@@ -672,19 +672,12 @@ impl GraphBuilderInner {
                 MatchKeyRule::Required,
                 Some(signal_match_key_digest(&key)),
             ),
-            WaitMemberKind::Signal {
+            SignalKind::Signal {
                 name,
                 match_key: None,
             } => (name.to_owned(), MatchKeyRule::NotTaken, None),
-            WaitMemberKind::EndRequest => {
+            SignalKind::EndRequest => {
                 self.record_error("graph signal_wait cannot wait for the end request of a run");
-                (String::new(), MatchKeyRule::NotTaken, None)
-            }
-            WaitMemberKind::ChangeEnd { .. }
-            | WaitMemberKind::ChangeState { .. }
-            | WaitMemberKind::ChangePublished { .. }
-            | WaitMemberKind::ChangeReply { .. } => {
-                self.record_error("graph signal_wait cannot wait for the change of another run");
                 (String::new(), MatchKeyRule::NotTaken, None)
             }
         };
@@ -1696,7 +1689,7 @@ mod tests {
 
         let mut g = builder();
         let mut arrival = signal.arrival_matching("order-1");
-        arrival.kind = crate::context::WaitMemberKind::EndRequest;
+        arrival.kind = crate::context::SignalKind::EndRequest;
         let wait = g.inner.add_signal_wait::<String>(
             "wait".to_owned(),
             arrival,

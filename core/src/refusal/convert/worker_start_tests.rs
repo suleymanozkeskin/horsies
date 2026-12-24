@@ -498,6 +498,25 @@ fn each_cause_of_a_failed_children_start_has_its_own_deploy_code() {
     }
 }
 
+/// The refusal of a worker whose children cannot share the app names the cause.
+#[test]
+fn an_app_that_the_children_cannot_share_is_its_own_deploy_code_with_its_cause() {
+    let refused = WorkerStartRefused::PreloadOfTheApp {
+        reason: "the import started a thread".to_owned(),
+    };
+    match refused.failure(&serve_site()) {
+        Failure::Refused { kind, detail, .. } => {
+            assert_eq!(kind, RefusalKind::Deploy(DeployCode::AppPreloadRefused));
+            assert!(
+                detail.as_str().contains("the import started a thread"),
+                "{}",
+                detail.as_str()
+            );
+        }
+        Failure::Defect(defect) => panic!("a refusal was expected, not {defect:?}"),
+    }
+}
+
 /// The refusal of a worker whose start hook failed names the cause of the
 /// hook, so the reader needs no log of the child.
 #[test]
