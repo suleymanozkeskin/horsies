@@ -400,11 +400,64 @@ async fn a_send_whose_reply_was_lost_is_sent_again_and_finds_its_commit() {
     assert_eq!(write.sends_after(Instant::now()).len(), 2);
 }
 
-/// A send refused for good is not sent again; the state keeps a lost reply
-/// of an earlier send.
+/// An end that the database refuses for a cause that stays is sent again as it is
+/// for one half of `T_self` (10 s), by the waits of the resend rule, and then
+/// given up: the worker does not stop for it. The state keeps a lost reply of an
+/// earlier send.
 #[tokio::test(start_paused = true)]
-async fn a_send_refused_for_good_is_not_sent_again() {
+async fn an_end_that_the_database_refuses_for_half_of_t_self_is_given_up() {
     let write = ScriptedWrite::new(vec![reply_lost()], Planned::Fail(refused_for_good()));
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+    let start = Instant::now();
+
+    let written = write_held_end(&batcher, &ends, item()).await;
+
+    assert_eq!(
+        written,
+        HeldEndWrite::Refused {
+            error: refused_for_good(),
+            sends: 5,
+            left: SpanEndState::CommitUnknown,
+        }
+    );
+    assert_eq!(
+        write.sends_after(start),
+        [0, 500, 1_500, 3_500, 6_750]
+            .map(Duration::from_millis)
+            .to_vec()
+    );
+    assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// A cause that somebody repaired within one half of `T_self` (a right given
+/// back) loses no result: the reported end is stored.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_the_database_takes_again_is_stored_as_reported() {
+    let refused = Planned::Fail(refused_for_good());
+    let write = ScriptedWrite::new(vec![refused.clone(), refused], Planned::Apply);
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+    let reported = item();
+
+    let written = write_held_end(&batcher, &ends, reported.clone()).await;
+
+    assert_eq!(written, HeldEndWrite::Written(applied()));
+    assert_eq!(
+        write.sent(),
+        vec![reported.clone(), reported.clone(), reported]
+    );
+}
+
+/// A batch that does not validate is the same at each send: it is not sent
+/// again.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_does_not_validate_is_not_sent_again() {
+    let invalid = EndBatchWriteError::Validation("two rows of one task run".to_owned());
+    let write = ScriptedWrite::new(vec![], Planned::Fail(invalid.clone()));
     let batcher = batcher_on(&write);
     let state = liveness();
     let ends = store_for(&state, &batcher);
@@ -414,14 +467,12 @@ async fn a_send_refused_for_good_is_not_sent_again() {
     assert_eq!(
         written,
         HeldEndWrite::Refused {
-            error: refused_for_good(),
-            sends: 2,
-            left: SpanEndState::CommitUnknown,
+            error: invalid,
+            sends: 1,
+            left: SpanEndState::RowUnchanged,
         }
     );
-    assert_eq!(write.sends_after(Instant::now()).len(), 2);
-    assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
-    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    assert_eq!(write.sent().len(), 1);
 }
 
 /// The error code and the message of a failed end with no error data and no
@@ -873,8 +924,9 @@ async fn a_held_statement_that_waits_for_a_lock_longer_than_t_self_is_sent_until
 
 /// Each batcher outcome has its answer: a failure that may clear gives its
 /// item back with the state it left, a full queue gives the item back with
-/// the row unchanged, a failure for good is refused, and a span that ended
-/// or a closed batcher end the sends.
+/// the row unchanged, a refusal of the database for a cause that stays gives it
+/// back too, a failure that each send meets is refused, and a span that ended or
+/// a closed batcher end the sends.
 #[test]
 fn each_batcher_outcome_has_its_answer() {
     let may_clear = |submitted: SubmitOutcome| match answer_of(submitted, RowBatching::Batchable) {
@@ -885,6 +937,7 @@ fn each_batcher_outcome_has_its_answer() {
         } => Some((next_batching, this_send)),
         SendAnswer::Written(_)
         | SendAnswer::Unstorable { .. }
+        | SendAnswer::RefusedByTheDatabase { .. }
         | SendAnswer::Refused(_)
         | SendAnswer::ReachedSelfStop
         | SendAnswer::BatcherClosed => None,
@@ -913,7 +966,10 @@ fn each_batcher_outcome_has_its_answer() {
     );
     assert!(matches!(
         answer_of(failed(refused_for_good()), RowBatching::Batchable),
-        SendAnswer::Refused(_)
+        SendAnswer::RefusedByTheDatabase {
+            next_batching: RowBatching::Alone,
+            ..
+        }
     ));
     assert!(matches!(
         answer_of(

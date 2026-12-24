@@ -89,7 +89,7 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
 static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_release_wake_up",
     "SELECT horsies.horsies_release_wake_up( \
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12 \
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 \
      ) AS status",
     &[
         ParameterType::Uuid,
@@ -103,6 +103,7 @@ static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
         ParameterType::Timestamptz,
         ParameterType::Int4,
         ParameterType::Int2,
+        ParameterType::Bool,
         ParameterType::Bool,
     ],
 );
@@ -562,7 +563,19 @@ pub struct RearmWakeUpRequest {
     pub claim_generation: i64,
     pub steps_recorded: i32,
     pub next_due_at: DateTime<Utc>,
+    pub owed_work: OwedWork,
     pub next_route_id: Option<i32>,
+}
+
+/// What the work that a wake-up left (a ready step, an inbox item, a version
+/// move) does to the due time of the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwedWork {
+    /// The next wake-up is due at once: it can do the work.
+    MakesTheRunDueNow,
+    /// The work waits for the due time too: what stopped this wake-up would stop
+    /// the next one at once.
+    WaitsForTheDueTime,
 }
 
 /// Parameters for [`yield_wake_up`].
@@ -765,6 +778,7 @@ async fn invoke_release_wake_up(
     steps_recorded: StepsRecorded,
     next_due_at: Option<DateTime<Utc>>,
     next_route_id: Option<i32>,
+    owed_work: OwedWork,
     crash_count: CrashCountRule,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
     let refused = |what: &str| {
@@ -801,6 +815,10 @@ async fn invoke_release_wake_up(
         CrashCountRule::LimitedTo(limit) => (Some(limit), false),
         CrashCountRule::Stays => (None, true),
     };
+    let owed_work_waits = match owed_work {
+        OwedWork::MakesTheRunDueNow => false,
+        OwedWork::WaitsForTheDueTime => true,
+    };
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
@@ -820,6 +838,7 @@ async fn invoke_release_wake_up(
         .value(&next_route_id)
         .value(&crash_limit)
         .value(&keep_crash_count)
+        .value(&owed_work_waits)
         .finish();
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_RELEASE_WAKE_UP)?;
@@ -1042,6 +1061,7 @@ pub async fn suspend_wake_up(
         StepsRecorded::Known(request.steps_recorded),
         request.next_due_at,
         request.next_route_id,
+        OwedWork::MakesTheRunDueNow,
         CrashCountRule::ByTheEnd,
     )
     .await
@@ -1068,14 +1088,16 @@ pub(crate) async fn suspend_before_inline_retry(
         StepsRecorded::Known(request.steps_recorded),
         request.next_due_at,
         request.next_route_id,
+        OwedWork::MakesTheRunDueNow,
         CrashCountRule::Stays,
     )
     .await
 }
 
 /// Cleanly re-arms a begun wake-up (`ended_how = 2`) for a specific
-/// `next_due_at`, or due now when this wake-up left work: an inbox item, a
-/// ready step (in active state) or a version move that it did not run.
+/// `next_due_at`, or due now when this wake-up left work (an inbox item, a
+/// ready step in active state or a version move that it did not run) and
+/// `owed_work` says that the next one can do it.
 pub async fn rearm_wake_up(
     pool: &CorePool,
     log: StatementLog,
@@ -1093,6 +1115,7 @@ pub async fn rearm_wake_up(
         StepsRecorded::Known(request.steps_recorded),
         Some(request.next_due_at),
         request.next_route_id,
+        request.owed_work,
         CrashCountRule::ByTheEnd,
     )
     .await
@@ -1116,6 +1139,7 @@ pub async fn yield_wake_up(
         StepsRecorded::Known(request.steps_recorded),
         None,
         request.next_route_id,
+        OwedWork::MakesTheRunDueNow,
         CrashCountRule::ByTheEnd,
     )
     .await
@@ -1148,6 +1172,7 @@ pub async fn release_wake_up_unhosted(
         StepsRecorded::CountFromJournal,
         next_due_at,
         next_route_id,
+        OwedWork::MakesTheRunDueNow,
         CrashCountRule::ByTheEnd,
     )
     .await
@@ -1406,6 +1431,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 *steps_recorded,
                 *next_due_at,
                 *next_route_id,
+                OwedWork::MakesTheRunDueNow,
                 CrashCountRule::LimitedTo(request.crash_limit),
             )
             .await
@@ -1435,6 +1461,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 *steps_recorded,
                 *next_due_at,
                 *next_route_id,
+                OwedWork::MakesTheRunDueNow,
                 CrashCountRule::ByTheEnd,
             )
             .await
@@ -1454,6 +1481,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 *steps_recorded,
                 None,
                 None,
+                OwedWork::MakesTheRunDueNow,
                 CrashCountRule::ByTheEnd,
             )
             .await
@@ -1773,6 +1801,7 @@ pub async fn reconcile_worker_claimed_wake_ups(
             StepsRecorded::CountFromJournal,
             None,
             None,
+            OwedWork::MakesTheRunDueNow,
             CrashCountRule::ByTheEnd,
         )
         .await;
@@ -2779,6 +2808,7 @@ mod tests {
                     claim_generation: wu5.claim_generation,
                     steps_recorded: 0,
                     next_due_at: Utc::now() - chrono::TimeDelta::seconds(1),
+                    owed_work: OwedWork::MakesTheRunDueNow,
                     next_route_id: None,
                 },
             )

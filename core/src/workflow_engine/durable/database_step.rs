@@ -139,6 +139,7 @@ use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::codec_failure::end_of_codec_refusal;
 use crate::workflow_engine::durable::context_database::NoPendingEnd;
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::step_definitions::{ListedTask, STEP_TASK};
@@ -152,7 +153,7 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
+use crate::workflow_engine::quarantine::UnreadableRecord;
 
 static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
     "durable_db_step_pg_backend_pid",
@@ -1939,11 +1940,11 @@ async fn end_returned(
         }
         Err(error) => {
             roll_back_attempt(tx, named, deadline).await;
-            return Err(DurableBodyError::Quarantine(
-                QuarantineDetail::record_unreadable(
-                    UnreadableRecord::ValueToStore,
-                    &format!("failed to encode database step output: {error}"),
-                ),
+            return Err(end_of_codec_refusal(
+                call.req.step_seq,
+                UnreadableRecord::ValueToStore,
+                "the output of the database step",
+                &error,
             ));
         }
     };
@@ -2155,7 +2156,8 @@ async fn undo_body_in(
 /// above the stored value limit ends the step with `RESULT_TOO_LARGE`, as an
 /// output does (the rule of every attempt end).
 ///
-/// Errors: any other codec failure quarantines the run.
+/// Errors: a codec that failed defers the step: nothing of the attempt is written, and the
+/// step runs again in a later wake-up.
 fn failure_to_store(
     call: &DatabaseStepCall<'_>,
     failure: AttemptFailure,
@@ -2184,11 +2186,11 @@ fn failure_to_store(
             };
             Ok((too_large, None, AfterFailure::EndStep))
         }
-        Err(error) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::record_unreadable(
-                UnreadableRecord::ValueToStore,
-                &format!("failed to encode database step error data: {error}"),
-            ),
+        Err(error) => Err(end_of_codec_refusal(
+            call.req.step_seq,
+            UnreadableRecord::ValueToStore,
+            "the error data of the database step",
+            &error,
         )),
     }
 }

@@ -775,7 +775,7 @@ Small rows that change and that are deleted when the work ends.
 
 One entry for the next attempt of a live task run. The claim, lease, begin, stop and park states of an attempt live here.
 
-Fillfactor: 80. CHECK constraints: 14.
+Fillfactor: 80. CHECK constraints: 15.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -802,6 +802,7 @@ Fillfactor: 80. CHECK constraints: 14.
 | `claims` | `smallint` | no | claims of this attempt so far, counted up to 32,767 (a lease that ended and a release leave the count; the next claim adds 1 below the bound; 32,767 reads "32,767 or more") |
 | `origin` | `smallint` | no | the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook, 7 sent by a durable function, 8 sent by a task run) |
 | `suspect_count` | `smallint` | no | the unexplained shared child process deaths that took an attempt of this task run (0, 1, 2). Under solo-at-once probation, at 1 the retry goes straight to the ISOLATED route of its queue (no split); at 2 the run stays on the ISOLATED route for the rest of its life. A retry entry carries it from the entry it replaces |
+| `failed_begins` | `smallint` | no | the claims of this task run whose begin failed because the stored record of the run could not be read. At the max_attempts of the run the claim ends it (ended_by 9). No other release counts, and a begin that works keeps the count. A retry entry carries it from the entry it replaces |
 | `stop_cause` | `smallint` | yes | state 5 only: the ended_by code of the stopper, which its task run end takes: 3 task run cancel (origins 1, 2, 3, 5, 6, 7), 4 workflow run ending (origin 4), 6 stopped by its workflow's code; 7 task run cancel by a run |
 | `retention_class_id` | `smallint` | no | the retention class of the task run |
 | `queue_stripe` | `smallint` | yes | the stripe of the queue permit (queue pool) this entry holds |
@@ -1137,7 +1138,7 @@ Indexes:
 
 One task run end. The one end function writes it once, for every end path. For an attempt that ended the run, it is also the record of that attempt.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 19.
+Partitioned by LIST (retention_class_id). CHECK constraints: 20.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1156,7 +1157,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 19.
 | `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `outcome` | `smallint` | no | 1 completed, 2 failed, 3 cancelled, 4 expired |
-| `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
+| `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival, 9 its stored record could not be read: its last claim ended it before a begin. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
 | `retention_class_id` | `smallint` | no |  |
 | `origin` | `smallint` | no | the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook, 7 sent by a durable function, 8 sent by a task run) |
 | `error_message` | `text` | yes | origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its error on its outcome row) |
@@ -1768,13 +1769,14 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 65 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 66 functions. A function that a client calls is part of the install, not an API. The names are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
 - `horsies_begin_wake_up`
 - `horsies_clock_timestamp`
 - `horsies_commit_waits_for_replication`
+- `horsies_count_failed_begin`
 - `horsies_crash_limit_detail`
 - `horsies_crash_limit_event_data`
 - `horsies_database_failure_delay`

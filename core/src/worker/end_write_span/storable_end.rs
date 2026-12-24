@@ -56,7 +56,8 @@ pub(super) fn storable_end(
         | AttemptEndedBy::DeadlineExpiry
         | AttemptEndedBy::StoppedByWorkflowCode
         | AttemptEndedBy::TaskRunCancelByRun
-        | AttemptEndedBy::RefusedByRunLimit => None,
+        | AttemptEndedBy::RefusedByRunLimit
+        | AttemptEndedBy::TaskRunRecordUnreadable => None,
     }
 }
 

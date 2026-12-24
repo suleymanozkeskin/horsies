@@ -10,6 +10,8 @@
     clippy::unused_result_ok
 )]
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,10 +20,14 @@ use serde_json::Value;
 use super::step_bodies::LOCK_STEP;
 use super::{
     code_raised, input_value, register_test_durable, succeeded, ECHO_TASK, FLOW_OUTPUT, LEAF_FLOW,
-    PAUSE_TASK, STEP_INPUT,
+    STEP_INPUT,
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::BuiltInCode;
+use crate::core::registry::task::TaskRegistry;
+use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use crate::core::task::{RawTaskResult, RegisteredTask};
 use crate::host::{
     DatabaseStepCall, DatabaseStepConfig, DurableBody, DurableBodyError, DurableBodyFuture,
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableSleepRequest,
@@ -29,6 +35,8 @@ use crate::host::{
     RecordedStart, TaskRunLocation, TaskSendItem, WaitAllAnswer, WaitFirstAnswer, WaitMember,
     WaitUntil, WorkflowCode, WorkflowRunCommandAction, WorkflowStartItem,
 };
+use crate::worker::executor::child_host::run_cancel_signal;
+use crate::workflow_engine::durable::DurableStepOutcome;
 
 /// The durable function that makes one call of each kind and returns
 /// [`FLOW_OUTPUT`]: recorded values, a published value, an inline step, a
@@ -44,16 +52,67 @@ pub(in crate::worker::from_manifest) const EVERY_CALL_STATUS: &str = "status";
 const ONE_HOUR: Duration = Duration::from_secs(3_600);
 /// The sleep of [`EVERY_CALL_FLOW`]: long enough that its wake-up ends.
 const SHORT_SLEEP: Duration = Duration::from_millis(300);
-/// The input of the step that the function stops: it pauses for a minute.
-const PAUSE_PAST_THE_STOP: &[u8] = br#"{"micros":60000000}"#;
+/// The task that runs until its attempt is asked to stop. The timeout of the
+/// task bounds it.
+pub(in crate::worker::from_manifest) const UNTIL_STOPPED_TASK: &str = "app.tasks.until_stopped";
+/// A part of the text of each refusal that a walk makes
+/// ([`crate::db::statement_sites`]).
+const REFUSED_BY_THE_WALK: &str = "the walk refuses this statement";
 
-/// Registers the workflow body of this module in the app of the core test child.
+/// Registers the bodies of this module in the app of the core test child.
 ///
 /// # Panics
 ///
 /// When a name is registered twice: a defect of the test app.
-pub(super) fn register(workflows: &mut WorkflowCode) {
+pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut WorkflowCode) {
+    registry
+        .register(
+            UNTIL_STOPPED_TASK,
+            RegisteredTask::Async {
+                task: Arc::new(UntilStopped),
+                metadata: TaskMetadata::default(),
+            },
+        )
+        .expect("the task that runs until its stop registers");
     register_test_durable(workflows, EVERY_CALL_FLOW, every_call_flow());
+}
+
+struct UntilStopped;
+
+impl AsyncTaskFn for UntilStopped {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move {
+            let stop = run_cancel_signal().expect("the body runs in a run");
+            stop.cancelled().await;
+            RawTaskResult::StopRequested
+        })
+    }
+}
+
+/// Checks the end of a step that runs in the wake-up. A step whose own statement
+/// the database refuses ends failed, and the function goes on.
+///
+/// Errors: the quarantine of a step that ended otherwise.
+fn succeeded_or_refused(what: &str, outcome: DurableStepOutcome) -> Result<(), DurableBodyError> {
+    let refused = match &outcome {
+        DurableStepOutcome::Failed {
+            error_code,
+            error_message,
+            ..
+        } => {
+            error_code == BuiltInCode::InlineStepStoppedByDatabaseFailure.as_str()
+                || error_message
+                    .as_ref()
+                    .is_some_and(|text| text.contains(REFUSED_BY_THE_WALK))
+        }
+        DurableStepOutcome::Succeeded(_)
+        | DurableStepOutcome::Cancelled { .. }
+        | DurableStepOutcome::Released { .. } => false,
+    };
+    match refused {
+        true => Ok(()),
+        false => succeeded(what, outcome).map(drop),
+    }
 }
 
 fn every_call_flow() -> Arc<dyn DurableBody> {
@@ -86,18 +145,17 @@ async fn steps_in_the_wake_up(ctx: &DurableContextHandle) -> Result<(), DurableB
         config: InlineStepConfig::default(),
         end_hooks: Vec::new(),
     };
-    let _echoed = succeeded("the inline step", ctx.run_inline_step(inline).await?)?;
+    succeeded_or_refused("the inline step", ctx.run_inline_step(inline).await?)?;
     let in_database = DatabaseStepCall {
         task_name: LOCK_STEP.to_owned(),
         plain_input: br#"{"lock":1}"#.to_vec(),
         config: DatabaseStepConfig::default(),
         end_hooks: Vec::new(),
     };
-    let _locked = succeeded(
+    succeeded_or_refused(
         "the database step",
         ctx.run_database_step(in_database).await?,
-    )?;
-    Ok(())
+    )
 }
 
 /// Queued steps with both waits, a child run, a sleep, and the stop of a step.
@@ -117,8 +175,8 @@ async fn steps_beside_the_wake_up(ctx: &DurableContextHandle) -> Result<(), Dura
     let first = ctx.start_step(echo()).await?;
     let stopped = ctx
         .start_step(DurableTaskRequest::new(
-            PAUSE_TASK,
-            PAUSE_PAST_THE_STOP.to_vec(),
+            UNTIL_STOPPED_TASK,
+            STEP_INPUT.to_vec(),
         ))
         .await?;
     let one = ctx

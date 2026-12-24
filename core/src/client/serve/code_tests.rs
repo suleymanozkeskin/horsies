@@ -19,10 +19,13 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::tests::{client_from, worker_document_on};
+use crate::broker::registries::tests::empty_request;
 use crate::broker::registries::{
-    ExecutionMode, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SegmentStepLimit,
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    register_worker, ExecutionMode, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    SegmentStepLimit, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration,
 };
 use crate::catalog::DeployCode;
 use crate::client::client_core::tests::{empty_definitions, small_config};
@@ -234,6 +237,58 @@ async fn a_run_limit_registered_with_another_definition_is_refused_with_its_own_
     };
     let refused = serve_refused(&database, definitions).await;
     assert_deploy(&refused, DeployCode::RunLimitDefinitionConflict);
+    database.drop().await;
+}
+
+/// A live worker of another build serves `first` with the limit `l`, whose runs
+/// wait for runs of `second`. The runs of `second` in this build wait for `first`.
+/// Each build has no cycle of its own.
+#[tokio::test]
+async fn a_run_limit_cycle_with_the_versions_of_another_build_is_refused_with_its_own_code() {
+    let database = TestDatabase::create().await;
+    let waits_for = |name: &str, target: &str| WorkflowVersionDeclaration {
+        step_definitions: vec![WaitTarget::Workflow(target.to_owned())],
+        ..version(name, durable_body())
+    };
+    let flows = || {
+        ["first", "second"]
+            .map(|name| workflow(name, WorkflowForm::DurableFunction))
+            .to_vec()
+    };
+    let mut other_build = empty_request("another-build");
+    other_build.queues = vec![QueueDeclaration {
+        name: "default".to_owned(),
+        priority: 50,
+        permit_limit: None,
+        stripe_count: None,
+    }];
+    other_build.run_limits = vec![run_limit(RunLimitScope::WholeLimit, RunLimitWhenFull::Wait)];
+    other_build.workflows = flows();
+    other_build.workflow_versions = vec![WorkflowVersionDeclaration {
+        run_limit: Some(RunLimitBinding {
+            limit_name: "l".to_owned(),
+            scope: RunLimitScope::WholeLimit,
+        }),
+        ..waits_for("first", "second")
+    }];
+    let mut client = database.connect().await;
+    let _serving = register_worker(&mut client, &other_build)
+        .await
+        .expect("the other build has no cycle");
+
+    let definitions = AppDefinitions {
+        retention_classes: vec![RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        }],
+        workflows: flows(),
+        workflow_versions: vec![waits_for("second", "first")],
+        ..empty_definitions()
+    };
+    let refused = serve_refused(&database, definitions).await;
+
+    assert_deploy(&refused, DeployCode::RunLimitWaitCycleWithAnotherBuild);
+    assert!(refused.detail.as_str().contains("l -> l"), "{refused:?}");
     database.drop().await;
 }
 
