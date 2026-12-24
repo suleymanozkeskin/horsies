@@ -294,7 +294,7 @@ impl DatabaseStepTask for RecordPayment {
   - `ConnectionLost`: the connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next, and the next wake-up runs the body again.
   - `RefusedByHorsies { code }`: horsies refused the statement or its answer. The code is `TransactionControl`, `TransactionAborted` (an earlier statement or call failed), `AnswerTooLarge` or `ColumnTypeNotSupported`.
 - A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused.
-- `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only.
+- `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only.
 - The tables are in the horsies database, and the database role of the worker has the rights to write them.
 - The step runs in the seat of the wake-up and holds one database connection until it ends. Keep it short. At its timeout (1 second or more) horsies cancels the statement that runs. It does not interrupt other code: the step ends when the body returns. Set the timeout below `.wake_up_time_limit(..)` of the worker, 60 s by default: the check does not compare the two for a database step.
 - `BlockingDatabaseStepTask` is the twin with an `fn` body.

@@ -241,6 +241,8 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
     &[ParameterType::UuidArray],
 );
 
+/// Gives each expired key row to its new run. The condition on the key is a
+/// lookup and not a join condition, so no plan compares each key with each row.
 static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "wf_start_move_expired_keys",
     "UPDATE horsies.horsies_idempotency_keys AS k \
@@ -252,7 +254,7 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
          end_kind = NULL \
      FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[]) \
           AS u(key_digest, subject_id, request_digest, keep_micros) \
-     WHERE k.key_digest = u.key_digest",
+     WHERE k.key_digest = ANY(ARRAY[u.key_digest])",
     &[
         ParameterType::UuidArray,
         ParameterType::UuidArray,
