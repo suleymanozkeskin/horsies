@@ -10,9 +10,11 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::{Arc, OnceLock};
+
 use uuid::Uuid;
 
-use crate::broker::repeat::TextFormKind;
+use crate::broker::repeat::{CheckedTextForm, TextFormKind};
 use crate::catalog::RetryCondition;
 use crate::core::history::enqueue::PreparedOnceKey;
 use crate::core::lifecycle::AttemptFence;
@@ -114,9 +116,28 @@ pub enum StatementAccess {
 }
 
 /// The text of a lost call: the text form that repairs it, at most the bound
-/// of its text form kind.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LostCallText(String);
+/// of its text form kind. Few calls are lost, so a text that is made for each call
+/// is written at its first read. A clone shares the text.
+#[derive(Debug, Clone)]
+pub struct LostCallText(Arc<TextOfLostCall>);
+
+#[derive(Debug)]
+enum TextOfLostCall {
+    Written(String),
+    WrittenAtTheFirstRead {
+        checked: CheckedTextForm,
+        text: OnceLock<String>,
+    },
+}
+
+/// Two texts are equal when their letters are: the comparison writes them.
+impl PartialEq for LostCallText {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for LostCallText {}
 
 /// Why a text is not a lost call text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -138,13 +159,39 @@ impl LostCallText {
                 given: text.len(),
                 maximum,
             }),
-            false => Ok(Self(text)),
+            false => Ok(Self(Arc::new(TextOfLostCall::Written(text)))),
         }
+    }
+
+    /// The lost call text of `checked`, written at the first read.
+    ///
+    /// Panics for a text of another kind than `OutcomeUnknown`: its bound is not the
+    /// one of a lost call.
+    pub(crate) fn of_checked(checked: CheckedTextForm) -> Self {
+        assert_eq!(checked.kind(), TextFormKind::OutcomeUnknown);
+        Self(Arc::new(TextOfLostCall::WrittenAtTheFirstRead {
+            checked,
+            text: OnceLock::new(),
+        }))
     }
 
     /// The text.
     pub fn as_str(&self) -> &str {
-        &self.0
+        match self.0.as_ref() {
+            TextOfLostCall::Written(text) => text,
+            TextOfLostCall::WrittenAtTheFirstRead { checked, text } => {
+                text.get_or_init(|| checked.to_text())
+            }
+        }
+    }
+
+    /// Whether the letters of the text exist.
+    #[cfg(test)]
+    pub(crate) fn is_written(&self) -> bool {
+        match self.0.as_ref() {
+            TextOfLostCall::Written(_) => true,
+            TextOfLostCall::WrittenAtTheFirstRead { text, .. } => text.get().is_some(),
+        }
     }
 }
 

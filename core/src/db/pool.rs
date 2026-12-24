@@ -159,10 +159,17 @@ pub(crate) use server_planner_settings;
 ///   20,000 due attempts and no `ANALYZE`, PostgreSQL 18.7, median of 9 claims:
 ///   107 to 111 ms without the setting, 1.1 to 1.3 ms with it. After an `ANALYZE`:
 ///   1.4 to 1.5 ms without it, 1.0 to 1.7 ms with it.
+/// - `default_transaction_isolation = 'read committed'`: a statement that the core
+///   sends alone runs at the level that the core's own `BEGIN` names, whatever
+///   default the server, the database or the role has.
 ///
 /// A PgBouncer transaction-mode connection does not run it: its server
-/// sessions are shared, so a session `SET` would reach other clients.
-pub const KEPT_SESSION_SETUP_SQL: &str = core_planner_settings!("SET");
+/// sessions are shared, so a session `SET` would reach other clients. There a
+/// statement that the core sends alone runs at the default level of the server.
+pub const KEPT_SESSION_SETUP_SQL: &str = concat!(
+    core_planner_settings!("SET"),
+    "; SET default_transaction_isolation = 'read committed'"
+);
 
 const PING_SQL: &str = "SELECT 1";
 
