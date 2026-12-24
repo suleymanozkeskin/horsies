@@ -382,6 +382,19 @@ async fn a_sequence_reads_the_pending_groups_two_times_for_a_batch_of_many_trans
         .batch_execute(ANALYZED_WHILE_ALMOST_EMPTY)
         .await
         .expect("statistics of a quiet moment");
+    let state = writer
+        .query_one(
+            "SELECT reltuples::bigint, relpages FROM pg_class \
+             WHERE oid = 'horsies.horsies_feed_pending'::regclass",
+            &[],
+        )
+        .await
+        .expect("read the statistics");
+    let (rows, pages): (i64, i32) = (state.get(0), state.get(1));
+    assert!(
+        rows == LEFT_AT_ANALYZE && pages > 100,
+        "the statistics are not those of a quiet moment: {rows} rows on {pages} pages"
+    );
     write_interleaved_groups(&writer).await;
     for planner in PLANNERS {
         // The counters hold what this session read, so each planner gets a session of its own.
