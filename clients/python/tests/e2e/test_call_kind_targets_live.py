@@ -18,6 +18,7 @@ import horsies
 from tests.e2e import call_kind_apps as apps
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
 from tests.extension.test_extension_bridge_invariants import _run_py
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
@@ -146,7 +147,9 @@ async def test_on_a_live_worker_the_calls_of_an_app_whose_database_does_not_answ
             run = await _sent(live, apps.quick_lowest, 6)
             end = await live.wait(run, max_wait=timedelta(seconds=30))
             assert isinstance(end, horsies.Completed) and end.value == 7, end
-            created = horsies.AsyncHorsies.create(apps.CCK_DEFS, database=horsies.Database(url=UNREACHABLE_URL))
+            created = horsies.AsyncHorsies.create(
+                apps.CCK_DEFS, database=horsies.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
+            )
             assert isinstance(created, horsies.Ok), created
             async with created.value as dark:
                 answers = {

@@ -30,6 +30,7 @@ use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::MaxWait;
 use crate::refusal::{CallField, DefectCause, RefusalKind, RegisteredName, TaskRunId};
+use crate::test_support::listening::until_the_wait_listens;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// The slice that the waits of the family use between two reads (the default
@@ -68,7 +69,7 @@ async fn a_wait_for_the_end_wakes_at_the_task_done_notice_before_its_repoll_slic
             (answer, started.elapsed())
         })
     };
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    until_the_wait_listens(fx.pool.url()).await;
     assert!(!waiting.is_finished(), "the run is open: the wait waits");
     fx.end_task_run_completed(id.uuid(), fx.period_14d_class)
         .await;
@@ -189,7 +190,7 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_the_token_names_the
             (run(&on, first).await, started.elapsed())
         })
     };
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    until_the_wait_listens(fx.pool.url()).await;
     assert!(
         !waiting.is_finished(),
         "nothing is published: the wait waits"
@@ -374,7 +375,7 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
             run(&on, wait).await
         })
     };
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    until_the_wait_listens(fx.pool.url()).await;
     assert!(!waiting.is_finished(), "no chunk yet: the wait waits");
     append_output_chunk(
         &fx.core,

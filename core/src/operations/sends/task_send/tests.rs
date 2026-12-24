@@ -322,6 +322,35 @@ async fn a_send_hands_its_text_form_to_a_lost_reply_and_the_text_parses_back() {
     assert_eq!(&parsed.send, op.prepared());
 }
 
+fn lost_text_of(repair: LostReplyRepair) -> crate::operations::LostCallText {
+    let LostReplyRepair::Repeat(record) = repair else {
+        panic!("the call is repaired by a repeat");
+    };
+    record.text().clone()
+}
+
+/// The text for a lost send costs a checksum and its letters over the whole input. A send
+/// that gets its answer never writes them; a read writes the text of the whole form.
+#[tokio::test]
+async fn a_send_that_gets_its_answer_writes_no_letter_of_its_lost_call_text() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let op = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("prepares");
+    let text = lost_text_of(op.lost_reply());
+    let expected = OutcomeUnknownTaskSend {
+        send: op.prepared().clone(),
+    }
+    .to_text()
+    .expect("a short text");
+    let _sent = dispatch(&on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
+        .await
+        .expect("sent");
+    assert!(!text.is_written(), "the send wrote the letters");
+    assert_eq!(text.as_str(), expected);
+    assert!(text.is_written());
+}
+
 /// The retry condition that the lost reply of `repair` answers.
 fn retry_of_lost_reply(repair: LostReplyRepair) -> RetryCondition {
     let LostReplyRepair::Repeat(record) = repair else {
