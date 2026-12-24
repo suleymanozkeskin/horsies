@@ -820,7 +820,8 @@ def test_l19_scheduler_app_and_test_module_validate_against_real_horsies() -> No
     assert isinstance(checked, horsies.Ok), checked
     sched_app = build_l19_scheduler_app()
     assert sched_app is not None
-    schedules = {s._name: s for s in defs._schedules}  # pyright: ignore[reportPrivateUsage]
+    assert defs._schedules is not None  # pyright: ignore[reportPrivateUsage]
+    schedules = {s._name: s for s in defs._schedules._schedules}  # pyright: ignore[reportPrivateUsage]
     assert set(schedules.keys()) == {L19_SCHEDULE_LATEST_NAME, L19_SCHEDULE_CATCHUP_NAME}
     latest = schedules[L19_SCHEDULE_LATEST_NAME]
     catchup = schedules[L19_SCHEDULE_CATCHUP_NAME]
