@@ -82,6 +82,21 @@ function declaredDefinition(text: string, variable: string): SentDefinition | un
 }
 
 /**
+ * The definition that a name of the body at `site` proves to be, by the rules at the top of this module. `source` is the
+ * text of the file that implements the body. Pure.
+ */
+export function definitionsInFile(input: {
+  readonly source: string;
+  readonly site: SourceSite;
+}): (path: string) => SentDefinition | undefined {
+  const text = withoutBlockComments(input.source);
+
+  return isAtModuleLevel(text, input.site)
+    ? (path) => (SINGLE_NAME.test(path) ? declaredDefinition(text, path) : undefined)
+    : () => undefined;
+}
+
+/**
  * The definitions that `calls` send or start and that are proven not to be listed, once each, in the order of the calls.
  * `source` is the text of the file that implements the body at `site`. Pure.
  */
@@ -91,17 +106,16 @@ export function provenUnlistedSends(input: {
   readonly site: SourceSite;
   readonly isListed: (definition: SentDefinition) => boolean;
 }): readonly SentDefinition[] {
-  const text = withoutBlockComments(input.source);
-
-  if (input.calls.length === 0 || !isAtModuleLevel(text, input.site)) {
+  if (input.calls.length === 0) {
     return [];
   }
 
+  const definitionOf = definitionsInFile(input);
   const unlisted = new Map<string, SentDefinition>();
 
   for (const call of input.calls) {
-    if (call.target.kind === "PATH" && SINGLE_NAME.test(call.target.path)) {
-      const sent = declaredDefinition(text, call.target.path);
+    if (call.target.kind === "PATH") {
+      const sent = definitionOf(call.target.path);
 
       if (sent !== undefined && sent.kind === SEND_METHODS[call.method] && !input.isListed(sent)) {
         unlisted.set(`${sent.kind}:${sent.name}`, sent);

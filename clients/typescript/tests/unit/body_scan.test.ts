@@ -155,7 +155,7 @@ describe("body scan: the calls that observe another run", () => {
   function observingCallsOf(source: string): readonly string[] {
     const outcome = scanBody({ bodyKind: "DURABLE_BODY", source }, parseProgram);
 
-    return outcome.kind === "SCANNED" ? outcome.facts.observingCalls : [];
+    return outcome.kind === "SCANNED" ? outcome.facts.observingCalls.map((call) => call.path) : [];
   }
 
   it("are the reads of the context and the members of ChangeOf", () => {
@@ -165,6 +165,23 @@ describe("body scan: the calls that observe another run", () => {
     );
     assert.deepEqual(observingCallsOf("async (ctx, run) => { await ctx.waitAll([horsies.ChangeOf.published(run, P)]); }"), [
       "horsies.ChangeOf.published",
+    ]);
+  });
+
+  it("write the definition of the run as definition.ref(..)", () => {
+    const outcome = scanBody(
+      {
+        bodyKind: "DURABLE_BODY",
+        source: "async (ctx, x) => { const own = pick(); await ctx.state(tasks.charge.ref(x)); await ctx.state(own.ref(x)); ChangeOf.end(x.run); }",
+      },
+      parseProgram,
+    );
+
+    assert.equal(outcome.kind, "SCANNED");
+    assert.deepEqual(outcome.facts.observingCalls.map((call) => call.definition), [
+      { kind: "PATH", path: "tasks.charge" },
+      { kind: "SET_IN_BODY", path: "own" },
+      { kind: "EXPRESSION" },
     ]);
   });
 

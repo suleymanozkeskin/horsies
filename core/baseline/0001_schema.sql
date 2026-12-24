@@ -3245,11 +3245,27 @@ JOIN horsies_run_limits la ON la.run_limit_id = e.a JOIN horsies_run_limits lb O
 WHERE NOT e.safe
 $$;
 
+-- The rule of the admission of a creator into one id range, for horsies_id_range_admit and for a statement that has
+-- one range only. It takes the id range lock of the range in shared mode, up to the end of the caller's transaction,
+-- and then reads the state with a snapshot that is taken after the lock (a VOLATILE function runs each query with a
+-- new snapshot in READ COMMITTED). It returns true when the range is open, and false when it is not open, when no
+-- range has the id, and for NULL (no range holds the id of the run); the caller refuses the run on false.
+CREATE FUNCTION horsies_id_range_admit_one(p_range_id integer) RETURNS boolean
+    LANGUAGE plpgsql VOLATILE
+    SET search_path = horsies, pg_temp
+    AS $$
+BEGIN
+    IF p_range_id IS NULL THEN
+        RETURN false;
+    END IF;
+    PERFORM pg_advisory_xact_lock_shared(1213354825, p_range_id);
+    RETURN EXISTS (SELECT 1 FROM horsies_partition_ranges p WHERE p.range_id = p_range_id AND p.state = 1);
+END $$;
+
 -- Admission of a creator of new live work into id ranges: a send, a root workflow run start, a schedule fire, a
--- rerun; every call of a caller's transaction, for the range of its call id. It takes the id range lock of each named
--- range in shared mode, in ascending range_id order, and then reads the states with a snapshot that is taken after
--- the locks (a VOLATILE function runs each query with a new snapshot in READ COMMITTED). It returns the ranges that
--- are not open; the caller refuses the ids in them. The locks are held to the end of the caller's transaction. the
+-- rerun; every call of a caller's transaction, for the range of its call id. It admits the creator
+-- into each named range by horsies_id_range_admit_one, in ascending range_id order, and returns the ranges that are
+-- not open; the caller refuses the ids in them. The locks are held to the end of the caller's transaction. the
 -- close tries the lock in exclusive mode (pg_try_advisory_xact_lock) and never waits: while an admitted creator is
 -- open the try answers false, the close writes nothing and the next close pass tries again, so no exclusive request
 -- queues and no admission waits behind one; when the try succeeds, no creator of the range is open and none can
@@ -3260,14 +3276,13 @@ CREATE FUNCTION horsies_id_range_admit(p_range_ids integer[]) RETURNS integer[]
     AS $$
 DECLARE
     v_range_id integer;
-    v_not_open integer[];
+    v_not_open integer[] := '{}';
 BEGIN
     FOR v_range_id IN SELECT DISTINCT r FROM unnest(p_range_ids) AS r ORDER BY r LOOP
-        PERFORM pg_advisory_xact_lock_shared(1213354825, v_range_id);
+        IF NOT horsies_id_range_admit_one(v_range_id) THEN
+            v_not_open := v_not_open || v_range_id;
+        END IF;
     END LOOP;
-    SELECT coalesce(array_agg(x.r ORDER BY x.r), '{}') INTO v_not_open
-    FROM (SELECT DISTINCT r FROM unnest(p_range_ids) AS r) x
-    WHERE NOT EXISTS (SELECT 1 FROM horsies_partition_ranges p WHERE p.range_id = x.r AND p.state = 1);
     RETURN v_not_open;
 END $$;
 
