@@ -392,9 +392,10 @@ pub(super) fn start_failure(refusal: WorkerStartRefused, site: &CallSite) -> Fai
     match refusal {
         WorkerStartRefused::Profile(_)
         | WorkerStartRefused::LivenessTiming(_)
-        | WorkerStartRefused::StoredValueLimit { .. }
-        // No client gives its worker the preload mode `app`.
-        | WorkerStartRefused::PreloadOfTheApp { .. } => refused_after_the_check(),
+        | WorkerStartRefused::StoredValueLimit { .. } => refused_after_the_check(),
+        WorkerStartRefused::PreloadOfTheApp { .. } => {
+            deploy(DeployCode::AppPreloadRefused, &refusal.to_string())
+        }
         WorkerStartRefused::ChildConnectionSettings(_)
         | WorkerStartRefused::ConnectionSettings(_) => database_settings_after_the_check(),
         WorkerStartRefused::WakeUpPolicy(refused) => refused.failure(site),

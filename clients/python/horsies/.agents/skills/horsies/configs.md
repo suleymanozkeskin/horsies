@@ -79,7 +79,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 The test runtime runs database steps with the default, a worker does not.
 
 ```python
-from horsies import ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedThreadProcesses
+from horsies import ChildPreload, ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedThreadProcesses
 
 
 def warm_up() -> None:
@@ -95,6 +95,7 @@ FULL_WORKER = Worker(
     child_process_start=ChildProcessStart(warm_up, max_duration=timedelta(seconds=10)),
     cluster=Cluster(stored_value_limit_bytes=8_388_608),
     parent_cpu=ParentCpu.SHARED,
+    child_preload=ChildPreload.LIBRARY,
 )
 ```
 
@@ -102,6 +103,9 @@ FULL_WORKER = Worker(
   It needs `workflows=WorkflowPolicy(...)` when `Definitions.workflows` is not empty (`WORKFLOW_POLICY_MISSING`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer=None`.
   `prefetch_buffer` is not compatible with `Cluster(cluster_cap=...)`.
+- `child_preload` (Linux): `ChildPreload.LIBRARY` (default) forks each child from a process that imported horsies once; each child imports the app itself.
+  `APP` shares the imported app too: module code runs once, so make clients, connections and threads in `child_process_start` and not at import. An import that fails or leaves a thread or a socket is refused (`APP_PRELOAD_REFUSED`), and so is a worker that your own program starts.
+  `NO_PRELOAD` starts each child as a new process.
 - `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
