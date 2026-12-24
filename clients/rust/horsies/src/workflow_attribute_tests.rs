@@ -72,7 +72,7 @@ fn the_attribute_writes_the_patches_and_the_step_targets_of_the_body() {
     let patches: Vec<&str> = facts.patches().iter().map(Patch::name).collect();
     assert_eq!(patches, ["new-flow", "inline"]);
     assert_eq!(
-        facts.step_targets(),
+        facts.scanned_targets().named,
         [
             crate::registry::WaitTargetData::Task("charge"),
             crate::registry::WaitTargetData::Task("quote"),
