@@ -11074,7 +11074,7 @@ export type ListRunsReqFilterOpenTaskRunsTarget =
 export interface ListRunsReqFilterOpenTaskRuns {
   readonly kind: "open_task_runs";
   readonly target: ListRunsReqFilterOpenTaskRunsTarget;
-  readonly states?: ReadonlyArray<"WAITING" | "WAITS_FOR_WORKFLOW_RUN" | "CLAIMED" | "RUNNING" | "CANCELLING"> | null | undefined;
+  readonly states: ReadonlyArray<"WAITING" | "WAITS_FOR_WORKFLOW_RUN" | "CLAIMED" | "RUNNING" | "CANCELLING">;
   readonly before?: number | null | undefined;
 }
 
@@ -11094,7 +11094,7 @@ export type ListRunsReqFilterEndedTaskRunsTarget =
 export interface ListRunsReqFilterEndedTaskRuns {
   readonly kind: "ended_task_runs";
   readonly target: ListRunsReqFilterEndedTaskRunsTarget;
-  readonly ends?: ReadonlyArray<"COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED"> | null | undefined;
+  readonly ends: ReadonlyArray<"COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED">;
   readonly before?: number | null | undefined;
 }
 
@@ -11121,7 +11121,7 @@ export type ListRunsReqFilterEndedWorkflowRunsTarget =
 export interface ListRunsReqFilterEndedWorkflowRuns {
   readonly kind: "ended_workflow_runs";
   readonly target: ListRunsReqFilterEndedWorkflowRunsTarget;
-  readonly ends?: ReadonlyArray<"COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED"> | null | undefined;
+  readonly ends: ReadonlyArray<"COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED">;
   readonly children: "INCLUDED" | "LEFT_OUT";
   readonly before?: number | null | undefined;
 }
@@ -11149,165 +11149,34 @@ export type ListRunsReqFilterOpenWorkflowRunsTarget =
 export interface ListRunsReqFilterOpenWorkflowRuns {
   readonly kind: "open_workflow_runs";
   readonly target: ListRunsReqFilterOpenWorkflowRunsTarget;
-  readonly states?: ReadonlyArray<"ACTIVE" | "PAUSED" | "ENDING"> | null | undefined;
+  readonly states: ReadonlyArray<"ACTIVE" | "PAUSED" | "ENDING">;
   readonly before?: number | null | undefined;
 }
 
-export interface ListRunsReqFilterTaskRunsTargetEveryTask {
-  readonly kind: "every_task";
-}
-
-export interface ListRunsReqFilterTaskRunsTargetTask {
-  readonly kind: "task";
-  readonly name: string;
-}
-
-export type ListRunsReqFilterTaskRunsTarget =
-  | ListRunsReqFilterTaskRunsTargetEveryTask
-  | ListRunsReqFilterTaskRunsTargetTask;
-
-export interface ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted {
-  readonly kind: "open_and_not_completed";
-}
-
-export interface ListRunsReqFilterTaskRunsScopeOpenInState {
-  readonly kind: "open_in_state";
-  readonly state: "WAITING" | "WAITS_FOR_WORKFLOW_RUN" | "CLAIMED" | "RUNNING" | "CANCELLING";
-}
-
-export interface ListRunsReqFilterTaskRunsScopeNotCompleted {
-  readonly kind: "not_completed";
-  readonly end?: "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null | undefined;
-}
-
-export type ListRunsReqFilterTaskRunsScope =
-  | ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted
-  | ListRunsReqFilterTaskRunsScopeOpenInState
-  | ListRunsReqFilterTaskRunsScopeNotCompleted;
-
-export interface ListRunsReqFilterTaskRuns {
-  readonly kind: "task_runs";
-  readonly target: ListRunsReqFilterTaskRunsTarget;
-  readonly scope: ListRunsReqFilterTaskRunsScope;
-  readonly before?: number | null | undefined;
-}
-
-export interface ListRunsReqFilterWorkflowRunsTargetEveryWorkflow {
+export interface ListRunsReqFilterQuarantinedWorkflowRunsTargetEveryWorkflow {
   readonly kind: "every_workflow";
 }
 
-export interface ListRunsReqFilterWorkflowRunsTargetAllVersions {
+export interface ListRunsReqFilterQuarantinedWorkflowRunsTargetAllVersions {
   readonly kind: "all_versions";
   readonly name: string;
 }
 
-export interface ListRunsReqFilterWorkflowRunsTargetOneVersion {
+export interface ListRunsReqFilterQuarantinedWorkflowRunsTargetOneVersion {
   readonly kind: "one_version";
   readonly name: string;
   readonly version: number;
 }
 
-export type ListRunsReqFilterWorkflowRunsTarget =
-  | ListRunsReqFilterWorkflowRunsTargetEveryWorkflow
-  | ListRunsReqFilterWorkflowRunsTargetAllVersions
-  | ListRunsReqFilterWorkflowRunsTargetOneVersion;
+export type ListRunsReqFilterQuarantinedWorkflowRunsTarget =
+  | ListRunsReqFilterQuarantinedWorkflowRunsTargetEveryWorkflow
+  | ListRunsReqFilterQuarantinedWorkflowRunsTargetAllVersions
+  | ListRunsReqFilterQuarantinedWorkflowRunsTargetOneVersion;
 
-export interface ListRunsReqFilterWorkflowRunsScopeEveryRun {
-  readonly kind: "every_run";
-}
-
-export interface ListRunsReqFilterWorkflowRunsScopeInState {
-  readonly kind: "in_state";
-  readonly state: "ACTIVE" | "PAUSED" | "QUARANTINED" | "QUARANTINED_WHILE_PAUSED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "ENDED";
-}
-
-export interface ListRunsReqFilterWorkflowRunsScopeEndedAs {
-  readonly kind: "ended_as";
-  readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
-}
-
-export type ListRunsReqFilterWorkflowRunsScope =
-  | ListRunsReqFilterWorkflowRunsScopeEveryRun
-  | ListRunsReqFilterWorkflowRunsScopeInState
-  | ListRunsReqFilterWorkflowRunsScopeEndedAs;
-
-export interface ListRunsReqFilterWorkflowRuns {
-  readonly kind: "workflow_runs";
-  readonly target: ListRunsReqFilterWorkflowRunsTarget;
-  readonly scope: ListRunsReqFilterWorkflowRunsScope;
-  readonly before?: number | null | undefined;
-}
-
-export interface ListRunsReqFilterQuarantinedTargetEveryWorkflow {
-  readonly kind: "every_workflow";
-}
-
-export interface ListRunsReqFilterQuarantinedTargetAllVersions {
-  readonly kind: "all_versions";
-  readonly name: string;
-}
-
-export interface ListRunsReqFilterQuarantinedTargetOneVersion {
-  readonly kind: "one_version";
-  readonly name: string;
-  readonly version: number;
-}
-
-export type ListRunsReqFilterQuarantinedTarget =
-  | ListRunsReqFilterQuarantinedTargetEveryWorkflow
-  | ListRunsReqFilterQuarantinedTargetAllVersions
-  | ListRunsReqFilterQuarantinedTargetOneVersion;
-
-export interface ListRunsReqFilterQuarantined {
-  readonly kind: "quarantined";
-  readonly target: ListRunsReqFilterQuarantinedTarget;
+export interface ListRunsReqFilterQuarantinedWorkflowRuns {
+  readonly kind: "quarantined_workflow_runs";
+  readonly target: ListRunsReqFilterQuarantinedWorkflowRunsTarget;
   readonly reasons: ReadonlyArray<"WORKFLOW_CODE_RAISED" | "JOURNAL_MISMATCH" | "STEP_INPUT_CHANGED" | "WAKE_UP_CRASH_LIMIT_REACHED" | "STEP_NOT_IN_DEFINITIONS" | "SENT_RUN_NOT_IN_DEFINITIONS" | "OBSERVED_RUN_NOT_IN_DEFINITIONS" | "SEGMENT_FULL" | "RECORD_UNREADABLE" | "GRAPH_BUILD_REFUSED" | "WAKE_UP_END_NOT_RECORDED" | "END_HOOK_TARGET_NOT_IN_DEFINITIONS" | "NEW_SEGMENT_VERSION_NOT_REGISTERED" | "DURABLE_SUSPEND_SWALLOWED" | "STEP_START_DEPLOYMENT_PROBLEM" | "DATABASE_STATEMENT_REFUSED" | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL" | "NEW_SEGMENT_CHANGES_RUN_LIMIT">;
-  readonly before?: number | null | undefined;
-}
-
-export interface ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow {
-  readonly kind: "every_workflow";
-}
-
-export interface ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions {
-  readonly kind: "all_versions";
-  readonly name: string;
-}
-
-export interface ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion {
-  readonly kind: "one_version";
-  readonly name: string;
-  readonly version: number;
-}
-
-export type ListRunsReqFilterNotCompletedWorkflowRunsTarget =
-  | ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow
-  | ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions
-  | ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion;
-
-export interface ListRunsReqFilterNotCompletedWorkflowRuns {
-  readonly kind: "not_completed_workflow_runs";
-  readonly target: ListRunsReqFilterNotCompletedWorkflowRunsTarget;
-  readonly end?: "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null | undefined;
-  readonly before?: number | null | undefined;
-}
-
-export interface ListRunsReqFilterLiveTaskRunsTargetEveryTask {
-  readonly kind: "every_task";
-}
-
-export interface ListRunsReqFilterLiveTaskRunsTargetTask {
-  readonly kind: "task";
-  readonly name: string;
-}
-
-export type ListRunsReqFilterLiveTaskRunsTarget =
-  | ListRunsReqFilterLiveTaskRunsTargetEveryTask
-  | ListRunsReqFilterLiveTaskRunsTargetTask;
-
-export interface ListRunsReqFilterLiveTaskRuns {
-  readonly kind: "live_task_runs";
-  readonly target: ListRunsReqFilterLiveTaskRunsTarget;
   readonly before?: number | null | undefined;
 }
 
@@ -11336,11 +11205,7 @@ export type ListRunsReqFilter =
   | ListRunsReqFilterEndedTaskRuns
   | ListRunsReqFilterEndedWorkflowRuns
   | ListRunsReqFilterOpenWorkflowRuns
-  | ListRunsReqFilterTaskRuns
-  | ListRunsReqFilterWorkflowRuns
-  | ListRunsReqFilterQuarantined
-  | ListRunsReqFilterNotCompletedWorkflowRuns
-  | ListRunsReqFilterLiveTaskRuns
+  | ListRunsReqFilterQuarantinedWorkflowRuns
   | ListRunsReqFilterChildrenOf
   | ListRunsReqFilterStepsOf
   | ListRunsReqFilterRerunsOf;
@@ -42751,11 +42616,7 @@ function encListRunsReqFilterOpenTaskRunsTarget(val: ListRunsReqFilterOpenTaskRu
 function encListRunsReqFilterOpenTaskRuns(val: ListRunsReqFilterOpenTaskRuns, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encListRunsReqFilterOpenTaskRunsTarget(val.target, enc);
-
-  if (val.states !== undefined && val.states !== null) {
-    const vStates = val.states;
-    obj["states"] = vStates.map((item0) => item0);
-  }
+  obj["states"] = val.states.map((item0) => item0);
 
   if (val.before !== undefined && val.before !== null) {
     const vBefore = val.before;
@@ -42788,11 +42649,7 @@ function encListRunsReqFilterEndedTaskRunsTarget(val: ListRunsReqFilterEndedTask
 function encListRunsReqFilterEndedTaskRuns(val: ListRunsReqFilterEndedTaskRuns, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encListRunsReqFilterEndedTaskRunsTarget(val.target, enc);
-
-  if (val.ends !== undefined && val.ends !== null) {
-    const vEnds = val.ends;
-    obj["ends"] = vEnds.map((item0) => item0);
-  }
+  obj["ends"] = val.ends.map((item0) => item0);
 
   if (val.before !== undefined && val.before !== null) {
     const vBefore = val.before;
@@ -42835,12 +42692,7 @@ function encListRunsReqFilterEndedWorkflowRunsTarget(val: ListRunsReqFilterEnded
 function encListRunsReqFilterEndedWorkflowRuns(val: ListRunsReqFilterEndedWorkflowRuns, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encListRunsReqFilterEndedWorkflowRunsTarget(val.target, enc);
-
-  if (val.ends !== undefined && val.ends !== null) {
-    const vEnds = val.ends;
-    obj["ends"] = vEnds.map((item0) => item0);
-  }
-
+  obj["ends"] = val.ends.map((item0) => item0);
   obj["children"] = val.children;
 
   if (val.before !== undefined && val.before !== null) {
@@ -42884,11 +42736,7 @@ function encListRunsReqFilterOpenWorkflowRunsTarget(val: ListRunsReqFilterOpenWo
 function encListRunsReqFilterOpenWorkflowRuns(val: ListRunsReqFilterOpenWorkflowRuns, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encListRunsReqFilterOpenWorkflowRunsTarget(val.target, enc);
-
-  if (val.states !== undefined && val.states !== null) {
-    const vStates = val.states;
-    obj["states"] = vStates.map((item0) => item0);
-  }
+  obj["states"] = val.states.map((item0) => item0);
 
   if (val.before !== undefined && val.before !== null) {
     const vBefore = val.before;
@@ -42898,84 +42746,18 @@ function encListRunsReqFilterOpenWorkflowRuns(val: ListRunsReqFilterOpenWorkflow
   return obj;
 }
 
-function encListRunsReqFilterTaskRunsTargetEveryTask(_val: ListRunsReqFilterTaskRunsTargetEveryTask, _enc: WireEncoder): Record<string, WireJson> {
+function encListRunsReqFilterQuarantinedWorkflowRunsTargetEveryWorkflow(_val: ListRunsReqFilterQuarantinedWorkflowRunsTargetEveryWorkflow, _enc: WireEncoder): Record<string, WireJson> {
   return {};
 }
 
-function encListRunsReqFilterTaskRunsTargetTask(val: ListRunsReqFilterTaskRunsTargetTask, _enc: WireEncoder): Record<string, WireJson> {
+function encListRunsReqFilterQuarantinedWorkflowRunsTargetAllVersions(val: ListRunsReqFilterQuarantinedWorkflowRunsTargetAllVersions, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["name"] = val.name;
 
   return obj;
 }
 
-function encListRunsReqFilterTaskRunsTarget(val: ListRunsReqFilterTaskRunsTarget, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "every_task":
-      return { kind: "every_task", ...encListRunsReqFilterTaskRunsTargetEveryTask(val, enc) };
-    case "task":
-      return { kind: "task", ...encListRunsReqFilterTaskRunsTargetTask(val, enc) };
-  }
-}
-
-function encListRunsReqFilterTaskRunsScopeOpenAndNotCompleted(_val: ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encListRunsReqFilterTaskRunsScopeOpenInState(val: ListRunsReqFilterTaskRunsScopeOpenInState, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["state"] = val.state;
-
-  return obj;
-}
-
-function encListRunsReqFilterTaskRunsScopeNotCompleted(val: ListRunsReqFilterTaskRunsScopeNotCompleted, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-
-  if (val.end !== undefined && val.end !== null) {
-    const vEnd = val.end;
-    obj["end"] = vEnd;
-  }
-
-  return obj;
-}
-
-function encListRunsReqFilterTaskRunsScope(val: ListRunsReqFilterTaskRunsScope, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "open_and_not_completed":
-      return { kind: "open_and_not_completed", ...encListRunsReqFilterTaskRunsScopeOpenAndNotCompleted(val, enc) };
-    case "open_in_state":
-      return { kind: "open_in_state", ...encListRunsReqFilterTaskRunsScopeOpenInState(val, enc) };
-    case "not_completed":
-      return { kind: "not_completed", ...encListRunsReqFilterTaskRunsScopeNotCompleted(val, enc) };
-  }
-}
-
-function encListRunsReqFilterTaskRuns(val: ListRunsReqFilterTaskRuns, enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["target"] = encListRunsReqFilterTaskRunsTarget(val.target, enc);
-  obj["scope"] = encListRunsReqFilterTaskRunsScope(val.scope, enc);
-
-  if (val.before !== undefined && val.before !== null) {
-    const vBefore = val.before;
-    obj["before"] = enc.epochMicros(vBefore);
-  }
-
-  return obj;
-}
-
-function encListRunsReqFilterWorkflowRunsTargetEveryWorkflow(_val: ListRunsReqFilterWorkflowRunsTargetEveryWorkflow, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encListRunsReqFilterWorkflowRunsTargetAllVersions(val: ListRunsReqFilterWorkflowRunsTargetAllVersions, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["name"] = val.name;
-
-  return obj;
-}
-
-function encListRunsReqFilterWorkflowRunsTargetOneVersion(val: ListRunsReqFilterWorkflowRunsTargetOneVersion, _enc: WireEncoder): Record<string, WireJson> {
+function encListRunsReqFilterQuarantinedWorkflowRunsTargetOneVersion(val: ListRunsReqFilterQuarantinedWorkflowRunsTargetOneVersion, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["name"] = val.name;
   obj["version"] = val.version;
@@ -42983,172 +42765,21 @@ function encListRunsReqFilterWorkflowRunsTargetOneVersion(val: ListRunsReqFilter
   return obj;
 }
 
-function encListRunsReqFilterWorkflowRunsTarget(val: ListRunsReqFilterWorkflowRunsTarget, enc: WireEncoder): Record<string, WireJson> {
+function encListRunsReqFilterQuarantinedWorkflowRunsTarget(val: ListRunsReqFilterQuarantinedWorkflowRunsTarget, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "every_workflow":
-      return { kind: "every_workflow", ...encListRunsReqFilterWorkflowRunsTargetEveryWorkflow(val, enc) };
+      return { kind: "every_workflow", ...encListRunsReqFilterQuarantinedWorkflowRunsTargetEveryWorkflow(val, enc) };
     case "all_versions":
-      return { kind: "all_versions", ...encListRunsReqFilterWorkflowRunsTargetAllVersions(val, enc) };
+      return { kind: "all_versions", ...encListRunsReqFilterQuarantinedWorkflowRunsTargetAllVersions(val, enc) };
     case "one_version":
-      return { kind: "one_version", ...encListRunsReqFilterWorkflowRunsTargetOneVersion(val, enc) };
+      return { kind: "one_version", ...encListRunsReqFilterQuarantinedWorkflowRunsTargetOneVersion(val, enc) };
   }
 }
 
-function encListRunsReqFilterWorkflowRunsScopeEveryRun(_val: ListRunsReqFilterWorkflowRunsScopeEveryRun, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encListRunsReqFilterWorkflowRunsScopeInState(val: ListRunsReqFilterWorkflowRunsScopeInState, _enc: WireEncoder): Record<string, WireJson> {
+function encListRunsReqFilterQuarantinedWorkflowRuns(val: ListRunsReqFilterQuarantinedWorkflowRuns, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["state"] = val.state;
-
-  return obj;
-}
-
-function encListRunsReqFilterWorkflowRunsScopeEndedAs(val: ListRunsReqFilterWorkflowRunsScopeEndedAs, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["end"] = val.end;
-
-  return obj;
-}
-
-function encListRunsReqFilterWorkflowRunsScope(val: ListRunsReqFilterWorkflowRunsScope, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "every_run":
-      return { kind: "every_run", ...encListRunsReqFilterWorkflowRunsScopeEveryRun(val, enc) };
-    case "in_state":
-      return { kind: "in_state", ...encListRunsReqFilterWorkflowRunsScopeInState(val, enc) };
-    case "ended_as":
-      return { kind: "ended_as", ...encListRunsReqFilterWorkflowRunsScopeEndedAs(val, enc) };
-  }
-}
-
-function encListRunsReqFilterWorkflowRuns(val: ListRunsReqFilterWorkflowRuns, enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["target"] = encListRunsReqFilterWorkflowRunsTarget(val.target, enc);
-  obj["scope"] = encListRunsReqFilterWorkflowRunsScope(val.scope, enc);
-
-  if (val.before !== undefined && val.before !== null) {
-    const vBefore = val.before;
-    obj["before"] = enc.epochMicros(vBefore);
-  }
-
-  return obj;
-}
-
-function encListRunsReqFilterQuarantinedTargetEveryWorkflow(_val: ListRunsReqFilterQuarantinedTargetEveryWorkflow, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encListRunsReqFilterQuarantinedTargetAllVersions(val: ListRunsReqFilterQuarantinedTargetAllVersions, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["name"] = val.name;
-
-  return obj;
-}
-
-function encListRunsReqFilterQuarantinedTargetOneVersion(val: ListRunsReqFilterQuarantinedTargetOneVersion, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["name"] = val.name;
-  obj["version"] = val.version;
-
-  return obj;
-}
-
-function encListRunsReqFilterQuarantinedTarget(val: ListRunsReqFilterQuarantinedTarget, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "every_workflow":
-      return { kind: "every_workflow", ...encListRunsReqFilterQuarantinedTargetEveryWorkflow(val, enc) };
-    case "all_versions":
-      return { kind: "all_versions", ...encListRunsReqFilterQuarantinedTargetAllVersions(val, enc) };
-    case "one_version":
-      return { kind: "one_version", ...encListRunsReqFilterQuarantinedTargetOneVersion(val, enc) };
-  }
-}
-
-function encListRunsReqFilterQuarantined(val: ListRunsReqFilterQuarantined, enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["target"] = encListRunsReqFilterQuarantinedTarget(val.target, enc);
+  obj["target"] = encListRunsReqFilterQuarantinedWorkflowRunsTarget(val.target, enc);
   obj["reasons"] = val.reasons.map((item0) => item0);
-
-  if (val.before !== undefined && val.before !== null) {
-    const vBefore = val.before;
-    obj["before"] = enc.epochMicros(vBefore);
-  }
-
-  return obj;
-}
-
-function encListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow(_val: ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions(val: ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["name"] = val.name;
-
-  return obj;
-}
-
-function encListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(val: ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["name"] = val.name;
-  obj["version"] = val.version;
-
-  return obj;
-}
-
-function encListRunsReqFilterNotCompletedWorkflowRunsTarget(val: ListRunsReqFilterNotCompletedWorkflowRunsTarget, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "every_workflow":
-      return { kind: "every_workflow", ...encListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow(val, enc) };
-    case "all_versions":
-      return { kind: "all_versions", ...encListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions(val, enc) };
-    case "one_version":
-      return { kind: "one_version", ...encListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(val, enc) };
-  }
-}
-
-function encListRunsReqFilterNotCompletedWorkflowRuns(val: ListRunsReqFilterNotCompletedWorkflowRuns, enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["target"] = encListRunsReqFilterNotCompletedWorkflowRunsTarget(val.target, enc);
-
-  if (val.end !== undefined && val.end !== null) {
-    const vEnd = val.end;
-    obj["end"] = vEnd;
-  }
-
-  if (val.before !== undefined && val.before !== null) {
-    const vBefore = val.before;
-    obj["before"] = enc.epochMicros(vBefore);
-  }
-
-  return obj;
-}
-
-function encListRunsReqFilterLiveTaskRunsTargetEveryTask(_val: ListRunsReqFilterLiveTaskRunsTargetEveryTask, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encListRunsReqFilterLiveTaskRunsTargetTask(val: ListRunsReqFilterLiveTaskRunsTargetTask, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["name"] = val.name;
-
-  return obj;
-}
-
-function encListRunsReqFilterLiveTaskRunsTarget(val: ListRunsReqFilterLiveTaskRunsTarget, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "every_task":
-      return { kind: "every_task", ...encListRunsReqFilterLiveTaskRunsTargetEveryTask(val, enc) };
-    case "task":
-      return { kind: "task", ...encListRunsReqFilterLiveTaskRunsTargetTask(val, enc) };
-  }
-}
-
-function encListRunsReqFilterLiveTaskRuns(val: ListRunsReqFilterLiveTaskRuns, enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["target"] = encListRunsReqFilterLiveTaskRunsTarget(val.target, enc);
 
   if (val.before !== undefined && val.before !== null) {
     const vBefore = val.before;
@@ -43197,16 +42828,8 @@ function encListRunsReqFilter(val: ListRunsReqFilter, enc: WireEncoder): Record<
       return { kind: "ended_workflow_runs", ...encListRunsReqFilterEndedWorkflowRuns(val, enc) };
     case "open_workflow_runs":
       return { kind: "open_workflow_runs", ...encListRunsReqFilterOpenWorkflowRuns(val, enc) };
-    case "task_runs":
-      return { kind: "task_runs", ...encListRunsReqFilterTaskRuns(val, enc) };
-    case "workflow_runs":
-      return { kind: "workflow_runs", ...encListRunsReqFilterWorkflowRuns(val, enc) };
-    case "quarantined":
-      return { kind: "quarantined", ...encListRunsReqFilterQuarantined(val, enc) };
-    case "not_completed_workflow_runs":
-      return { kind: "not_completed_workflow_runs", ...encListRunsReqFilterNotCompletedWorkflowRuns(val, enc) };
-    case "live_task_runs":
-      return { kind: "live_task_runs", ...encListRunsReqFilterLiveTaskRuns(val, enc) };
+    case "quarantined_workflow_runs":
+      return { kind: "quarantined_workflow_runs", ...encListRunsReqFilterQuarantinedWorkflowRuns(val, enc) };
     case "children_of":
       return { kind: "children_of", ...encListRunsReqFilterChildrenOf(val, enc) };
     case "steps_of":

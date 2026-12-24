@@ -253,9 +253,9 @@ async fn a_wire_position_read_answers_the_text_form_of_the_last_group() {
 fn every_task_run(page_size: i64) -> Value {
     json!({
         "filter": {
-            "kind": "task_runs",
+            "kind": "open_task_runs",
             "target": {"kind": "every_task"},
-            "scope": {"kind": "open_and_not_completed"},
+            "states": ["WAITING", "CLAIMED"],
             "before": null,
         },
         "page_size": page_size,

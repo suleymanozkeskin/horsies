@@ -2169,37 +2169,11 @@ __all__ = [
     'ListRunsReqFilterOpenWorkflowRunsTargetOneVersion',
     'ListRunsReqFilterOpenWorkflowRunsTarget',
     'ListRunsReqFilterOpenWorkflowRuns',
-    'ListRunsReqFilterTaskRunsTargetEveryTask',
-    'ListRunsReqFilterTaskRunsTargetTask',
-    'ListRunsReqFilterTaskRunsTarget',
-    'ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted',
-    'ListRunsReqFilterTaskRunsScopeOpenInState',
-    'ListRunsReqFilterTaskRunsScopeNotCompleted',
-    'ListRunsReqFilterTaskRunsScope',
-    'ListRunsReqFilterTaskRuns',
-    'ListRunsReqFilterWorkflowRunsTargetEveryWorkflow',
-    'ListRunsReqFilterWorkflowRunsTargetAllVersions',
-    'ListRunsReqFilterWorkflowRunsTargetOneVersion',
-    'ListRunsReqFilterWorkflowRunsTarget',
-    'ListRunsReqFilterWorkflowRunsScopeEveryRun',
-    'ListRunsReqFilterWorkflowRunsScopeInState',
-    'ListRunsReqFilterWorkflowRunsScopeEndedAs',
-    'ListRunsReqFilterWorkflowRunsScope',
-    'ListRunsReqFilterWorkflowRuns',
-    'ListRunsReqFilterQuarantinedTargetEveryWorkflow',
-    'ListRunsReqFilterQuarantinedTargetAllVersions',
-    'ListRunsReqFilterQuarantinedTargetOneVersion',
-    'ListRunsReqFilterQuarantinedTarget',
-    'ListRunsReqFilterQuarantined',
-    'ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow',
-    'ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions',
-    'ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion',
-    'ListRunsReqFilterNotCompletedWorkflowRunsTarget',
-    'ListRunsReqFilterNotCompletedWorkflowRuns',
-    'ListRunsReqFilterLiveTaskRunsTargetEveryTask',
-    'ListRunsReqFilterLiveTaskRunsTargetTask',
-    'ListRunsReqFilterLiveTaskRunsTarget',
-    'ListRunsReqFilterLiveTaskRuns',
+    'ListRunsReqFilterQuarantinedWorkflowRunsTargetEveryWorkflow',
+    'ListRunsReqFilterQuarantinedWorkflowRunsTargetAllVersions',
+    'ListRunsReqFilterQuarantinedWorkflowRunsTargetOneVersion',
+    'ListRunsReqFilterQuarantinedWorkflowRunsTarget',
+    'ListRunsReqFilterQuarantinedWorkflowRuns',
     'ListRunsReqFilterChildrenOf',
     'ListRunsReqFilterStepsOf',
     'ListRunsReqFilterRerunsOfSource',
@@ -5399,13 +5373,13 @@ type ListRunsReqFilterOpenTaskRunsTarget = ListRunsReqFilterOpenTaskRunsTargetEv
 
 class ListRunsReqFilterOpenTaskRuns(WireRecord):
     target: ListRunsReqFilterOpenTaskRunsTarget
-    states: Sequence[Literal['WAITING', 'WAITS_FOR_WORKFLOW_RUN', 'CLAIMED', 'RUNNING', 'CANCELLING']] | None = None
+    states: Sequence[Literal['WAITING', 'WAITS_FOR_WORKFLOW_RUN', 'CLAIMED', 'RUNNING', 'CANCELLING']]
     before: datetime | None = None
 
 
 class ListRunsReqFilterEndedTaskRuns(WireRecord):
     target: ListRunsReqFilterOpenTaskRunsTarget
-    ends: Sequence[Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']] | None = None
+    ends: Sequence[Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']]
     before: datetime | None = None
 
 
@@ -5427,73 +5401,20 @@ type ListRunsReqFilterEndedWorkflowRunsTarget = ListRunsReqFilterEndedWorkflowRu
 
 class ListRunsReqFilterEndedWorkflowRuns(WireRecord):
     target: ListRunsReqFilterEndedWorkflowRunsTarget
-    ends: Sequence[Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']] | None = None
+    ends: Sequence[Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']]
     children: Literal['INCLUDED', 'LEFT_OUT']
     before: datetime | None = None
 
 
 class ListRunsReqFilterOpenWorkflowRuns(WireRecord):
     target: ListRunsReqFilterEndedWorkflowRunsTarget
-    states: Sequence[Literal['ACTIVE', 'PAUSED', 'ENDING']] | None = None
+    states: Sequence[Literal['ACTIVE', 'PAUSED', 'ENDING']]
     before: datetime | None = None
 
 
-class ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted(WireRecord):
-    pass
-
-
-class ListRunsReqFilterTaskRunsScopeOpenInState(WireRecord):
-    state: Literal['WAITING', 'WAITS_FOR_WORKFLOW_RUN', 'CLAIMED', 'RUNNING', 'CANCELLING']
-
-
-class ListRunsReqFilterTaskRunsScopeNotCompleted(WireRecord):
-    end: Literal['FAILED', 'CANCELLED', 'DEADLINE_PASSED'] | None = None
-
-
-type ListRunsReqFilterTaskRunsScope = ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted | ListRunsReqFilterTaskRunsScopeOpenInState | ListRunsReqFilterTaskRunsScopeNotCompleted
-
-
-class ListRunsReqFilterTaskRuns(WireRecord):
-    target: ListRunsReqFilterOpenTaskRunsTarget
-    scope: ListRunsReqFilterTaskRunsScope
-    before: datetime | None = None
-
-
-class ListRunsReqFilterWorkflowRunsScopeEveryRun(WireRecord):
-    pass
-
-
-class ListRunsReqFilterWorkflowRunsScopeInState(WireRecord):
-    state: Literal['ACTIVE', 'PAUSED', 'QUARANTINED', 'QUARANTINED_WHILE_PAUSED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'ENDED']
-
-
-class ListRunsReqFilterWorkflowRunsScopeEndedAs(WireRecord):
-    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
-
-
-type ListRunsReqFilterWorkflowRunsScope = ListRunsReqFilterWorkflowRunsScopeEveryRun | ListRunsReqFilterWorkflowRunsScopeInState | ListRunsReqFilterWorkflowRunsScopeEndedAs
-
-
-class ListRunsReqFilterWorkflowRuns(WireRecord):
-    target: ListRunsReqFilterEndedWorkflowRunsTarget
-    scope: ListRunsReqFilterWorkflowRunsScope
-    before: datetime | None = None
-
-
-class ListRunsReqFilterQuarantined(WireRecord):
+class ListRunsReqFilterQuarantinedWorkflowRuns(WireRecord):
     target: ListRunsReqFilterEndedWorkflowRunsTarget
     reasons: Sequence[Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT']]
-    before: datetime | None = None
-
-
-class ListRunsReqFilterNotCompletedWorkflowRuns(WireRecord):
-    target: ListRunsReqFilterEndedWorkflowRunsTarget
-    end: Literal['FAILED', 'CANCELLED', 'DEADLINE_PASSED'] | None = None
-    before: datetime | None = None
-
-
-class ListRunsReqFilterLiveTaskRuns(WireRecord):
-    target: ListRunsReqFilterOpenTaskRunsTarget
     before: datetime | None = None
 
 
@@ -5514,7 +5435,7 @@ class ListRunsReqFilterRerunsOf(WireRecord):
     source: ListRunsReqFilterRerunsOfSource
 
 
-type ListRunsReqFilter = ListRunsReqFilterOpenTaskRuns | ListRunsReqFilterEndedTaskRuns | ListRunsReqFilterEndedWorkflowRuns | ListRunsReqFilterOpenWorkflowRuns | ListRunsReqFilterTaskRuns | ListRunsReqFilterWorkflowRuns | ListRunsReqFilterQuarantined | ListRunsReqFilterNotCompletedWorkflowRuns | ListRunsReqFilterLiveTaskRuns | ListRunsReqFilterChildrenOf | ListRunsReqFilterStepsOf | ListRunsReqFilterRerunsOf
+type ListRunsReqFilter = ListRunsReqFilterOpenTaskRuns | ListRunsReqFilterEndedTaskRuns | ListRunsReqFilterEndedWorkflowRuns | ListRunsReqFilterOpenWorkflowRuns | ListRunsReqFilterQuarantinedWorkflowRuns | ListRunsReqFilterChildrenOf | ListRunsReqFilterStepsOf | ListRunsReqFilterRerunsOf
 
 
 class ListRunsReq(WireRecord):
@@ -7595,24 +7516,10 @@ ListRunsReqFilterOpenWorkflowRunsTargetEveryWorkflow = ListRunsReqFilterEndedWor
 ListRunsReqFilterOpenWorkflowRunsTargetAllVersions = ListRunsReqFilterEndedWorkflowRunsTargetAllVersions
 ListRunsReqFilterOpenWorkflowRunsTargetOneVersion = ListRunsReqFilterEndedWorkflowRunsTargetOneVersion
 ListRunsReqFilterOpenWorkflowRunsTarget = ListRunsReqFilterEndedWorkflowRunsTarget
-ListRunsReqFilterTaskRunsTargetEveryTask = ListRunsReqFilterOpenTaskRunsTargetEveryTask
-ListRunsReqFilterTaskRunsTargetTask = ListRunsReqFilterOpenTaskRunsTargetTask
-ListRunsReqFilterTaskRunsTarget = ListRunsReqFilterOpenTaskRunsTarget
-ListRunsReqFilterWorkflowRunsTargetEveryWorkflow = ListRunsReqFilterEndedWorkflowRunsTargetEveryWorkflow
-ListRunsReqFilterWorkflowRunsTargetAllVersions = ListRunsReqFilterEndedWorkflowRunsTargetAllVersions
-ListRunsReqFilterWorkflowRunsTargetOneVersion = ListRunsReqFilterEndedWorkflowRunsTargetOneVersion
-ListRunsReqFilterWorkflowRunsTarget = ListRunsReqFilterEndedWorkflowRunsTarget
-ListRunsReqFilterQuarantinedTargetEveryWorkflow = ListRunsReqFilterEndedWorkflowRunsTargetEveryWorkflow
-ListRunsReqFilterQuarantinedTargetAllVersions = ListRunsReqFilterEndedWorkflowRunsTargetAllVersions
-ListRunsReqFilterQuarantinedTargetOneVersion = ListRunsReqFilterEndedWorkflowRunsTargetOneVersion
-ListRunsReqFilterQuarantinedTarget = ListRunsReqFilterEndedWorkflowRunsTarget
-ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow = ListRunsReqFilterEndedWorkflowRunsTargetEveryWorkflow
-ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions = ListRunsReqFilterEndedWorkflowRunsTargetAllVersions
-ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion = ListRunsReqFilterEndedWorkflowRunsTargetOneVersion
-ListRunsReqFilterNotCompletedWorkflowRunsTarget = ListRunsReqFilterEndedWorkflowRunsTarget
-ListRunsReqFilterLiveTaskRunsTargetEveryTask = ListRunsReqFilterOpenTaskRunsTargetEveryTask
-ListRunsReqFilterLiveTaskRunsTargetTask = ListRunsReqFilterOpenTaskRunsTargetTask
-ListRunsReqFilterLiveTaskRunsTarget = ListRunsReqFilterOpenTaskRunsTarget
+ListRunsReqFilterQuarantinedWorkflowRunsTargetEveryWorkflow = ListRunsReqFilterEndedWorkflowRunsTargetEveryWorkflow
+ListRunsReqFilterQuarantinedWorkflowRunsTargetAllVersions = ListRunsReqFilterEndedWorkflowRunsTargetAllVersions
+ListRunsReqFilterQuarantinedWorkflowRunsTargetOneVersion = ListRunsReqFilterEndedWorkflowRunsTargetOneVersion
+ListRunsReqFilterQuarantinedWorkflowRunsTarget = ListRunsReqFilterEndedWorkflowRunsTarget
 ListRunsAnsItemsItemRun = ReadTaskStateAnsRunOriginSentByRunRun
 ListRunsAnsItemsItemStateTask = ListLimitRunsAnsRunsItemSummaryStateTask
 ListRunsAnsItemsItemStateWorkflow = ListLimitRunsAnsRunsItemSummaryStateWorkflow
@@ -13941,8 +13848,7 @@ def _enc_ListRunsReqFilterOpenTaskRunsTarget(val: ListRunsReqFilterOpenTaskRunsT
 def _enc_ListRunsReqFilterOpenTaskRuns(val: ListRunsReqFilterOpenTaskRuns, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_ListRunsReqFilterOpenTaskRunsTarget(val.target, enc)
-    if (v := val.states) is not None:
-        obj['states'] = [item_0 for item_0 in v]
+    obj['states'] = [item_0 for item_0 in val.states]
     if (v := val.before) is not None:
         obj['before'] = enc.epoch_micros(v)
     return obj
@@ -13951,8 +13857,7 @@ def _enc_ListRunsReqFilterOpenTaskRuns(val: ListRunsReqFilterOpenTaskRuns, enc: 
 def _enc_ListRunsReqFilterEndedTaskRuns(val: ListRunsReqFilterEndedTaskRuns, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_ListRunsReqFilterOpenTaskRunsTarget(val.target, enc)
-    if (v := val.ends) is not None:
-        obj['ends'] = [item_0 for item_0 in v]
+    obj['ends'] = [item_0 for item_0 in val.ends]
     if (v := val.before) is not None:
         obj['before'] = enc.epoch_micros(v)
     return obj
@@ -13997,8 +13902,7 @@ def _enc_ListRunsReqFilterEndedWorkflowRunsTarget(val: ListRunsReqFilterEndedWor
 def _enc_ListRunsReqFilterEndedWorkflowRuns(val: ListRunsReqFilterEndedWorkflowRuns, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_ListRunsReqFilterEndedWorkflowRunsTarget(val.target, enc)
-    if (v := val.ends) is not None:
-        obj['ends'] = [item_0 for item_0 in v]
+    obj['ends'] = [item_0 for item_0 in val.ends]
     obj['children'] = val.children
     if (v := val.before) is not None:
         obj['before'] = enc.epoch_micros(v)
@@ -14008,124 +13912,16 @@ def _enc_ListRunsReqFilterEndedWorkflowRuns(val: ListRunsReqFilterEndedWorkflowR
 def _enc_ListRunsReqFilterOpenWorkflowRuns(val: ListRunsReqFilterOpenWorkflowRuns, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_ListRunsReqFilterEndedWorkflowRunsTarget(val.target, enc)
-    if (v := val.states) is not None:
-        obj['states'] = [item_0 for item_0 in v]
+    obj['states'] = [item_0 for item_0 in val.states]
     if (v := val.before) is not None:
         obj['before'] = enc.epoch_micros(v)
     return obj
 
 
-def _enc_ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted(val: ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    return obj
-
-
-def _enc_ListRunsReqFilterTaskRunsScopeOpenInState(val: ListRunsReqFilterTaskRunsScopeOpenInState, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['state'] = val.state
-    return obj
-
-
-def _enc_ListRunsReqFilterTaskRunsScopeNotCompleted(val: ListRunsReqFilterTaskRunsScopeNotCompleted, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    if (v := val.end) is not None:
-        obj['end'] = v
-    return obj
-
-
-def _enc_ListRunsReqFilterTaskRunsScope(val: ListRunsReqFilterTaskRunsScope, enc: WireEncoder) -> dict[str, object]:
-    match val:
-        case ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted():
-            obj = _enc_ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted(val, enc)
-            obj['kind'] = 'open_and_not_completed'
-            return obj
-        case ListRunsReqFilterTaskRunsScopeOpenInState():
-            obj = _enc_ListRunsReqFilterTaskRunsScopeOpenInState(val, enc)
-            obj['kind'] = 'open_in_state'
-            return obj
-        case ListRunsReqFilterTaskRunsScopeNotCompleted():
-            obj = _enc_ListRunsReqFilterTaskRunsScopeNotCompleted(val, enc)
-            obj['kind'] = 'not_completed'
-            return obj
-        case _:
-            raise WireEncodeError(f'unexpected variant for ListRunsReqFilterTaskRunsScope: {type(val).__name__}')
-
-
-def _enc_ListRunsReqFilterTaskRuns(val: ListRunsReqFilterTaskRuns, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['target'] = _enc_ListRunsReqFilterOpenTaskRunsTarget(val.target, enc)
-    obj['scope'] = _enc_ListRunsReqFilterTaskRunsScope(val.scope, enc)
-    if (v := val.before) is not None:
-        obj['before'] = enc.epoch_micros(v)
-    return obj
-
-
-def _enc_ListRunsReqFilterWorkflowRunsScopeEveryRun(val: ListRunsReqFilterWorkflowRunsScopeEveryRun, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    return obj
-
-
-def _enc_ListRunsReqFilterWorkflowRunsScopeInState(val: ListRunsReqFilterWorkflowRunsScopeInState, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['state'] = val.state
-    return obj
-
-
-def _enc_ListRunsReqFilterWorkflowRunsScopeEndedAs(val: ListRunsReqFilterWorkflowRunsScopeEndedAs, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['end'] = val.end
-    return obj
-
-
-def _enc_ListRunsReqFilterWorkflowRunsScope(val: ListRunsReqFilterWorkflowRunsScope, enc: WireEncoder) -> dict[str, object]:
-    match val:
-        case ListRunsReqFilterWorkflowRunsScopeEveryRun():
-            obj = _enc_ListRunsReqFilterWorkflowRunsScopeEveryRun(val, enc)
-            obj['kind'] = 'every_run'
-            return obj
-        case ListRunsReqFilterWorkflowRunsScopeInState():
-            obj = _enc_ListRunsReqFilterWorkflowRunsScopeInState(val, enc)
-            obj['kind'] = 'in_state'
-            return obj
-        case ListRunsReqFilterWorkflowRunsScopeEndedAs():
-            obj = _enc_ListRunsReqFilterWorkflowRunsScopeEndedAs(val, enc)
-            obj['kind'] = 'ended_as'
-            return obj
-        case _:
-            raise WireEncodeError(f'unexpected variant for ListRunsReqFilterWorkflowRunsScope: {type(val).__name__}')
-
-
-def _enc_ListRunsReqFilterWorkflowRuns(val: ListRunsReqFilterWorkflowRuns, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['target'] = _enc_ListRunsReqFilterEndedWorkflowRunsTarget(val.target, enc)
-    obj['scope'] = _enc_ListRunsReqFilterWorkflowRunsScope(val.scope, enc)
-    if (v := val.before) is not None:
-        obj['before'] = enc.epoch_micros(v)
-    return obj
-
-
-def _enc_ListRunsReqFilterQuarantined(val: ListRunsReqFilterQuarantined, enc: WireEncoder) -> dict[str, object]:
+def _enc_ListRunsReqFilterQuarantinedWorkflowRuns(val: ListRunsReqFilterQuarantinedWorkflowRuns, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_ListRunsReqFilterEndedWorkflowRunsTarget(val.target, enc)
     obj['reasons'] = [item_0 for item_0 in val.reasons]
-    if (v := val.before) is not None:
-        obj['before'] = enc.epoch_micros(v)
-    return obj
-
-
-def _enc_ListRunsReqFilterNotCompletedWorkflowRuns(val: ListRunsReqFilterNotCompletedWorkflowRuns, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['target'] = _enc_ListRunsReqFilterEndedWorkflowRunsTarget(val.target, enc)
-    if (v := val.end) is not None:
-        obj['end'] = v
-    if (v := val.before) is not None:
-        obj['before'] = enc.epoch_micros(v)
-    return obj
-
-
-def _enc_ListRunsReqFilterLiveTaskRuns(val: ListRunsReqFilterLiveTaskRuns, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['target'] = _enc_ListRunsReqFilterOpenTaskRunsTarget(val.target, enc)
     if (v := val.before) is not None:
         obj['before'] = enc.epoch_micros(v)
     return obj
@@ -14174,25 +13970,9 @@ def _enc_ListRunsReqFilter(val: ListRunsReqFilter, enc: WireEncoder) -> dict[str
             obj = _enc_ListRunsReqFilterOpenWorkflowRuns(val, enc)
             obj['kind'] = 'open_workflow_runs'
             return obj
-        case ListRunsReqFilterTaskRuns():
-            obj = _enc_ListRunsReqFilterTaskRuns(val, enc)
-            obj['kind'] = 'task_runs'
-            return obj
-        case ListRunsReqFilterWorkflowRuns():
-            obj = _enc_ListRunsReqFilterWorkflowRuns(val, enc)
-            obj['kind'] = 'workflow_runs'
-            return obj
-        case ListRunsReqFilterQuarantined():
-            obj = _enc_ListRunsReqFilterQuarantined(val, enc)
-            obj['kind'] = 'quarantined'
-            return obj
-        case ListRunsReqFilterNotCompletedWorkflowRuns():
-            obj = _enc_ListRunsReqFilterNotCompletedWorkflowRuns(val, enc)
-            obj['kind'] = 'not_completed_workflow_runs'
-            return obj
-        case ListRunsReqFilterLiveTaskRuns():
-            obj = _enc_ListRunsReqFilterLiveTaskRuns(val, enc)
-            obj['kind'] = 'live_task_runs'
+        case ListRunsReqFilterQuarantinedWorkflowRuns():
+            obj = _enc_ListRunsReqFilterQuarantinedWorkflowRuns(val, enc)
+            obj['kind'] = 'quarantined_workflow_runs'
             return obj
         case ListRunsReqFilterChildrenOf():
             obj = _enc_ListRunsReqFilterChildrenOf(val, enc)
