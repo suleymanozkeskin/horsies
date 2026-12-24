@@ -399,7 +399,7 @@ A join that can no longer hold **skips** the nodes that wait for it. A join need
 The input of a node can hold the result of an earlier node. The builder writes that result as a stand-in.
 
 - `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `{ version, approval: approval.value() }`. A node that reads `value()` must have a `waitsFor` that requires the source to complete, such as an `AllOf` with the source.
-- `node.outcome()` stands for the outcome of a node: `COMPLETED` with a value, the declared error as itself, `NOT_COMPLETED`, or `NODE_NOT_ENDED`.
+- `node.outcome()` stands for the outcome of a node: `COMPLETED` with a value, the declared error as itself, `NOT_COMPLETED`, or `NODE_NOT_ENDED`. Each kind of node has it. The outcome of a sleep or a join that completes is `COMPLETED` with `null`. Its schema is `h.nodeOutcome(definition)` for a task or a child, `h.nodeOutcome(signal)` for a signal wait, and `h.nodeOutcome()` for a sleep or a join.
 - `valuesOf(nodes)` and `outcomesOf(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomesOf` is the way to fan in a list whose members can fail. The task that takes it declares the field with `h.array(h.nodeOutcome(task))`, as `summarize` does.
 
 A stand-in is passed as a whole value of a field of the input of a node. A stand-in that the builder reads, such as `approval.value().by`, is refused with `NODE_VALUE_USED_OUTSIDE_INPUT`. A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waitsFor`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. A `value()` of a node that its `waitsFor` does not require to complete is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`. A `value()` of a sleep or a join node is refused with `NODE_VALUE_OF_NODE_WITHOUT_VALUE`.
@@ -408,7 +408,7 @@ horsies holds each input to the declared input type of the task when the node st
 
 ## The End of the Run
 
-`g.end({ output, completesWhen })` names two things: the node whose output is the output of the run, and the join that says the run is complete.
+`g.end({ output, completesWhen })` names two things: the node whose output is the output of the run, and the join that says the run is complete. The output is a node with a value: a task, a child workflow or a signal wait. A sleep and a join have no value, and the type checker refuses them.
 
 - When `completesWhen` holds, the run ends `COMPLETED` with the output of `output`.
 - When every node ended and `completesWhen` does not hold, or when a failure makes `completesWhen` impossible, the run ends `NOT_COMPLETED` with `END_JOIN_NOT_MET`. The reason lists up to 100 of the needed nodes that did not complete, and the total count.
