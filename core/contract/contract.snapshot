@@ -233,6 +233,8 @@ column horsies_schedule_fire_refusals.schedule_name_id integer NOT NULL NO DEFAU
 column horsies_schedule_fire_refusals.skipped_before integer NOT NULL NO DEFAULT
 column horsies_schedule_names.name text NOT NULL NO DEFAULT
 column horsies_schedule_names.schedule_name_id integer NOT NULL NO DEFAULT
+column horsies_schedule_sets.name text NOT NULL NO DEFAULT
+column horsies_schedule_sets.registered_by integer NOT NULL NO DEFAULT
 column horsies_schedule_state.config_hash bytea NOT NULL NO DEFAULT
 column horsies_schedule_state.fire_count integer NOT NULL NO DEFAULT
 column horsies_schedule_state.fire_deferred boolean NOT NULL NO DEFAULT
@@ -810,6 +812,9 @@ constraint horsies_schedule_fire_refusals.horsies_schedule_fire_refusals_pkey PR
 constraint horsies_schedule_fire_refusals.horsies_schedule_fire_refusals_shape CHECK ((((refusal_cause >= 1) AND (refusal_cause <= 8)) AND (skipped_before >= 0)))
 constraint horsies_schedule_names.horsies_schedule_names_name_length CHECK (((octet_length(name) >= 1) AND (octet_length(name) <= 255)))
 constraint horsies_schedule_names.horsies_schedule_names_pkey PRIMARY KEY (schedule_name_id)
+constraint horsies_schedule_sets.horsies_schedule_sets_name_length CHECK (((octet_length(name) >= 1) AND (octet_length(name) <= 255)))
+constraint horsies_schedule_sets.horsies_schedule_sets_pkey PRIMARY KEY (name)
+constraint horsies_schedule_sets.horsies_schedule_sets_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES horsies_workers(worker_id)
 constraint horsies_schedule_state.horsies_schedule_state_config_hash_length CHECK ((octet_length(config_hash) = 32))
 constraint horsies_schedule_state.horsies_schedule_state_fire_count_nonnegative CHECK ((fire_count >= 0))
 constraint horsies_schedule_state.horsies_schedule_state_last_fire_fields CHECK ((((last_fire_at IS NULL) = (last_fire_subject_id IS NULL)) AND ((last_fire_at IS NULL) = (fire_count = 0))))
