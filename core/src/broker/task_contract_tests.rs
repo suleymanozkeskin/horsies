@@ -22,6 +22,7 @@ use crate::broker::enqueue_task::{
     send_task, send_task_batch, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendMode,
     SendTaskError,
 };
+use crate::broker::error::BrokerError;
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_lease_expiry_pass,
 };
@@ -66,9 +67,10 @@ use crate::core::lifecycle::AttemptFence;
 use crate::core::task::{DeadlineScope, SendOnce};
 use crate::core::value_codec::CodecRoot;
 use crate::db::{
-    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, PoolPlan, PoolRole, PoolSizing,
-    Reserve, StatementProtocol, TypedStatement, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
+    parse_connection_url, CheckoutClass, CheckoutFailure, ConnectPlan, ConnectPurpose,
+    ConnectionAge, ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, NotSentCause,
+    PoolPlan, PoolRole, PoolSizing, Reserve, StatementFailure, StatementProtocol, TypedStatement,
+    WorkDeadline, DEFAULT_SOCKET_SETTINGS,
 };
 use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
@@ -1310,8 +1312,9 @@ async fn scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_noth
     // Advance DB clock past next_fire_at so the schedule is due.
     fx.advance_clock(Duration::from_secs(120)).await;
 
-    // Open a 1-connection pool with a short checkout wait and occupy its lone connection.
-    let tight_pool = single_conn_pool(fx.pool.url(), Duration::from_millis(120));
+    // Occupy the lone connection of a pool. The wait of the pool also bounds the opening
+    // of this connection, so it bears a loaded machine; the tick waits as long, in vain.
+    let tight_pool = single_conn_pool(fx.pool.url(), Duration::from_secs(2));
     let hold_stmt = TypedStatement::new("test_hold_single_conn", "SELECT 1", &[]);
     let held_conn = checkout_batch(
         &tight_pool,
@@ -1330,7 +1333,16 @@ async fn scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_noth
     )
     .await
     .expect_err("tick must fail when no DB connection is free");
-    let _ = tick_err;
+    assert!(
+        matches!(
+            tick_err,
+            BrokerError::Statement(StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { .. }),
+                ..
+            })
+        ),
+        "the tick found no free connection: {tick_err:?}"
+    );
 
     drop(held_conn);
     tight_pool.close();
