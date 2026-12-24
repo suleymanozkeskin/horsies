@@ -13,9 +13,11 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
+
 use crate::broker::enqueue_task::{
-    send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, SendMode, SendTaskAnswer,
-    SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
+    send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, SendItemOutcome, SendMode,
+    SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
 };
 use crate::broker::repeat::{
     repeat_task_send_batch_with_lineage, repeat_task_send_with_lineage, OutcomeUnknownTaskSend,
@@ -30,6 +32,9 @@ use crate::core::history::enqueue::{
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::repeated_answer;
+use crate::operations::sends::task_send::made_with::{
+    first_try, with_fresh_defaults, FirstTry, MadeWith,
+};
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallKeying,
@@ -52,6 +57,15 @@ fn send_lineage_of(origin: CallOrigin) -> Option<SendTaskLineage> {
         CallOrigin::InlineStep(fence) => Some(SendTaskLineage::SentByTaskRun {
             task_run_id: fence.step_task_run.uuid(),
         }),
+    }
+}
+
+/// The answer of a send of one item. Panics when the statement answered another number of
+/// items: it gives one row for each item, or none.
+fn only_answer(answer: SendTaskBatchAnswer) -> SendTaskAnswer {
+    match <[SendItemOutcome; 1]>::try_from(answer.items) {
+        Ok([item]) => SendTaskAnswer { item },
+        Err(items) => panic!("one item was sent, and {} were answered", items.len()),
     }
 }
 
@@ -95,6 +109,9 @@ pub(crate) fn lost_call_record(
 #[derive(Debug, Clone)]
 pub struct SendTask {
     prepared: PreparedTaskSend,
+    /// The defaults of the registry that the send was made with; `None` when its maker
+    /// gave every option.
+    made_with: Option<MadeWith>,
     lost: LostCallRecord,
     ids: MadeIds,
 }
@@ -140,9 +157,16 @@ impl SendTask {
         .map_err(|failure| refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS))?;
         Ok(Self {
             prepared,
+            made_with: None,
             lost,
             ids: MadeIds::now(),
         })
+    }
+
+    /// This send, whose left-out options come from `made_with`.
+    pub(crate) fn made_with(mut self, made_with: MadeWith) -> Self {
+        self.made_with = Some(made_with);
+        self
     }
 
     /// The send of a call that has retried for `age`.
@@ -222,13 +246,20 @@ impl SendTask {
         origin: CallOrigin,
     ) -> Result<SendTaskAnswer, Failure> {
         let site = self.site();
+        let items = std::slice::from_ref(&self.prepared);
+        let lineage = send_lineage_of(origin);
+        let made_with = self.made_with.as_ref();
+        let items = match first_try(on, &site, items, made_with, lineage).await? {
+            FirstTry::Sent(answer) => return Ok(only_answer(answer)),
+            FirstTry::ByTransaction(items) => items,
+        };
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let send = |mode: SendMode| {
             send_task_with_lineage(
                 pools.main(),
                 on.statement_log(),
                 NoticeDrain::Pump(&pools),
-                &self.prepared,
+                &items[0],
                 send_lineage_of(origin),
                 mode,
             )
@@ -256,11 +287,13 @@ impl SendTask {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let drain = NoticeDrain::Pump(&pools);
+        let items = std::slice::from_ref(&self.prepared);
+        let items = with_fresh_defaults(on, &site, items, self.made_with.as_ref()).await?;
         let outcome = repeat_task_send_with_lineage(
             pools.main(),
             on.statement_log(),
             drain,
-            &self.prepared,
+            &items[0],
             send_lineage_of(origin),
         )
         .await
@@ -274,6 +307,8 @@ impl SendTask {
 #[derive(Debug, Clone)]
 pub struct SendTaskBatch {
     prepared: PreparedTaskSendBatch,
+    /// As for one send ([`SendTask`]).
+    made_with: Option<MadeWith>,
     lost: LostCallRecord,
     ids: MadeIds,
 }
@@ -330,9 +365,16 @@ impl SendTaskBatch {
             .map_err(refuse)?;
         Ok(Self {
             prepared,
+            made_with: None,
             lost,
             ids: MadeIds::now(),
         })
+    }
+
+    /// This batch, whose left-out options come from `made_with`.
+    pub(crate) fn made_with(mut self, made_with: MadeWith) -> Self {
+        self.made_with = Some(made_with);
+        self
     }
 
     /// The batch of a call that has retried for `age`.
@@ -345,6 +387,14 @@ impl SendTaskBatch {
     /// The prepared batch.
     pub(crate) fn prepared(&self) -> &PreparedTaskSendBatch {
         &self.prepared
+    }
+
+    /// The batch with `items` in place of its own: the same inputs and keys.
+    fn prepared_with(&self, items: Cow<'_, [PreparedTaskSend]>) -> PreparedTaskSendBatch {
+        PreparedTaskSendBatch {
+            items: items.into_owned(),
+            total_stored_bytes: self.prepared.total_stored_bytes,
+        }
     }
 
     fn run_ids(&self) -> Vec<RunId> {
@@ -411,13 +461,19 @@ impl SendTaskBatch {
         origin: CallOrigin,
     ) -> Result<SendTaskBatchAnswer, Failure> {
         let site = self.site();
+        let (items, lineage) = (&self.prepared.items, send_lineage_of(origin));
+        let items = match first_try(on, &site, items, self.made_with.as_ref(), lineage).await? {
+            FirstTry::Sent(answer) => return Ok(answer),
+            FirstTry::ByTransaction(items) => items,
+        };
+        let batch = self.prepared_with(items);
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let send = |mode: SendMode| {
             send_task_batch_with_lineage(
                 pools.main(),
                 on.statement_log(),
                 NoticeDrain::Pump(&pools),
-                &self.prepared,
+                &batch,
                 send_lineage_of(origin),
                 mode,
             )
@@ -444,11 +500,13 @@ impl SendTaskBatch {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let drain = NoticeDrain::Pump(&pools);
+        let (items, made_with) = (&self.prepared.items, self.made_with.as_ref());
+        let batch = self.prepared_with(with_fresh_defaults(on, &site, items, made_with).await?);
         let outcome = repeat_task_send_batch_with_lineage(
             pools.main(),
             on.statement_log(),
             drain,
-            &self.prepared,
+            &batch,
             send_lineage_of(origin),
         )
         .await

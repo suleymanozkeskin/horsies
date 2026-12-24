@@ -52,7 +52,7 @@ use crate::operations::wire::operation::{
 };
 use crate::operations::{CallName, CoreOperation, NoWaitOperation};
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, SubjectTarget};
-use build::CallContract;
+use build::{CallContract, DefaultsFrom};
 use requests::{
     CallAnswerRequest, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
     SendTaskRequest, SignalOrStartWorkflowRequest, SignalWorkflowRequest,
@@ -109,7 +109,11 @@ impl WireOperation for SendTask {
     }
 
     fn build<'a>(request: SendTaskRequest, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        Box::pin(build::task_send(request, context))
+        Box::pin(build::task_send(
+            request,
+            context,
+            DefaultsFrom::TheMemoryOfThePool,
+        ))
     }
 }
 
@@ -127,7 +131,11 @@ impl WireOperation for SendTaskBatch {
         request: SendTaskBatchRequest,
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
-        Box::pin(build::task_send_batch(request, context))
+        Box::pin(build::task_send_batch(
+            request,
+            context,
+            DefaultsFrom::TheMemoryOfThePool,
+        ))
     }
 }
 
