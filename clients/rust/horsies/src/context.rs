@@ -2795,6 +2795,28 @@ impl WorkflowContext {
         }
     }
 
+    /// A context whose calls read `answers` in order. It has no run and no database.
+    #[cfg(test)]
+    pub(crate) fn recorded(
+        answers: durable_calls::CoreContext,
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        codec: std::sync::Arc<dyn CoreValueCodec>,
+        workflow_name: &'static str,
+    ) -> WorkflowContext {
+        WorkflowContext {
+            inner: DurableInner {
+                handle: answers,
+                specs,
+                codec,
+                origin: Origin::SentByCaller,
+                root_origin: Origin::SentByCaller,
+                workflow_name,
+                suspend_mode: SuspendMode::BlockingUnwind,
+                end_run_cancelled: std::sync::Arc::default(),
+            },
+        }
+    }
+
     /// The slot that holds the end request that the body accepted, so that the body adapter can end the run cancelled.
     pub(crate) fn end_run_cancelled_slot(
         &self,

@@ -790,22 +790,36 @@ fn unread_stop_request_problems(registry: &Registry) -> Vec<ClientCheckProblem> 
         .collect()
 }
 
-/// `WAIT_TARGETS_NOT_DECLARED` for a durable function whose body observes another run and whose `waits_on` is empty: the
-/// core quarantines each run that observes a run whose definition its version does not list.
-fn observed_runs_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
+/// `WAIT_TARGETS_NOT_DECLARED` for each run that the body of a durable function observes and whose definition `waits_on`
+/// does not list: the core quarantines a run that observes such a run, also one that it started itself. A call that does
+/// not write the definition is a problem only when `waits_on` is empty: another entry may be its definition.
+fn observed_runs_not_declared_problems(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
     use crate::definitions::UnnamedTargets;
-    if entry.body_observed_runs() == UnnamedTargets::None || !entry.waits_on().is_empty() {
-        return None;
+    let mut causes: Vec<String> = Vec::new();
+    for target in entry.body_observed_targets() {
+        let (WaitTargetData::Task(name) | WaitTargetData::Workflow(name)) = target;
+        let cause = format!("waits_on does not list `{name}`");
+        if !entry.waits_on().contains(target) && !causes.contains(&cause) {
+            causes.push(cause);
+        }
     }
-    Some(
-        ClientCheckProblem::new(
-            ClientCheckCode::WaitTargetsNotDeclared,
-            version_subject(entry),
-            "the body observes another run (state or published of the context, or a member of ChangeOf) and declares no \
-             waits_on; list the definition of that run in waits_on",
-        )
-        .with_location(entry.site.location()),
-    )
+    if entry.body_unnamed_observed() == UnnamedTargets::Some && entry.waits_on().is_empty() {
+        causes.push("the definition of the run is not written at the call".to_owned());
+    }
+    causes
+        .into_iter()
+        .map(|cause| {
+            ClientCheckProblem::new(
+                ClientCheckCode::WaitTargetsNotDeclared,
+                version_subject(entry),
+                &format!(
+                    "the body observes another run (state or published of the context, or a member of ChangeOf), and \
+                     {cause}; list its definition in waits_on"
+                ),
+            )
+            .with_location(entry.site.location())
+        })
+        .collect()
 }
 
 /// `PATCH_NOT_DECLARED` for each patch that the body of a durable function reads and its spec does not list
@@ -1251,7 +1265,7 @@ fn version_body(
                 sent_definitions: listed_sent_targets(spec, out.registry),
             };
             out.client_problems
-                .extend(observed_runs_not_declared_problem(entry));
+                .extend(observed_runs_not_declared_problems(entry));
             out.client_problems
                 .extend(patch_not_declared_problems(entry, spec));
             out.body_scans.push(body_scan_of(entry, spec, body_kind));

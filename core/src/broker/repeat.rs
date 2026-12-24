@@ -48,6 +48,7 @@ use crate::core::history::enqueue::{
     RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendTrace,
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::periods::aligned_range_for_date;
 use crate::core::task::DeadlineScope;
 use crate::core::width::item_index_i32;
@@ -1554,13 +1555,14 @@ static LOAD_REPEAT_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 
 static PROBE_PARTITION_RANGES_FOR_REPEAT: TypedStatement = TypedStatement::new(
     "repeat_probe_partition_ranges",
-    "SELECT u.item_index, p.range_id, p.state, p.purged_at \
+    concat!(
+        "SELECT u.item_index, p.range_id, p.state, p.purged_at \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = u.retention_class_id \
-      AND p.lower_id <= u.task_run_id \
-      AND p.upper_id > u.task_run_id",
+     LEFT JOIN ",
+        range_of_id!("u.retention_class_id", "u.task_run_id"),
+        ""
+    ),
     &[
         ParameterType::Int4Array,
         ParameterType::Int2Array,

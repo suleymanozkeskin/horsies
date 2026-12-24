@@ -23,10 +23,11 @@ import {
   inlineStepTasks,
   namedStepTargets,
   targetCandidates,
+  undeclaredObservedRuns,
   unnamedTargetFindings,
   unresolvedTargets,
 } from "./wait_targets.ts";
-import { provenUnlistedSends } from "../check/unlisted_sends.ts";
+import { definitionsInFile, provenUnlistedSends } from "../check/unlisted_sends.ts";
 import type { SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
 import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
 import { codeMemberDetail, declaresCodeMember, errorDataSchemaOf } from "../check/error_data.ts";
@@ -985,20 +986,23 @@ export function serializeDefinitions(
         );
       }
 
-      // The core quarantines a run that observes a run whose definition its version does not list, also a run that it
-      // started itself. So a body that observes a run and lists nothing can never run.
-      const observingCall = bodyScan?.kind === "SCANNED" && explicitWaits.length === 0 ? bodyScan.facts.observingCalls[0] : undefined;
+      const bodySourceFile = impl._site === undefined ? undefined : options?.readSource?.(impl._site.file);
 
-      if (observingCall !== undefined) {
+      if (bodyScan?.kind === "SCANNED") {
+        const problems = undeclaredObservedRuns({
+          calls: bodyScan.facts.observingCalls,
+          declared: explicitWaits,
+          candidates,
+          definitionInFile:
+            impl._site !== undefined && bodySourceFile !== undefined
+              ? definitionsInFile({ source: bodySourceFile, site: impl._site })
+              : () => undefined,
+        });
+
+        const subject = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
+
         hostProblemsDto.push(
-          ...toHostProblemDtos([
-            {
-              code: "WAIT_TARGETS_NOT_DECLARED",
-              subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
-              detail: `the body observes another run (${observingCall}) and declares no waitsOn; list the definition of that run in waitsOn`,
-              site: impl._site,
-            },
-          ]),
+          ...toHostProblemDtos(problems.map((detail) => ({ code: "WAIT_TARGETS_NOT_DECLARED", subject, detail, site: impl._site }))),
         );
       }
 
@@ -1025,7 +1029,6 @@ export function serializeDefinitions(
 
       const stepCalls = [...namedStepTargets(sites, candidates), ...unlistedCalls];
       const inlineTasks = inlineStepTasks(sites, candidates);
-      const bodySourceFile = impl._site === undefined ? undefined : options?.readSource?.(impl._site.file);
 
       // The core refuses a sent call that `sent_definitions` does not have (`SENT_RUN_NOT_IN_DEFINITIONS`). Only a send that
       // the source file proves to be of a definition that is not listed goes to it.

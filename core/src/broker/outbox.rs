@@ -74,6 +74,7 @@ use crate::core::defaults::{
 };
 use crate::core::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::rerun::caller::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransactionId, CallerType,
     StatementValue,
@@ -241,13 +242,14 @@ static LOAD_TASK_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 
 static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
     "outbox_resolve_period_ranges",
-    "SELECT u.item_index, p.range_id \
+    concat!(
+        "SELECT u.item_index, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = u.retention_class_id \
-      AND p.lower_id <= u.task_run_id \
-      AND p.upper_id > u.task_run_id",
+     LEFT JOIN ",
+        range_of_id!("u.retention_class_id", "u.task_run_id"),
+        ""
+    ),
     &[
         ParameterType::Int4Array,
         ParameterType::Int2Array,
@@ -353,7 +355,8 @@ static PROBE_HORSIES_CALLER_COMMAND_OUTBOX: TypedStatement = TypedStatement::new
 
 static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
     "outbox_probe_horsies_held_call",
-    "SELECT \
+    concat!(
+        "SELECT \
          cc.command_id AS found_command_id, \
          cc.kind AS cmd_kind, \
          cc.state AS cmd_state, \
@@ -379,11 +382,11 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
      LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 1 \
      LEFT JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = u.retention_class_id \
-      AND p.lower_id <= u.task_run_id \
-      AND p.upper_id > u.task_run_id \
-     ORDER BY u.item_index",
+     LEFT JOIN ",
+        range_of_id!("u.retention_class_id", "u.task_run_id"),
+        " \
+     ORDER BY u.item_index"
+    ),
     &[
         ParameterType::Uuid,
         ParameterType::Int8,
@@ -412,7 +415,8 @@ static CALLER_TRANSACTION_STATUS: TypedStatement = TypedStatement::new(
 
 static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
     "outbox_probe_horsies_inline_call",
-    "SELECT \
+    concat!(
+        "SELECT \
          (t.id IS NOT NULL) AS found, \
          t.rerun_of_task_run_id, \
          t.rerun_root_task_run_id, \
@@ -429,11 +433,11 @@ static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
       AND t.id = $2 \
      LEFT JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = u.retention_class_id \
-      AND p.lower_id <= u.task_run_id \
-      AND p.upper_id > u.task_run_id \
-     ORDER BY u.item_index",
+     LEFT JOIN ",
+        range_of_id!("u.retention_class_id", "u.task_run_id"),
+        " \
+     ORDER BY u.item_index"
+    ),
     &[
         ParameterType::Int2,
         ParameterType::Uuid,

@@ -663,7 +663,7 @@ fn signal_refusal_any(
         }
         CoreSignalRefusal::NotDeclared => AnyRefusal::InvalidCall(InvalidCall {
             code: InvalidCallCode::SignalNotDeclared,
-            field: "signal".to_owned(),
+            field: "payload".to_owned(),
             subject,
             detail: "the signal is not declared on the target workflow".to_owned(),
         }),
