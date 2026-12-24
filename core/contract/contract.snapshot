@@ -1175,6 +1175,7 @@ function horsies_next_wake_up_runs_no_code(p_workflow_run_id uuid, p_state small
 function horsies_now() -> timestamp with time zone
 function horsies_operator_commands_row_rules(subject_id uuid, issued_by_run_id uuid, subject_number integer, issued_by_step_seq integer, kind smallint, answer smallint, answer_detail bytea, operator_reason text) -> boolean
 function horsies_owe_notice(p_channel text, p_payload text) -> void
+function horsies_owe_permit_notice(p_kind smallint, p_queue_id smallint) -> void
 function horsies_owe_run_change(p_run_id uuid) -> void
 function horsies_partition_ranges_row_rules(lower_id uuid, upper_id uuid, closed_at timestamp with time zone, purged_at timestamp with time zone, dropped_at timestamp with time zone, state smallint) -> boolean
 function horsies_quarantine_workflow_run(p_workflow_run_id uuid, p_retention_class_id smallint, p_quarantine_reason smallint, p_quarantine_detail bytea, p_worker_id integer DEFAULT NULL::integer, p_claim_generation bigint DEFAULT NULL::bigint, p_steps_recorded integer DEFAULT NULL::integer, p_event_data bytea DEFAULT NULL::bytea) -> TABLE(write_status text, run_state smallint, quarantine_event_seq bigint, quarantined_at timestamp with time zone)
@@ -1252,6 +1253,8 @@ function horsies_workflows_row_rules(form smallint, name text) -> boolean
 protocol notify <every channel> payload empty: the gap notice of the channel
 protocol notify horsies_app_outbox payload app_database_name
 protocol notify horsies_feed_sequenced payload last_feed_position
+protocol notify horsies_permits_cluster payload permit
+protocol notify horsies_permits_queue_<queue_id> payload permit
 protocol notify horsies_queue_pause payload queue_id:paused or queue_id:resumed
 protocol notify horsies_relay payload command
 protocol notify horsies_route_<route_id> payload held:workflow_run_id, or a doorbell: send, start, queue_resumed, route_id, task_run_id, workflow_run_id

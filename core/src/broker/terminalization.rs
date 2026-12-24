@@ -2654,11 +2654,10 @@ mod tests {
         assert_eq!(truncate_utf8_to_bytes("ééé", 3), "é");
     }
 
-    /// Ending an attempt that held a queue permit on a capped queue owes one
-    /// route notice for its returned permit; ending an attempt on an uncapped
-    /// queue owes no route notice.
+    /// Ending an attempt that held a permit of its queue tells the workers of the
+    /// queue, once; ending an attempt on an uncapped queue tells no free permit.
     #[tokio::test]
-    async fn a_capped_plain_task_end_owes_one_route_notice_for_its_returned_permit() {
+    async fn a_capped_plain_task_end_owes_one_notice_of_the_free_permit_of_its_queue() {
         use crate::broker::claims::{
             begin_attempt_batch, claim_attempts, BeginAttemptItem, ClaimAttemptsRequest,
             ClaimRouteInput, SkippedTaskNameIds,
@@ -2763,19 +2762,18 @@ mod tests {
                 .fetch_all(&fx.pool)
                 .await
                 .expect("read outbox after capped end");
-        let expected_channel = format!("horsies_route_{capped_route}");
-        let route_notices: Vec<&(String, String)> = notices
+        let expected_channel = format!("horsies_permits_queue_{}", fx.ids.queues["capped"]);
+        let permit_notices: Vec<&(String, String)> = notices
             .iter()
             .filter(|(ch, _)| ch == &expected_channel)
             .collect();
         assert_eq!(
-            route_notices.len(),
+            permit_notices.len(),
             1,
-            "capped end must owe one route notice for its returned permit: {notices:?}"
+            "the end tells the free permit once: {notices:?}"
         );
-        assert_eq!(route_notices[0].1, capped_route.to_string());
+        assert_eq!(permit_notices[0].1, "permit");
 
-        // Uncapped plain task end owes no route notice.
         let uncapped_fence = send_and_begin(&fx, "uncapped", 1, None, None).await;
         sql::query("DELETE FROM horsies.horsies_notice_outbox")
             .execute(&fx.pool)
@@ -2799,24 +2797,24 @@ mod tests {
             uncapped_end.results[0].1,
             EndTaskRunItemOutcome::Applied { .. }
         ));
-        let uncapped_routes: Vec<(String, String)> = sql::query_as(
+        let uncapped_notices: Vec<(String, String)> = sql::query_as(
             "SELECT channel, payload FROM horsies.horsies_notice_outbox \
-             WHERE channel LIKE 'horsies_route_%'",
+             WHERE channel LIKE 'horsies\\_route\\_%' OR channel LIKE 'horsies\\_permits\\_%'",
         )
         .fetch_all(&fx.pool)
         .await
         .expect("read outbox after uncapped end");
         assert!(
-            uncapped_routes.is_empty(),
-            "uncapped end must owe no route notice: {uncapped_routes:?}"
+            uncapped_notices.is_empty(),
+            "no permit is free: {uncapped_notices:?}"
         );
     }
 
-    /// Ending a workflow step task on a capped queue owes both the task route
-    /// notice (for the returned permit) and the wake-up route notice (from
+    /// Ending a workflow step task on a capped queue owes both the notice of the
+    /// free permit of the queue and the wake-up route notice (from
     /// arming the owning workflow run).
     #[tokio::test]
-    async fn a_capped_workflow_step_end_owes_its_task_route_and_wake_up_route_notices() {
+    async fn a_capped_workflow_step_end_owes_its_free_permit_and_wake_up_route_notices() {
         use crate::workflow_engine::graph_runtime::{
             GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
         };
@@ -2937,13 +2935,13 @@ mod tests {
             .into_iter()
             .map(|row| (row.get(0), row.get(1)))
             .collect();
-        let task_channel = format!("horsies_route_{task_route_id}");
+        let permit_channel = format!("horsies_permits_queue_{qid}");
         let wake_up_channel = format!("horsies_route_{wake_up_route_id}");
         assert!(
             notices
                 .iter()
-                .any(|(ch, pl)| ch == &task_channel && pl == &task_route_id.to_string()),
-            "capped step end must owe task route notice {task_channel}: {notices:?}"
+                .any(|(ch, pl)| ch == &permit_channel && pl == "permit"),
+            "the end tells the free permit on {permit_channel}: {notices:?}"
         );
         assert!(
             notices

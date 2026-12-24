@@ -676,3 +676,73 @@ async fn the_count_for_a_new_pool_reads_the_claimed_wake_ups_by_their_index() {
         );
     }
 }
+
+/// The channels of the owed notices of free permits, in their order; they are taken.
+async fn told_permits(client: &Client) -> Vec<String> {
+    client
+        .query(
+            "WITH told AS (DELETE FROM horsies.horsies_notice_outbox \
+                 WHERE channel LIKE 'horsies\\_permits\\_%' RETURNING id, channel) \
+             SELECT channel FROM told ORDER BY id",
+            &[],
+        )
+        .await
+        .expect("take the notices")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A changed cap that leaves permits free and a removed cap free a permit for an entry that was
+/// refused, or held every permit row while a claim passed over them.
+async fn a_changed_cap_tells_that_permits_are_free(bounded: Bounded) {
+    let queue = bounded.queue();
+    let fx = TaskSendFixture::new().await;
+    let client = connect(&fx).await;
+    let channel = match bounded {
+        Bounded::Queue => format!("horsies_permits_queue_{}", fx.ids.queues[queue.name]),
+        Bounded::Cluster => "horsies_permits_cluster".to_owned(),
+    };
+    let _first = register(&fx, queue, bounded, Some(4)).await;
+    let _made = told_permits(&client).await;
+    for (cap, told) in [
+        (Some(4), Vec::new()),
+        (Some(8), vec![channel.clone()]),
+        (Some(3), vec![channel.clone()]),
+        (None, vec![channel.clone()]),
+    ] {
+        let _registered = register(&fx, queue, bounded, cap).await;
+        assert_eq!(told_permits(&client).await, told, "{bounded:?} {cap:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_queue_cap_tells_the_workers_of_the_queue() {
+    a_changed_cap_tells_that_permits_are_free(Bounded::Queue).await;
+}
+
+#[tokio::test]
+async fn a_changed_cluster_cap_tells_every_worker() {
+    a_changed_cap_tells_that_permits_are_free(Bounded::Cluster).await;
+}
+
+#[tokio::test]
+async fn a_lowered_cap_with_no_free_permit_and_a_return_above_it_tell_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(&fx).await;
+    let _high = register(&fx, CAPPED, Bounded::Queue, Some(4)).await;
+    send(&fx, CAPPED, 4).await;
+    let held = claim(&fx, CAPPED).await;
+    assert_eq!(held.len(), 4);
+    let _before = told_permits(&client).await;
+    let _low = register(&fx, CAPPED, Bounded::Queue, Some(2)).await;
+    assert_eq!(told_permits(&client).await, Vec::<String>::new());
+    give_back(&fx, &held[..2]).await;
+    assert_eq!(told_permits(&client).await, Vec::<String>::new());
+    give_back(&fx, &held[2..3]).await;
+    let queue_id = fx.ids.queues[CAPPED.name];
+    assert_eq!(
+        told_permits(&client).await,
+        [format!("horsies_permits_queue_{queue_id}")]
+    );
+}

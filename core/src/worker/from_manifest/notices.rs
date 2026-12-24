@@ -64,7 +64,7 @@ use crate::db::{PayloadFilter, PayloadSubscription, WakeEvent, WakeSubscription}
 use crate::worker::cancel_router::CANCEL_CHANNEL;
 use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::death_notice::subscribe_death_notice;
-use crate::worker::doorbells::{ClaimWakes, RingDemand};
+use crate::worker::doorbells::{ClaimWakes, PermitOwner, RingDemand};
 use crate::worker::executor::slots::route::ClaimRoute;
 use crate::worker::linger_wakes::LingerWakeNotices;
 use crate::worker::relay::{RelayWalk, RELAY_LISTEN_SAFETY_PASS_EVERY};
@@ -123,6 +123,33 @@ pub(super) fn served_route_demands(setup: &ClaimSetup) -> BTreeMap<i32, RingDema
     task_routes.chain(wake_up_routes).collect()
 }
 
+/// The owners of the permits that the claims of `setup` use, each with the turns that a free
+/// permit can serve: each queue of a served route, and the cluster for every turn. Pure.
+pub(super) fn served_permit_demands(setup: &ClaimSetup) -> Vec<(PermitOwner, RingDemand)> {
+    let demands = served_route_demands(setup);
+    let task_routes = setup
+        .routes
+        .iter()
+        .map(|route| (route.route_id, route.queue_id));
+    let wake_up_routes = setup
+        .wake_up
+        .routes
+        .iter()
+        .map(|route| (route.route_id, route.queue_id));
+    let mut permits = Vec::new();
+    for (route_id, queue_id) in task_routes.chain(wake_up_routes) {
+        let Some(&demand) = demands.get(&route_id) else {
+            continue;
+        };
+        for owner in [PermitOwner::Queue { queue_id }, PermitOwner::Cluster] {
+            if !permits.contains(&(owner, demand)) {
+                permits.push((owner, demand));
+            }
+        }
+    }
+    permits
+}
+
 /// The wake-up routes of `setup` that the children serve: the routes of
 /// the wake-ups that this worker claims, whose linger wakes it routes.
 /// Pure.
@@ -136,7 +163,7 @@ pub(super) fn served_wake_up_route_ids(setup: &ClaimSetup) -> BTreeSet<i32> {
 }
 
 /// Subscribes, on `listener`, to the claim wakes of the routes `routes`
-/// (with what the ring of each tells), the linger wakes of the wake-up
+/// (with what the ring of each tells), the notices of free permits `permits`, the linger wakes of the wake-up
 /// routes `wake_up_route_ids`, the stop notices, the relay notice of the
 /// horsies database, the notices of the waiting runs and the death notice of the
 /// worker `worker_id`.
@@ -147,9 +174,10 @@ pub(super) async fn subscribe_worker_notices(
     listener: &ProcessListener,
     worker_id: i32,
     routes: &BTreeMap<i32, RingDemand>,
+    permits: &[(PermitOwner, RingDemand)],
     wake_up_route_ids: &BTreeSet<i32>,
 ) -> Result<WorkerNotices, ChannelSubscriptionRefused> {
-    let claim_wakes = ClaimWakes::subscribe(listener, routes).await?;
+    let claim_wakes = ClaimWakes::subscribe(listener, routes, permits).await?;
     let linger_wakes = Arc::new(LingerWakeNotices::subscribe(listener, wake_up_route_ids).await?);
     let stop_channel = fixed_channel(CANCEL_CHANNEL);
     let stop_notices = listener
