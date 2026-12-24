@@ -184,7 +184,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         monkeypatch.setattr(cli_mod, 'load_app_object', fake_load)
         return cli_mod.main(['check', '--live', 'unused:APP'])
 
-    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 1
+    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 7
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\nlive check passed\n'
     assert out.err == (
@@ -197,7 +197,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             horsies.LiveCheckReport(problems=(), findings=(live_finding,), installation='inst-1', short_samples=())
         )
-        == 1
+        == 7
     )
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\n'
@@ -214,7 +214,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             horsies.LiveCheckReport(problems=(live_problem,), findings=(), installation='inst-1', short_samples=())
         )
-        == 2
+        == 8
     )
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\n'
@@ -240,7 +240,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
                 ),
             )
         )
-        == 3
+        == 4
     )
     out = capsys.readouterr()
     assert out.err == (
@@ -262,7 +262,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
                 ),
             )
         )
-        == 2
+        == 3
     )
     out = capsys.readouterr()
     assert out.err == (
