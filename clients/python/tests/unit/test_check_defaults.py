@@ -351,7 +351,7 @@ def test_the_check_of_an_app_says_when_a_lost_worker_is_dead_and_its_work_recove
     created = app_class.create(_definitions(), database=database, worker=worker)
     assert isinstance(created, Ok), created
     module = types.ModuleType('_horsies_check_lost_worker_mod')
-    vars(module)['APP'] = created.value
+    vars(module).update(APP=created.value)
     monkeypatch.setitem(sys.modules, module.__name__, module)
     assert cli_mod.main(['check', f'{module.__name__}:APP']) == cli_mod.EXIT_OK
     out = capsys.readouterr()
