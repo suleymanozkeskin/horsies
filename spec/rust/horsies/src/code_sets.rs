@@ -9932,7 +9932,7 @@ pub enum RecordedVersionMoveReason {
 
 reason_set!(RecordedVersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
 
-/// The reasons of `schedules.create:NotCreated`.
+/// The reasons of `schedules.create:ScheduleNotCreated`.
 #[derive(Debug, Clone)]
 pub enum ScheduleCreateReason {
     CommandIdReused(CommandIdReused),
@@ -10070,7 +10070,7 @@ pub enum LimitRunsReadReason {
 
 reason_set!(LimitRunsReadReason { InvalidCall, DeployError, TransientError });
 
-/// The reasons of `feed.register:NotRegistered`.
+/// The reasons of `feed.register:ReaderNotRegistered`.
 #[derive(Debug, Clone)]
 pub enum FeedRegisterReason {
     InvalidCall(InvalidCall<FeedRegisterInvalid>),
@@ -10080,7 +10080,7 @@ pub enum FeedRegisterReason {
 
 reason_set!(FeedRegisterReason { InvalidCall, DeployError, TransientError });
 
-/// The reasons of `feed.unregister:NotRemoved`.
+/// The reasons of `feed.unregister:ReaderNotRemoved`.
 #[derive(Debug, Clone)]
 pub enum FeedUnregisterReason {
     InvalidCall(InvalidCall<FeedUnregisterInvalid>),

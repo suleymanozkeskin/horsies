@@ -460,11 +460,11 @@ export function appliedOutcome(
 /** The outcome kind of a call of a surface that the core refused. */
 export type SurfaceNotKind =
   | "NOT_APPLIED"
-  | "NOT_CREATED"
+  | "SCHEDULE_NOT_CREATED"
   | "NOT_FIRED"
   | "NOT_READ"
-  | "NOT_REGISTERED"
-  | "NOT_REMOVED"
+  | "READER_NOT_REGISTERED"
+  | "READER_NOT_REMOVED"
   | "NOT_CHECKED"
   | "NOT_TESTED"
   | "OUTBOX_NOT_INSTALLED";
@@ -472,11 +472,11 @@ export type SurfaceNotKind =
 /** The outcome kind of a write of a surface whose reply was lost. */
 export type SurfaceMaybeKind =
   | "MAYBE_APPLIED"
-  | "MAYBE_CREATED"
+  | "MAYBE_SCHEDULE_CREATED"
   | "MAYBE_FIRED"
-  | "MAYBE_REGISTERED"
-  | "MAYBE_REMOVED"
-  | "MAYBE_READ";
+  | "MAYBE_READER_REGISTERED"
+  | "MAYBE_READER_REMOVED"
+  | "MAYBE_ACKNOWLEDGED";
 
 /**
  * The expected `LostReply.retry` value for a subsurface `MAYBE_...` outcome.
@@ -486,12 +486,12 @@ export type SurfaceMaybeKind =
 function expectedMaybeRetry(maybeKind: SurfaceMaybeKind): "ONLY_AS_REPEAT" | "SAME_CALL_AGAIN" {
   switch (maybeKind) {
     case "MAYBE_APPLIED":
-    case "MAYBE_CREATED":
+    case "MAYBE_SCHEDULE_CREATED":
     case "MAYBE_FIRED":
       return "ONLY_AS_REPEAT";
-    case "MAYBE_REGISTERED":
-    case "MAYBE_REMOVED":
-    case "MAYBE_READ":
+    case "MAYBE_READER_REGISTERED":
+    case "MAYBE_READER_REMOVED":
+    case "MAYBE_ACKNOWLEDGED":
       return "SAME_CALL_AGAIN";
   }
 }
@@ -860,8 +860,8 @@ export function createSchedules(
       if (refused !== undefined) {
         return failedOutcome(
           makeInvalidCall(refused.code, "CREATE_SCHEDULE", refused.message, refused.field),
-          "NOT_CREATED",
-          "MAYBE_CREATED",
+          "SCHEDULE_NOT_CREATED",
+          "MAYBE_SCHEDULE_CREATED",
           ledger,
           "schedules.create",
         );
@@ -876,7 +876,7 @@ export function createSchedules(
       if (!encodedInput.ok) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
-        "NOT_CREATED",
+        "SCHEDULE_NOT_CREATED",
           {
             reason: makeInvalidCall(
               "INPUT_REFUSED",
@@ -898,7 +898,7 @@ export function createSchedules(
       if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
-          "NOT_CREATED",
+          "SCHEDULE_NOT_CREATED",
           { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CREATE_SCHEDULE", deadlineAfterMicros.message, deadlineAfterMicros.field) },
           ledger,
           "schedules.create",
@@ -942,7 +942,7 @@ export function createSchedules(
 
       if (!reply.answered) {
         // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_CREATED", "MAYBE_CREATED", ledger, "schedules.create");
+        return failedOutcome(decodeWireRefusal(reply.meta), "SCHEDULE_NOT_CREATED", "MAYBE_SCHEDULE_CREATED", ledger, "schedules.create");
       }
 
       const ans = decodeCreateScheduleAnswer(reply.meta, reply.values);
@@ -1566,8 +1566,8 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
       if (notUtf8 !== undefined) {
         return failedOutcome(
           makeInvalidCall("TEXT_NOT_UTF8", "REGISTER_FEED_READER", notUtf8.message, notUtf8.field),
-          "NOT_REGISTERED",
-          "MAYBE_REGISTERED",
+          "READER_NOT_REGISTERED",
+          "MAYBE_READER_REGISTERED",
           ledger,
           "feed.register",
         );
@@ -1578,8 +1578,8 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
       if (maxLag instanceof DurationNotWholeMicroseconds) {
         return failedOutcome(
           makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REGISTER_FEED_READER", maxLag.message, maxLag.field),
-          "NOT_REGISTERED",
-          "MAYBE_REGISTERED",
+          "READER_NOT_REGISTERED",
+          "MAYBE_READER_REGISTERED",
           ledger,
           "feed.register",
         );
@@ -1597,7 +1597,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
 
       if (!reply.answered) {
         // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_REGISTERED", "MAYBE_REGISTERED", ledger, "feed.register");
+        return failedOutcome(decodeWireRefusal(reply.meta), "READER_NOT_REGISTERED", "MAYBE_READER_REGISTERED", ledger, "feed.register");
       }
 
       const ans = decodeRegisterFeedReaderAnswer(reply.meta, reply.values);
@@ -1615,8 +1615,8 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
       if (notUtf8 !== undefined) {
         return failedOutcome(
           makeInvalidCall("TEXT_NOT_UTF8", "UNREGISTER_FEED_READER", notUtf8.message, notUtf8.field),
-          "NOT_REMOVED",
-          "MAYBE_REMOVED",
+          "READER_NOT_REMOVED",
+          "MAYBE_READER_REMOVED",
           ledger,
           "feed.unregister",
         );
@@ -1630,7 +1630,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
 
       if (!reply.answered) {
         // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_REMOVED", "MAYBE_REMOVED", ledger, "feed.unregister");
+        return failedOutcome(decodeWireRefusal(reply.meta), "READER_NOT_REMOVED", "MAYBE_READER_REMOVED", ledger, "feed.unregister");
       }
 
       const ans = decodeUnregisterFeedReaderAnswer(reply.meta, reply.values);
@@ -1647,7 +1647,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
         return failedOutcome(
           makeInvalidCall("TEXT_NOT_UTF8", "READ_FEED", notUtf8.message, notUtf8.field),
           "NOT_READ",
-          "MAYBE_READ",
+          "MAYBE_ACKNOWLEDGED",
           ledger,
           "feed.read",
         );
@@ -1659,7 +1659,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
         return failedOutcome(
           makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "READ_FEED", maxWait.message, maxWait.field),
           "NOT_READ",
-          "MAYBE_READ",
+          "MAYBE_ACKNOWLEDGED",
           ledger,
           "feed.read",
         );
@@ -1677,7 +1677,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
 
       if (!reply.answered) {
         // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", "MAYBE_READ", ledger, "feed.read");
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", "MAYBE_ACKNOWLEDGED", ledger, "feed.read");
       }
 
       const ans = decodeReadFeedAnswer(reply.meta, reply.values);

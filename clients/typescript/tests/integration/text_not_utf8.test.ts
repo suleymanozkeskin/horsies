@@ -233,12 +233,12 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
       const position = assertOk(await rt.app.feed.currentPosition());
       const registered = await rt.app.feed.register(LONE, { start: position, maxLag: Duration.seconds(5) });
 
-      assert.equal(refusalOf(created), "NOT_CREATED/INVALID_CALL/TEXT_NOT_UTF8/name");
+      assert.equal(refusalOf(created), "SCHEDULE_NOT_CREATED/INVALID_CALL/TEXT_NOT_UTF8/name");
       assert.equal(refusalOf(paused), "NOT_APPLIED/INVALID_CALL/TEXT_NOT_UTF8/reason");
       assert.equal(refusalOf(state), "NOT_READ/INVALID_CALL/TEXT_NOT_UTF8/name");
       assert.equal(refusalOf(queue), "NOT_READ/INVALID_CALL/TEXT_NOT_UTF8/name");
       assert.equal(refusalOf(limit), "NOT_READ/INVALID_CALL/TEXT_NOT_UTF8/name");
-      assert.equal(refusalOf(registered), "NOT_REGISTERED/INVALID_CALL/TEXT_NOT_UTF8/name");
+      assert.equal(refusalOf(registered), "READER_NOT_REGISTERED/INVALID_CALL/TEXT_NOT_UTF8/name");
     });
   });
 

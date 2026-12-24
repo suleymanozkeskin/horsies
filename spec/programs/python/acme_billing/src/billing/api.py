@@ -19,13 +19,13 @@ from horsies import (
     InvalidConfig,
     KeyConflict,
     MaybeApplied,
-    MaybeCreated,
+    MaybeScheduleCreated,
     MaybeSent,
     MaybeSignaled,
     MaybeStarted,
     NotApplied,
     NotCompleted,
-    NotCreated,
+    ScheduleNotCreated,
     NotPublishedYet,
     NotRead,
     NotSent,
@@ -299,7 +299,7 @@ async def enable_nightly_reconcile(tenant_id: str, account_ids: tuple[str, ...])
             return Reply(201, {"schedule": schedule.name})
         case ScheduleNameTaken():
             return Reply(409, {"error": f"tenant {tenant_id} has a nightly reconciliation"})
-        case NotCreated(reason) | MaybeCreated(reason):
+        case ScheduleNotCreated(reason) | MaybeScheduleCreated(reason):
             return reply_for(reason)
 
 

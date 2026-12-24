@@ -20,7 +20,7 @@ import {
   type KeyedSendOutcome,
   type LostReplyCallingAgain,
   type MaybeApplied,
-  type MaybeCreated,
+  type MaybeScheduleCreated,
   type MaybeFired,
   type NotCompleted,
   type OutcomeKind,
@@ -154,6 +154,6 @@ export type MaybeReasonIsCallingAgain<M> = M extends { readonly reason: infer R 
   : never;
 export const callingAgainReasons: readonly [
   MaybeReasonIsCallingAgain<MaybeApplied>,
-  MaybeReasonIsCallingAgain<MaybeCreated>,
+  MaybeReasonIsCallingAgain<MaybeScheduleCreated>,
   MaybeReasonIsCallingAgain<MaybeFired>,
 ] = [true, true, true];

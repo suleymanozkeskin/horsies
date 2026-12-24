@@ -84,7 +84,7 @@ describe("lost reply retry reasons", () => {
     );
 
     assert.throws(
-      () => failedOutcome(sameCall, "NOT_CREATED", "MAYBE_CREATED", undefined, "schedules.create"),
+      () => failedOutcome(sameCall, "SCHEDULE_NOT_CREATED", "MAYBE_SCHEDULE_CREATED", undefined, "schedules.create"),
       (err: unknown) => err instanceof HorsiesDefect && err.message.includes("schedules.create") && err.message.includes("SAME_CALL_AGAIN"),
     );
 
@@ -94,17 +94,17 @@ describe("lost reply retry reasons", () => {
     );
 
     assert.throws(
-      () => failedOutcome(onlyRepeat, "NOT_REGISTERED", "MAYBE_REGISTERED", undefined, "feed.register"),
+      () => failedOutcome(onlyRepeat, "READER_NOT_REGISTERED", "MAYBE_READER_REGISTERED", undefined, "feed.register"),
       (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.register") && err.message.includes("ONLY_AS_REPEAT"),
     );
 
     assert.throws(
-      () => failedOutcome(onlyRepeat, "NOT_REMOVED", "MAYBE_REMOVED", undefined, "feed.unregister"),
+      () => failedOutcome(onlyRepeat, "READER_NOT_REMOVED", "MAYBE_READER_REMOVED", undefined, "feed.unregister"),
       (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.unregister") && err.message.includes("ONLY_AS_REPEAT"),
     );
 
     assert.throws(
-      () => failedOutcome(onlyRepeat, "NOT_READ", "MAYBE_READ", undefined, "feed.read"),
+      () => failedOutcome(onlyRepeat, "NOT_READ", "MAYBE_ACKNOWLEDGED", undefined, "feed.read"),
       (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.read") && err.message.includes("ONLY_AS_REPEAT"),
     );
   });
@@ -166,7 +166,7 @@ describe("lost reply retry reasons", () => {
           reason: "lost create",
         });
 
-        assert.equal(sched.kind, "MAYBE_CREATED");
+        assert.equal(sched.kind, "MAYBE_SCHEDULE_CREATED");
         assert.equal(sched.reason.retry, "ONLY_AS_REPEAT");
 
         const createdSched = await rt.app.schedules.create({
@@ -195,7 +195,7 @@ describe("lost reply retry reasons", () => {
 
         const reg = await rt.app.feed.register("lr_ts_reader", { start: "NOW", maxLag: Duration.minutes(5) });
 
-        assert.equal(reg.kind, "MAYBE_REGISTERED");
+        assert.equal(reg.kind, "MAYBE_READER_REGISTERED");
         assert.equal(reg.reason.retry, "SAME_CALL_AGAIN");
 
         const registered = await rt.app.feed.register("lr_ts_reader_live", {
@@ -216,14 +216,14 @@ describe("lost reply retry reasons", () => {
           maxWait: Duration.milliseconds(100),
         });
 
-        assert.equal(read.kind, "MAYBE_READ");
+        assert.equal(read.kind, "MAYBE_ACKNOWLEDGED");
         assert.equal(read.reason.retry, "SAME_CALL_AGAIN");
 
         rt.loseReplyUntilGiveUp("UNREGISTER_FEED_READER");
 
         const unreg = await rt.app.feed.unregister("lr_ts_reader_live");
 
-        assert.equal(unreg.kind, "MAYBE_REMOVED");
+        assert.equal(unreg.kind, "MAYBE_READER_REMOVED");
         assert.equal(unreg.reason.retry, "SAME_CALL_AGAIN");
 
         const started = await rt.app.start(wfDef, { n: 1 });

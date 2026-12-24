@@ -111,7 +111,7 @@ class RefusingCodec:
 
 # SAFETY: `outcome` is the answer of any send, start or schedule call; the function checks that it is a refusal before it reads the reason.
 def _deploy_refusal(outcome: object, code: horsies.DeployCode, what: str = 'deployment refusal:') -> horsies.DeployError:
-    assert isinstance(outcome, (horsies.NotSent, horsies.NotStarted, horsies.NotCreated)), outcome
+    assert isinstance(outcome, (horsies.NotSent, horsies.NotStarted, horsies.ScheduleNotCreated)), outcome
     reason: object = outcome.reason
     assert isinstance(reason, horsies.DeployError), (reason, outcome)
     assert reason.code is code, f'{what} {(reason, code)}'

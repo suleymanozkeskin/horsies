@@ -332,8 +332,8 @@ export async function enableNightlyReconcile(tenantId: string, accountIds: reado
       return { status: 201, body: { schedule: scheduled.schedule.name } };
     case "SCHEDULE_NAME_TAKEN":
       return { status: 409, body: { error: `tenant ${tenantId} has a nightly reconciliation` } };
-    case "NOT_CREATED":
-    case "MAYBE_CREATED":
+    case "SCHEDULE_NOT_CREATED":
+    case "MAYBE_SCHEDULE_CREATED":
       return replyFor(scheduled.reason);
     default:
       return scheduled satisfies never;

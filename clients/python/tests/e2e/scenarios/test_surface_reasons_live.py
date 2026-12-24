@@ -981,13 +981,13 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
 
         bad_name = 'feed\ud800bad'
         not_registered = await app.feed.register(bad_name, start=horsies.FeedStart.NOW, max_lag=READER_LAG)
-        assert isinstance(not_registered, horsies.NotRegistered), not_registered
+        assert isinstance(not_registered, horsies.ReaderNotRegistered), not_registered
         assert isinstance(not_registered.reason, horsies.InvalidCall), not_registered
         assert not_registered.reason.code is horsies.InvalidCallCode.TEXT_NOT_UTF8, not_registered
         assert not_registered.reason.field == 'name', not_registered
         assert not_registered.reason.subject.call is horsies.CallName.REGISTER_FEED_READER, not_registered
         not_removed = await app.feed.unregister(bad_name)
-        assert isinstance(not_removed, horsies.NotRemoved), not_removed
+        assert isinstance(not_removed, horsies.ReaderNotRemoved), not_removed
         assert isinstance(not_removed.reason, horsies.InvalidCall), not_removed
         assert not_removed.reason.code is horsies.InvalidCallCode.TEXT_NOT_UTF8, not_removed
         assert not_removed.reason.field == 'name', not_removed

@@ -365,8 +365,8 @@ pub async fn enable_nightly_reconcile(
             let error = format!("tenant {tenant_id} has a nightly reconciliation");
             Reply::new(409, [("error", error)])
         }
-        ScheduleCreateOutcome::NotCreated(reason) => reply_for(&reason),
-        ScheduleCreateOutcome::MaybeCreated(maybe) => reply_for(&maybe.reason),
+        ScheduleCreateOutcome::ScheduleNotCreated(reason) => reply_for(&reason),
+        ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => reply_for(&maybe.reason),
     }
 }
 

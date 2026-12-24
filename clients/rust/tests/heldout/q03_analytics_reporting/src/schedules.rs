@@ -76,7 +76,7 @@ pub async fn create_company_schedule(
         .create(company_schedule(cfg, cfg.hour, cfg.minute), &reason)
         .await;
     let outcome = match first {
-        ScheduleCreateOutcome::MaybeCreated(_) => {
+        ScheduleCreateOutcome::MaybeScheduleCreated(_) => {
             app.schedules()
                 .create(company_schedule(cfg, cfg.hour, cfg.minute), &reason)
                 .await
@@ -88,8 +88,8 @@ pub async fn create_company_schedule(
             Ok(CompanyScheduleCreation::Created(schedule))
         }
         ScheduleCreateOutcome::ScheduleNameTaken => Ok(CompanyScheduleCreation::AlreadyExisted),
-        ScheduleCreateOutcome::NotCreated(reason) => Err(to_ops_error(&reason)),
-        ScheduleCreateOutcome::MaybeCreated(maybe) => Err(to_ops_error(&maybe.reason)),
+        ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(to_ops_error(&reason)),
+        ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(to_ops_error(&maybe.reason)),
     }
 }
 

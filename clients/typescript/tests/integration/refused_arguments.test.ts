@@ -294,7 +294,7 @@ describe("an argument that the wire cannot carry", () => {
         [`${write}, timezone`]: [() => app.schedules[write]({ ...declaration, timezone: LONE }), kind, "TEXT_NOT_UTF8", "timezone"],
       });
 
-      await assertRefused(cases("create", "NOT_CREATED"));
+      await assertRefused(cases("create", "SCHEDULE_NOT_CREATED"));
       await assertRefused(cases("change", "NOT_APPLIED"));
     });
   });

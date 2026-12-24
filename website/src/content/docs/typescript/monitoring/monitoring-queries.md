@@ -282,7 +282,7 @@ The feed holds the events of every run in the order of the transactions. A reade
 
 A reader that saves the position of its last event and restarts from it loses no event and sees none twice. A reader that is behind by more than `maxLag` gets `FEED_GAP` from `read`. The check `FEED_READER_LAG` of `app.ops.health()` warns before that.
 
-`read` returns `FEED_WINDOW` (with `events` and `lastPosition`), `FEED_EMPTY`, `NOT_READ` or `MAYBE_READ`. The event kinds are listed on [Event Handlers](/horsies/typescript/monitoring/event-handlers/).
+`read` returns `FEED_WINDOW` (with `events` and `lastPosition`), `FEED_EMPTY`, `NOT_READ` or `MAYBE_ACKNOWLEDGED`. The event kinds are listed on [Event Handlers](/horsies/typescript/monitoring/event-handlers/).
 
 ## Operator Commands
 

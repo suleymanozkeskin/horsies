@@ -110,7 +110,7 @@ async function started<R>(
 
 /** The text of a deploy refusal of a send, a start or a schedule create. */
 function deployRefusal(outcome: { readonly kind: string; readonly reason?: unknown }, code: H.DeployCode, what = "deployment refusal:"): string {
-  assert.ok(["NOT_SENT", "NOT_STARTED", "NOT_CREATED"].includes(outcome.kind), JSON.stringify(outcome));
+  assert.ok(["NOT_SENT", "NOT_STARTED", "SCHEDULE_NOT_CREATED"].includes(outcome.kind), JSON.stringify(outcome));
   assert.equal(reasonOf(outcome), `${outcome.kind} DEPLOY_ERROR ${code}`, `${what} ${JSON.stringify(outcome)}`);
 
   return String((outcome.reason as { readonly code?: string }).code);

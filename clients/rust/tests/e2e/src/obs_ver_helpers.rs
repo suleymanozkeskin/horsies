@@ -294,7 +294,7 @@ pub async fn read_all(
                 events.extend(window);
                 position = last_position;
             }
-            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeRead(_)) => {
+            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeAcknowledged(_)) => {
                 panic!("feed read of {name}: {other:?}")
             }
         }
@@ -344,7 +344,7 @@ pub async fn read_in_pages(
         let window_events = match window {
             FeedReadOutcome::FeedEmpty { .. } => return events,
             FeedReadOutcome::FeedWindow { events, .. } => events,
-            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeRead(_)) => {
+            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeAcknowledged(_)) => {
                 panic!("feed read of {name}: {other:?}")
             }
         };

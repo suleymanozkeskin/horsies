@@ -141,7 +141,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
             'zero', prog.audit, Label(label='zero'), pattern=horsies.SchedulePattern.interval(timedelta(0)),
             timezone=UTC, catch_up=1, reason='scenario',
         )
-        assert isinstance(zero, horsies.NotCreated), zero
+        assert isinstance(zero, horsies.ScheduleNotCreated), zero
         await wait_fires(app, 'audit', 2)
         changed = await app.schedules.change(
             'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_CHANGED_EVERY),

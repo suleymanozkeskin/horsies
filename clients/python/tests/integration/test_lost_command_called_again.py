@@ -379,7 +379,7 @@ async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_t
         remove_again = await schedules.remove('sca_sched', reason='lost remove')
         first_remove = await schedules.remove('sca_fresh', reason='first remove')
 
-    assert isinstance(lost_create, horsies.MaybeCreated), lost_create
+    assert isinstance(lost_create, horsies.MaybeScheduleCreated), lost_create
     assert isinstance(lost_fire, horsies.MaybeFired), lost_fire
     assert isinstance(lost_change, horsies.MaybeApplied), lost_change
     assert isinstance(lost_pause, horsies.MaybeApplied), lost_pause

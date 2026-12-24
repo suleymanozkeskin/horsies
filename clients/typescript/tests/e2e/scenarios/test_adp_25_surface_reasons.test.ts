@@ -1189,14 +1189,14 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
       const badName = "feed\ud800bad";
       const notRegistered = await app.feed.register(badName, { start: "NOW", maxLag: READER_LAG });
 
-      mustBe(notRegistered, "NOT_REGISTERED");
+      mustBe(notRegistered, "READER_NOT_REGISTERED");
       mustBe(notRegistered.reason, "INVALID_CALL");
       assert.equal(notRegistered.reason.code, "TEXT_NOT_UTF8", JSON.stringify(notRegistered));
       assert.equal(notRegistered.reason.field, "name", JSON.stringify(notRegistered));
       assert.equal(notRegistered.reason.subject.call, "REGISTER_FEED_READER", JSON.stringify(notRegistered));
       const notRemoved = await app.feed.unregister(badName);
 
-      mustBe(notRemoved, "NOT_REMOVED");
+      mustBe(notRemoved, "READER_NOT_REMOVED");
       mustBe(notRemoved.reason, "INVALID_CALL");
       assert.equal(notRemoved.reason.code, "TEXT_NOT_UTF8", JSON.stringify(notRemoved));
       assert.equal(notRemoved.reason.field, "name", JSON.stringify(notRemoved));

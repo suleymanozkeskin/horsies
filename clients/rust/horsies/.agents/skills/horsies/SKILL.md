@@ -214,7 +214,7 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 | Word | Meaning |
 |---|---|
 | `Sent`, `Started`, `Signaled`, `Rerun`, `Applied`, `Created`, `Fired` | The call worked. |
-| `NotSent`, `NotStarted`, `NotSignaled`, `NotRerun`, `NotApplied`, `NotCreated`, `NotFired` | The call did not work. The payload is the reason set of the call. |
+| `NotSent`, `NotStarted`, `NotSignaled`, `NotRerun`, `NotApplied`, `ScheduleNotCreated`, `NotFired` | The call did not work. The payload is the reason set of the call. |
 | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `maybe.reason.retry()` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `WaitAnswer::Completed(value)` | A run ended with a value. |
 | `WaitError::Failed(error)`, `StepError::Failed(error)` | A run or step ended with that declared error. It comes as itself. |

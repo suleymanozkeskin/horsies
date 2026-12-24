@@ -136,9 +136,9 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
     case "READER_REGISTERED":
     case "READER_ALREADY_REGISTERED":
       break;
-    case "NOT_REGISTERED":
+    case "READER_NOT_REGISTERED":
       return { kind: "FAILED", detail: registered.reason.code };
-    case "MAYBE_REGISTERED":
+    case "MAYBE_READER_REGISTERED":
       return { kind: "FAILED", detail: "reply lost: call register again" };
     default:
       return registered satisfies never;
@@ -161,7 +161,7 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
       return { kind: "READ", position: window.position, ended: 0 };
     case "NOT_READ":
       return { kind: "FAILED", detail: window.reason.code };
-    case "MAYBE_READ":
+    case "MAYBE_ACKNOWLEDGED":
       return { kind: "FAILED", detail: "reply lost: call read again" };
     default:
       return window satisfies never;

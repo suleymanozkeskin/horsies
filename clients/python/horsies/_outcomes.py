@@ -665,7 +665,7 @@ class ScheduleNameTaken:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class NotCreated[R: Reason = Reason]:
+class ScheduleNotCreated[R: Reason = Reason]:
     """No schedule was created."""
     __match_args__ = ('reason',)
     reason: R
@@ -674,7 +674,7 @@ class NotCreated[R: Reason = Reason]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeCreated:
+class MaybeScheduleCreated:
     """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
     is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
     same), and `Created` when it did not."""
@@ -734,7 +734,7 @@ class ReaderAlreadyRegistered:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class NotRegistered[R: Reason = Reason]:
+class ReaderNotRegistered[R: Reason = Reason]:
     """The reader was not registered."""
     __match_args__ = ('reason',)
     reason: R
@@ -743,7 +743,7 @@ class NotRegistered[R: Reason = Reason]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeRegistered:
+class MaybeReaderRegistered:
     """The register may have committed. The same call again is safe."""
     __match_args__ = ('reason',)
     reason: LostReplyCallAgain
@@ -762,7 +762,7 @@ class ReaderAlreadyAbsent:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class NotRemoved[R: Reason = Reason]:
+class ReaderNotRemoved[R: Reason = Reason]:
     """The reader was not removed."""
     __match_args__ = ('reason',)
     reason: R
@@ -771,7 +771,7 @@ class NotRemoved[R: Reason = Reason]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeRemoved:
+class MaybeReaderRemoved:
     """The remove may have committed. The same call again is safe."""
     __match_args__ = ('reason',)
     reason: LostReplyCallAgain
@@ -794,7 +794,7 @@ class FeedEmpty:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeRead:
+class MaybeAcknowledged:
     """`feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
     came back. The same call again is safe."""
     __match_args__ = ('reason',)
@@ -1390,7 +1390,7 @@ type RecordedRequestEndOutcome = EndRequestRecorded | EarlierEndRequestKept | No
 
 type RecordedMoveToVersionOutcome = VersionMoveRecorded | NotApplied[CommandNotAllowedInState] | NotApplied[VersionMoveChangesRunLimit] | NotApplied[VersionMoveDropsBufferedSignal] | NotApplied[CommandOnOwnRun] | _CommandTarget | NotApplied[InvalidCall[RecordedMoveVersionInvalid]]
 
-type ScheduleCreateOutcome = Created | ScheduleNameTaken | NotCreated[CommandIdReused] | NotCreated[InvalidCall[ScheduleCreateInvalid]] | NotCreated[DeployError[ScheduleCreateDeploy]] | NotCreated[TransientError[ScheduleCreateTransient]] | MaybeCreated
+type ScheduleCreateOutcome = Created | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]] | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 
 type ScheduleChangeOutcome = Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode] | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleChangeInvalid]] | NotApplied[DeployError[ScheduleChangeDeploy]] | NotApplied[TransientError[ScheduleChangeTransient]] | MaybeApplied
 
@@ -1418,11 +1418,11 @@ type LimitStateOutcome = Found[RunLimitState] | NotRead[InvalidCall[LimitReadInv
 
 type LimitRunsOutcome = Found[RunPage] | NotRead[InvalidCall[LimitListInvalid]] | NotRead[DeployError[LimitListDeploy]] | NotRead[TransientError[LimitListTransient]]
 
-type FeedRegisterOutcome = ReaderRegistered | ReaderAlreadyRegistered | NotRegistered[InvalidCall[FeedRegisterInvalid]] | NotRegistered[DeployError[FeedRegisterDeploy]] | NotRegistered[TransientError[FeedRegisterTransient]] | MaybeRegistered
+type FeedRegisterOutcome = ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered[InvalidCall[FeedRegisterInvalid]] | ReaderNotRegistered[DeployError[FeedRegisterDeploy]] | ReaderNotRegistered[TransientError[FeedRegisterTransient]] | MaybeReaderRegistered
 
-type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | NotRemoved[InvalidCall[FeedUnregisterInvalid]] | NotRemoved[DeployError[FeedUnregisterDeploy]] | NotRemoved[TransientError[FeedUnregisterTransient]] | MaybeRemoved
+type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved[InvalidCall[FeedUnregisterInvalid]] | ReaderNotRemoved[DeployError[FeedUnregisterDeploy]] | ReaderNotRemoved[TransientError[FeedUnregisterTransient]] | MaybeReaderRemoved
 
-type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead[FeedGap] | NotRead[FeedReaderNotRegistered] | NotRead[FeedPositionAheadOfReader] | NotRead[InvalidCall[FeedReadInvalid]] | NotRead[DeployError[FeedReadDeploy]] | NotRead[TransientError[FeedReadTransient]] | MaybeRead
+type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead[FeedGap] | NotRead[FeedReaderNotRegistered] | NotRead[FeedPositionAheadOfReader] | NotRead[InvalidCall[FeedReadInvalid]] | NotRead[DeployError[FeedReadDeploy]] | NotRead[TransientError[FeedReadTransient]] | MaybeAcknowledged
 
 type _OpsReadFailure = NotRead[DeployError[OpsReadDeploy]] | NotRead[TransientError[OpsReadTransient]]
 
@@ -1510,7 +1510,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | NotCreated | MaybeCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | NotRegistered | MaybeRegistered | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 
 'Every outcome of a call (no base class joins them).'
 

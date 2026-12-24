@@ -1153,7 +1153,7 @@ async fn read_to_sent_event(
                 }
                 after = last_position;
             }
-            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeRead(_)) => {
+            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeAcknowledged(_)) => {
                 panic!("feed read of {name}: {other:?}")
             }
         }

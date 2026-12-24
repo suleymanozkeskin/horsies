@@ -63,7 +63,7 @@ fn assert_start_deploy<R: Debug>(outcome: StartOutcome<R>, code: ReasonCode, wha
 #[track_caller]
 fn assert_schedule_deploy(outcome: ScheduleCreateOutcome, code: ReasonCode, what: &str) {
     match outcome {
-        ScheduleCreateOutcome::NotCreated(ScheduleCreateReason::DeployError(reason)) => {
+        ScheduleCreateOutcome::ScheduleNotCreated(ScheduleCreateReason::DeployError(reason)) => {
             assert_code(&reason, code, what);
         }
         other => panic!("the schedule was not refused by the deployment: {other:?}"),
@@ -319,7 +319,7 @@ async fn surface_codes_deploy_refusals_read_codes_and_schedule_store() {
         .await;
     // guarantee: S19
     assert!(
-        matches!(&absent, ScheduleCreateOutcome::NotCreated(ScheduleCreateReason::DeployError(reason)) if Reason::code(reason) == ReasonCode::RetentionClassNotRegistered),
+        matches!(&absent, ScheduleCreateOutcome::ScheduleNotCreated(ScheduleCreateReason::DeployError(reason)) if Reason::code(reason) == ReasonCode::RetentionClassNotRegistered),
         "reason of the absent retention: {absent:?}"
     );
 

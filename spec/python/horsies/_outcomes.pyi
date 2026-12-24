@@ -552,14 +552,14 @@ class ScheduleNameTaken:
     """A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule."""
 
 @final
-class NotCreated[R: Reason = Reason]:
+class ScheduleNotCreated[R: Reason = Reason]:
     """No schedule was created."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
 
 @final
-class MaybeCreated:
+class MaybeScheduleCreated:
     """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
     is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
     same), and `Created` when it did not."""
@@ -624,14 +624,14 @@ class ReaderAlreadyRegistered:
     def position(self) -> FeedPosition: ...
 
 @final
-class NotRegistered[R: Reason = Reason]:
+class ReaderNotRegistered[R: Reason = Reason]:
     """The reader was not registered."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
 
 @final
-class MaybeRegistered:
+class MaybeReaderRegistered:
     """The register may have committed. The same call again is safe."""
     __match_args__ = ("reason",)
     @property
@@ -647,14 +647,14 @@ class ReaderAlreadyAbsent:
     # Two facts have two names: an absent reader has its own outcome.
 
 @final
-class NotRemoved[R: Reason = Reason]:
+class ReaderNotRemoved[R: Reason = Reason]:
     """The reader was not removed."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
 
 @final
-class MaybeRemoved:
+class MaybeReaderRemoved:
     """The remove may have committed. The same call again is safe."""
     __match_args__ = ("reason",)
     @property
@@ -678,7 +678,7 @@ class FeedEmpty:
     def position(self) -> FeedPosition: ...
 
 @final
-class MaybeRead:
+class MaybeAcknowledged:
     """`feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
     came back. The same call again is safe."""
     __match_args__ = ("reason",)
@@ -1517,8 +1517,8 @@ type RecordedMoveToVersionOutcome = (
 
 # Schedules, queues, limits, the feed, operations
 type ScheduleCreateOutcome = (
-    Created | ScheduleNameTaken | NotCreated[CommandIdReused] | NotCreated[InvalidCall[ScheduleCreateInvalid]]
-    | NotCreated[DeployError[ScheduleCreateDeploy]] | NotCreated[TransientError[ScheduleCreateTransient]] | MaybeCreated
+    Created | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
+    | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
     Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode]
@@ -1571,17 +1571,17 @@ type LimitRunsOutcome = (
     | NotRead[TransientError[LimitListTransient]]
 )
 type FeedRegisterOutcome = (
-    ReaderRegistered | ReaderAlreadyRegistered | NotRegistered[InvalidCall[FeedRegisterInvalid]]
-    | NotRegistered[DeployError[FeedRegisterDeploy]] | NotRegistered[TransientError[FeedRegisterTransient]] | MaybeRegistered
+    ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered[InvalidCall[FeedRegisterInvalid]]
+    | ReaderNotRegistered[DeployError[FeedRegisterDeploy]] | ReaderNotRegistered[TransientError[FeedRegisterTransient]] | MaybeReaderRegistered
 )
 type FeedUnregisterOutcome = (
-    ReaderRemoved | ReaderAlreadyAbsent | NotRemoved[InvalidCall[FeedUnregisterInvalid]]
-    | NotRemoved[DeployError[FeedUnregisterDeploy]] | NotRemoved[TransientError[FeedUnregisterTransient]] | MaybeRemoved
+    ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved[InvalidCall[FeedUnregisterInvalid]]
+    | ReaderNotRemoved[DeployError[FeedUnregisterDeploy]] | ReaderNotRemoved[TransientError[FeedUnregisterTransient]] | MaybeReaderRemoved
 )
 type FeedReadOutcome = (
     FeedWindow | FeedEmpty | NotRead[FeedGap] | NotRead[FeedReaderNotRegistered] | NotRead[FeedPositionAheadOfReader]
     | NotRead[InvalidCall[FeedReadInvalid]] | NotRead[DeployError[FeedReadDeploy]] | NotRead[TransientError[FeedReadTransient]]
-    | MaybeRead
+    | MaybeAcknowledged
 )
 type _OpsReadFailure = NotRead[DeployError[OpsReadDeploy]] | NotRead[TransientError[OpsReadTransient]]
 type FeedPositionOutcome = Found[FeedPosition] | _OpsReadFailure
@@ -1710,9 +1710,9 @@ type AnyOutcome = (
     | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
     | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied
     | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept
-    | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | NotCreated | MaybeCreated | Fired
-    | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | NotRegistered | MaybeRegistered
-    | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed
+    | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
+    | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
+    | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey
     | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
     | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed

@@ -18407,7 +18407,7 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
     }
 }
 
-/// The reasons of `schedules.create:NotCreated`.
+/// The reasons of `schedules.create:ScheduleNotCreated`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleCreateReason {
     CommandIdReused(CommandIdReused),
@@ -19505,7 +19505,7 @@ impl FromAnyRefusal for LimitRunsReadReason {
     }
 }
 
-/// The reasons of `feed.register:NotRegistered`.
+/// The reasons of `feed.register:ReaderNotRegistered`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FeedRegisterReason {
     InvalidCall(InvalidCall<FeedRegisterInvalid>),
@@ -19592,7 +19592,7 @@ impl FromAnyRefusal for FeedRegisterReason {
     }
 }
 
-/// The reasons of `feed.unregister:NotRemoved`.
+/// The reasons of `feed.unregister:ReaderNotRemoved`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FeedUnregisterReason {
     InvalidCall(InvalidCall<FeedUnregisterInvalid>),
@@ -23036,7 +23036,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "RecordedVersionMoveReason",
         &["workflow_context.move_to_version:NotApplied"],
     ),
-    ("ScheduleCreateReason", &["schedules.create:NotCreated"]),
+    ("ScheduleCreateReason", &["schedules.create:ScheduleNotCreated"]),
     ("ScheduleChangeReason", &["schedules.change:NotApplied"]),
     ("ScheduleRemoveReason", &["schedules.remove:NotApplied"]),
     (
@@ -23054,8 +23054,8 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ("LimitCommandReason", &["limits.set_max_open:NotApplied"]),
     ("LimitReadReason", &["limits.state:NotRead"]),
     ("LimitRunsReadReason", &["limits.list_runs:NotRead"]),
-    ("FeedRegisterReason", &["feed.register:NotRegistered"]),
-    ("FeedUnregisterReason", &["feed.unregister:NotRemoved"]),
+    ("FeedRegisterReason", &["feed.register:ReaderNotRegistered"]),
+    ("FeedUnregisterReason", &["feed.unregister:ReaderNotRemoved"]),
     ("FeedReadReason", &["feed.read:NotRead"]),
     (
         "OpsReadReason",

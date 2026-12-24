@@ -466,7 +466,7 @@ async fn sch_02_a_zero_interval_data_schedule_is_not_created() {
         .create(audit_schedule(mode, "zero", Duration::ZERO), "scenario")
         .await;
     assert!(
-        matches!(zero, ScheduleCreateOutcome::NotCreated(_)),
+        matches!(zero, ScheduleCreateOutcome::ScheduleNotCreated(_)),
         "{zero:?}"
     );
     app.close().await;

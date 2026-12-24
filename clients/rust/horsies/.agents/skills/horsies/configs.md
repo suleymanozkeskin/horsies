@@ -227,8 +227,8 @@ pub async fn enable_schedule(app: &Client, host: &str) -> Result<String, String>
     match app.schedules().create(schedule, "enabled by an operator").await {
         horsies::ScheduleCreateOutcome::Created { schedule } => Ok(schedule.name),
         horsies::ScheduleCreateOutcome::ScheduleNameTaken => Err("a schedule of this name exists".to_owned()),
-        horsies::ScheduleCreateOutcome::NotCreated(reason) => Err(format!("not created: {reason}")),
-        horsies::ScheduleCreateOutcome::MaybeCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
+        horsies::ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(format!("not created: {reason}")),
+        horsies::ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
     }
 }
 ```

@@ -156,8 +156,8 @@ pub async fn enable_schedule(app: &Client, region: &str) -> Result<String, Strin
     match app.schedules().create(schedule, "enabled by an operator").await {
         ScheduleCreateOutcome::Created { schedule } => Ok(schedule.name),
         ScheduleCreateOutcome::ScheduleNameTaken => Err("a schedule of this name exists".to_owned()),
-        ScheduleCreateOutcome::NotCreated(reason) => Err(format!("not created: {reason}")),
-        ScheduleCreateOutcome::MaybeCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
+        ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(format!("not created: {reason}")),
+        ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
     }
 }
 ```
