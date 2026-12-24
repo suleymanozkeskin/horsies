@@ -241,7 +241,7 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
         b = g.task('b', _g_step, data)
         s_non_empty = g.task('s1', _g_sum, _ListIn(items=values_of([a, b])), waits_for=AllOf(a, b))
         s_empty = g.task('s2', _g_sum, _ListIn(items=values_of([])))
-        o_non_empty = g.task('o1', _g_collect, _OutcomeListIn(outcomes=outcomes_of([a, b])), waits_for=AllOf(a.ended(), b.ended()))
+        o_non_empty = g.task('o1', _g_collect, _OutcomeListIn(outcomes=outcomes_of([a, b])), waits_for=AllOf(a, b))
         o_empty = g.task('o2', _g_collect, _OutcomeListIn(outcomes=outcomes_of([])))
         return g.end(output=s_non_empty, completes_when=AllOf(s_non_empty, s_empty, o_non_empty, o_empty))
 

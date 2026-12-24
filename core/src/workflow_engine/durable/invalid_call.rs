@@ -175,7 +175,9 @@ impl InvalidDurableCall {
     pub fn coded_argument(&self) -> CodedArgument {
         let coded = |code, field| CodedArgument { code, field };
         match self {
-            Self::SleepNotAboveZero => coded(InvalidCallCode::DurationOutOfRange, CallField::Until),
+            Self::SleepNotAboveZero | Self::WaitUntilNotAboveZero => {
+                coded(InvalidCallCode::DurationOutOfRange, CallField::Until)
+            }
             Self::StopStepsCountOutOfRange { .. } => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Pending)
             }
@@ -210,9 +212,6 @@ impl InvalidDurableCall {
             | Self::WaitStopsTooManySteps { .. }
             | Self::WaitAllWithoutMainMember => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members)
-            }
-            Self::WaitUntilNotAboveZero => {
-                coded(InvalidCallCode::DurationOutOfRange, CallField::Until)
             }
             Self::EndHooksAboveMaximum { .. } => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::EndHooks)

@@ -68,6 +68,8 @@ _CATALOG_ENUMS = _catalog_enum_classes()
 _IN_SPEC_NOT_IN_CORE: dict[str, set[str]] = {
     # The core catalog does not name `create` and `check` as calls of a refusal yet.
     'CallName': {'CREATE', 'CHECK'},
+    # Codes that the client gives before it calls the core.
+    'InvalidCallCode': {'CALLER_TRANSACTION_NOT_OPEN', 'TEXT_NOT_UTF8', 'WORKER_ENTRY_NOT_RERUNNABLE'},
 }
 """Names that the v10 public enum has and the generated core catalog has not yet. The test fails when the core catalog adds one."""
 _IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
