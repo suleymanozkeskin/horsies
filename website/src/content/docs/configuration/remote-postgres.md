@@ -41,9 +41,6 @@ installation id: <id>
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
   --> no source: a setting of the database server
   = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
-[FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
-  --> no source: a setting of the database server
-  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
 
 The command exits with 2 when it prints a problem, with 1 when it prints findings only, and with 0 when it finds nothing.
@@ -53,7 +50,6 @@ The command exits with 2 when it prints a problem, with 1 when it prints finding
 | `IDLE_TRANSACTION_TIMEOUT_OFF` | `idle_in_transaction_session_timeout`: 0 means a frozen client holds its locks. |
 | `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | `idle_in_transaction_session_timeout` against the `wake_up_time_limit` of the workers. |
 | `SYNCHRONOUS_REPLICATION_OFF` | `synchronous_standby_names` and `synchronous_commit`: no standby is named, or a commit does not wait for it. |
-| `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND` | `autovacuum_naptime`: the limit is 1 s. See [Autovacuum Tuning](/horsies/operations/autovacuum-tuning/). |
 | `CONNECTIONS_ABOVE_SERVER_LIMIT` | `max_connections`, less the reserved slots, against the connections of one worker of this build. The other workers are not added: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
 | `SERVER_CONNECTION_LIMIT_UNREADABLE` | The connection limit of the server could not be read. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES` | The size of the shared lock table (`max_locks_per_transaction`, `max_connections`, `max_prepared_transactions`) against the locks of the live workers, of the batches that `Cluster.batches_at_once` allows and of the other applications (`Cluster.lock_entries_for_other_apps`). |
