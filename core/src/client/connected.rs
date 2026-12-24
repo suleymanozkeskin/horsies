@@ -32,7 +32,7 @@ use crate::feed::reader::FeedPositionSaves;
 use crate::refusal::NameKind;
 
 mod schema_watch;
-use crate::worker::liveness::SchemaStop;
+pub(crate) use schema_watch::SchemaCheckRefused;
 use schema_watch::SchemaWatch;
 pub(crate) use schema_watch::SCHEMA_CHECK_INTERVAL;
 
@@ -222,11 +222,11 @@ impl Connected {
     /// transaction. Only a client scope is checked; the pools of a worker
     /// are checked by its beats.
     ///
-    /// Errors: the [`SchemaStop`] of a definitive read that shows a minimum
-    /// above this build, latched for every later call. Closed pools and
-    /// failed reads are not errors here: the call meets them on its own
-    /// statements.
-    pub(crate) async fn check_schema(&self) -> Result<(), SchemaStop> {
+    /// Errors: the stop of a definitive read that shows a minimum above this
+    /// build, latched for every later call; or a due read that waited the whole
+    /// `acquire_timeout` and got no connection. Closed pools and other failed
+    /// reads are not errors here: the call meets them on its own statements.
+    pub(crate) async fn check_schema(&self) -> Result<(), SchemaCheckRefused> {
         match &self.scope {
             ConnectedScope::Client(connection) => match connection.core().pools() {
                 Ok(open) => {
