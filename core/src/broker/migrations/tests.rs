@@ -1362,6 +1362,7 @@ const QUALIFIED_BODY_FUNCTIONS: &[&str] = &[
     "horsies_feed_workflow_event_data",
     "horsies_now",
     "horsies_owe_notice",
+    "horsies_owe_permit_notice",
     "horsies_run_limit_lock_key",
     "horsies_task_fact_leaf_name",
     "horsies_uuid_time",
@@ -1444,7 +1445,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 67 + ROW_RULE_FUNCTIONS);
+    assert_eq!(functions.len(), 68 + ROW_RULE_FUNCTIONS);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1467,6 +1468,8 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         .batch_execute(
             "BEGIN; SET LOCAL search_path = ''; \
              SELECT horsies.horsies_owe_notice('horsies_schema_probe', 'payload'); \
+             SELECT horsies.horsies_owe_permit_notice(1::smallint, 1::smallint), \
+                    horsies.horsies_owe_permit_notice(2::smallint, NULL); \
              SELECT horsies.horsies_task_fact_leaf_name('horsies_task_runs', 1::smallint, gen_random_uuid()); \
              SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', 1::smallint, gen_random_uuid()); \
              SELECT horsies.horsies_now(), horsies.horsies_clock_timestamp(), \

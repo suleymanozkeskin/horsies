@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{query_unnamed_in, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{query_leaf_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -245,7 +245,7 @@ async fn read_hook_lists_in(
          WHERE workflow_run_id = $1 AND retention_class_id = $2 AND step_seq = ANY($3) \
            AND hook_target_ids IS NOT NULL"
     );
-    let rows = query_unnamed_in(
+    let rows = query_leaf_in(
         tx,
         log,
         HOOK_LISTS_STATEMENT,

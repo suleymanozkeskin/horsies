@@ -1711,6 +1711,8 @@ A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, w
 
 | Channel | Payload | Sent when |
 |---------|---------|-----------|
+| `horsies_permits_cluster` | `permit` | A permit of the cluster cap is free |
+| `horsies_permits_queue_<queue id>` | `permit` | A permit of the cap of the queue is free. An attempt or a wake-up of any route of the queue gave it back |
 | `horsies_route_<route id>` | The run id, the route id, or the word `send`, `start` or `queue_resumed` | An entry on the route becomes claimable |
 | `horsies_route_<route id>` | `held:` and the workflow run id | A wake-up that a worker holds got new work. No claim can take it |
 | `task_done` | The task run id | A task run ends |
@@ -1808,6 +1810,7 @@ The schema has 124 functions. A function that a client calls is part of the inst
 - `horsies_next_wake_up_runs_no_code`
 - `horsies_now`
 - `horsies_owe_notice`
+- `horsies_owe_permit_notice`
 - `horsies_owe_run_change`
 - `horsies_quarantine_workflow_run`
 - `horsies_release_attempt`
