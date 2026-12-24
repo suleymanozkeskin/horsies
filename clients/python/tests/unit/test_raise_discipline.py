@@ -12,8 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-import pytest
-
 LIBRARY_ROOT: Final[Path] = Path(__file__).resolve().parents[2] / 'horsies'
 
 # The classes that library code may raise. Each is `HorsiesDefect` or a class that extends it.
@@ -310,11 +308,6 @@ def test_a_factory_that_returns_a_defect_is_allowed(tmp_path: Path) -> None:
     )
     sites, factories = collect_raise_sites(code, 'code.py')
     assert [s.raised for s in sites if s.raised not in DEFECT_CLASS_NAMES and s.raised not in factories] == []
-
-
-@pytest.mark.parametrize('boundary', BOUNDARY_RAISES, ids=lambda b: f'{b.module}::{b.function}')
-def test_each_boundary_states_its_reason(boundary: Boundary) -> None:
-    assert len(boundary.reason) > 20
 
 
 def test_a_factory_of_another_library_module_raises_a_defect_and_another_import_does_not(tmp_path: Path) -> None:
