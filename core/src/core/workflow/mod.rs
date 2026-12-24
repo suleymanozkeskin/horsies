@@ -1,11 +1,9 @@
-pub mod context;
 pub mod definition;
 pub mod meta;
 pub mod node;
 pub mod status;
 pub mod summary;
 
-pub use context::{WorkflowContext, WORKFLOW_CTX_KWARG, WORKFLOW_META_KWARG};
 pub use definition::{
     WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
     WorkflowHookDeadline, WorkflowKind, WorkflowTimerDuration, WorkflowVersionNumber,

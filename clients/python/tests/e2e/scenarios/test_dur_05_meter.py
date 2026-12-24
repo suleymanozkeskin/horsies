@@ -210,7 +210,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         first_step = await app.step(run, first_inline.number, prog.checkpoint)
         assert isinstance(first_step, horsies.Found), first_step
         first_outcome = first_step.value.outcome
-        assert isinstance(first_outcome, horsies.NotCompleted) and isinstance(first_outcome.reason, horsies.SystemFailure), first_outcome
+        assert isinstance(first_outcome, horsies.NotCompleted) and isinstance(first_outcome.reason, horsies.BuiltInFailure), first_outcome
         assert first_outcome.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, first_outcome
         first_inline_run = prog.checkpoint.ref(inv.task_run_id_of_step(first_step.value.facts))
         first_inline_attempts = await inv.attempts(app, first_inline_run)
@@ -249,9 +249,9 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         assert isinstance(failed, horsies.Applied), f'the operator cannot fail the SEGMENT_FULL run: {failed}'
         failure = await wait_for_end(app, to_fail, bound=STEP_BOUND)
         # guarantee: D51p
-        assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.SystemFailure), failure
+        assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.BuiltInFailure), failure
         await inv.check_workflow_not_completed(
-            app, to_fail, horsies.RunEndKind.FAILED, horsies.SystemFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
+            app, to_fail, horsies.RunEndKind.FAILED, horsies.BuiltInFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
         )
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end), (to_cancel, gone), (to_fail, failure)])
         await inv.check_no_stuck_run(app)

@@ -119,7 +119,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         | RefusalKind::RepeatRefusedFirstCallNotCommitted
         | RefusalKind::RunLimitFull { .. }
         | RefusalKind::SignalBufferFull { .. }
-        | RefusalKind::StepLimitReached { .. }
+        | RefusalKind::ItemLimitReached { .. }
         | RefusalKind::ApplyRefused { .. }
         | RefusalKind::CallerTransactionFailed { .. }
         | RefusalKind::RerunSourceIsChild { .. }

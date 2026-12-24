@@ -93,7 +93,7 @@ fn child_step(name: &str) -> u32 {
 
 fn describe_durable_run(reason: DurableRunEndReason) -> String {
     match reason {
-        DurableRunEndReason::SystemFailure(reason) => format!("FAILED {}", reason.code.text()),
+        DurableRunEndReason::BuiltInFailure(reason) => format!("FAILED {}", reason.code.text()),
         DurableRunEndReason::FailedOutcomeReturned(reason) => {
             format!("FAILED {}", horsies::Reason::code(&reason).text())
         }
@@ -107,7 +107,7 @@ fn describe_durable_run(reason: DurableRunEndReason) -> String {
 fn describe_graph_run(reason: GraphRunEndReason) -> String {
     match reason {
         GraphRunEndReason::EndJoinNotMet(_) => "FAILED END_JOIN_NOT_MET".to_owned(),
-        GraphRunEndReason::SystemFailure(reason) => format!("FAILED {}", reason.code.text()),
+        GraphRunEndReason::BuiltInFailure(reason) => format!("FAILED {}", reason.code.text()),
         GraphRunEndReason::FailedOutcomeReturned(reason) => {
             format!("FAILED {}", horsies::Reason::code(&reason).text())
         }
@@ -151,7 +151,7 @@ fn describe_durable_step(
             format!("DECLARED ACCOUNT_FROZEN {reason}")
         }
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            horsies::ChildStepEndReason::SystemFailure(reason) => {
+            horsies::ChildStepEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
             horsies::ChildStepEndReason::FailedOutcomeReturned(reason) => {
@@ -180,7 +180,7 @@ fn describe_graph_step(
                 "FAILED END_JOIN_NOT_MET".to_owned()
             }
             horsies::GraphChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-            horsies::GraphChildStepEndReason::SystemFailure(reason) => {
+            horsies::GraphChildStepEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
             horsies::GraphChildStepEndReason::FailedOutcomeReturned(reason) => {

@@ -230,7 +230,7 @@ impl From<DeclaredErrorCodes> for Vec<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCodeLabel<'a> {
     /// A built-in code; the label value is its value, for example
-    /// `DATABASE_ERROR`.
+    /// `WORKER_RESOLUTION_ERROR`.
     BuiltIn(&'a BuiltInTaskCode),
     /// A custom code that the task declares; the label value is the code.
     Declared(&'a DeclaredErrorCode),
@@ -275,7 +275,7 @@ fn built_in_value(code: &BuiltInTaskCode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ContractCode, CustomCode, OperationalCode, OutcomeCode, RetrievalCode};
+    use super::super::{ContractCode, CustomCode, OperationalCode, OutcomeCode};
     use super::*;
 
     fn declared(codes: &[&str]) -> DeclaredErrorCodes {
@@ -298,7 +298,6 @@ mod tests {
             .into_iter()
             .map(BuiltInTaskCode::from)
             .chain(ContractCode::ALL.into_iter().map(BuiltInTaskCode::from))
-            .chain(RetrievalCode::ALL.into_iter().map(BuiltInTaskCode::from))
             .chain(OutcomeCode::ALL.into_iter().map(BuiltInTaskCode::from))
             .collect()
     }
@@ -430,7 +429,7 @@ mod tests {
     /// it; a refused entry is not an earlier entry of a repeat.
     #[test]
     fn every_refused_entry_is_named_in_input_order() {
-        let found = refusals(&["bad", "DATABASE_ERROR", "bad", "GOOD", "GOOD"]);
+        let found = refusals(&["bad", "WORKER_RESOLUTION_ERROR", "bad", "GOOD", "GOOD"]);
         assert_eq!(
             found,
             [
@@ -439,7 +438,7 @@ mod tests {
                     refusal: CodeTextRefusal::NotUpperSnakeCase,
                 },
                 DeclaredCodeRefusal::BuiltInName {
-                    code: BuiltInTaskCode::from(OperationalCode::DatabaseError),
+                    code: BuiltInTaskCode::from(OperationalCode::WorkerResolutionError),
                 },
                 DeclaredCodeRefusal::Text {
                     code: "bad".to_owned(),
@@ -454,12 +453,12 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_code_and_the_rule() {
-        let refused = DeclaredErrorCodes::parse(["rate", "DATABASE_ERROR", "A", "A"])
+        let refused = DeclaredErrorCodes::parse(["rate", "WORKER_RESOLUTION_ERROR", "A", "A"])
             .expect_err("the set is refused");
         assert_eq!(
             refused.to_string(),
             "the declared error codes are refused: declared error code 'rate' is invalid; \
-             expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED); declared error code 'DATABASE_ERROR' \
+             expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED); declared error code 'WORKER_RESOLUTION_ERROR' \
              is the name of a built-in code; declared error code 'A' is given more than once"
         );
     }

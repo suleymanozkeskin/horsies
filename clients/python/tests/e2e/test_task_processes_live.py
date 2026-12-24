@@ -93,7 +93,7 @@ async def _end(
 
 def _failure_code(out: horsies.TaskWaitOutcome[object, object]) -> horsies.BuiltInCode:
     # guarantee: X9
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     return out.reason.code
 
 

@@ -266,9 +266,9 @@ async function onRuntime<T>(label: string, run: (rt: TestRuntime) => Promise<T>)
 async function quarantineOfCase(rt: TestRuntime, how: h.infer<typeof CASES>): Promise<Quarantine> {
   const started = assertOk(await rt.app.start(guarded, { how }));
 
-  assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+  assertDone(await rt.runUntilIdle({ maxItems: 100 }));
   assertDone(await rt.clock.advance(Duration.minutes(2)));
-  assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+  assertDone(await rt.runUntilIdle({ maxItems: 100 }));
 
   return requireQuarantine(assertOk(await rt.app.state(started.run)));
 }
@@ -307,9 +307,9 @@ describe("a durable body that breaks a rule of its context", () => {
     await onRuntime("guards_reply", async (rt) => {
       const started = assertOk(await rt.app.start(guarded, { how: "HANDLES_THE_REFUSAL_OF_A_SECOND_REPLY" }));
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 100 }));
       assert.equal(assertOk(await rt.app.signal(started.run, ASK, "ready?")).kind, "SIGNALED");
-      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 100 }));
 
       const quarantine = requireQuarantine(assertOk(await rt.app.state(started.run)));
 
@@ -324,9 +324,9 @@ describe("a durable body that breaks a rule of its context", () => {
 
       const started = assertOk(await rt.app.start(guarded, { how: "RUNS_A_STEP_AFTER_ITS_DEADLINE" }));
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 100 }));
       assertDone(await rt.clock.advance(Duration.minutes(2)));
-      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 100 }));
 
       const ended = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 
@@ -340,7 +340,7 @@ describe("a durable body that breaks a rule of its context", () => {
     await onRuntime("guards_record", async (rt) => {
       const started = assertOk(await rt.app.start(guarded, { how: "RECORD_OVER_THE_LIMIT" }));
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 100 }));
       assert.equal(assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) })), "VALUE_TOO_LARGE compute");
     });
   });
@@ -376,7 +376,7 @@ describe("a durable body that breaks a rule of its context", () => {
     await onRuntime("guards_graph", async (rt) => {
       const started = assertOk(await rt.app.start(guardedGraph, { throws: true }));
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 100 }));
       assert.match(requireQuarantine(assertOk(await rt.app.state(started.run))).detail, /\[object Object\]/u);
     });
   });

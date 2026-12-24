@@ -148,9 +148,9 @@ fn render_step_codecs() -> String {
         "    return WireDecoder(values).expect_bool(decode_answer_envelope(meta), 'step.answer')".to_owned(),
         String::new(),
         String::new(),
-        "def encode_test_run_until_idle(max_steps: int) -> tuple[bytes, bytes]:".to_owned(),
+        "def encode_test_run_until_idle(max_items: int) -> tuple[bytes, bytes]:".to_owned(),
         format!(
-            "    return WireEncoder().finish({{'op': {run_until_idle}, 'args': {{'max_steps': max_steps}}}})"
+            "    return WireEncoder().finish({{'op': {run_until_idle}, 'args': {{'max_items': max_items}}}})"
         ),
         String::new(),
         String::new(),

@@ -686,7 +686,7 @@ impl DurableFunction for InlineFlow {
             .await;
         match watched {
             Err(StepError::NotCompleted(not_completed))
-                if matches!(not_completed.reason, StepEndReason::SystemFailure(_)) =>
+                if matches!(not_completed.reason, StepEndReason::BuiltInFailure(_)) =>
             {
                 Ok(done(Reason::code(&not_completed.reason).text()))
             }

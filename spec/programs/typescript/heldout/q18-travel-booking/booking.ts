@@ -263,7 +263,7 @@ interface ActiveAirlineRequest {
 /** The text of a step or run end that gave no value and no declared error: `<code>: <detail>`, or the cause. */
 function describeEnd(reason: StepEndReason | WorkflowRunEndReason): string {
   switch (reason.kind) {
-    case "SYSTEM_FAILURE":
+    case "BUILT_IN_FAILURE":
       return `${reason.code}: ${reason.detail}`;
     case "CANCELLED":
       return `CANCELLED:${reason.code}`;
@@ -286,8 +286,8 @@ function summarizeAirlineStepFailure(outcome: AirlineStepOutcome): string {
       return `AIRLINE_REJECTED: ${outcome.detail}`;
     case "NOT_COMPLETED":
       switch (outcome.reason.kind) {
-        case "SYSTEM_FAILURE":
-          return `SYSTEM_FAILURE:${outcome.reason.code} (${outcome.reason.detail})`;
+        case "BUILT_IN_FAILURE":
+          return `BUILT_IN_FAILURE:${outcome.reason.code} (${outcome.reason.detail})`;
         case "CANCELLED":
         case "DEADLINE_PASSED":
         case "FAILED_OUTCOME_RETURNED":

@@ -1154,7 +1154,7 @@ mod tests {
         assert!(matches!(
             outcome,
             Err(StepError::NotCompleted(NotCompleted {
-                reason: TaskRunEndReason::SystemFailure(_)
+                reason: TaskRunEndReason::BuiltInFailure(_)
             }))
         ));
     }
@@ -1304,7 +1304,7 @@ mod tests {
         );
         for data in [None, Some(with_data)] {
             match end_read_of(&PlainCodec, failed_task_end("TASK_TIMEOUT", data)) {
-                EndRead::Other(EndWire::SystemFailure { cause, detail, .. }) => {
+                EndRead::Other(EndWire::BuiltInFailure { cause, detail, .. }) => {
                     assert_eq!(ReasonCode::from(cause).text(), "TASK_TIMEOUT");
                     assert_eq!(detail.as_deref(), Some("outer"));
                 }

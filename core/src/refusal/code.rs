@@ -387,7 +387,7 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     ApplyRefused,
     /// The code of a domain or recovery class of refusal.
-    StepLimitReached,
+    ItemLimitReached,
     /// The code of a domain or recovery class of refusal.
     RerunSourceIsChild,
     /// The code of a domain or recovery class of refusal.

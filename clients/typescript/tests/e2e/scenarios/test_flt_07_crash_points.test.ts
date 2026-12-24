@@ -31,7 +31,7 @@ import {
 
 const IDLE_STEPS = 5_000;
 /** The most engine steps of one `run_until_idle`: far above the steps of the program (about 150); a run that needs
- * more is a defect that the call reports as `StepLimitReached`. */
+ * more is a defect that the call reports as `ItemLimitReached`. */
 
 const DRIVE_ROUNDS = 12;
 /** The most rounds of the drive loop (run until idle, send due signals, advance the clock). One crash needs one
@@ -202,7 +202,7 @@ async function drive(
   const signaled = new Set<string>();
 
   for (let round = 0; round < DRIVE_ROUNDS; round += 1) {
-    const idle = await rt.runUntilIdle({ maxSteps: IDLE_STEPS });
+    const idle = await rt.runUntilIdle({ maxItems: IDLE_STEPS });
 
     // guarantee: D04p
     assert.equal(idle.kind, "OK", JSON.stringify(idle));

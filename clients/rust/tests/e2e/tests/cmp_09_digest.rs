@@ -280,7 +280,7 @@ async fn scenario_detail(mode: Mode) -> String {
         .expect("the aggregate node");
     let detail = match node.outcome {
         Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
-            NodeEndReason::SystemFailure(failure) => match failure.detail {
+            NodeEndReason::BuiltInFailure(failure) => match failure.detail {
                 Some(detail) => detail,
                 None => panic!(
                     "the aggregate failure {} has no detail",

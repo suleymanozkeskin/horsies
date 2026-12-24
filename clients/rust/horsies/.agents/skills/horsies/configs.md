@@ -225,10 +225,10 @@ pub async fn enable_schedule(app: &Client, host: &str) -> Result<String, String>
     let call = Ping::call(PingInput { host: host.to_owned() });
     let schedule = Schedule::new(format!("ping_{host}"), call, SchedulePattern::interval(Duration::from_secs(300)), Tz::UTC, 1);
     match app.schedules().create(schedule, "enabled by an operator").await {
-        horsies::ScheduleCreateOutcome::Created { schedule } => Ok(schedule.name),
+        horsies::ScheduleCreateOutcome::ScheduleCreated { name, .. } => Ok(name),
         horsies::ScheduleCreateOutcome::ScheduleNameTaken => Err("a schedule of this name exists".to_owned()),
-        horsies::ScheduleCreateOutcome::NotCreated(reason) => Err(format!("not created: {reason}")),
-        horsies::ScheduleCreateOutcome::MaybeCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
+        horsies::ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(format!("not created: {reason}")),
+        horsies::ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
     }
 }
 ```
@@ -323,7 +323,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
   A clock read in a durable body or a graph builder is a compile error in Rust, not a check problem.
 - Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. `#[horsies::task]` and `#[horsies::workflow]` deny `unused_must_use` on the body functions they own; the body scan of `#[horsies::workflow]` runs at compile time.
 - `app.ops().check_live().await` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
-  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`.
+  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckReport { problems, findings, .. }`.
 - `app.ops().replay_test(max_runs).await` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
 
 ## Test runtime
@@ -339,8 +339,8 @@ Registered task bodies run in the test process, with no child process.
 | `TestRuntime::run(definitions, TestSettings::new(url), async \|rt\| { .. }).await` | The scope. It gives the answer of the body, as `Result<T, E>` with `E: From<TestRuntimeReason>`. |
 | `TestSettings::new(url).wake_up_crash_limit(n).give_up_after(d)` | The settings of the runtime. |
 | `rt.app()` | A `&Client`. Send, start, signal, wait and read as in production. |
-| `rt.step().await` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(TestStep::StepRan)` or `Ok(TestStep::NothingDue)`. |
-| `rt.run_until_idle(max_steps).await` | Run every due item (1 to 1,000,000 steps). `Ok(steps)`. |
+| `rt.run_next().await` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(NextItem::ItemRan)` or `Ok(NextItem::NothingDue)`. |
+| `rt.run_until_idle(max_items).await` | Run every due item (1 to 1,000,000 items). `Ok(steps)`. |
 | `rt.clock().advance(by).await` | Move the database clock. Due timers fire at the next step. `rt.clock().now().await?` reads it. |
 | `rt.crash_at(CrashPoint::X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `rt.lose_worker().await` | Lose the worker with its claims. The next step recovers as a new worker. |

@@ -56,7 +56,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::CommandNotAllowedInState { .. } => "CommandNotAllowedInState",
         RefusalKind::CancelRefusedTaskRunning => "CancelRefusedTaskRunning",
         RefusalKind::SignalBufferFull { .. } => "SignalBufferFull",
-        RefusalKind::StepLimitReached { .. } => "StepLimitReached",
+        RefusalKind::ItemLimitReached { .. } => "ItemLimitReached",
         RefusalKind::ApplyRefused { .. } => "ApplyRefused",
         RefusalKind::OutcomeUnknown { .. } => "OutcomeUnknown",
         RefusalKind::OutcomeUnknownCallAgain => "OutcomeUnknownCallAgain",
@@ -229,7 +229,7 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         RefusalKind::SignalBufferFull { buffer_limit } => {
             vec![("buffer_limit", json!(buffer_limit))]
         }
-        RefusalKind::StepLimitReached { steps } => vec![("steps", json!(steps))],
+        RefusalKind::ItemLimitReached { items } => vec![("items", json!(items))],
         RefusalKind::ApplyRefused { cause } => vec![("cause", apply_cause_json(cause))],
         RefusalKind::OutcomeUnknown { lost_call } => vec![(
             "lost_call",

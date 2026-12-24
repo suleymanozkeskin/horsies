@@ -230,7 +230,7 @@ async def test_a_task_that_ran_when_its_worker_died_fails_as_a_lost_attempt_and_
         later = await node_of(runtime, run, 'later', ok_task)
     assert end == horsies.Completed(5)
     assert is_failed_step(optional.facts)
-    assert isinstance(optional.outcome, horsies.NotCompleted) and isinstance(optional.outcome.reason, horsies.SystemFailure)
+    assert isinstance(optional.outcome, horsies.NotCompleted) and isinstance(optional.outcome.reason, horsies.BuiltInFailure)
     assert optional.outcome.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
     assert is_completed_step(later.facts)
 
@@ -288,7 +288,7 @@ async def test_a_node_that_runs_when_its_graph_is_cancelled_and_loses_its_worker
     state, only, _ = await _cancel_from_the_body_then_lose_the_worker(db_url, _draining_node_without_retry, ok_task)
     assert state == horsies.RunEnded(horsies.RunEndKind.CANCELLED)
     assert is_failed_step(only.facts), only.facts
-    assert isinstance(only.outcome, horsies.NotCompleted) and isinstance(only.outcome.reason, horsies.SystemFailure)
+    assert isinstance(only.outcome, horsies.NotCompleted) and isinstance(only.outcome.reason, horsies.BuiltInFailure)
     assert only.outcome.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
 
 
@@ -302,7 +302,7 @@ async def test_a_node_that_loses_its_worker_while_its_graph_is_cancelled_fails_a
     )
     assert state == horsies.RunEnded(horsies.RunEndKind.CANCELLED)
     assert is_failed_step(only.facts), only.facts
-    assert isinstance(only.outcome, horsies.NotCompleted) and isinstance(only.outcome.reason, horsies.SystemFailure)
+    assert isinstance(only.outcome, horsies.NotCompleted) and isinstance(only.outcome.reason, horsies.BuiltInFailure)
     assert only.outcome.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
 
 

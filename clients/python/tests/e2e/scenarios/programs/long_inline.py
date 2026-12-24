@@ -102,7 +102,7 @@ def program(mode: Mode) -> Program:
         match await ctx.run_inline_step(nap, NapIn(key=value.key, label='long', seconds=LONG_SECONDS)):
             case horsies.Completed():
                 return horsies.Ok(LongReport(key=value.key, warm=warm, long_nap_code='COMPLETED'))
-            case horsies.NotCompleted(horsies.SystemFailure() as stopped):
+            case horsies.NotCompleted(horsies.BuiltInFailure() as stopped):
                 return horsies.Ok(LongReport(key=value.key, warm=warm, long_nap_code=str(stopped.code.value)))
             case horsies.NotCompleted() as failure:
                 return failure

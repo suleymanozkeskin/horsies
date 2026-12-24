@@ -99,7 +99,7 @@ async def test_a_wide_fan_in_completes_and_makes_one_run_per_node_and_no_extra_r
     async with created.value as rt:
         started = await rt.app.start(_wide_graph, Number(n=FAN_WIDTH))
         assert isinstance(started, horsies.Started), started
-        idle = await rt.run_until_idle(max_steps=5_000)
+        idle = await rt.run_until_idle(max_items=5_000)
         assert isinstance(idle, horsies.Ok), idle
         out = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         runs = await _count_task_runs(db_url)

@@ -88,7 +88,7 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return 'COMPLETED'
         case AccountFrozen(reason=reason):
             return f'DECLARED ACCOUNT_FROZEN {reason}'
-        case horsies.NotCompleted(horsies.SystemFailure() as reason):
+        case horsies.NotCompleted(horsies.BuiltInFailure() as reason):
             return f'FAILED {reason.code.value}'
         case horsies.NotCompleted(horsies.FailedOutcomeReturned() as returned):
             return f'FAILED {returned.code.value}'

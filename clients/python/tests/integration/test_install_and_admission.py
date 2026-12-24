@@ -122,7 +122,7 @@ async def test_a_fresh_install_with_no_worker_cancels_a_pending_task_and_expires
         assert isinstance(expired, horsies.Sent), expired
         advanced = await rt.clock.advance(timedelta(seconds=30))
         assert isinstance(advanced, horsies.Ok), advanced
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
 
         ended_cancel = await rt.app.wait(cancelled.run, max_wait=timedelta(seconds=5))
         ended_expiry = await rt.app.wait(expired.run, max_wait=timedelta(seconds=5))
@@ -159,7 +159,7 @@ async def test_tables_of_the_0x_layout_in_the_public_schema_stay_untouched_and_t
     async with await _open(db_url) as rt:
         sent = await rt.app.send(_double, 4)
         assert isinstance(sent, horsies.Sent), sent
-        _ = await rt.run_until_idle(max_steps=500)
+        _ = await rt.run_until_idle(max_items=500)
         end = await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
     assert end == horsies.Completed(8)
     assert _rows(db_url, 'SELECT version FROM public.horsies_schema_version') == [(61,)]

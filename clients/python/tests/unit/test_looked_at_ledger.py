@@ -28,7 +28,7 @@ from horsies._outcome_support import (
 )
 
 
-_REASON: Final[horsies.SystemFailure] = horsies.SystemFailure(
+_REASON: Final[horsies.BuiltInFailure] = horsies.BuiltInFailure(
     code=horsies.BuiltInCode.TASK_TIMEOUT,
     ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     subject=horsies.ReasonSubject(call=horsies.CallName.WAIT, target=None),

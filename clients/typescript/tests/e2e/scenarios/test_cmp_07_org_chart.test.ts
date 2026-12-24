@@ -73,7 +73,7 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
 
         assert.ok(refusedOutcome !== undefined, "refused step has no outcome");
         assert.equal(refusedOutcome.kind, "NOT_COMPLETED", JSON.stringify(refusedOutcome));
-        assert.equal(refusedOutcome.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(refusedOutcome));
+        assert.equal(refusedOutcome.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(refusedOutcome));
         assert.equal(refusedOutcome.reason?.code, "CHILD_DEPTH_LIMIT_REACHED", JSON.stringify(refusedOutcome));
 
         // Every run of the tree ended FAILED: the run at the limit, with the cause of its step; every level above, with the
