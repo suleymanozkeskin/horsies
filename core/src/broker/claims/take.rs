@@ -156,10 +156,14 @@ pub(super) struct TakeBindings {
     queue_limits: Vec<i32>,
     needs_per_queue_cap: bool,
     effective_limit: i32,
+    /// The queues with a limit. The next two lists hold, for each of them, the place
+    /// (from 1) in `queue_slot_stripes` where its slots begin, and how many it has.
     queue_slot_queues: Vec<i16>,
-    queue_slot_ords: Vec<i32>,
+    queue_slot_firsts: Vec<i32>,
+    queue_slot_counts: Vec<i32>,
+    /// The stripe of each slot, queue after queue.
     queue_slot_stripes: Vec<i16>,
-    cluster_slot_ords: Vec<i32>,
+    /// The stripe of each slot of the cluster: entry `n` of a claim uses slot `n`.
     cluster_slot_stripes: Vec<i16>,
     queue_pool_queues: Vec<i16>,
     queue_pool_ids: Vec<i16>,
@@ -341,9 +345,9 @@ impl ClaimKind for AttemptsPass<'_> {
                     .value(&request.worker_id)
                     .value(&self.lease_us)
                     .value(&b.queue_slot_queues)
-                    .value(&b.queue_slot_ords)
+                    .value(&b.queue_slot_firsts)
                     .value(&b.queue_slot_stripes)
-                    .value(&b.cluster_slot_ords)
+                    .value(&b.queue_slot_counts)
                     .value(&b.cluster_slot_stripes)
                     .value(&b.queue_pool_queues)
                     .value(&b.queue_pool_ids)
@@ -364,9 +368,9 @@ impl ClaimKind for AttemptsPass<'_> {
                     .value(&request.worker_id)
                     .value(&self.lease_us)
                     .value(&b.queue_slot_queues)
-                    .value(&b.queue_slot_ords)
+                    .value(&b.queue_slot_firsts)
                     .value(&b.queue_slot_stripes)
-                    .value(&b.cluster_slot_ords)
+                    .value(&b.queue_slot_counts)
                     .value(&b.cluster_slot_stripes)
                     .value(&b.queue_pool_queues)
                     .value(&b.queue_pool_ids)
@@ -492,9 +496,9 @@ impl ClaimKind for WakeUpsPass<'_> {
                     .value(&b.effective_limit)
                     .value(worker_id)
                     .value(&b.queue_slot_queues)
-                    .value(&b.queue_slot_ords)
+                    .value(&b.queue_slot_firsts)
                     .value(&b.queue_slot_stripes)
-                    .value(&b.cluster_slot_ords)
+                    .value(&b.queue_slot_counts)
                     .value(&b.cluster_slot_stripes)
                     .value(&b.queue_pool_queues)
                     .value(&b.queue_pool_ids)
@@ -513,9 +517,9 @@ impl ClaimKind for WakeUpsPass<'_> {
                     .value(&b.effective_limit)
                     .value(worker_id)
                     .value(&b.queue_slot_queues)
-                    .value(&b.queue_slot_ords)
+                    .value(&b.queue_slot_firsts)
                     .value(&b.queue_slot_stripes)
-                    .value(&b.cluster_slot_ords)
+                    .value(&b.queue_slot_counts)
                     .value(&b.cluster_slot_stripes)
                     .value(&b.queue_pool_queues)
                     .value(&b.queue_pool_ids)
@@ -950,21 +954,15 @@ fn eligible_routes(
     (eligible, exhausted_queue_ids)
 }
 
-/// The slots of the locked stripes: one slot for each free permit, up to
-/// `cap`, numbered from 1 in ascending stripe order. Pure.
-fn slots_of(stripes: &LockedPoolStripes, cap: usize) -> Vec<(i32, i16)> {
-    let mut slots = Vec::new();
-    let mut ord: i32 = 1;
-    for &(stripe, free) in &stripes.stripes {
-        for _ in 0..free {
-            if usize::try_from(ord).unwrap_or(usize::MAX) > cap {
-                return slots;
-            }
-            slots.push((ord, stripe));
-            ord += 1;
-        }
-    }
-    slots
+/// The stripe of each slot of the locked stripes: one slot for each free permit, up
+/// to `cap`, in ascending stripe order. Pure.
+fn slots_of(stripes: &LockedPoolStripes, cap: usize) -> Vec<i16> {
+    stripes
+        .stripes
+        .iter()
+        .flat_map(|&(stripe, free)| (0..free).map(move |_| stripe))
+        .take(cap)
+        .collect()
 }
 
 /// The bindings of the take of `eligible` with the stripes in `locked`. Pure.
@@ -993,18 +991,18 @@ fn bindings_of(
         ..TakeBindings::default()
     };
     if let Some(cluster) = &locked.cluster {
-        for (ord, stripe) in slots_of(cluster, effective_usize) {
-            bindings.cluster_slot_ords.push(ord);
-            bindings.cluster_slot_stripes.push(stripe);
-        }
+        bindings.cluster_slot_stripes = slots_of(cluster, effective_usize);
     }
     for (&queue_id, stripes) in &locked.queues {
         let cap = stripes.total_free.min(effective_usize);
-        for (ord, stripe) in slots_of(stripes, cap) {
-            bindings.queue_slot_queues.push(queue_id);
-            bindings.queue_slot_ords.push(ord);
-            bindings.queue_slot_stripes.push(stripe);
-        }
+        let slots = slots_of(stripes, cap);
+        let place = |slots: usize| i32::try_from(slots).expect("the slots of one claim fit an i32");
+        bindings.queue_slot_queues.push(queue_id);
+        bindings
+            .queue_slot_firsts
+            .push(place(bindings.queue_slot_stripes.len() + 1));
+        bindings.queue_slot_counts.push(place(slots.len()));
+        bindings.queue_slot_stripes.extend(slots);
     }
     for (&queue_id, &pool_id) in &locked.queue_pool_ids {
         bindings.queue_pool_queues.push(queue_id);
