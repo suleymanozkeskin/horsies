@@ -668,6 +668,7 @@ fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
         rerun_root_task_run_id: None,
         lineage: AttemptLineage::of_plain_send(),
         tree_root: CodecRoot::task_run(task_run_id),
+        key: crate::broker::terminalization::RunKey::NotRead,
         step_seq: None,
         replaced_attempt: crate::broker::claims::ReplacedAttempt::FirstAttempt,
     }

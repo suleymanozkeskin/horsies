@@ -2176,6 +2176,7 @@ mod settlement_log_tests {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_id,
             tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
+            key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: task_id,
             task_name: "sensitive_task".to_owned(),
             queue_name: "default".to_owned(),
