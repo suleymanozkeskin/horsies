@@ -4606,6 +4606,9 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
   /** Replies to a signal that a wait took. A second reply to one signal is a defect (`HorsiesDefect`). */
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;
+  /** Waits for one member, or for `until` (> 0 or a future time), and gives the answer of the member itself. It stops
+   * no work. For more than one member: `waitFirst` or `waitAll`. */
+  wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date }): Promise<A | TimeReached>;
   /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members, one form per count. The answer
    * names the member that came first by its position (`FIRST`, `SECOND`, ...; `value` is its answer), so two members
    * with the same answer type stay apart. A wait never stops the other members. */

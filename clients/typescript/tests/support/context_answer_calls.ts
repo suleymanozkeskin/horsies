@@ -260,6 +260,9 @@ export const CONTEXT_CALLS: Readonly<Record<string, Readonly<Record<string, Cont
     "ctx.published (graph)": { body: (ctx) => ctx.published(GRAPH_RUN, PRICE) },
   },
   wait_first: {
+    "ctx.wait (signal)": { body: (ctx) => ctx.wait(SIGNAL_ARRIVAL, { until: WAIT }) },
+    "ctx.wait (question)": { body: (ctx) => ctx.wait(SampleQuestion.arrival(), { until: WAIT }) },
+    "ctx.wait (end request)": { body: (ctx) => ctx.wait(EndRequest.arrival(), { until: WAIT }) },
     "ctx.wait_first (signal)": { body: (ctx) => ctx.waitFirst([SIGNAL_ARRIVAL], { until: WAIT }) },
     "ctx.wait_first (question)": { body: (ctx) => ctx.waitFirst([SampleQuestion.arrival()], { until: WAIT }) },
     "ctx.wait_first (end request)": { body: (ctx) => ctx.waitFirst([EndRequest.arrival()], { until: WAIT }) },

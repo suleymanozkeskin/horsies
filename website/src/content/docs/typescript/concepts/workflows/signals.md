@@ -7,7 +7,7 @@ tags: [typescript, signals, defineSignal, matchKey, dedupKey, reply, signalOrSta
 
 # Signals
 
-A signal is a typed message that a program sends to a workflow run. A durable function takes a signal with a wait: `ctx.waitFirst([signal.arrival({ matchKey })], { until })`. A graph takes a signal with a `g.signalWait(...)` node. A signal that arrives before the wait is stored in the buffer of the run and delivered when a wait asks for it.
+A signal is a typed message that a program sends to a workflow run. A durable function takes a signal with a wait: `ctx.wait(signal.arrival({ matchKey }), { until })`. A graph takes a signal with a `g.signalWait(...)` node. A signal that arrives before the wait is stored in the buffer of the run and delivered when a wait asks for it.
 
 ## An Example
 

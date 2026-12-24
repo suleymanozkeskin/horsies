@@ -96,10 +96,10 @@ async function approve(
   const built = await ctx.runStep(buildReport, { name: input.name, seconds: 1 });
   if (built.kind !== "COMPLETED") return ok("not built");
   await ctx.publish(STAGE, "AWAITING_APPROVAL");
-  const arrival = await ctx.waitFirst([APPROVAL.arrival()], { until: Duration.minutes(30) });
+  const arrival = await ctx.wait(APPROVAL.arrival(), { until: Duration.minutes(30) });
   if (arrival.kind === "TIME_REACHED") return ok("not approved");
   await ctx.publish(STAGE, "APPROVED");
-  return ok(`${built.value} approved by ${arrival.value.payload.by}`);
+  return ok(`${built.value} approved by ${arrival.payload.by}`);
 }
 
 export const approveReportBody = implement(approveReport, approve);
