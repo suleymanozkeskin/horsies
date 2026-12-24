@@ -56,6 +56,8 @@ mod inline_end_rules_tests;
 pub mod inline_step;
 #[cfg(test)]
 mod inline_step_app_tests;
+#[cfg(test)]
+mod inline_step_count_tests;
 mod input_change;
 pub mod invalid_call;
 pub(crate) mod journal_state;
