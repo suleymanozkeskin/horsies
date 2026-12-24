@@ -1,5 +1,6 @@
-//! The two ways of a send leave the same rows: the one statement
-//! ([`super::send_in_one_statement`]) and the transaction ([`super::enqueue_task`]).
+//! Each way of a send leaves the same rows: the one statement in its form for one item and
+//! in its form for a list ([`super::send_in_one_statement`]), and the transaction
+//! ([`super::enqueue_task`]).
 //!
 //! Each case is sent once on each way, to one database. The rows, the feed events, the
 //! notices owed and the answers are compared without the ids and the instants of the call.
@@ -27,6 +28,7 @@ use super::enqueue_task::{
 use super::send_defaults_cache::TaskSendDefaults;
 use super::send_in_one_statement::{
     send_in_one_statement, NotAsked, NotWritten, OneStatementRequest, OneStatementSend,
+    StatementForm,
 };
 use crate::core::history::enqueue::{
     prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
@@ -39,10 +41,13 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 const LOG: StatementLog = StatementLog::Off;
 const DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;
 
-/// The two ways of a send.
+/// The ways of a send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
+    /// The statement, in the form that the count of the items gives.
     OneStatement,
+    /// The statement in its form for a list, also for one item.
+    ListForm,
     Transaction,
 }
 
@@ -55,6 +60,13 @@ fn plain(fx: &TaskSendFixture) -> TaskSendItem {
     TaskSendItem::new("plain_task", fx.period_14d_class, b"{\"n\":1}".to_vec())
 }
 
+fn sent(answer: OneStatementSend) -> Vec<SendItemOutcome> {
+    match answer {
+        OneStatementSend::Sent(answer) => answer.items,
+        OneStatementSend::NotWritten(why) => panic!("the statement sends it: {why:?}"),
+    }
+}
+
 /// Sends `batch` on `way`, which must send it.
 async fn send(
     fx: &TaskSendFixture,
@@ -62,10 +74,8 @@ async fn send(
     batch: &PreparedTaskSendBatch,
 ) -> Vec<SendItemOutcome> {
     match way {
-        Way::OneStatement => match try_statement(fx, batch, None, None).await {
-            OneStatementSend::Sent(answer) => answer.items,
-            OneStatementSend::NotWritten(why) => panic!("the statement sends it: {why:?}"),
-        },
+        Way::OneStatement => sent(try_statement(fx, batch, None, None).await),
+        Way::ListForm => sent(try_form(fx, batch, None, StatementForm::List).await),
         Way::Transaction => {
             send_task_batch_with_lineage(&fx.core, LOG, DRAIN, batch, None, SendMode::Fresh)
                 .await
@@ -73,6 +83,12 @@ async fn send(
                 .items
         }
     }
+}
+
+async fn asked(fx: &TaskSendFixture, request: OneStatementRequest<'_>) -> OneStatementSend {
+    send_in_one_statement(&fx.core, LOG, DRAIN, request)
+        .await
+        .expect("the statement answers")
 }
 
 async fn try_statement(
@@ -86,11 +102,28 @@ async fn try_statement(
         made_with,
         lineage,
         mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
     };
-    send_in_one_statement(&fx.core, LOG, DRAIN, request)
-        .await
-        .expect("the statement answers")
+    asked(fx, request).await
 }
+
+async fn try_form(
+    fx: &TaskSendFixture,
+    batch: &PreparedTaskSendBatch,
+    made_with: Option<&TaskSendDefaults>,
+    form: StatementForm,
+) -> OneStatementSend {
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with,
+        lineage: None,
+        mode: SendMode::Fresh,
+        form,
+    };
+    asked(fx, request).await
+}
+
+const FORMS: [StatementForm; 2] = [StatementForm::ByCount, StatementForm::List];
 
 /// A send of the transaction, so that the pool knows the retention classes.
 async fn warm(fx: &TaskSendFixture) {
@@ -262,13 +295,20 @@ fn cases(fx: &TaskSendFixture, tag: &str) -> Vec<(&'static str, Vec<TaskSendItem
 }
 
 #[tokio::test]
-async fn each_send_leaves_the_same_rows_on_both_ways() {
+async fn each_send_leaves_the_same_rows_on_each_way() {
     let fx = TaskSendFixture::new().await;
     warm(&fx).await;
     let mut different = Vec::new();
-    for ((name, short), (_, long)) in cases(&fx, "short").into_iter().zip(cases(&fx, "long")) {
+    let on_other_ways = cases(&fx, "long").into_iter().zip(cases(&fx, "list"));
+    for ((name, short), ((_, long), (_, list))) in
+        cases(&fx, "short").into_iter().zip(on_other_ways)
+    {
         let mut left = Vec::new();
-        for (way, items) in [(Way::OneStatement, short), (Way::Transaction, long)] {
+        for (way, items) in [
+            (Way::OneStatement, short),
+            (Way::ListForm, list),
+            (Way::Transaction, long),
+        ] {
             let batch = prepared(items);
             let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
             let (groups, events, notices) = events_and_notices(&fx).await;
@@ -281,7 +321,7 @@ async fn each_send_leaves_the_same_rows_on_both_ways() {
                 notices_after[notices.len()..].to_vec(),
             ));
         }
-        if left[0] != left[1] {
+        if left[0] != left[2] || left[1] != left[2] {
             different.push(format!("{name}:\n{left:#?}"));
         }
     }
@@ -329,14 +369,17 @@ async fn a_changed_fact_of_the_registry_writes_nothing() {
     let fx = TaskSendFixture::new().await;
     warm(&fx).await;
     let (right, wrong) = changed_defaults(&fx).await;
-    for made_with in &wrong {
+    for (made_with, form) in wrong
+        .iter()
+        .flat_map(|wrong| FORMS.map(|form| (wrong, form)))
+    {
         let batch = prepared(vec![plain(&fx)]);
         let before = events_and_notices(&fx).await;
-        let answer = try_statement(&fx, &batch, Some(made_with), None).await;
+        let answer = try_form(&fx, &batch, Some(made_with), form).await;
         assert_eq!(
             answer,
             OneStatementSend::NotWritten(NotWritten::AtTheServer),
-            "{made_with:?}"
+            "{form:?}, {made_with:?}"
         );
         assert_eq!(rows_of(&fx, &[batch.items[0].task_run_id]).await, "");
         assert_eq!(events_and_notices(&fx).await, before);
@@ -374,6 +417,13 @@ fn refused_at_the_server(fx: &TaskSendFixture) -> Vec<(&'static str, Vec<TaskSen
             ],
         ),
         (
+            "one item with a deadline that passed",
+            vec![TaskSendItem {
+                deadline: Some(past),
+                ..plain(fx)
+            }],
+        ),
+        (
             "a value over the limit of the cluster",
             vec![TaskSendItem {
                 plain_input: format!("\"{}\"", "v".repeat(1_048_576)).into_bytes(),
@@ -390,9 +440,11 @@ async fn a_send_that_the_rules_refuse_writes_nothing_and_goes_to_the_transaction
     for (name, items) in refused_at_the_server(&fx) {
         let batch = prepared(items);
         let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
-        let answer = try_statement(&fx, &batch, None, None).await;
-        let refused = OneStatementSend::NotWritten(NotWritten::AtTheServer);
-        assert_eq!(answer, refused, "{name}");
+        for form in FORMS {
+            let answer = try_form(&fx, &batch, None, form).await;
+            let refused = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+            assert_eq!(answer, refused, "{name}, {form:?}");
+        }
         assert_eq!(rows_of(&fx, &ids).await, "", "{name}");
         let by_transaction =
             send_task_batch_with_lineage(&fx.core, LOG, DRAIN, &batch, None, SendMode::Fresh).await;
@@ -412,11 +464,11 @@ async fn a_key_that_exists_writes_nothing_and_the_transaction_answers_the_replay
     };
     let first = send(&fx, Way::OneStatement, &keyed()).await;
     let again = keyed();
-    let answer = try_statement(&fx, &again, None, None).await;
-    assert_eq!(
-        answer,
-        OneStatementSend::NotWritten(NotWritten::AtTheServer)
-    );
+    for form in FORMS {
+        let answer = try_form(&fx, &again, None, form).await;
+        let refused = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+        assert_eq!(answer, refused, "{form:?}");
+    }
     let replayed =
         send_task_batch_with_lineage(&fx.core, LOG, DRAIN, &again, None, SendMode::Fresh)
             .await
