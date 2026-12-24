@@ -1,8 +1,7 @@
-"""Extension bridge invariants: lazy start, async futures, blocking GIL/signals, async/blocking parity, fork rule, logs, panics, stub parity."""
+"""Extension bridge invariants: lazy start, blocking GIL/signals, async/blocking parity, fork rule, logs, panics."""
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import logging
 import os
@@ -15,12 +14,10 @@ import uuid
 from datetime import timedelta
 from typing import Literal, Never
 
-import psutil
 import pytest
 
 import horsies
 import horsies._core as _core
-from horsies._catalog import wire_ops as wo
 from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
