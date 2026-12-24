@@ -3441,20 +3441,14 @@ fn each_registry_bound_has_one_owner_and_its_unsigned_form_is_derived_from_it() 
 async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
     let db = TestDatabase::create().await;
     let client = db.connect().await;
-    let definition = |name: &'static str| {
-        let client = &client;
-        async move {
-            client
-                .query_one(
-                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = $1",
-                    &[&name],
-                )
-                .await
-                .unwrap_or_else(|error| panic!("the constraint {name}: {error}"))
-                .get::<_, String>(0)
-        }
+    let definition = |table: &'static str, name: &'static str| {
+        crate::test_support::schema_rules::rule_expression(&client, table, name)
     };
-    let stored = definition("horsies_cluster_settings_stored_value_limit_range").await;
+    let stored = definition(
+        "horsies_cluster_settings",
+        "horsies_cluster_settings_stored_value_limit_range",
+    )
+    .await;
     assert!(
         stored.contains(&STORED_VALUE_MIN_BYTES.to_string()),
         "{stored}"
@@ -3463,17 +3457,25 @@ async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
         stored.contains(&STORED_VALUE_MAXIMUM.to_string()),
         "{stored}"
     );
-    let max_open = definition("horsies_run_limits_max_open_range").await;
+    let max_open = definition("horsies_run_limits", "horsies_run_limits_max_open_range").await;
     assert!(
         max_open.contains(&RUN_LIMIT_MAXIMUM.to_string()),
         "{max_open}"
     );
-    let initial = definition("horsies_run_limits_initial_max_open_range").await;
+    let initial = definition(
+        "horsies_run_limits",
+        "horsies_run_limits_initial_max_open_range",
+    )
+    .await;
     assert!(
         initial.contains(&RUN_LIMIT_MAXIMUM.to_string()),
         "{initial}"
     );
-    let retention = definition("horsies_retention_classes_shape_by_kind").await;
+    let retention = definition(
+        "horsies_retention_classes",
+        "horsies_retention_classes_shape_by_kind",
+    )
+    .await;
     assert!(
         retention.contains(&RETENTION_PERIOD_MAXIMUM.to_string()),
         "{retention}"

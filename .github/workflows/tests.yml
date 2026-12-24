@@ -584,13 +584,6 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
 
-      - name: Verify compact CHECK baseline is up to date
-        run: >-
-          python3 tools/compact-check/generate.py
-          --schema core/baseline/0001_schema.sql
-          --out core/baseline/0002_compact_checks.sql
-          --check
-
       - name: Verify row rules baseline is up to date
         run: >-
           python3 tools/row-rules/generate.py
