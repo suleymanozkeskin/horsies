@@ -130,17 +130,25 @@ impl RefusalOf for RegistrationError {
                 found,
                 client,
                 minimum_compatible,
-            } => Failure::refused_with_target(
-                RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
-                &detail,
-                crate::refusal::SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
+            } => schema_newer_than_client(
+                crate::refusal::SchemaVersions {
                     found,
                     build: client,
                     oldest_served: Some(minimum_compatible),
-                }),
+                },
+                &detail,
             ),
         }
     }
+}
+
+/// The refusal of a database whose schema this build cannot serve.
+fn schema_newer_than_client(versions: crate::refusal::SchemaVersions, detail: &str) -> Failure {
+    Failure::refused_with_target(
+        RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
+        detail,
+        crate::refusal::SubjectTarget::SchemaVersions(versions),
+    )
 }
 
 impl RefusalOf for RegistrationRefused {

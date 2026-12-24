@@ -17,8 +17,8 @@ use super::event::{
 };
 use super::held_call_refused::{
     definition_name_bytes, DEFINITION_NOT_NAMED, DEFINITION_NOT_READABLE,
-    DEFINITION_NOT_REGISTERED, DEFINITION_TASK, DEFINITION_WORKFLOW_NAME,
-    DEFINITION_WORKFLOW_VERSION, NO_ITEM,
+    DEFINITION_NOT_REGISTERED, DEFINITION_TASK, DEFINITION_VERSIONED_WORKFLOW,
+    DEFINITION_WORKFLOW_NAME, NO_ITEM,
 };
 use super::packed::{FeedEventKind, PackedEvent};
 use super::position::FeedPosition;
@@ -506,7 +506,7 @@ fn a_refused_held_call_names_its_definition_or_why_it_has_none() {
             },
         ),
         (
-            by_id(DEFINITION_WORKFLOW_VERSION, 21),
+            by_id(DEFINITION_VERSIONED_WORKFLOW, 21),
             HeldCallDefinition::Workflow {
                 name: "billing".to_owned(),
                 version: 3,

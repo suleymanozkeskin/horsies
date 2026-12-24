@@ -584,8 +584,8 @@ core/src/feed/held_call_refused.rs	DEFINITION_NOT_NAMED	u8	5	no
 core/src/feed/held_call_refused.rs	DEFINITION_NOT_READABLE	u8	0	no
 core/src/feed/held_call_refused.rs	DEFINITION_NOT_REGISTERED	u8	3	no
 core/src/feed/held_call_refused.rs	DEFINITION_TASK	u8	1	no
+core/src/feed/held_call_refused.rs	DEFINITION_VERSIONED_WORKFLOW	u8	2	no
 core/src/feed/held_call_refused.rs	DEFINITION_WORKFLOW_NAME	u8	4	no
-core/src/feed/held_call_refused.rs	DEFINITION_WORKFLOW_VERSION	u8	2	no
 core/src/feed/held_call_refused.rs	NO_ITEM	i64	-1	no
 core/src/feed/layouts.rs	STEP_CHANGE_KIND_OFFSET	usize	8	no
 core/src/feed/layouts.rs	WORKFLOW_EVENT_TRAILER_BYTES	usize	6	no

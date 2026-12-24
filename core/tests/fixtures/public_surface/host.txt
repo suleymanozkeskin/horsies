@@ -175,6 +175,7 @@ use KeyTextRefusal
 use LoopSpanDefect
 use MAX_RESULT_VALUE_BYTES
 use MAX_RUN_WORK
+use MatchKeyRule
 use MoveDifference
 use NamedChildStartHook
 use NewSegmentError
@@ -183,6 +184,7 @@ use NoAttemptInScope
 use NodeInputBinding
 use ObservedFact
 use OperationalCode
+use OtherMembers
 use OtlpBodySpans
 use OtlpEndedSpanMaker
 use OtlpTraceError

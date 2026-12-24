@@ -179,10 +179,7 @@ impl InvalidDurableCall {
             Self::StepInputTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Input)
             }
-            Self::ReplyValueTooLarge { .. } => {
-                coded(InvalidCallCode::ValueTooLarge, CallField::Value)
-            }
-            Self::PublishedValueTooLarge { .. } => {
+            Self::ReplyValueTooLarge { .. } | Self::PublishedValueTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value)
             }
             Self::StepDeadlineNotAfterDueTime { .. } => coded(

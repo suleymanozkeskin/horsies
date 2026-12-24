@@ -2499,6 +2499,15 @@ export const feedGroup = {
       "detail": 0,
       "number": 4,
       "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "HELD_CALL_REFUSED",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
     }
   ]
 } satisfies FeedGroup;
