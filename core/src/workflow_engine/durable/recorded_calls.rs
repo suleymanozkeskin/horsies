@@ -31,6 +31,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_in, query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::process_listener::RUN_REPLY_CHANNEL;
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
@@ -1083,15 +1084,10 @@ impl DurableContext {
                 return Err(second_reply_refused(replied_at));
             }
         }
-        let notices = match requester {
-            Some(requester) => {
-                self.notify_requester(&mut tx, requester, received.signal_seq, deadline)
-                    .await?;
-                NoticesOfCall::CanBeOwed
-            }
-            // A caller reads the reply by itself: no run waits for it.
-            None => NoticesOfCall::NoneOwed,
-        };
+        if let Some(requester) = requester {
+            self.notify_requester(&mut tx, requester, received.signal_seq, deadline)
+                .await?;
+        }
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::SignalReply,
@@ -1102,7 +1098,7 @@ impl DurableContext {
             now: db_now,
             outcome: RecordedOutcome::Completed(stored_value),
         };
-        self.finish_recorded_call(tx, write, notices, deadline)
+        self.finish_recorded_call(tx, write, NoticesOfCall::CanBeOwed, deadline)
             .await?;
         Ok(())
     }
@@ -1201,6 +1197,8 @@ impl DurableContext {
         }
     }
 
+    /// Writes the reply row, and in the same statement owes the notice that wakes the
+    /// waits for the reply. An earlier reply stays: then it writes and owes nothing.
     async fn insert_reply_row(
         &self,
         tx: &mut Transaction<'_>,
@@ -1216,6 +1214,7 @@ impl DurableContext {
                  VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING step_seq \
              ) \
              SELECT (SELECT step_seq FROM ins) AS inserted_step, \
+                    (SELECT count(horsies.horsies_owe_notice($7, $1::text)) FROM ins) AS owed, \
                     (SELECT replied_at FROM horsies.{replies} \
                      WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $6) AS earlier_at",
             replies = self.leaves.replies_leaf
@@ -1232,6 +1231,7 @@ impl DurableContext {
                 ParameterType::Timestamptz,
                 ParameterType::Int4,
                 ParameterType::Int2,
+                ParameterType::Text,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
@@ -1240,6 +1240,7 @@ impl DurableContext {
                 &now,
                 &step_seq,
                 &self.wake_up.retention_class_id(),
+                &RUN_REPLY_CHANNEL,
             ],
             deadline,
         )

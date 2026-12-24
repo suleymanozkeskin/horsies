@@ -247,7 +247,7 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 
 `await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. A chunk of another size is a defect (`HorsiesDefect`). Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. Writes that a body starts at once are appended one after the other.
 
-`app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk.
+`app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
 
 ## Input and Attempts
 
