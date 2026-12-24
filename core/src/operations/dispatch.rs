@@ -40,6 +40,7 @@ pub(crate) fn lost_reply_kind(repair: &LostReplyRepair) -> RefusalKind {
     match repair {
         LostReplyRepair::ReadOnly => RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
         LostReplyRepair::CallAgain => RefusalKind::OutcomeUnknownCallAgain,
+        LostReplyRepair::ReadsTheState => RefusalKind::OutcomeUnknownReadsTheState,
         LostReplyRepair::Repeat(record) => RefusalKind::OutcomeUnknown {
             lost_call: record.clone(),
         },
@@ -224,7 +225,7 @@ pub(crate) fn refusal_of_failure(
     }
 }
 
-/// The judgement of a first copy of a call that a repeat repairs, when the
+/// The judgement of a first copy of a call that has an id of its own, when the
 /// record of its id is already swept: the clock of the client is behind the
 /// sweep mark of the request records. The first copy cannot be a repeat of a
 /// lost call, so `OutcomeUnknowable` is not its answer: it answers
@@ -240,7 +241,7 @@ pub(crate) fn first_copy_of_a_clock_behind<A>(
     match (mode.copy, repair, applied) {
         (
             CallCopy::First,
-            LostReplyRepair::Repeat(_),
+            LostReplyRepair::Repeat(_) | LostReplyRepair::ReadsTheState,
             Applied::Failed(Failure::Refused {
                 kind: RefusalKind::OutcomeUnknowable { .. },
                 detail,

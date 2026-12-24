@@ -1,7 +1,7 @@
 //! `repeat` through `run_wire`: the first call loses its reply (armed through
 //! the fault seam), and the repeat of the lost call text answers what the
-//! first call did. One test for each creating call; the commands are in
-//! `command_tests`. A repeat that cannot reach the database answers the lost
+//! first call did. One test for each creating call; `command_tests` proves
+//! that no repeat runs a command. A repeat that cannot reach the database answers the lost
 //! call again.
 
 #![deny(

@@ -284,15 +284,9 @@ fn workflow_started() -> StartWorkflowItemOutcome {
     }
 }
 
-/// One first answer for each call that a repeat repairs.
+/// One first answer for each call that a repeat repairs: the sends, the starts,
+/// the signals and the reruns.
 fn repeated_answers() -> Vec<RepeatedAnswer> {
-    let mut answers = repeated_run_answers();
-    answers.extend(repeated_command_answers());
-    answers
-}
-
-/// The first answers of the sends, the starts, the signals and the reruns.
-fn repeated_run_answers() -> Vec<RepeatedAnswer> {
     use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
     use crate::workflow_engine::signals::{SignalDelivery, SignalOrStartAnswer, SignalSendAnswer};
     use crate::workflow_engine::start_statement::StartWorkflowBatchAnswer;
@@ -345,59 +339,43 @@ fn repeated_run_answers() -> Vec<RepeatedAnswer> {
     ]
 }
 
-/// The first answers of the commands on runs, schedules, queues, limits and
-/// workers.
-fn repeated_command_answers() -> Vec<RepeatedAnswer> {
+#[test]
+fn the_answer_of_each_command_reads_back() {
     use crate::operations::commands::{
         EndRequestRecorded, MaxOpenChanged, ScheduleCreated, ScheduleFired,
     };
 
-    let applied = || CommandApplied::committed(at());
-    vec![
-        RepeatedAnswer::CancelTaskRun(applied()),
-        RepeatedAnswer::CancelWorkflowRun(applied()),
-        RepeatedAnswer::PauseWorkflowRun(applied()),
-        RepeatedAnswer::ResumeWorkflowRun(applied()),
-        RepeatedAnswer::UnblockWorkflowRun(applied()),
-        RepeatedAnswer::FailWorkflowRun(applied()),
-        RepeatedAnswer::RequestWorkflowEnd(EndRequestRecorded {
-            window_ends_at: at(),
-            earlier_request_kept: false,
-            effect: CommandEffect::Applied,
-        }),
-        RepeatedAnswer::MoveWorkflowToVersion(
-            crate::operations::commands::run_commands::VersionMoveRecorded {
-                version: VersionNumber::new(2).expect("a version"),
-                effect: CommandEffect::AlreadyApplied,
-            },
-        ),
-        RepeatedAnswer::CreateSchedule(ScheduleCreated {
-            first_fire_at: at(),
-            effect: CommandEffect::Applied,
-        }),
-        RepeatedAnswer::ChangeSchedule(applied()),
-        RepeatedAnswer::RemoveSchedule(applied()),
-        RepeatedAnswer::PauseSchedule(applied()),
-        RepeatedAnswer::ResumeSchedule(applied()),
-        RepeatedAnswer::FireSchedule(ScheduleFired {
-            fire_time: at(),
-            run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(Uuid::from_u128(50))),
-            target: crate::broker::schedules::FiredRunTarget::Task {
-                task_name: "repeated_fire_target".to_owned(),
-            },
-            skipped_before: 3,
-            already_fired: false,
-            effect: CommandEffect::Applied,
-        }),
-        RepeatedAnswer::PauseQueue(applied()),
-        RepeatedAnswer::ResumeQueue(applied()),
-        RepeatedAnswer::SetMaxOpen(MaxOpenChanged {
-            max_open: crate::operations::commands::types::MaxOpen::new(4).expect("a bound"),
-            holders_above: 7,
-            effect: CommandEffect::Applied,
-        }),
-        RepeatedAnswer::DrainWorker(applied()),
-    ]
+    round_trip_written(&CommandApplied::committed(at()));
+    round_trip_written(&EndRequestRecorded {
+        window_ends_at: at(),
+        earlier_request_kept: false,
+        effect: CommandEffect::Applied,
+    });
+    round_trip_written(
+        &crate::operations::commands::run_commands::VersionMoveRecorded {
+            version: VersionNumber::new(2).expect("a version"),
+            effect: CommandEffect::AlreadyApplied,
+        },
+    );
+    round_trip_written(&ScheduleCreated {
+        first_fire_at: at(),
+        effect: CommandEffect::Applied,
+    });
+    round_trip_written(&ScheduleFired {
+        fire_time: at(),
+        run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(Uuid::from_u128(50))),
+        target: crate::broker::schedules::FiredRunTarget::Task {
+            task_name: "repeated_fire_target".to_owned(),
+        },
+        skipped_before: 3,
+        already_fired: false,
+        effect: CommandEffect::Applied,
+    });
+    round_trip_written(&MaxOpenChanged {
+        max_open: crate::operations::commands::types::MaxOpen::new(4).expect("a bound"),
+        holders_above: 7,
+        effect: CommandEffect::Applied,
+    });
 }
 
 #[test]

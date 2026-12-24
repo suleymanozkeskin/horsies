@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 215] = [
+pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -224,6 +224,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 215] = [
     "CHILD_STEP_RELEASED",
     "OUTCOME_UNKNOWN",
     "OUTCOME_UNKNOWN_CALL_AGAIN",
+    "OUTCOME_UNKNOWN_READS_THE_STATE",
     "OUTCOME_UNKNOWABLE",
     "CALLER_TRANSACTION_FAILED",
     "TRANSACTION_ALREADY_ABORTED",
@@ -483,7 +484,7 @@ pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 10] = [
 ];
 
 /// The domain and recovery classes of v9: the code and the retry condition of each class, in the order of the `RefusalCode` stub.
-pub(crate) const EXPECTED_DOMAIN_CLASSES: [(&str, &str); 57] = [
+pub(crate) const EXPECTED_DOMAIN_CLASSES: [(&str, &str); 58] = [
     ("KEY_CONFLICT", "AFTER_CALL_CHANGE"),
     ("RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"),
     ("RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"),
@@ -544,6 +545,10 @@ pub(crate) const EXPECTED_DOMAIN_CLASSES: [(&str, &str); 57] = [
     ("CHILD_STEP_RELEASED", "NEVER"),
     ("OUTCOME_UNKNOWN", "ONLY_AS_REPEAT"),
     ("OUTCOME_UNKNOWN_CALL_AGAIN", "SAME_CALL_AGAIN"),
+    (
+        "OUTCOME_UNKNOWN_READS_THE_STATE",
+        "SAME_CALL_READS_THE_STATE",
+    ),
     ("OUTCOME_UNKNOWABLE", "RECONCILE_BY_IDS"),
     (
         "CALLER_TRANSACTION_FAILED",

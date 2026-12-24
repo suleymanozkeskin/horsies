@@ -1,9 +1,10 @@
 //! The commands: the operations that change a run, a schedule, a queue, a run
-//! limit or a worker, and that a repeat repairs by their command id.
+//! limit or a worker. Each names its target, so the same call again never does
+//! the work twice.
 //!
 //! Each command is one typed operation of the call contract. A command that
 //! committed answers `CommandApplied`; a command whose reply is lost answers
-//! `OUTCOME_UNKNOWN` with the record that repairs it.
+//! `OUTCOME_UNKNOWN_READS_THE_STATE`: the same call again repairs it.
 
 #![deny(
     clippy::too_many_lines,
@@ -29,12 +30,11 @@ pub use crate::broker::task_run_cancel::CancelScope;
 pub use crate::core::history::identity::uuid7::Uuid7Error;
 #[cfg(test)]
 mod limits_tests;
-pub mod lost;
+#[cfg(test)]
+mod lost_reply_tests;
 pub mod queues;
 #[cfg(test)]
 mod queues_tests;
-#[cfg(test)]
-mod record_tests;
 pub(crate) mod refusal_sets;
 pub mod run_commands;
 pub mod schedules;

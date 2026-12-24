@@ -396,14 +396,15 @@ async fn the_fires_of_a_schedule_list_its_fired_run() {
 }
 
 #[tokio::test]
-async fn a_lost_reply_of_a_create_answers_its_record_and_the_repeat_answers_the_stored_answer() {
+async fn a_lost_reply_of_a_create_names_the_same_call_and_the_same_command_answers_the_stored_answer(
+) {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let op = create(&fx, "data.lost");
     let hooks = Arc::new(LostReplyHooks::default());
     hooks.arm(CallName::CreateSchedule);
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
-    assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
+    assert_eq!(lost.kind, RefusalKind::OutcomeUnknownReadsTheState);
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
     assert_eq!(repaired.effect, CommandEffect::AlreadyApplied);
 }
@@ -497,6 +498,6 @@ fn the_refusals_of_the_schedule_operations_are_the_expected_sets() {
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::RunLimitFull));
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::IdRangeClosed));
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::IdRangeNotOpen));
-    assert!(!ReadScheduleState::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
+    assert!(!ReadScheduleState::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
     assert!(ListScheduleFires::REFUSALS.contains(&RefusalCode::ScheduleWasRemoved));
 }

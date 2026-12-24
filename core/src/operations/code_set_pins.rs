@@ -339,8 +339,7 @@ const REASON_OF_A_WORKFLOW_RUN_ONLY: (&str, &str) =
 const REASON_OF_A_CONNECT_BEFORE_ITS_LIFT: &str = "TRANSIENT_ERROR";
 
 /// Only a repeat of a command gives this reason: the record of its command id is
-/// gone. A client repeats a command through `repeat`, whose calls list the
-/// reason. The web action routes repeat a command by its id in the operation of
+/// gone. The web action routes repeat a command by its id in the operation of
 /// the command itself, and no call of the model is such a route.
 const REASON_OF_A_REPEAT: &str = "OUTCOME_UNKNOWABLE";
 
@@ -351,6 +350,7 @@ const REASON_OF_A_REPEAT: &str = "OUTCOME_UNKNOWABLE";
 const CODES_OF_A_HAND_MADE_REQUEST: &[(&str, &str)] = &[
     ("call_answer", "TEXT_FORM_MALFORMED"),
     ("read_feed", "TEXT_OF_ANOTHER_KIND"),
+    ("repeat", "TEXT_OF_ANOTHER_KIND"),
     ("unblock_workflow_run", "COUNT_OUT_OF_RANGE"),
     ("wait_change_after", "TEXT_FORM_MALFORMED"),
     ("wait_task_published_after", "TEXT_FORM_MALFORMED"),
@@ -468,7 +468,7 @@ fn listed(operation: &str, keys: &[&str]) -> BTreeSet<&'static str> {
 const ANSWERS: [&str; 2] = ["outcomes", "reasons"];
 
 /// The name of the model for the refusal `code`: the reason of its class, the
-/// one reason of the two lost replies, or its own name.
+/// one reason of the three lost replies, or its own name.
 fn answer_name(code: RefusalCode) -> &'static str {
     match CodeClass::of(code) {
         Some(class) => class.reason(),
@@ -480,7 +480,9 @@ fn answer_name(code: RefusalCode) -> &'static str {
 fn is_lost_reply(code: RefusalCode) -> bool {
     matches!(
         code,
-        RefusalCode::OutcomeUnknown | RefusalCode::OutcomeUnknownCallAgain
+        RefusalCode::OutcomeUnknown
+            | RefusalCode::OutcomeUnknownCallAgain
+            | RefusalCode::OutcomeUnknownReadsTheState
     )
 }
 
@@ -630,9 +632,9 @@ fn every_operation_names_its_calls_and_every_call_of_the_model_has_its_place() {
     }
 }
 
-/// The core can repeat more than the model offers: a call with a key, a signal
-/// or start and a command. A client repairs those by the same call again, so
-/// the list of `repeat` is longer than the reasons of its calls.
+/// The core can repeat more than the model offers: a call with a key and a
+/// signal or start. A client repairs those by the same call again, so the list
+/// of `repeat` is longer than the reasons of its calls.
 #[test]
 fn the_refusal_list_of_every_operation_names_the_reasons_of_its_calls() {
     for schema in OPERATION_SCHEMAS {

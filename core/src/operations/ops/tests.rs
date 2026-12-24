@@ -165,14 +165,15 @@ async fn a_drain_of_an_unknown_worker_and_of_a_dead_worker_is_refused_with_its_o
 }
 
 #[tokio::test]
-async fn a_lost_reply_of_a_drain_answers_its_record_and_the_repeat_answers_the_stored_answer() {
+async fn a_lost_reply_of_a_drain_names_the_same_call_and_the_same_command_answers_the_stored_answer(
+) {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let op = drain(fx.ids.worker_id);
     let hooks = Arc::new(LostReplyHooks::default());
     hooks.arm(CallName::DrainWorker);
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
-    assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
+    assert_eq!(lost.kind, RefusalKind::OutcomeUnknownReadsTheState);
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
     assert_eq!(repaired.effect(), CommandEffect::AlreadyApplied);
 }
@@ -251,8 +252,8 @@ fn the_default_decode_sample_is_a_valid_sample_of_one_hundred() {
 fn the_refusals_of_the_ops_calls_are_the_expected_sets() {
     assert!(DrainWorker::REFUSALS.contains(&RefusalCode::WorkerNotFound));
     assert!(DrainWorker::REFUSALS.contains(&RefusalCode::WorkerAlreadyDeclaredDead));
-    assert!(DrainWorker::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
-    assert!(!ListRuns::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
+    assert!(DrainWorker::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
+    assert!(!ListRuns::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
     assert!(ListRuns::REFUSALS.contains(&RefusalCode::CursorOfAnotherList));
     assert!(ReadHealth::REFUSALS.contains(&RefusalCode::DatabaseUnreachable));
     assert!(!ReadHealth::REFUSALS.contains(&RefusalCode::CursorOfAnotherList));
