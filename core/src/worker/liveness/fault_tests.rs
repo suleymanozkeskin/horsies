@@ -524,6 +524,30 @@ async fn seed_claimed_entries_for_worker(
     (task_run_id, wf_run_id)
 }
 
+/// Waits until no beat of the worker reached the database for two beat intervals: the
+/// outage holds them back. Panics when beats still arrive after half the self-stop
+/// time of `timing`.
+async fn wait_for_held_beats(
+    client: &tokio_postgres::Client,
+    worker_id: i32,
+    timing: WorkerLivenessTiming,
+) {
+    let deadline = Instant::now() + timing.self_stop_after / 2;
+    let mut before = wait_for_db_beat_count(client, worker_id, 0, BEAT_FACT_BOUND).await;
+    loop {
+        tokio::time::sleep(timing.beat_interval * 2).await;
+        let after = wait_for_db_beat_count(client, worker_id, 0, BEAT_FACT_BOUND).await;
+        if after == before {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "beats reach the database in the outage: {before}, then {after}"
+        );
+        before = after;
+    }
+}
+
 /// Waits until `reached`. Panics with `what` after [`BEAT_FACT_BOUND`].
 async fn wait_for(what: &str, reached: impl Fn() -> bool) {
     let deadline = Instant::now() + BEAT_FACT_BOUND;
@@ -1470,13 +1494,9 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
         wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
     wait_for("the claim gate is open", || gate.is_claim_allowed()).await;
 
-    // Blackhole until one beat failed, far below self_stop_after / 2, then restore.
-    let failed = liveness.failed_beats();
+    // Blackhole until it held the beats back, below self_stop_after / 2, then restore.
     proxy.set_mode(ProxyMode::Blackhole);
-    wait_for("a beat fails in the outage", || {
-        liveness.failed_beats() > failed
-    })
-    .await;
+    wait_for_held_beats(&client, ids.worker_id, timing).await;
     proxy.set_mode(ProxyMode::PassThrough);
 
     // Beats must resume advancing cleanly past the pre-outage count.
