@@ -85,8 +85,8 @@ impl Graph for FulfilOrder {
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, RunDeadline, RunStop, Signal,
-    WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError, RunDeadline,
+    RunStop, Signal, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,9 +116,9 @@ impl DurableFunction for OrderFlow {
     async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<OrderError>> {
         let order_id = input.order_id.clone();
         let receipt = ctx.run_step(ReserveStock::call(input)).await?;
-        match ctx.wait_first((APPROVAL.arrival(),), Duration::from_secs(600)).await {
-            FirstOf1::First(_approval) => Ok(receipt),
-            FirstOf1::TimeReached(_) => Err(OrderError::NotApproved { order_id }.into()),
+        match ctx.wait(APPROVAL.arrival(), Duration::from_secs(600)).await {
+            BoundedWaitAnswer::Member(_approval) => Ok(receipt),
+            BoundedWaitAnswer::TimeReached(_) => Err(OrderError::NotApproved { order_id }.into()),
         }
     }
 }

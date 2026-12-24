@@ -40,8 +40,8 @@ use uuid::Uuid;
 
 use crate::code_sets::*;
 use crate::context::{
-    CallWithEndHooks, ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput,
-    WaitMemberKind,
+    CallWithEndHooks, ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalKind,
+    StepEndHookInput,
 };
 use crate::context_answers::{wait_all_answer, wait_first_answer};
 use crate::definitions::{
@@ -1196,50 +1196,19 @@ fn match_key_wire(call: CallName, key: Option<String>) -> Result<MatchKeyWire, I
     }
 }
 
-/// The wire form of a wait member.
-pub(crate) fn wait_member_wire_of(
+/// The wire form of the arrival of a signal or of the end request.
+///
+/// Errors: `InvalidCall` for a signal name or a match key that the wire cannot carry.
+pub(crate) fn signal_arrival_wire_of(
     call: CallName,
-    kind: &WaitMemberKind,
-) -> Result<WaitMemberWire, InvalidCall> {
-    match kind {
-        WaitMemberKind::Signal { name, match_key } => Ok(WaitMemberWire::Signal {
-            arrival: SignalArrivalWire::Declared {
-                name: crate::wire::text(call, "signal", name)?,
-                match_key: match_key_wire(call, match_key.clone())?,
-            },
-        }),
-        WaitMemberKind::EndRequest => Ok(WaitMemberWire::Signal {
-            arrival: SignalArrivalWire::EndRequest {},
-        }),
-        WaitMemberKind::ChangeEnd { .. }
-        | WaitMemberKind::ChangeState { .. }
-        | WaitMemberKind::ChangePublished { .. }
-        | WaitMemberKind::ChangeReply { .. } => {
-            crate::change_waits::change_member_wire_of(call, kind)
-        }
-    }
-}
-
-/// The wire form of the `early` member of `wait_all_or_signal`: a signal or the end request.
-pub(crate) fn early_signal_wire_of(
-    call: CallName,
-    kind: &WaitMemberKind,
+    kind: &SignalKind,
 ) -> Result<SignalArrivalWire, InvalidCall> {
     match kind {
-        WaitMemberKind::Signal { name, match_key } => Ok(SignalArrivalWire::Declared {
+        SignalKind::Signal { name, match_key } => Ok(SignalArrivalWire::Declared {
             name: crate::wire::text(call, "signal", name)?,
             match_key: match_key_wire(call, match_key.clone())?,
         }),
-        WaitMemberKind::EndRequest => Ok(SignalArrivalWire::EndRequest {}),
-        WaitMemberKind::ChangeEnd { .. }
-        | WaitMemberKind::ChangeState { .. }
-        | WaitMemberKind::ChangePublished { .. }
-        | WaitMemberKind::ChangeReply { .. } => Err(crate::wire::invalid_call(
-            call,
-            InvalidCallCode::InputRefused,
-            "early",
-            "the early member of a wait is a signal or the end request".to_owned(),
-        )),
+        SignalKind::EndRequest => Ok(SignalArrivalWire::EndRequest {}),
     }
 }
 

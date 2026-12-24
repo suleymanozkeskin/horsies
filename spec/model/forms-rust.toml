@@ -285,8 +285,8 @@ call = "workflow_context.wait_all"
 kind = "input_method"
 input = "until"
 names = ["wait_all_until"]
-answers = { First = "@member_answers" }
-text = "answers FirstOf1<answers> (First, or TimeReached)"
+answers = { Member = "@member_answers" }
+text = "answers BoundedWaitAnswer<answers> (Member, or TimeReached)"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
@@ -295,7 +295,7 @@ kind = "input_method"
 input = "on_signal"
 names = ["wait_all_or_signal"]
 answers = { First = "@member_answers", Second = "@signal_answers" }
-text = "answers FirstOf2<answers, signal> (First, Second, or TimeReached)"
+text = "`on_signal` is one SignalArrival or a tuple of 2 to 7; answers FirstOf2 to FirstOf8 (First has the answers of all members, then one variant for each signal in order, or TimeReached)"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
@@ -303,7 +303,7 @@ call = "workflow_context.wait_all_list"
 kind = "input_method"
 input = "until"
 names = ["wait_all_list_until"]
-answers = { First = "@member_answers" }
+answers = { Member = "@member_answers" }
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
