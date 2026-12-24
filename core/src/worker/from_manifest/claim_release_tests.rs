@@ -125,7 +125,7 @@ fn input_reply_of(run: Uuid) -> &'static [u8] {
 /// the read of the input and the begin have each another column after the run. A
 /// column name is no mark of a reply: the server sends the names of a prepared
 /// statement once for each connection. Leaked: a fault rule keeps its needle.
-fn row_of(run: Uuid, length: i32) -> &'static [u8] {
+pub(super) fn row_of(run: Uuid, length: i32) -> &'static [u8] {
     let mut bytes = run.as_bytes().to_vec();
     bytes.extend_from_slice(&length.to_be_bytes());
     Box::leak(bytes.into_boxed_slice())

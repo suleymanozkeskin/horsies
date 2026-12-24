@@ -21,6 +21,7 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::claim_release_tests::row_of;
 use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
 #[cfg(feature = "metrics-endpoint")]
 use super::metrics_scrape::free_port;
@@ -360,12 +361,9 @@ async fn a_claimed_wake_up_that_no_seat_holds_is_released_when_the_listener_reco
 }
 
 /// The bytes of the reply of the replaced-wake-up probe for `run`, which began
-/// no wake-up: the run, then the length of an empty column (-1). Leaked: a fault
-/// rule keeps its needle.
+/// no wake-up: the run, then the length of an empty column (-1).
 fn first_probe_reply_of(run: Uuid) -> &'static [u8] {
-    let mut bytes = run.as_bytes().to_vec();
-    bytes.extend_from_slice(&(-1_i32).to_be_bytes());
-    Box::leak(bytes.into_boxed_slice())
+    row_of(run, -1)
 }
 
 /// A wake-up claim whose replaced-wake-up probe loses its reply after the
