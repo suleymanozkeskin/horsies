@@ -237,10 +237,12 @@ pub struct Signaled<R> {
 }
 
 impl<R> Signaled<R> {
+    /// The outcome of a signal that the core accepted. The core counts the waiting signals of the name for each
+    /// accepted signal; the outcome has the count only when the signal itself waits in the buffer.
     pub(crate) fn of_core(
         sent: horsies_core::operations::reads::SentSignalRef,
         delivery: SignalDelivery,
-        buffered: Option<u32>,
+        waiting_in_buffer: Option<u32>,
         receiver_retention: horsies_core::operations::wire::families::sends::values::LocationRetentionWire,
     ) -> Signaled<R> {
         Signaled {
@@ -248,7 +250,10 @@ impl<R> Signaled<R> {
                 sent.receiver.workflow_run_id,
             )),
             delivery,
-            buffered,
+            buffered: match delivery {
+                SignalDelivery::Buffered => waiting_in_buffer,
+                SignalDelivery::Delivered | SignalDelivery::Duplicate => None,
+            },
             sent,
             receiver_retention,
             reply: PhantomData,
