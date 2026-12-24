@@ -623,3 +623,15 @@ async fn each_eviction_counts_once_in_the_tally_of_its_handle() {
     let _closed = handle.close().await;
     database.drop().await;
 }
+
+/// Named statements need a connection that keeps its session: a pool that can be behind
+/// PgBouncer in transaction mode gives its driver client to nobody.
+#[tokio::test]
+#[should_panic(expected = "its connections may not keep their session")]
+async fn a_pool_of_unnamed_statements_gives_no_client_for_named_ones() {
+    let database = TestDatabase::create_empty().await;
+    let pool = pool_on(&database, StatementProtocol::UnnamedOnly);
+    let mut connection = checkout(&pool).await;
+
+    let _client = connection.session_client_mut();
+}
