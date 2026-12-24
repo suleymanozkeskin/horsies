@@ -164,6 +164,16 @@ inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "
 returns = "Pending of the run_step outcome"
 
 [[call]]
+id = "workflow_context.start_steps"
+capability = ["DUR-2"]
+surfaces = ["workflow_context"]
+name = "start_steps"
+family = "value"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "1..10,000 StepItem of the task" }]
+returns = "list of Pending of the run_step outcome, in item order"
+
+[[call]]
 id = "workflow_context.run_inline_step"
 capability = ["DUR-3"]
 surfaces = ["workflow_context"]

@@ -247,6 +247,14 @@ names = ["start_step_with_end_hooks"]
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
+call = "workflow_context.start_steps"
+kind = "input_method"
+input = "items"
+names = ["start_steps_with_end_hooks"]
+text = "the items with their end hooks: a call and a list of 0 to 8 hooks for each one"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
 call = "workflow_context.run_inline_step"
 kind = "input_method"
 input = "end_hooks"

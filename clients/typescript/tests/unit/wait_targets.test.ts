@@ -78,6 +78,10 @@ describe("the step targets of a durable function", () => {
     assert.deepEqual(targetsOf(stepSites, [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
     assert.notEqual(unresolvedTargetReason(stepSites, CANDIDATES), undefined);
 
+    const listSites = scanned([call("startSteps", "taskFromElsewhere")]);
+    assert.notEqual(unresolvedTargetReason(listSites, CANDIDATES), undefined);
+    assert.deepEqual(targetsOf(scanned([call("startSteps", "sendEmail")]), [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
+
     const childSites = scanned([call("runChild", "child")]);
     assert.deepEqual(targetsOf(childSites), []);
     assert.notEqual(unresolvedTargetReason(childSites, CANDIDATES), undefined);

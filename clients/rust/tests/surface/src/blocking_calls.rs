@@ -291,6 +291,8 @@ pub fn blocking_workflow(
         )],
     );
     let pending = ctx.start_step(Resize::call(order.clone()));
+    let many = ctx.start_steps(vec![Resize::call(order.clone())]);
+    ctx.stop_steps_list(many);
     let _ = (
         ctx.run_inline_step(Charge::inline_call(order.clone())),
         ctx.run_child(Fulfill::call(order.clone())),

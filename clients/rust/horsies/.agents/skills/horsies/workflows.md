@@ -231,6 +231,7 @@ Rules of a durable function:
 |---|---|
 | `ctx.run_step(Task::call(input)).await` | Run a queued task, wait for its end. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(e))` or `Err(StepError::NotCompleted(..))`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
+| `ctx.start_steps(calls).await` | Start one step for each `TaskCall` of a `Vec` (1 to 10,000 calls of one task). Gives their `Pending` in the same order: pass them to `wait_all_list`. A refused call is a failed step; the others start. Above 1,000 steps in a segment, raise `.max_steps_per_segment`. |
 | `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. The retry policy of the task applies. `check` refuses an inline step of an isolated task (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose timeout is not below the wake-up time limit (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
 | `ctx.run_database_step(DbTask::call(input)).await` | Run a `DatabaseStepTask` inside the step transaction (see the example below). Its writes commit once, together with the record of the step. A shared group with `database_step_connections(0)` runs none; with no setting the group has the connections that it needs. |
 | `ctx.run_child(call).await` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |

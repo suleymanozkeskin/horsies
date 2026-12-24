@@ -7,17 +7,17 @@ use horsies::NoError;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    outcomes_of, values_of, AllOf, AnyOf, Attempt, AttemptPublishError, CancelScope, ChangeOf,
-    ChangeOfAfterError, ChangeOfEndError, ChangeOfReplyError, ChangeOfStateError, ChildAtParentEnd,
-    ChildError, CommandNotAllowedInState, DatabaseStepTask, DurableFunction, EndHook, EndRequest,
-    FirstOf1, FirstOf2, FirstOf3, FirstOf4, FirstOf5, FirstOf6, FirstOf7, FirstOf8, Graph,
-    GraphBuilder, GraphEnd, Join, KeyedRecordedCallError, KeyedSendError, NoWaitCommandError,
-    NodeOutcome, Once, OutputWriteError, QuarantineId, QuorumOf, ReadRefusal, RecordedCallError,
-    RecordedCommandError, RecordedReadRefusal, RecordedSignalError, RecordedSignalOrStartError,
-    RepeatError, RequestEndRefusal, RunEnd, RunEndHookInput, RunEndKind, RunningSteps, SendError,
-    SignalError, SignalOrStartError, SignalReceived, StepEndHookInput, StepEndKind, StepError,
-    Task, TaskCancelRefusal, UnblockRefusal, ValueReadError, VersionMoveRefusal, WorkflowContext,
-    WorkflowResult, WorkflowRunRef,
+    AllOf, AnyOf, Attempt, AttemptPublishError, CancelScope, ChangeOf, ChangeOfAfterError,
+    ChangeOfEndError, ChangeOfReplyError, ChangeOfStateError, ChildAtParentEnd, ChildError,
+    CommandNotAllowedInState, DatabaseStepTask, DurableFunction, EndHook, EndRequest, FirstOf1,
+    FirstOf2, FirstOf3, FirstOf4, FirstOf5, FirstOf6, FirstOf7, FirstOf8, Graph, GraphBuilder,
+    GraphEnd, Join, KeyedRecordedCallError, KeyedSendError, NoWaitCommandError, NodeOutcome, Once,
+    OutputWriteError, QuarantineId, QuorumOf, ReadRefusal, RecordedCallError, RecordedCommandError,
+    RecordedReadRefusal, RecordedSignalError, RecordedSignalOrStartError, RepeatError,
+    RequestEndRefusal, RunEnd, RunEndHookInput, RunEndKind, RunningSteps, SendError, SignalError,
+    SignalOrStartError, SignalReceived, StepEndHookInput, StepEndKind, StepError, Task,
+    TaskCancelRefusal, UnblockRefusal, ValueReadError, VersionMoveRefusal, WorkflowContext,
+    WorkflowResult, WorkflowRunRef, outcomes_of, values_of,
 };
 
 use crate::fixtures::*;
@@ -278,6 +278,21 @@ pub async fn workflow_calls(
             .await,
     );
     let first = ctx.start_step(Charge::call(order.clone())).await;
+    let many = ctx
+        .start_steps(vec![
+            Charge::call(order.clone()),
+            Charge::call(order.clone()),
+        ])
+        .await;
+    let hooks = vec![EndHook::task(ChargeStepEnded::definition(), None)];
+    let hooked = ctx
+        .start_steps_with_end_hooks(vec![(Charge::call(order.clone()), hooks)])
+        .await;
+    ctx.wait_all_list(many)
+        .await
+        .into_iter()
+        .for_each(step_ended);
+    ctx.stop_steps_list(hooked).await;
     step_ended(
         ctx.run_inline_step(Charge::inline_call(order.clone()))
             .await,

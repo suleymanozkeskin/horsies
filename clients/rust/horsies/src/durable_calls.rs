@@ -13,12 +13,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
-    ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer, ContextReply,
-    DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
+    BATCH_ITEM_MAXIMUM, ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer,
+    ContextReply, DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
-    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
-    InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
-    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
+    DurableSleepRequest, DurableStepOutcome, DurableTaskBatch, DurableTaskBatchItem,
+    DurableTaskRequest, GraphTimerTarget, InlineStepCall as CoreInlineStepCall, InlineStepConfig,
+    InvalidDurableCall, NewSegmentError, QuarantineDetail, RecordBegun, RecordComputed,
+    UnreadableRecord, render_quarantine_detail,
 };
 use horsies_core::host::{OtherMembers, WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -39,7 +40,8 @@ use uuid::Uuid;
 
 use crate::code_sets::*;
 use crate::context::{
-    ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput, WaitMemberKind,
+    CallWithEndHooks, ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput,
+    WaitMemberKind,
 };
 use crate::context_answers::{wait_all_answer, wait_first_answer};
 use crate::definitions::{
@@ -699,6 +701,79 @@ pub(crate) async fn start_step<In: Value, T: Value, E: HorsiesError>(
         .answer(CallName::Send, inner.handle.start_step(request).await)
         .await;
     Pending::of_core(handle, decode_step_end::<T, E, StepEndReason>)
+}
+
+/// The items of the core for `calls`, each with its end hooks.
+///
+/// Errors: the first call that a check refuses, or that is a call of another task than the first one. The detail names
+/// its index. Pure.
+fn step_batch_items<In: Value, T, E>(
+    inner: &DurableInner,
+    calls: Vec<CallWithEndHooks<In, T, E>>,
+    task_name: &str,
+) -> Result<Vec<DurableTaskBatchItem>, InvalidCall> {
+    let mut items = Vec::with_capacity(calls.len());
+    for (index, (call, hooks)) in calls.into_iter().enumerate() {
+        if call.task_name() != task_name {
+            return Err(crate::wire::invalid_call(
+                CallName::Send,
+                InvalidCallCode::BatchItemOfAnotherDefinition,
+                "calls",
+                format!(
+                    "call {index} is of the task {}, and the first one is of {task_name}",
+                    call.task_name()
+                ),
+            ));
+        }
+        let request =
+            build_task_step_request(inner, &call, hooks).map_err(|invalid| InvalidCall {
+                detail: format!("call {index}: {}", invalid.detail),
+                ..invalid
+            })?;
+        items.push(DurableTaskBatchItem {
+            plain_input: request.plain_input,
+            priority_override: request.priority_override,
+            limit_key_json: request.limit_key_json,
+            end_hooks: request.end_hooks,
+            deadline: request.deadline,
+        });
+    }
+    Ok(items)
+}
+
+/// Starts a queued step for each of `calls` and gives their [`Pending`] in the same order. Every call is encoded before the
+/// first one starts, so a call that a check refuses is a defect that starts no step. A list that the core refuses (empty,
+/// or too long) goes to it as it is.
+pub(crate) async fn start_steps<In: Value, T: Value, E: HorsiesError>(
+    inner: &DurableInner,
+    calls: Vec<CallWithEndHooks<In, T, E>>,
+) -> Vec<Pending<Result<T, StepError<E>>>> {
+    let task_name = calls
+        .first()
+        .map_or_else(String::new, |(call, _)| call.task_name().to_owned());
+    let mut rest = step_batch_items(inner, calls, &task_name)
+        .unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
+    let mut pending = Vec::with_capacity(rest.len());
+    loop {
+        let after = rest.split_off(rest.len().min(BATCH_ITEM_MAXIMUM));
+        let batch = DurableTaskBatch {
+            task_name: task_name.clone(),
+            items: rest,
+            items_after: after.len(),
+        };
+        let handles = inner
+            .answer(CallName::Send, inner.handle.start_steps(batch).await)
+            .await;
+        pending.extend(
+            handles
+                .into_iter()
+                .map(|handle| Pending::of_core(handle, decode_step_end::<T, E, StepEndReason>)),
+        );
+        if after.is_empty() {
+            return pending;
+        }
+        rest = after;
+    }
 }
 
 pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
