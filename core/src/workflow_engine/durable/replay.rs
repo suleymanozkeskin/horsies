@@ -204,10 +204,10 @@ pub struct RecordedStepOutcomeRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutcomeSignal {
     /// Read together with the outcome row, in the statement that loads the
-    /// record of the segment.
+    /// record of the segment, or by the write that took it from the buffer.
     Read(Box<StoredSignal>),
-    /// Only its sequence is known: a wait took it from the buffer in this
-    /// wake-up, or the load found no signal row of this sequence.
+    /// Only its sequence is known: the load found no signal row of this sequence, so
+    /// the record is unreadable.
     Named { signal_seq: i64 },
 }
 
