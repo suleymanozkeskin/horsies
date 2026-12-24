@@ -153,7 +153,7 @@ CASES: Final = (
     Case('tasks', Kind.NOTICE_DRAIN, 1, 'the end of the attempt owes the notice of its waiter'),
     Case('queued_steps', Kind.NOTICE_DRAIN, 2, 'the start of the step and the end of its attempt each owe a notice'),
     Case('children', Kind.NOTICE_DRAIN, 2, 'the start of the child and its end each owe a notice'),
-    Case('signals', Kind.NOTICE_DRAIN, 0, 'the reply to a caller owes no notice, and the caller sends the notice of its signal'),
+    Case('signals', Kind.NOTICE_DRAIN, 1, 'the reply owes the notice of its waiter, and the caller sends the notice of its signal'),
     Case('signals', Kind.CLAIM_ROUND, 0, 'the run keeps its claim while it waits for a signal'),
     Case('signals', Kind.WAKE_UP_BEGIN, 0, 'a signal in the linger time goes on in the same wake-up'),
     Case('signals', Kind.SIGNAL_READ, 0, 'the load of the record reads every received signal of the segment'),
