@@ -217,7 +217,7 @@ pub fn report_of(summary: SummaryIn) -> BatchReport {
             }
             NodeOutcome::NotCompleted(not_completed) => {
                 let code = match not_completed.reason {
-                    NodeEndReason::SystemFailure(reason) => reason.code.text(),
+                    NodeEndReason::BuiltInFailure(reason) => reason.code.text(),
                     NodeEndReason::FailedOutcomeReturned(reason) => {
                         horsies::Reason::code(&reason).text()
                     }

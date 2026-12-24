@@ -344,5 +344,5 @@ async def test_dat_01_a_task_result_over_the_registered_limit_fails_as_result_to
         assert isinstance(sent, horsies.Sent), sent
         ended = await app.wait(sent.run, max_wait=RUN_BOUND)
         assert isinstance(ended, horsies.NotCompleted), f'a result of {LIMIT + 1} stored bytes completed: {type(ended)}'
-        assert isinstance(ended.reason, horsies.SystemFailure), ended.reason
+        assert isinstance(ended.reason, horsies.BuiltInFailure), ended.reason
         assert ended.reason.code is horsies.BuiltInCode.RESULT_TOO_LARGE, ended.reason

@@ -114,7 +114,7 @@ try {
       case "FEED_EMPTY":
         position = read.position;
         break;
-      case "MAYBE_READ":
+      case "MAYBE_ACKNOWLEDGED":
         break;
       case "NOT_READ":
         throw new Error(`feed read refused: ${read.reason.code}`);
@@ -190,7 +190,7 @@ event: ended FAILED
 - `feed.read(name, { after, maxWait })` returns up to 1,000 events after `after`, or waits up to `maxWait` for the first one. The call acknowledges every event up to `after`.
 - A `FEED_WINDOW` holds `events` and `lastPosition`. Each item has `event`, `position` and `at`. Save `lastPosition` or the `position` of an item, and pass it as `after` in the next read.
 - A `FEED_EMPTY` holds the `position` to pass in the next read.
-- A `MAYBE_READ` means that the acknowledgment may have happened and no events came back. The same call again is safe.
+- A `MAYBE_ACKNOWLEDGED` means that the acknowledgment may have happened and no events came back. The same call again is safe.
 - A `NOT_READ` has a `reason`. The reason `FEED_GAP` means that the reader was behind by more than its `maxLag` and the feed dropped events. The reason `FEED_READER_NOT_REGISTERED` means that the reader was removed.
 - `feed.unregister(name)` removes the reader. Remove a reader that is not in use: the feed keeps the events of every registered reader up to its `maxLag`.
 

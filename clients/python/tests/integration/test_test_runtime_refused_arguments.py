@@ -25,7 +25,7 @@ def _code_and_field[Value](
     answer: horsies.Ok[Value]
     | horsies.Err[
         horsies.InvalidConfig
-        | horsies.StepLimitReached
+        | horsies.ItemLimitReached
         | horsies.InvalidCall[horsies.InvalidCallCode]
         | horsies.DeployError[horsies.DeployCode]
         | horsies.TransientError[horsies.TransientCode]
@@ -39,10 +39,10 @@ def _code_and_field[Value](
 @pytest.mark.asyncio
 async def test_a_step_count_out_of_its_range_is_the_refusal_of_run_until_idle(db_url: str) -> None:
     async with await open_runtime(DEFINITIONS, db_url) as runtime:
-        for max_steps in (-1, 0, 1_000_001, 2**64):
-            answer = await runtime.run_until_idle(max_steps=max_steps)
-            assert _code_and_field(answer) == (horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, 'max_steps'), max_steps
-        assert isinstance(await runtime.run_until_idle(max_steps=1_000_000), horsies.Ok)
+        for max_items in (-1, 0, 1_000_001, 2**64):
+            answer = await runtime.run_until_idle(max_items=max_items)
+            assert _code_and_field(answer) == (horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, 'max_items'), max_items
+        assert isinstance(await runtime.run_until_idle(max_items=1_000_000), horsies.Ok)
 
 
 @pytest.mark.integration

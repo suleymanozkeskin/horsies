@@ -2433,24 +2433,6 @@
       ]
     },
     {
-      "name": "code_BuiltInCode_ASYNC_CONTEXT",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "ASYNC_CONTEXT"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
       "name": "code_BuiltInCode_ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
       "wire": [
         "FeedNotice",
@@ -2595,78 +2577,6 @@
       ]
     },
     {
-      "name": "code_BuiltInCode_CHILD_GRAPH_DEPTH_LIMIT_REACHED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "CHILD_GRAPH_DEPTH_LIMIT_REACHED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_CHILD_GRAPH_LOAD_FAILED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "CHILD_GRAPH_LOAD_FAILED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_CHILD_RUN_FAILED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "CHILD_RUN_FAILED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_DATABASE_ERROR",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "DATABASE_ERROR"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
       "name": "code_BuiltInCode_FAILED_OUTCOME_RETURNED",
       "wire": [
         "FeedNotice",
@@ -2679,24 +2589,6 @@
             [
               "BuiltIn",
               "FAILED_OUTCOME_RETURNED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_GRAPH_CONTEXT_MISSING_ID",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "GRAPH_CONTEXT_MISSING_ID"
             ]
           ]
         ]
@@ -2739,24 +2631,6 @@
       ]
     },
     {
-      "name": "code_BuiltInCode_INVALID_INPUT",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "INVALID_INPUT"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
       "name": "code_BuiltInCode_NEIGHBOUR_BLOCKED_LOOP",
       "wire": [
         "FeedNotice",
@@ -2787,114 +2661,6 @@
             [
               "BuiltIn",
               "NEIGHBOUR_STUCK"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_NODE_NOT_FOUND",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "NODE_NOT_FOUND"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_NODE_NOT_IN_CONTEXT",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "NODE_NOT_IN_CONTEXT"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_NO_TYPE_AVAILABLE",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "NO_TYPE_AVAILABLE"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RESULT_DESERIALIZATION_ERROR",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RESULT_DESERIALIZATION_ERROR"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RESULT_NOT_AVAILABLE",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RESULT_NOT_AVAILABLE"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RESULT_NOT_READY",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RESULT_NOT_READY"
             ]
           ]
         ]
@@ -2955,78 +2721,6 @@
       ]
     },
     {
-      "name": "code_BuiltInCode_RUN_CANCELLED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_CANCELLED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RUN_ENQUEUE_FAILED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_ENQUEUE_FAILED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RUN_EXPIRED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_EXPIRED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RUN_FAILED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_FAILED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
       "name": "code_BuiltInCode_RUN_LIMIT_FULL",
       "wire": [
         "FeedNotice",
@@ -3045,96 +2739,6 @@
       ]
     },
     {
-      "name": "code_BuiltInCode_RUN_NOT_FOUND",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_NOT_FOUND"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RUN_OUTPUT_SKIPPED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_OUTPUT_SKIPPED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RUN_RECOVERY_LIMIT_REACHED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_RECOVERY_LIMIT_REACHED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RUN_START_INCOMPLETE",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_START_INCOMPLETE"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_RUN_SUCCESS_CASE_NOT_MET",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "RUN_SUCCESS_CASE_NOT_MET"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
       "name": "code_BuiltInCode_SIGNAL_WAIT_TIMED_OUT",
       "wire": [
         "FeedNotice",
@@ -3147,24 +2751,6 @@
             [
               "BuiltIn",
               "SIGNAL_WAIT_TIMED_OUT"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_START_REFUSED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "START_REFUSED"
             ]
           ]
         ]
@@ -3243,24 +2829,6 @@
       ]
     },
     {
-      "name": "code_BuiltInCode_TASK_BLOCKED_LOOP",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "TASK_BLOCKED_LOOP"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
       "name": "code_BuiltInCode_TASK_CANCELLED",
       "wire": [
         "FeedNotice",
@@ -3273,60 +2841,6 @@
             [
               "BuiltIn",
               "TASK_CANCELLED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_TASK_EXCEPTION",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "TASK_EXCEPTION"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_TASK_EXPIRED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "TASK_EXPIRED"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_TASK_NOT_FOUND",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "TASK_NOT_FOUND"
             ]
           ]
         ]
@@ -3387,24 +2901,6 @@
       ]
     },
     {
-      "name": "code_BuiltInCode_UNKNOWN_CUSTOM_CODE",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "UNKNOWN_CUSTOM_CODE"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
       "name": "code_BuiltInCode_VALUE_TOO_LARGE_TO_PUBLISH",
       "wire": [
         "FeedNotice",
@@ -3435,60 +2931,6 @@
             [
               "BuiltIn",
               "VALUE_TOO_LARGE_TO_RECORD"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_WAIT_INSIDE_TASK",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "WAIT_INSIDE_TASK"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_WAIT_TIMEOUT",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "WAIT_TIMEOUT"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_WORKER_CRASHED",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "WORKER_CRASHED"
             ]
           ]
         ]

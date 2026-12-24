@@ -100,7 +100,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    result = await rt.run_until_idle(max_steps=500)
+    result = await rt.run_until_idle(max_items=500)
     assert isinstance(result, horsies.Ok), result
 
 
@@ -237,7 +237,7 @@ async def test_the_attempts_of_a_retried_task_are_listed_in_attempt_order_while_
         assert isinstance(sent, horsies.Sent), sent
         while_waiting = await rt.app.attempts(sent.run)
         for _ in range(20):
-            stepped = await rt.step()
+            stepped = await rt.run_next()
             assert isinstance(stepped, horsies.Ok), stepped
             while_waiting = await rt.app.attempts(sent.run)
             if isinstance(while_waiting, horsies.Found) and while_waiting.value:

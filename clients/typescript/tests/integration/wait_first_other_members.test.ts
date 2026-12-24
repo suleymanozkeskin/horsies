@@ -79,12 +79,12 @@ describe("the members of waitFirst that did not come first", () => {
         try {
           const { run } = assertOk(await rt.app.start(race, { childOnly, others }));
 
-          assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+          assertOk(await rt.runUntilIdle({ maxItems: 500 }));
 
           // The time bound of the wait, and the one second after it.
           for (let step = 0; step < 2; step += 1) {
             assertOk(await rt.clock.advance(Duration.seconds(601)));
-            assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+            assertOk(await rt.runUntilIdle({ maxItems: 500 }));
           }
 
           const ended = assertOk(await rt.app.wait(run, { maxWait: Duration.seconds(5) }));

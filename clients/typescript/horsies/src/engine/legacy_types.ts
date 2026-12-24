@@ -7,7 +7,7 @@
 // - `{ kind: "OK", value }` holds a success value. Every outcome has a `kind`, so one exhaustive
 //   `switch (result.kind)` handles a result in one level.
 // - Every other outcome is a flat object with a `kind`: a declared error (its code is its kind), a run
-//   end of horsies (`"SYSTEM_FAILURE"`, `"CANCELLED"`, ...), an answer that is not a success (for example
+//   end of horsies (`"BUILT_IN_FAILURE"`, `"CANCELLED"`, ...), an answer that is not a success (for example
 //   `"NOT_PUBLISHED_YET"`), or a refusal.
 // - A refusal has a static `retry` literal. Three infrastructure kinds hold database, deployment, and boundary-check
 //   causes (`"TRANSIENT_ERROR"`, `"DEPLOY_ERROR"`, `"INVALID_CALL"`), with the specific cause in `code`. Every other
@@ -141,11 +141,11 @@ import type {
   JsonValue,
   Started,
   StepEndHookInput,
-  StepLimitReached,
+  ItemLimitReached,
   StepNotInGraph,
   StepNotRecordedYet,
   StepOutcome,
-  SystemFailure,
+  BuiltInFailure,
   TaskDefinition,
   TaskImplementation,
   TaskResult,
@@ -258,7 +258,7 @@ export type Refusal =
   | TaskRunIsStepOfWorkflowRun
   | SignalDedupKeyConflict
   | ScheduleNameTaken
-  | StepLimitReached
+  | ItemLimitReached
   | RerunSourceIsChild
   | TokenOfAnotherRun
   | WaitTargetRunsInsideWakeUp
@@ -711,12 +711,12 @@ export type StartResult<R> =
 export type CommandResult<A, R> = Ok<A> | RunAlreadyEnded | R | OutcomeUnknown<A, RunAlreadyEnded | R> | ReadRefusal;
 
 /** How a workflow run ended: the outcome of a child run, and the end that a run end hook gets. */
-export type RunEnd<O, E> = Ok<O> | Declared<E> | SystemFailure | Cancelled | DeadlinePassed | EndJoinNotMet;
+export type RunEnd<O, E> = Ok<O> | Declared<E> | BuiltInFailure | Cancelled | DeadlinePassed | EndJoinNotMet;
 
 export type TaskWaitResult<O, E> =
   | Ok<O>
   | Declared<E>
-  | SystemFailure
+  | BuiltInFailure
   | Cancelled
   | DeadlinePassed
   | WaitTimedOut<TaskRunStateCode>
@@ -726,7 +726,7 @@ export type TaskWaitResult<O, E> =
 export type WorkflowWaitResult<O, E> =
   | Ok<O>
   | Declared<E>
-  | SystemFailure
+  | BuiltInFailure
   | Cancelled
   | DeadlinePassed
   | EndJoinNotMet

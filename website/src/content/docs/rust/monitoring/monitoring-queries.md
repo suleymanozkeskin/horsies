@@ -107,8 +107,8 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
     let registered = app.feed().register("audit", FeedStart::Oldest, Duration::from_secs(6 * 3_600)).await;
     let start = match registered {
         RegisterOutcome::ReaderRegistered { position } | RegisterOutcome::ReaderAlreadyRegistered { position } => position,
-        RegisterOutcome::NotRegistered(reason) => return Err(format!("not registered: {}", reason.code())),
-        RegisterOutcome::MaybeRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
+        RegisterOutcome::ReaderNotRegistered(reason) => return Err(format!("not registered: {}", reason.code())),
+        RegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
     };
     let current = after.unwrap_or(start);
     match app.feed().read("audit", &current, Duration::from_secs(1)).await {
@@ -122,7 +122,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
         }
         FeedReadOutcome::FeedEmpty { position } => Ok(position),
         FeedReadOutcome::NotRead(reason) => Err(format!("feed read failed: {}", reason.code())),
-        FeedReadOutcome::MaybeRead(maybe) => Err(format!("feed read not confirmed, read again: {}", maybe.reason)),
+        FeedReadOutcome::MaybeAcknowledged(maybe) => Err(format!("feed read not confirmed, read again: {}", maybe.reason)),
     }
 }
 ```

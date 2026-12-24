@@ -20,7 +20,7 @@ from horsies import (
     Once,
     Sent,
     StillOpen,
-    SystemFailure,
+    BuiltInFailure,
     TaskRunRef,
 )
 
@@ -68,7 +68,7 @@ async def wait_for_report(app: AsyncHorsies, run: ReportRun) -> None:
             print(f"report ready: {report.download_url}")
         case SourceUnavailable(source_code=source_code):
             raise SystemExit(f"report failed: SOURCE_UNAVAILABLE ({source_code})")
-        case NotCompleted(SystemFailure(code=code, detail=detail)):
+        case NotCompleted(BuiltInFailure(code=code, detail=detail)):
             raise SystemExit(f"report failed ({code}): {detail}")
         case StillOpen(state):
             raise SystemExit(f"wait timed out for {run.id.to_text()}; state={state}")

@@ -426,7 +426,7 @@ def program() -> Program:
         ):
             case horsies.Completed(done):
                 return horsies.Ok(done)
-            case horsies.NotCompleted(horsies.SystemFailure() as stopped):
+            case horsies.NotCompleted(horsies.BuiltInFailure() as stopped):
                 return horsies.Ok(Done(label=stopped.code.value))
             case horsies.NotCompleted() as failure:
                 return failure

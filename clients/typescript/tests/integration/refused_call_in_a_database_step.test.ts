@@ -198,7 +198,7 @@ describe("a failure in the transaction of a database step", () => {
       await withRuntime(async (rt, pg) => {
         const { run } = assertKind(await rt.app.start(flow, { first, after: "DECLARED_ERROR" }), "STARTED");
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
         const ended = assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "COMPLETED");
 
@@ -211,7 +211,7 @@ describe("a failure in the transaction of a database step", () => {
       await withRuntime(async (rt, pg) => {
         const { run } = assertKind(await rt.app.start(flow, { first, after: "RETURN" }), "STARTED");
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
         const ended = assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "COMPLETED");
 
@@ -225,7 +225,7 @@ describe("a failure in the transaction of a database step", () => {
     await withRuntime(async (rt, pg) => {
       const { run } = assertKind(await rt.app.start(hurriedFlow, null), "STARTED");
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       const ended = assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "COMPLETED");
 

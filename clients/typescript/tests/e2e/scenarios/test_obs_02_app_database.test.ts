@@ -74,8 +74,8 @@ test("obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app_da
 
       const checked = await app.ops.checkLive();
 
-      assert.equal(checked.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(checked));
-      const problems = checked.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? checked.problems : [];
+      assert.equal(checked.kind, "LIVE_CHECK_REPORT", JSON.stringify(checked));
+      const problems = checked.kind === "LIVE_CHECK_REPORT" ? [...checked.problems, ...checked.findings] : [];
       const sameProblems = problems.filter((problem) => problem.code === "APP_DATABASE_IS_HORSIES_DATABASE");
 
       // guarantee: O03p
@@ -177,9 +177,9 @@ test("obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_databas
 
       assert.equal(outbox[0]?.present, false);
 
-      const checked = ofKind(await app.ops.checkLive(), "LIVE_CHECK_FOUND_PROBLEMS", "check_live");
+      const checked = ofKind(await app.ops.checkLive(), "LIVE_CHECK_REPORT", "check_live");
 
-      const same = checked.problems
+      const same = [...checked.problems, ...checked.findings]
         .filter((problem) => problem.code === "APP_DATABASE_IS_HORSIES_DATABASE")
         .map((problem) => problem.subject.text);
 

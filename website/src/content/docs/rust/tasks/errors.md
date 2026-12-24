@@ -69,7 +69,7 @@ Built-in codes are the variants of `BuiltInCode`; the full code catalog is `Reas
 A read or a wait gives `Result<answer, reason>` or a reason set:
 
 - `WaitError::Failed(error)` holds the declared error of the task.
-- `WaitError::NotCompleted(failure)` holds a `TaskRunEndReason`: `SystemFailure(failed)`, `FailedOutcomeReturned(returned)`, `Cancelled(cancelled)` or `DeadlinePassed(passed)`.
+- `WaitError::NotCompleted(failure)` holds a `TaskRunEndReason`: `BuiltInFailure(failed)`, `FailedOutcomeReturned(returned)`, `Cancelled(cancelled)` or `DeadlinePassed(passed)`.
 - `WaitError::NotRead(reason)` holds the read failure.
 - Other reads return their reason type, such as `ReadReason` or `ValueReadReason`. A reason set is a closed enum; a `match` on it has no wildcard, so a new variant fails the build.
 

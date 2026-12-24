@@ -57,7 +57,7 @@ function refusal(what: string, reason: Reason): ExitOutcome {
 /** Says how an order run ended with no output. */
 function endMessage(reason: WorkflowRunEndReason): string {
   switch (reason.kind) {
-    case "SYSTEM_FAILURE":
+    case "BUILT_IN_FAILURE":
       return `order system failure (${reason.code}): ${reason.detail}`;
     case "CANCELLED":
       return `order cancelled (${reason.code})`;

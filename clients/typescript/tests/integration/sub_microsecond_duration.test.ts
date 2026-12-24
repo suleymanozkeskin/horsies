@@ -133,7 +133,7 @@ describe("a length with a part below one microsecond, in the other call families
     await withRuntime("fraction_ctx", async (rt) => {
       const started = assertOk(await rt.app.start(sender, { tag: "x" }));
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       const out = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 
@@ -154,9 +154,9 @@ describe("a length with a part below one microsecond, in the other call families
         deadlineAfter: FRACTION,
       });
 
-      assert.equal(created.kind, "NOT_CREATED");
+      assert.equal(created.kind, "SCHEDULE_NOT_CREATED");
 
-      if (created.kind === "NOT_CREATED") {
+      if (created.kind === "SCHEDULE_NOT_CREATED") {
         assert.equal(created.reason.kind, "INVALID_CALL");
         assert.equal(created.reason.field, "deadlineAfter");
       }
@@ -171,9 +171,9 @@ describe("a length with a part below one microsecond, in the other call families
 
       const registered = await rt.app.feed.register("r", { start: position.value, maxLag: FRACTION });
 
-      assert.equal(registered.kind, "NOT_REGISTERED");
+      assert.equal(registered.kind, "READER_NOT_REGISTERED");
 
-      if (registered.kind === "NOT_REGISTERED") {
+      if (registered.kind === "READER_NOT_REGISTERED") {
         assert.equal(registered.reason.kind, "INVALID_CALL");
         assert.equal(registered.reason.field, "maxLag");
       }

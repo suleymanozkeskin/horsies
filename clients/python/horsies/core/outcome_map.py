@@ -15,22 +15,22 @@ from horsies._outcomes import (
     MaybeApplied,
     MaybeBatchSent,
     MaybeBatchStarted,
-    MaybeCreated,
+    MaybeScheduleCreated,
     MaybeFired,
-    MaybeRead,
-    MaybeRegistered,
-    MaybeRemoved,
+    MaybeAcknowledged,
+    MaybeReaderRegistered,
+    MaybeReaderRemoved,
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
     MaybeSignaledOrStarted,
     MaybeStarted,
     NotApplied,
-    NotCreated,
+    ScheduleNotCreated,
     NotFired,
     NotRead,
-    NotRegistered,
-    NotRemoved,
+    ReaderNotRegistered,
+    ReaderNotRemoved,
     NotRerun,
     NotSent,
     NotSignaled,
@@ -80,15 +80,15 @@ type ReasonDecoder[R: Reason] = Callable[[Reason], R]
 
 type NotWrittenOutcome[R: Reason] = (
     NotSent[R] | NotStarted[R] | NotSignaled[R] | NotSignaledOrStarted[R] | NotRerun[R] | NotApplied[R]
-    | NotCreated[R] | NotFired[R] | NotRegistered[R] | NotRemoved[R]
+    | ScheduleNotCreated[R] | NotFired[R] | ReaderNotRegistered[R] | ReaderNotRemoved[R]
 )
 
 type MaybeWrittenOutcome = (
     MaybeSent[AnyTaskRunRef, MaybeReason] | MaybeBatchSent[AnyTaskRunRef, MaybeReason]
     | MaybeStarted[AnyWorkflowRunRef, MaybeReason] | MaybeBatchStarted[AnyWorkflowRunRef, MaybeReason]
     | MaybeSignaled[SignalSent, MaybeReason] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, MaybeReason]
-    | MaybeRerun[AnyRunRef, MaybeReason] | MaybeApplied | MaybeCreated | MaybeFired | MaybeRegistered | MaybeRemoved
-    | MaybeRead
+    | MaybeRerun[AnyRunRef, MaybeReason] | MaybeApplied | MaybeScheduleCreated | MaybeFired | MaybeReaderRegistered | MaybeReaderRemoved
+    | MaybeAcknowledged
 )
 
 type FailedWriteOutcome[R: Reason] = (
@@ -155,13 +155,13 @@ def not_written[R: Reason](
         case WriteVerb.APPLY:
             return NotApplied(narrowed)
         case WriteVerb.CREATE_SCHEDULE:
-            return NotCreated(narrowed)
+            return ScheduleNotCreated(narrowed)
         case WriteVerb.FIRE_SCHEDULE:
             return NotFired(narrowed)
         case WriteVerb.REGISTER_READER:
-            return NotRegistered(narrowed)
+            return ReaderNotRegistered(narrowed)
         case WriteVerb.REMOVE:
-            return NotRemoved(narrowed)
+            return ReaderNotRemoved(narrowed)
         case WriteVerb.FEED_READ:
             raise HorsiesDefect('not_written', 'feed.read gives NotRead, which the caller builds')
 
@@ -225,15 +225,15 @@ def maybe_written[R: Reason](
         case WriteVerb.APPLY:
             return MaybeApplied(_reads_the_state_only(reason, verb))
         case WriteVerb.CREATE_SCHEDULE:
-            return MaybeCreated(_reads_the_state_only(reason, verb))
+            return MaybeScheduleCreated(_reads_the_state_only(reason, verb))
         case WriteVerb.FIRE_SCHEDULE:
             return MaybeFired(_reads_the_state_only(reason, verb))
         case WriteVerb.REGISTER_READER:
-            return MaybeRegistered(_same_call_only(reason, verb))
+            return MaybeReaderRegistered(_same_call_only(reason, verb))
         case WriteVerb.REMOVE:
-            return MaybeRemoved(_same_call_only(reason, verb))
+            return MaybeReaderRemoved(_same_call_only(reason, verb))
         case WriteVerb.FEED_READ:
-            return MaybeRead(_same_call_only(reason, verb))
+            return MaybeAcknowledged(_same_call_only(reason, verb))
 
 
 def _lost_run_refs(refs_of: RefsOf | None, run_ids: RunIds, verb: WriteVerb) -> tuple[AnyRunRef, ...]:

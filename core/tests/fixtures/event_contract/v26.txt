@@ -108,38 +108,11 @@ variants WorkflowRunNotice
   VersionMoved(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: WholeNumber(0..=65535))
   VersionMoveRefused(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: WholeNumber(0..=65535), detail: Text(512))
 
-variants OptionalItem
-  Absent
-  Present(value: WholeNumber(0..=4294967295))
-
-choice HeldCallVerbNotice: SEND | SEND_BATCH | START | START_BATCH | SIGNAL | SIGNAL_OR_START | RERUN
-
-variants HeldCallRunNotice
-  Run(run: RunRefNotice)
-  RunsOfBatch
-  NotReadable
-
-variants HeldCallDefinitionNotice
-  Task(name: Text(255))
-  Workflow(name: Text(255), version: WholeNumber(0..=65535))
-  WorkflowOfAnyVersion(name: Text(255))
-  NotRegistered(name: Text(255))
-  NotNamed
-  NotReadable
-
-choice HeldCallReasonNotice: KEY_CONFLICT | RUN_LIMIT_FULL | ID_RANGE_CLOSED | VALUE_ERASED | RERUN_REFUSED_SOURCE_COMPLETED | RERUN_REFUSED_SOURCE_NOT_ENDED | RERUN_SOURCE_IS_CHILD | RUN_NOT_FOUND | RUN_DROPPED_BY_RETENTION | RUN_NOT_FOUND_MAY_STILL_COMMIT | RUN_OF_ANOTHER_DEFINITION | RUN_ALREADY_ENDED | SIGNAL_REFUSED_WORKFLOW_RUN_ENDING | SIGNAL_BUFFER_FULL | SIGNAL_DEDUP_KEY_CONFLICT | KEY_RUN_ENDING | KEY_RUN_ENDED_INSIDE_WINDOW | KEY_RUN_ENDED_KEY_KEPT_FOREVER | RUN_ID_TAKEN | CALL_NOT_READABLE
-
-variants HeldCallRefusalNotice
-  Reason(code: HeldCallReasonNotice)
-  Deploy(code: Codes(DeployCode))
-  InvalidCall(code: Codes(InvalidCallCode))
-
 variants FeedEventNotice
   TaskRun(event: TaskRunNotice)
   WorkflowRun(event: WorkflowRunNotice)
   ChildProcessIncident(incident_id: WholeNumber(-9223372036854775808..=9223372036854775807), at: Time, execution_mode: IncidentModeNotice, exit_kind: Codes(ChildProcessExitKind), worker_id: WholeNumber(-2147483648..=2147483647), exit_value: OptionalCount, suspect_count: WholeNumber(0..=65535), suspects: IncidentSuspectsNotice)
   ScheduleFireRefused(schedule: Text(255), fire_time: Time, code: FireRefusalNotice, refused_at: Time, skipped_before: WholeNumber(0..=4294967295))
-  HeldCallRefused(call: Uuid, verb: HeldCallVerbNotice, run: HeldCallRunNotice, definition: HeldCallDefinitionNotice, item: OptionalItem, refusal: HeldCallRefusalNotice, refused_at: Time)
 
 codes ChildProcessExitKind: ChildProcessExitKind
 
@@ -164,7 +137,3 @@ codes WorkflowRunStateCode: WorkflowRunStateCode
 codes QuarantineReason: QuarantineReason
 
 codes WorkflowCommand: WorkflowCommand
-
-codes DeployCode: DeployCode
-
-codes InvalidCallCode: InvalidCallCode

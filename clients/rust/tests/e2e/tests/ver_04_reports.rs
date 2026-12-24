@@ -244,7 +244,7 @@ async fn scenario(mode: Mode) {
         .await
         .expect("check_live of the no-report build");
     assert!(
-        matches!(&checked, LiveCheckAnswer::LiveCheckFoundProblems { .. }),
+        matches!(&checked, LiveCheckAnswer::LiveCheckReport { .. }),
         "{checked:?}"
     );
     let unbuilt = program_problem_rows(&checked);

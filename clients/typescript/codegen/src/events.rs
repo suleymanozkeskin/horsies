@@ -1,5 +1,5 @@
 //! Renders `src/_catalog/events.ts` from `horsies_core::events::EVENT_CONTRACT`
-//! (contract 26): `EVENT_CONTRACT_VERSION`, closed value types, flat event
+//! (event contract 27): `EVENT_CONTRACT_VERSION`, closed value types, flat event
 //! interfaces, `AnyEvent`, `EVENT_TYPES`, `EventDecodeError`, and `decodeEvent`.
 
 use std::collections::BTreeSet;

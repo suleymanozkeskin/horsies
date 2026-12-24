@@ -75,7 +75,7 @@ async def _start_hold(rt: TestRuntime, rental: RentalHoldInput) -> HoldRun:
 
 
 async def _run_idle(rt: TestRuntime) -> None:
-    match await rt.run_until_idle(max_steps=MAX_STEPS):
+    match await rt.run_until_idle(max_items=MAX_STEPS):
         case Ok():
             return
         case Err(refused):

@@ -115,18 +115,16 @@ fn main() -> ExitCode {
                     println!("ok: all validations passed");
                     ExitCode::SUCCESS
                 }
-                Ok(horsies::LiveCheckAnswer::LiveCheckFoundProblems { problems, .. }) => {
-                    let mut has_problem = false;
-                    for problem in &problems {
-                        if problem.severity == horsies::CheckSeverity::Problem {
-                            has_problem = true;
-                        }
+                Ok(horsies::LiveCheckAnswer::LiveCheckReport {
+                    problems, findings, ..
+                }) => {
+                    for problem in problems.iter().chain(&findings) {
                         eprintln!(
                             "{:?} [{:?}] {}: {}",
                             problem.severity, problem.code, problem.subject, problem.detail
                         );
                     }
-                    if has_problem {
+                    if !problems.is_empty() {
                         ExitCode::FAILURE
                     } else {
                         println!("ok: all validations passed");

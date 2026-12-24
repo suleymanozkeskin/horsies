@@ -517,7 +517,7 @@ export function program(): Program {
       case "COMPLETED":
         return ok(watched.value);
       case "NOT_COMPLETED":
-        return watched.reason.kind === "SYSTEM_FAILURE" ? ok({ label: watched.reason.code }) : watched;
+        return watched.reason.kind === "BUILT_IN_FAILURE" ? ok({ label: watched.reason.code }) : watched;
       default:
         throw new Error(`inline_flow ${value.label}: the watched step ended ${JSON.stringify(watched)}`);
     }

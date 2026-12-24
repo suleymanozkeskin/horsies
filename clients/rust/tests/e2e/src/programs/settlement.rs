@@ -100,7 +100,7 @@ pub fn describe_durable_child(
             format!("DECLARED ACCOUNT_FROZEN {reason}")
         }
         Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
-            horsies::DurableChildEndReason::SystemFailure(reason) => {
+            horsies::DurableChildEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
             horsies::DurableChildEndReason::FailedOutcomeReturned(reason) => {
@@ -123,7 +123,7 @@ pub fn describe_graph_child(
         Ok(_) => "COMPLETED".to_owned(),
         Err(StepError::Failed(never)) => match never {},
         Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
-            GraphChildEndReason::SystemFailure(reason) => {
+            GraphChildEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
             GraphChildEndReason::FailedOutcomeReturned(reason) => {

@@ -16,7 +16,7 @@ from ._codes import (
 from ._context import AsyncAttempt
 from ._definitions import DatabaseStepTask, Definitions, Error, Task
 from ._outcomes import Err, Ok, TaskResult
-from ._reasons import CallName, DeployError, InvalidCall, StepLimitReached, TransientError
+from ._reasons import CallName, DeployError, InvalidCall, ItemLimitReached, TransientError
 
 class CrashPoint(Enum):
     """The point of the engine where the next pass dies, as a process crash would."""
@@ -54,7 +54,7 @@ class TestClock:
     ) -> Ok[datetime] | Err[
         InvalidCall[TestClockAdvanceInvalid] | DeployError[TestClockAdvanceDeploy] | TransientError[TestClockAdvanceTransient]
     ]:
-        """Moves the clock by `by` (> 0) and gives the new UTC time; due timers fire at the next step."""
+        """Moves the clock by `by` (> 0) and gives the new UTC time; due timers fire at the next `run_next`."""
     async def now(self) -> Ok[datetime] | Err[DeployError[TestClockNowDeploy] | TransientError[TestClockNowTransient]]: ...
 
 @final
@@ -97,10 +97,10 @@ class TestRuntime:
         the app sees the Maybe outcome of the call (with `LostReply`). `lose_next_reply` loses one reply, which the
         in-call repair repairs, so the app sees the success. Naming `SERVE`, `PARSE` or `TEST_RUNTIME` is a test-setup
         defect."""
-    async def step(self) -> Ok[bool] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
+    async def run_next(self) -> Ok[bool] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
         """Runs one due item (an attempt, a wake-up, a timer, a schedule fire); `Ok(False)`: nothing was due."""
     async def lose_worker(self) -> Ok[None] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
-        """Loses the worker with its claims; the next step recovers as a new worker."""
+        """Loses the worker with its claims; the next `run_next` recovers as a new worker."""
     @overload
     def with_body[In, T, E: Error](
         self, task: Task[In, T, E],
@@ -115,9 +115,9 @@ class TestRuntime:
     ) -> None:
         """Replaces the body of a database step task in this runtime."""
     async def run_until_idle(
-        self, *, max_steps: int
+        self, *, max_items: int
     ) -> Ok[int] | Err[
-        StepLimitReached | InvalidCall[TestRunUntilIdleInvalid] | DeployError[TestRunUntilIdleDeploy]
+        ItemLimitReached | InvalidCall[TestRunUntilIdleInvalid] | DeployError[TestRunUntilIdleDeploy]
         | TransientError[TestRunUntilIdleTransient]
     ]:
-        """Runs every due item until idle (`max_steps` 1 to 1,000,000) and gives the number of steps."""
+        """Runs every due item until idle (`max_items` 1 to 1,000,000) and gives the number of items that ran."""

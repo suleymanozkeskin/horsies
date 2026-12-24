@@ -107,7 +107,7 @@ pub trait ReasonText {
 impl ReasonText for StepEndReason {
     fn reason_text(&self) -> String {
         match self {
-            StepEndReason::SystemFailure(reason) => reason.code.text().to_owned(),
+            StepEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
             StepEndReason::FailedOutcomeReturned(reason) => {
                 horsies::Reason::code(reason).text().to_owned()
             }
@@ -122,7 +122,7 @@ impl ReasonText for StepEndReason {
 impl ReasonText for horsies::NodeEndReason {
     fn reason_text(&self) -> String {
         match self {
-            horsies::NodeEndReason::SystemFailure(reason) => reason.code.text().to_owned(),
+            horsies::NodeEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
             horsies::NodeEndReason::FailedOutcomeReturned(reason) => {
                 horsies::Reason::code(reason).text().to_owned()
             }

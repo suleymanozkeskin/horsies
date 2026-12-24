@@ -68,7 +68,7 @@ async def test_the_run_lists_show_a_workflow_run_that_the_app_does_not_define(db
         durable = await rt.app.start(_other_durable, 1)
         graph = await rt.app.start(_other_graph, 2)
         assert isinstance(durable, horsies.Started) and isinstance(graph, horsies.Started), (durable, graph)
-        assert isinstance(await rt.run_until_idle(max_steps=500), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=500), horsies.Ok)
 
         operator = horsies.AsyncHorsies.create(_NO_WORKFLOW, database=horsies.Database(url=db_url))
         assert isinstance(operator, horsies.Ok), operator

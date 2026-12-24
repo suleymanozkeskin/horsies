@@ -1899,7 +1899,7 @@ function parseErrorData(dataBytes: Uint8Array | null): SchemaResult<unknown> {
 }
 
 /** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`
- * with a `SYSTEM_FAILURE` of the code. An error that the definition of the ref does not declare does not read. */
+ * with a `BUILT_IN_FAILURE` of the code. An error that the definition of the ref does not declare does not read. */
 export function decodeDeclaredOrSystemErrorOutcome(
   code: string,
   message: string | null,
@@ -1962,7 +1962,7 @@ function endedWithSystemFailure(
 ): unknown {
   // SAFETY: the core writes only catalog codes for a failure that is not declared, and FAILED_OUTCOME_RETURNED is read as a FailedOutcomeReturned reason.
   return notCompleted(
-    endReason("SYSTEM_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, detail, endedAt, call),
+    endReason("BUILT_IN_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, detail, endedAt, call),
     ledger,
   );
 }

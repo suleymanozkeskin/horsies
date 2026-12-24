@@ -4,7 +4,7 @@ Tasks:
 - `sr_echo(Label)` answers `Done`.
 - `sr_decline(Label)` returns the declared error `Declined`.
 - `sr_gated(Label)` records its start, waits at the gate `sr_gate:<label>` and answers `Done`.
-- `sr_raise_task(Label)` raises, so its step ends `SystemFailure(UNHANDLED_EXCEPTION)`.
+- `sr_raise_task(Label)` raises, so its step ends `BuiltInFailure(UNHANDLED_EXCEPTION)`.
 - `sr_cooperate(Label)` records its start and returns the stop request that its body sees.
 - `sr_thread_stuck(Label)` sleeps while holding a shared thread seat under a 1 s timeout.
 - `sr_thread_neighbour(Label)` sleeps for the same time beside a stuck task under a long timeout.

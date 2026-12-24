@@ -306,7 +306,7 @@ describe("a lost call read back from its text", () => {
         return;
       }
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 200 }));
       rt.loseReplyUntilGiveUp("RERUN");
 
       const lost = await app.rerun(sent.run, { reason: "again" });
@@ -332,7 +332,7 @@ describe("a lost call read back from its text", () => {
 
       assert.ok(failed.kind === "SENT" && stopped.kind === "STARTED");
       assert.equal((await app.cancel(stopped.run, { runningSteps: "STOP_RUNNING_STEPS", reason: "a source to rerun" })).kind, "APPLIED");
-      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 200 }));
 
       const calls = [
         ["SEND", () => app.send(echo, { text: "a" })],

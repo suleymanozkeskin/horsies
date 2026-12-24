@@ -185,6 +185,13 @@ export const neg43 = defineTask({
 // @ts-expect-error NEG 51: an exponential retry declares its jitter.
 export const neg51 = Retry.exponential({ maxAttempts: 2, base: Duration.seconds(1), maxDelay: Duration.seconds(5), on: [] });
 
+export const negCodeThatNothingWrites = Retry.fixed({
+  maxAttempts: 2,
+  delay: Duration.seconds(1),
+  // @ts-expect-error NEG removed code: a retry policy names only codes that horsies writes.
+  on: ["WORKER_CRASHED"],
+});
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Configuration: only the values that a user must decide are required
 // ---------------------------------------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 // Deterministic in-process test runtime backed by a real PostgreSQL test database.
 
 import { checkSubject, invalidConfig, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
-import { DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM } from "../_catalog/defaults.ts";
+import { DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_ITEMS_MAXIMUM, RUN_UNTIL_IDLE_ITEMS_MINIMUM } from "../_catalog/defaults.ts";
 import {
   decodeTestClockAdvanceAnswer,
   decodeTestClockNowAnswer,
@@ -61,7 +61,7 @@ import type {
   ReplayCouldNotTestReason,
   ReplayQuarantineGroup,
   ReplayReport,
-  StepLimitReached,
+  ItemLimitReached,
   TaskDefinition,
   TaskResult,
   TestClock,
@@ -327,15 +327,15 @@ function buildTestRuntimeInstance(
       unwrapSync("CoreTestRuntime.loseReplyUntilGiveUp", () => nativeRt.loseReplyUntilGiveUp(call));
     },
 
-    async step(): Promise<Ok<boolean> | Err<TestRunFaults>> {
+    async runNext(): Promise<Ok<boolean> | Err<TestRunFaults>> {
       const call = encodeTestStep();
 
-      const reply = await unwrapAsync("TestRuntime.step", () =>
+      const reply = await unwrapAsync("TestRuntime.runNext", () =>
         nativeRt.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
-        return errOfRefusal<TestRunFaults>(refusalFromWireMeta(reply.meta), "TestRuntime.step");
+        return errOfRefusal<TestRunFaults>(refusalFromWireMeta(reply.meta), "TestRuntime.runNext");
       }
 
       return ok(decodeTestStepAnswer(reply.meta, reply.values));
@@ -360,22 +360,22 @@ function buildTestRuntimeInstance(
     withBody,
 
     async runUntilIdle(options: {
-      readonly maxSteps: number;
-    }): Promise<Ok<number> | Err<StepLimitReached | TestRunUntilIdleFaults>> {
-      const refused = refusedCount(options.maxSteps, "maxSteps", RUN_UNTIL_IDLE_STEPS_MINIMUM, RUN_UNTIL_IDLE_STEPS_MAXIMUM);
+      readonly maxItems: number;
+    }): Promise<Ok<number> | Err<ItemLimitReached | TestRunUntilIdleFaults>> {
+      const refused = refusedCount(options.maxItems, "maxItems", RUN_UNTIL_IDLE_ITEMS_MINIMUM, RUN_UNTIL_IDLE_ITEMS_MAXIMUM);
 
       if (refused !== undefined) {
         return makeErr(refused, undefined, "TestRuntime.runUntilIdle");
       }
 
-      const call = encodeTestRunUntilIdle(options.maxSteps);
+      const call = encodeTestRunUntilIdle(options.maxItems);
 
       const reply = await unwrapAsync("TestRuntime.runUntilIdle", () =>
         nativeRt.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
-        return errOfRefusal<StepLimitReached | TestRunUntilIdleFaults>(
+        return errOfRefusal<ItemLimitReached | TestRunUntilIdleFaults>(
           refusalFromWireMeta(reply.meta),
           "TestRuntime.runUntilIdle",
         );

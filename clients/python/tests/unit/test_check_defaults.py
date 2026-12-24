@@ -195,7 +195,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
 
     assert (
         run_live_check(
-            horsies.LiveCheckFoundProblems(problems=(live_finding,), installation='inst-1', short_samples=())
+            horsies.LiveCheckReport(problems=(), findings=(live_finding,), installation='inst-1', short_samples=())
         )
         == 1
     )
@@ -212,7 +212,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
 
     assert (
         run_live_check(
-            horsies.LiveCheckFoundProblems(problems=(live_problem,), installation='inst-1', short_samples=())
+            horsies.LiveCheckReport(problems=(live_problem,), findings=(), installation='inst-1', short_samples=())
         )
         == 2
     )

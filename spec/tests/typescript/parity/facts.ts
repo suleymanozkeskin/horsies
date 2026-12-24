@@ -35,7 +35,7 @@ const PROBE = path.join(path.dirname(ENTRY), "__horsies_facts_probe__.ts");
 const ENTRY_SPECIFIER = `./${path.basename(ENTRY).replace(/\.d\.ts$|\.ts$/, "")}`;
 
 /** The reason classes whose code is one of several catalog members. */
-const CODED = new Set(["TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed"]);
+const CODED = new Set(["TransientError", "DeployError", "InvalidCall", "BuiltInFailure", "Cancelled", "DeadlinePassed"]);
 /** The catalogs and enums that the facts list by name. */
 const CATALOGS = [
   "TransientCode", "DeployCode", "CallerTransactionCode", "InvalidCallCode", "BuiltInCode", "WorkflowFailureCause",

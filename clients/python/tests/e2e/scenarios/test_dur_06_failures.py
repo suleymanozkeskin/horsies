@@ -191,7 +191,7 @@ async def test_dur_06_an_unhandled_maybe_outcome_in_a_step_body_ends_the_step_an
         assert isinstance(started, horsies.Started), started
         run = started.run
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
-        idle = await rt.run_until_idle(max_steps=500)
+        idle = await rt.run_until_idle(max_items=500)
         assert isinstance(idle, horsies.Ok), idle
         end = await app.wait(run, max_wait=timedelta(seconds=5))
         # guarantee: B07

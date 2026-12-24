@@ -583,7 +583,7 @@ promise = "An escaping exception quarantines with WORKFLOW_CODE_RAISED and keeps
 id = "D35p"
 area = "Durable functions"
 status = "planned"
-promise = "A step exception reaches the body as SystemFailure(UNHANDLED_EXCEPTION)."
+promise = "A step exception reaches the body as BuiltInFailure(UNHANDLED_EXCEPTION)."
 
 [[promises]]
 id = "D36p"
@@ -1367,7 +1367,7 @@ promise = "`Retention.forever()` keeps the terminal record forever (never droppe
 id = "K1"
 area = "Contracts and check"
 status = "released"
-promise = "A raised exception becomes SystemFailure(UNHANDLED_EXCEPTION)."
+promise = "A raised exception becomes BuiltInFailure(UNHANDLED_EXCEPTION)."
 
 [[promises]]
 id = "K2"

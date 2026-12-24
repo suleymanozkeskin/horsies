@@ -141,7 +141,6 @@ STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDecline
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
   `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
-- Do not name a code of 0.8 such as `WORKER_CRASHED`, `TASK_EXCEPTION` or `TASK_BLOCKED_LOOP`: `create` accepts it, and it never starts a retry. Name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` with `*PROCESS_LOSS_CODES`, `UNHANDLED_EXCEPTION` or `TASK_BLOCKED_EVENT_LOOP`.
 - `attempt.operation_key` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencing_token` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -285,7 +284,7 @@ These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemR
 ## Wait and read
 
 ```python
-from horsies import Cancelled, Completed, DeadlinePassed, FailedOutcomeReturned, NotCompleted, NotRead, StillOpen, SystemFailure, TaskRunRef
+from horsies import Cancelled, Completed, DeadlinePassed, FailedOutcomeReturned, NotCompleted, NotRead, StillOpen, BuiltInFailure, TaskRunRef
 
 
 async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receipt, CardDeclined]) -> str:
@@ -294,7 +293,7 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
             return receipt.receipt_id
         case CardDeclined(decline_code=code):
             return f'declined {code}'
-        case NotCompleted(SystemFailure(code=code)):
+        case NotCompleted(BuiltInFailure(code=code)):
             return f'horsies ended it: {code}'
         case NotCompleted(Cancelled(code=code)):
             return f'cancelled: {code}'
@@ -318,7 +317,7 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MaybeApplied`, `MaybeCreated` or `MaybeFired`.
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MaybeApplied`, `MaybeScheduleCreated` or `MaybeFired`.
 
 | `reason.retry` | Repair |
 |---|---|
@@ -451,11 +450,11 @@ async def run_retry_example(url: str) -> None:
     async with runtime:
         sent = await runtime.app.send(flaky_total, ChargeInput(account='a-1', cents=700))
         assert isinstance(sent, Sent)
-        horsies.ignore(await runtime.run_until_idle(max_steps=100))
+        horsies.ignore(await runtime.run_until_idle(max_items=100))
         assert isinstance(await runtime.app.wait(sent.run, max_wait=timedelta(0)), StillOpen)
         for _ in range(2):  # attempts 2 and 3 wait for their retry delay
             horsies.ignore(await runtime.clock.advance(timedelta(seconds=5)))
-            horsies.ignore(await runtime.run_until_idle(max_steps=100))
+            horsies.ignore(await runtime.run_until_idle(max_items=100))
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(0))
         assert isinstance(ended, Completed) and ended.value == 700
 ```
@@ -486,7 +485,7 @@ async def run_key_cancel_rerun_example(url: str) -> None:
 
         delayed = await app.send(charge_card, ChargeInput(account='o-2', cents=500), delay=timedelta(hours=1))
         assert isinstance(delayed, Sent)
-        horsies.ignore(await runtime.run_until_idle(max_steps=100))
+        horsies.ignore(await runtime.run_until_idle(max_items=100))
         cancelled = await app.cancel(delayed.run, scope=CancelScope.ONLY_IF_NOT_RUNNING, reason='not needed')
         assert isinstance(cancelled, Applied)
         ended = await app.wait(delayed.run, max_wait=timedelta(0))

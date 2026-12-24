@@ -614,7 +614,7 @@ async def observe_start(graph: Graph, waits_on_without: frozenset[str], url: str
 
 async def _step_until_idle(runtime: horsies.TestRuntime) -> None:
     for _ in range(IDLE_STEPS):
-        stepped = await runtime.step()
+        stepped = await runtime.run_next()
         assert isinstance(stepped, horsies.Ok), f'test_runtime.step: {stepped!r}'
         if not stepped.value:
             return

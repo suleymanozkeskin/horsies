@@ -292,15 +292,15 @@ retry = "NEVER"
 fields = { dead_at = "time" }
 meaning = "The worker was declared dead; recovery took over its work."
 
-[reason.StepLimitReached]
-code = "STEP_LIMIT_REACHED"
+[reason.ItemLimitReached]
+code = "ITEM_LIMIT_REACHED"
 retry = "AFTER_CALL_CHANGE"
-fields = { steps = "count" }
-meaning = "Test runtime: run_until_idle ran max_steps steps and work is still due."
+fields = { items = "count" }
+meaning = "Test runtime: run_until_idle ran max_items items and work is still due."
 
 # The reasons of NotCompleted: a step, a node or a run ended with no output and with no declared error.
 
-[reason.SystemFailure]
+[reason.BuiltInFailure]
 catalog = "BuiltInCode | WorkflowFailureCause"
 retry = "NEVER"
 fields = { ended_at = "time" }

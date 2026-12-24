@@ -186,7 +186,7 @@ describe("app.inTransaction (v10)", () => {
       assert.equal(outcome.kind === "COMMITTED" ? outcome.value : undefined, "done");
       assert.notEqual(sent, undefined);
 
-      unwrap(await rt.runUntilIdle({ maxSteps: 200 }));
+      unwrap(await rt.runUntilIdle({ maxItems: 200 }));
 
       const counts = await countRuns(pg);
 
@@ -341,7 +341,7 @@ describe("app.inTransaction (v10)", () => {
       assert.equal(setup.kind, "COMMITTED");
       assert.notEqual(parked, undefined);
       assert.notEqual(failed, undefined);
-      unwrap(await rt.runUntilIdle({ maxSteps: 200 }));
+      unwrap(await rt.runUntilIdle({ maxItems: 200 }));
 
       const kinds: string[] = [];
 
@@ -374,7 +374,7 @@ describe("app.inTransaction (v10)", () => {
         const started = await rt.app.start(REPORT_V1, { tag: "r" });
 
         assert.equal(started.kind, "STARTED");
-        unwrap(await rt.runUntilIdle({ maxSteps: 200 }));
+        unwrap(await rt.runUntilIdle({ maxItems: 200 }));
 
         const source = REPORT_V2.ref(started.run.id);
 
@@ -390,7 +390,7 @@ describe("app.inTransaction (v10)", () => {
 
         assert.ok(rerun.kind === "RERUN_HELD" || rerun.kind === "RERUN_ON_COMMIT", inspect(rerun));
         assert.deepEqual([rerun.run.workflowName, rerun.run.workflowVersion], ["txv10_report", 1]);
-        unwrap(await rt.runUntilIdle({ maxSteps: 200 }));
+        unwrap(await rt.runUntilIdle({ maxItems: 200 }));
 
         const state = await rt.app.state(rerun.run);
 

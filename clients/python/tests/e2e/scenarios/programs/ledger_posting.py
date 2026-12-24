@@ -299,7 +299,7 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return 'ENTRY_REJECTED'
         case FlakyEntry():
             return 'FLAKY_ENTRY'
-        case horsies.NotCompleted(horsies.SystemFailure(code=code)):
+        case horsies.NotCompleted(horsies.BuiltInFailure(code=code)):
             return code.value
         case _:
             return f'OTHER {outcome!r}'

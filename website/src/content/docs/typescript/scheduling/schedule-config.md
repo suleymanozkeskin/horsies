@@ -317,14 +317,14 @@ const hourly = (minute: number, catchUp: number) => ({
 try {
   const made = await app.schedules.create({ ...hourly(15, 1), reason: "ops asked for an hourly digest" });
   switch (made.kind) {
-    case "CREATED":
-      console.log(`created ${made.schedule.name}, first fire ${made.schedule.firstFireAt.toISOString()}`);
+    case "SCHEDULE_CREATED":
+      console.log(`created ${made.name}, first fire ${made.firstFireAt.toISOString()}`);
       break;
     case "SCHEDULE_NAME_TAKEN":
       console.log("digest_hourly exists already");
       break;
-    case "NOT_CREATED":
-    case "MAYBE_CREATED":
+    case "SCHEDULE_NOT_CREATED":
+    case "MAYBE_SCHEDULE_CREATED":
       throw new Error(`create refused: ${made.kind}`);
     default:
       made satisfies never;
@@ -383,7 +383,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 
 | Call | Outcomes |
 |------|----------|
-| `schedules.create({ ...declaration, reason })` | `CREATED`, `SCHEDULE_NAME_TAKEN`, `NOT_CREATED`, `MAYBE_CREATED`. |
+| `schedules.create({ ...declaration, reason })` | `SCHEDULE_CREATED`, `SCHEDULE_NAME_TAKEN`, `SCHEDULE_NOT_CREATED`, `MAYBE_SCHEDULE_CREATED`. |
 | `schedules.change({ ...declaration, reason })` | `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` (`SCHEDULE_OWNED_BY_CODE`, `SCHEDULE_WAS_REMOVED`, ...), `MAYBE_APPLIED`. |
 | `schedules.remove(name, { reason })` | The same as `change`. |
 | `schedules.pause(name, { reason })`, `schedules.resume(name, { reason })` | The same. Both work on a code schedule. |

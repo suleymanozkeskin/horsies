@@ -89,7 +89,7 @@ fn is_system_failure<T, E>(
         outcome,
         Err(StepError::NotCompleted(not_completed))
             if matches!(&not_completed.reason,
-                NodeEndReason::SystemFailure(reason) if reason.code.text() == code.text())
+                NodeEndReason::BuiltInFailure(reason) if reason.code.text() == code.text())
     )
 }
 
@@ -257,7 +257,7 @@ async fn check_dag_nodes(
                             outcome,
                             Err(StepError::NotCompleted(not_completed))
                                 if matches!(&not_completed.reason,
-                                    NodeEndReason::SystemFailure(reason)
+                                    NodeEndReason::BuiltInFailure(reason)
                                         if reason.code.text() == "UNHANDLED_EXCEPTION")
                         ),
                         "{node}: {outcome:?}"

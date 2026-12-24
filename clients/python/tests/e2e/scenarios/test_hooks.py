@@ -200,7 +200,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
             assert done == horsies.Completed(HookDone(hook='charge')), done
         for runs in label_hooks.values():
             failed = await app.wait(prog.notify_label.ref(runs[0]), max_wait=STEP_BOUND)
-            assert isinstance(failed, horsies.NotCompleted) and isinstance(failed.reason, horsies.SystemFailure), failed
+            assert isinstance(failed, horsies.NotCompleted) and isinstance(failed.reason, horsies.BuiltInFailure), failed
             assert failed.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, failed
 
         # The kill: the worker of slow_hook dies while the hook stands at its gate; a fresh worker finishes it.

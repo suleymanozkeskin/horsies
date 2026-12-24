@@ -555,7 +555,7 @@ describe("cluster on live workers", () => {
       assert.equal(outcome.kind, "NOT_COMPLETED", JSON.stringify(outcome));
 
       if (outcome.kind === "NOT_COMPLETED") {
-        assert.equal(outcome.reason.kind, "SYSTEM_FAILURE", JSON.stringify(outcome));
+        assert.equal(outcome.reason.kind, "BUILT_IN_FAILURE", JSON.stringify(outcome));
         assert.equal(outcome.reason.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(outcome));
       }
     });

@@ -283,7 +283,7 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
             };
 
             assert.equal(lost.kind, "NOT_COMPLETED", JSON.stringify(lost));
-            assert.equal(lost.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(lost));
+            assert.equal(lost.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(lost));
             assert.equal(lost.reason?.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(lost));
           }
 

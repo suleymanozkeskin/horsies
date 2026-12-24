@@ -63,7 +63,7 @@ fn assert_start_deploy<R: Debug>(outcome: StartOutcome<R>, code: ReasonCode, wha
 #[track_caller]
 fn assert_schedule_deploy(outcome: ScheduleCreateOutcome, code: ReasonCode, what: &str) {
     match outcome {
-        ScheduleCreateOutcome::NotCreated(ScheduleCreateReason::DeployError(reason)) => {
+        ScheduleCreateOutcome::ScheduleNotCreated(ScheduleCreateReason::DeployError(reason)) => {
             assert_code(&reason, code, what);
         }
         other => panic!("the schedule was not refused by the deployment: {other:?}"),
@@ -114,7 +114,7 @@ async fn assert_step_failed<D>(
         matches!(
             &read.outcome,
             Some(Err(StepError::NotCompleted(not_completed)))
-                if matches!(not_completed.reason, NodeEndReason::SystemFailure(_))
+                if matches!(not_completed.reason, NodeEndReason::BuiltInFailure(_))
                     && Reason::code(&not_completed.reason) == code
         ),
         "{what} step {number} is not {code:?}: {:?}",
@@ -329,7 +329,7 @@ async fn surface_codes_deploy_refusals_read_codes_and_schedule_store() {
         .await;
     // guarantee: S19
     assert!(
-        matches!(&absent, ScheduleCreateOutcome::NotCreated(ScheduleCreateReason::DeployError(reason)) if Reason::code(reason) == ReasonCode::RetentionClassNotRegistered),
+        matches!(&absent, ScheduleCreateOutcome::ScheduleNotCreated(ScheduleCreateReason::DeployError(reason)) if Reason::code(reason) == ReasonCode::RetentionClassNotRegistered),
         "reason of the absent retention: {absent:?}"
     );
 
@@ -508,7 +508,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
     .deadline_after(program::SCHEDULE_DEADLINE_AFTER);
     let created = app.schedules().create(schedule, "test").await;
     assert!(
-        matches!(created, ScheduleCreateOutcome::Created { .. }),
+        matches!(created, ScheduleCreateOutcome::ScheduleCreated { .. }),
         "{created:?}"
     );
     let state = app.schedules().state(name).await.expect("the schedule");
@@ -601,7 +601,9 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
     let _id = live_worker_id(&app, pid).await;
     let checked = app.ops().check_live().await.expect("the live check");
     let problems = match &checked {
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems,
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => [problems.as_slice(), findings.as_slice()].concat(),
         other => panic!("the live check found no problem: {other:?}"),
     };
     let mismatch: Vec<_> = problems
@@ -625,7 +627,9 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
         .await
         .expect("the live check");
     let problems = match &checked {
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems,
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => [problems.as_slice(), findings.as_slice()].concat(),
         other => panic!("the live check found no problem: {other:?}"),
     };
     assert!(
@@ -813,7 +817,7 @@ async fn surface_codes_serialization_and_paused_timer_causes() {
     let end = wait_for_task_end(&app, &run, STEP_BOUND).await;
     // guarantee: X4
     assert!(
-        matches!(&end, Err(WaitError::NotCompleted(failed)) if matches!(failed.reason, TaskRunEndReason::SystemFailure(_)) && Reason::code(&failed.reason) == ReasonCode::WorkerSerializationError),
+        matches!(&end, Err(WaitError::NotCompleted(failed)) if matches!(failed.reason, TaskRunEndReason::BuiltInFailure(_)) && Reason::code(&failed.reason) == ReasonCode::WorkerSerializationError),
         "cause of the damaged stored options: {end:?}"
     );
 
@@ -1375,7 +1379,7 @@ async fn surface_codes_graph_published_value_and_reused_child_loss() {
         matches!(
             &end,
             Err(WaitError::NotCompleted(lost))
-                if matches!(lost.reason, TaskRunEndReason::SystemFailure(_))
+                if matches!(lost.reason, TaskRunEndReason::BuiltInFailure(_))
                     && Reason::code(&lost.reason)
                         == ReasonCode::AttemptLostWhenReusedChildProcessDied
         ),

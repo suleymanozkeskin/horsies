@@ -176,7 +176,7 @@ describe("a signal whose match key does not have the declared form", () => {
       const app = rt.app;
       const { run } = assertOk(await app.start(target, "o-1"));
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
       const key = Once("rule", { keep: Duration.hours(1) });
 
       const calls = untyped(app);
@@ -194,7 +194,7 @@ describe("a signal whose match key does not have the declared form", () => {
 
       assert.equal((await app.signal(run, Plain, { n: 2 })).kind, "SIGNALED");
       assert.equal((await app.signal(run, Keyed, { n: 1 }, { matchKey: "o-1" })).kind, "SIGNALED");
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
       assert.equal(assertOk(await app.wait(run, { maxWait: Duration.seconds(5) })), "1 2");
     });
   });
@@ -245,7 +245,7 @@ describe("a signal whose match key does not have the declared form", () => {
         const { run } = assertOk(await rt.app.start(target, "o-1"));
         const started = assertOk(await rt.app.start(sender, { call, run: run.id.toText() }));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
         assert.equal(assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) })), expected);
       });
     });
@@ -261,7 +261,7 @@ describe("a signal whose match key does not have the declared form", () => {
       await withRuntime("rule_wait", async (rt) => {
         const { run } = assertOk(await rt.app.start(waiter, call));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
         const { state } = assertOk(await rt.app.state(run));
 
         assert.equal(state.kind, "QUARANTINED", JSON.stringify(state));

@@ -354,7 +354,7 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
 
         for batch in failed:
             await inv.check_workflow_not_completed(
-                app, batch.root, horsies.RunEndKind.FAILED, horsies.SystemFailure,
+                app, batch.root, horsies.RunEndKind.FAILED, horsies.BuiltInFailure,
                 horsies.WorkflowFailureCause.FAILED_BY_OPERATOR,
             )
             event = await inv.end_event(app, batch.root)
@@ -395,7 +395,7 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
         async with open_app(prog.definitions, url) as fresh:
             for batch in failed:
                 await inv.check_workflow_not_completed(
-                    fresh, batch.root, horsies.RunEndKind.FAILED, horsies.SystemFailure,
+                    fresh, batch.root, horsies.RunEndKind.FAILED, horsies.BuiltInFailure,
                     horsies.WorkflowFailureCause.FAILED_BY_OPERATOR,
                 )
             for batch in late:

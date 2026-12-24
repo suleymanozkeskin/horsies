@@ -138,9 +138,9 @@ A reader is a name that the feed keeps a place for.
 
 | Call | Does | Outcomes |
 |------|------|----------|
-| `app.feed.register(name, start=..., max_lag=...)` | Registers a reader. `start` is `FeedStart.NOW`, `FeedStart.OLDEST` or a `FeedPosition` (exclusive, as `after=` of `read`). `max_lag` is at least 1 minute. No maximum. | `ReaderRegistered(position)`, `ReaderAlreadyRegistered`, `NotRegistered`, `MaybeRegistered` |
-| `app.feed.read(name, after=..., max_wait=...)` | Returns at most 1,000 events after `after`, waits up to `max_wait` for one. `after` acknowledges the events up to it. | `FeedWindow(events, last_position)`, `FeedEmpty(position)`, `NotRead` (`FeedGap`, `FeedReaderNotRegistered`, `FeedPositionAheadOfReader`, ...), `MaybeRead` |
-| `app.feed.unregister(name)` | Removes the reader. | `ReaderRemoved`, `ReaderAlreadyAbsent`, `NotRemoved`, `MaybeRemoved` |
+| `app.feed.register(name, start=..., max_lag=...)` | Registers a reader. `start` is `FeedStart.NOW`, `FeedStart.OLDEST` or a `FeedPosition` (exclusive, as `after=` of `read`). `max_lag` is at least 1 minute. No maximum. | `ReaderRegistered(position)`, `ReaderAlreadyRegistered`, `ReaderNotRegistered`, `MaybeReaderRegistered` |
+| `app.feed.read(name, after=..., max_wait=...)` | Returns at most 1,000 events after `after`, waits up to `max_wait` for one. `after` acknowledges the events up to it. | `FeedWindow(events, last_position)`, `FeedEmpty(position)`, `NotRead` (`FeedGap`, `FeedReaderNotRegistered`, `FeedPositionAheadOfReader`, ...), `MaybeAcknowledged` |
+| `app.feed.unregister(name)` | Removes the reader. | `ReaderRemoved`, `ReaderAlreadyAbsent`, `ReaderNotRemoved`, `MaybeReaderRemoved` |
 | `app.feed.current_position()` | The position of the end of the feed. | `Found(FeedPosition)` |
 
 - Each event has its own `position` (`EventAtPosition.position`). A reader that saves the position of the last event that it handled, and crashes, resumes with `after=` that position and gets the next event.

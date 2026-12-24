@@ -31,7 +31,7 @@ from horsies import (
     Horsies,
     InvalidCall,
     KeyConflict,
-    LiveCheckFoundProblems,
+    LiveCheckReport,
     LiveCheckPassed,
     CheckSubject,
     NoSourceCause,
@@ -161,12 +161,12 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     [
         pytest.param(LiveCheckPassed(installation='id', short_samples=()), cli_mod.EXIT_OK, id='live_ok'),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id', short_samples=()),
+            LiveCheckReport(problems=(), findings=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id', short_samples=()),
             cli_mod.EXIT_FINDINGS,
             id='live_warning_only_findings',
         ),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id', short_samples=()),
+            LiveCheckReport(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), findings=(), installation='id', short_samples=()),
             cli_mod.EXIT_REFUSED,
             id='live_problem_refused',
         ),

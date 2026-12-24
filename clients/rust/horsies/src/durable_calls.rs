@@ -1473,7 +1473,7 @@ mod tests {
         register_error::<Declined>();
         match decode_step_end::<u32, Declined, StepEndReason>(failed("TASK_TIMEOUT", None)) {
             Err(StepError::NotCompleted(NotCompleted {
-                reason: StepEndReason::SystemFailure(found),
+                reason: StepEndReason::BuiltInFailure(found),
             })) => {
                 assert_eq!(found.detail.as_deref(), Some("boom"));
                 assert_eq!(found.ended_at, at());
@@ -1494,7 +1494,7 @@ mod tests {
         };
         match decode_step_end::<u32, Declined, StepEndReason>(outcome) {
             Err(StepError::NotCompleted(NotCompleted {
-                reason: StepEndReason::SystemFailure(found),
+                reason: StepEndReason::BuiltInFailure(found),
             })) => assert_eq!(found.detail, None),
             other => panic!("another end: {other:?}"),
         }
