@@ -97,6 +97,7 @@ use crate::broker::outbox::{
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::partitions::call_ranges::RunOfCall;
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
@@ -321,15 +322,15 @@ static RELAY_LOAD_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
 
 static RELAY_PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "relay_probe_covering_ranges",
-    "SELECT p.retention_class_id, p.state, p.purged_at \
-     FROM horsies.horsies_partition_ranges p \
-     JOIN horsies.horsies_retention_classes rc \
-       ON rc.retention_class_id = p.retention_class_id \
+    concat!(
+        "SELECT p.retention_class_id, p.state, p.purged_at \
+     FROM horsies.horsies_retention_classes rc JOIN ",
+        range_of_id!("rc.retention_class_id", "$3"),
+        " \
      WHERE rc.family = $1 \
        AND rc.kind = 1 \
-       AND ($2::smallint IS NULL OR p.retention_class_id = $2) \
-       AND p.lower_id <= $3 \
-       AND p.upper_id > $3",
+       AND ($2::smallint IS NULL OR rc.retention_class_id = $2)"
+    ),
     &[
         ParameterType::Int2,
         ParameterType::Int2,

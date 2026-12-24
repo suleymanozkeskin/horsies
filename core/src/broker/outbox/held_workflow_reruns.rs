@@ -42,6 +42,7 @@ use crate::broker::repeat::{
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
@@ -54,7 +55,8 @@ pub(super) const ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED: u8 = 13;
 /// the range state of the new run's id.
 static PROBE_INLINE_WORKFLOW_RERUN: TypedStatement = TypedStatement::new(
     "outbox_probe_inline_workflow_rerun",
-    "SELECT \
+    concat!(
+        "SELECT \
          (w.id IS NOT NULL) AS found, \
          w.rerun_of_workflow_run_id, \
          w.rerun_root_workflow_run_id, \
@@ -72,11 +74,11 @@ static PROBE_INLINE_WORKFLOW_RERUN: TypedStatement = TypedStatement::new(
       AND w.id = $2 \
      LEFT JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = u.retention_class_id \
-      AND p.lower_id <= u.workflow_run_id \
-      AND p.upper_id > u.workflow_run_id \
-     ORDER BY u.item_index",
+     LEFT JOIN ",
+        range_of_id!("u.retention_class_id", "u.workflow_run_id"),
+        " \
+     ORDER BY u.item_index"
+    ),
     &[
         ParameterType::Int2,
         ParameterType::Uuid,
