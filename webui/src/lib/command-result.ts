@@ -27,7 +27,7 @@ export function resultOfAnswer({ outcome, at }: CommandAnswer): CommandResult {
 }
 
 /** The codes of a call that can have committed before it failed. */
-const CAN_HAVE_COMMITTED: ReadonlySet<string> = new Set(['OUTCOME_UNKNOWN', 'READ_FAILED', 'UNEXPECTED_REFUSAL']);
+const CAN_HAVE_COMMITTED: ReadonlySet<string> = new Set(['LOST_REPLY', 'READ_FAILED', 'UNEXPECTED_REFUSAL']);
 
 const FIRST_SERVER_ERROR = 500;
 

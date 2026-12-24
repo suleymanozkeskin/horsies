@@ -27,7 +27,7 @@ pub(crate) fn call_result_label(result: CallResult) -> &'static str {
         CallResult::Ok => "ok",
         CallResult::KeyConflict => "KEY_CONFLICT",
         CallResult::RunLimitFull => "RUN_LIMIT_FULL",
-        CallResult::OutcomeUnknown => "OUTCOME_UNKNOWN",
+        CallResult::LostReply => "LOST_REPLY",
         CallResult::InvalidCall => "INVALID_CALL",
         CallResult::DeployError => "DEPLOY_ERROR",
         CallResult::TransientError => "TRANSIENT_ERROR",

@@ -120,7 +120,7 @@ export const cancelTask = (id: string, request: CommandRequest): Promise<Command
 export type WorkflowCommandRequest =
   | { name: 'pause' | 'resume' }
   /** Running steps finish; steps that wait are stopped. */
-  | { name: 'cancel' | 'fail'; running_steps: 'WAITING_OR_CLAIMED_ONLY' }
+  | { name: 'cancel' | 'fail'; running_steps: 'LET_RUNNING_STEPS_FINISH' }
   | { name: 'unblock'; quarantine_id: number }
   | { name: 'move_to_version'; version: number };
 

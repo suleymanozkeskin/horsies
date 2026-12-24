@@ -183,7 +183,7 @@ function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
     case "MAYBE_STARTED":
     case "MAYBE_BATCH_SENT":
     case "MAYBE_BATCH_STARTED":
-      return "OUTCOME_UNKNOWN";
+      return "LOST_REPLY";
     case "NOT_SENT":
     case "NOT_STARTED": {
       const reasonKind = outcome.reason.kind;
