@@ -3,6 +3,7 @@
 
 import { BuiltInCode } from "../_catalog/catalog.ts";
 import { BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
+import { callFieldOfWire } from "./call_field.ts";
 import { contextTrace } from "./trace_context.ts";
 import { runLimitOrRefusal, stepLimitKey } from "./run_limit_key.ts";
 import {
@@ -911,9 +912,9 @@ function judgeFailedCall(
       return allowInvalidCall
         ? {
             kind: "REFUSED",
-            refusal: makeInvalidCall(/* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ err.code as InvalidCallCode, call, err.detail, err.field),
+            refusal: makeInvalidCall(/* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ err.code as InvalidCallCode, call, err.detail, callFieldOfWire(err.field)),
           }
-        : { kind: "DEFECT", cause: `${err.code} (${err.field}): ${err.detail}` };
+        : { kind: "DEFECT", cause: `${err.code} (${callFieldOfWire(err.field)}): ${err.detail}` };
     case "new_segment":
       return allowNewSegmentRefusal && err.refusal.kind === "new_segment_with_open_steps"
         ? {
