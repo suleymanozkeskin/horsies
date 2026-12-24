@@ -496,6 +496,8 @@
 "LIMITED_WORKFLOW_WITHOUT_DEADLINE":"Give the workflow a run deadline, so that a run that holds a place cannot hold it for ever.",
 "SIGNAL_NAME_RESERVED":"Rename the signal: the name is reserved for the built-in end request.",
 "GRAPH_SIGNAL_WAIT_OF_END_REQUEST":"Wait for a declared signal in the graph; accept end requests in a durable function instead.",
+"SIGNAL_MATCH_KEY_MISSING":"Give the signal wait a match key: the declaration of the signal requires one.",
+"SIGNAL_MATCH_KEY_NOT_TAKEN":"Remove the match key of the signal wait, or declare that the signal requires a match key.",
 "ERROR_CODE_TEXT_INVALID":"Change the error code to the allowed form; the detail states the rule it breaks.",
 "ERROR_CODE_REPEATED":"Give each declared error of one definition its own code.",
 "ERROR_CODE_RESERVED":"Rename the error code: the name is a built-in or reserved code.",
@@ -596,6 +598,7 @@
 "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL":"An operator changed `max_open` at run time: set the definition to the live value, or set the live value back.",
 "TASK_RUN_LIMIT_CONFLICT":"Give the task the run limit that its stored definition names, or bind it to a new limit name.",
 "SCHEDULE_NAME_OWNED_BY_DATA":"Rename the code schedule: an operator made a data schedule with this name.",
+"SCHEDULE_NAME_OWNED_BY_OTHER_SET":"Rename the schedule, or deploy its old schedule set without it first: another schedule set owns this name.",
 "CHILD_PROCESS_EXIT_NOT_SEEN":"Check the worker host: a child process was killed and its exit was not seen; restart the worker when it repeats.",
 "SYNCHRONOUS_REPLICATION_OFF":"Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.",
 "IDLE_TRANSACTION_TIMEOUT_OFF":"Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.",
@@ -628,10 +631,13 @@
 "RECORD_UNION_MEMBERS_OVERLAP":"Give the members of the union a required literal field with a different value in each member, or make their required fields differ.",
 "UNION_MEMBERS_SHARE_JSON_FORM":"Keep one of the two members, or wrap each member in a record of its own with a required literal field.",
 "SCHEDULE_LIMIT_KEY_INVALID":"Give the schedule input the key field of the target's run limit, with a canonical key text.",
-"WAIT_TARGETS_NOT_DECLARED":"Name each step or child target directly at its call site, or list every possible target in `waits_on`.",
+"WAIT_TARGETS_NOT_DECLARED":"Name each step, child or node target directly at its call site, or list every possible target in `waits_on`. List there also the definition of every run that the body observes.",
 "NAME_TEXT_INVALID":"Change the name to the allowed form; the detail states the rule that it breaks.",
 "ON_STOP_REQUEST_ON_SHARED_TASK":"Remove `on_stop_request`, or run the task isolated.",
-"ERROR_DATA_MEMBER_RESERVED":"Rename the member that the detail names: its name belongs to the code of the error."
+"ERROR_DATA_MEMBER_RESERVED":"Rename the member that the detail names: its name belongs to the code of the error.",
+"ENDED_NODE_REQUIRED_BY_END_JOIN":"Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it.",
+"WAIT_TARGET_NOT_NAMED":"Name the target directly at its call, or make sure that `waits_on` lists every target that this call can have.",
+"STOP_REQUEST_NOT_READ":"Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."
 },
 "lost_calls":{
 "send":"ou_AwkBAZL2sAAAcACAAAAAAAAAAQAAAAtzYW1wbGVfdGFzawAAMgABAAP7pRWtj35TkRAeoy6fCmA-AAAAAgAxAAYKJBggIkAAAAAAAMmaFTc",

@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use super::debug_tree::Tree;
 
 /// Variants of an enum whose name does not repeat the name of the enum, with the kind of the record.
-const SHORT_NAMES: [(&str, &str); 9] = [
+const SHORT_NAMES: [(&str, &str); 16] = [
     ("ATTEMPT_CANCELLED", "CANCELLED"),
     ("ATTEMPT_COMPLETED", "COMPLETED"),
     ("ATTEMPT_ENDED", "ENDED"),
@@ -20,6 +20,16 @@ const SHORT_NAMES: [(&str, &str); 9] = [
     ("ATTEMPT_FAILED", "FAILED"),
     ("ATTEMPT_OPEN", "OPEN"),
     ("FIRED_RUN", "FIRED"),
+    ("HELD_CALL_DEFINITION_NOT_NAMED", "NOT_NAMED"),
+    ("HELD_CALL_DEFINITION_NOT_REGISTERED", "NOT_REGISTERED"),
+    ("HELD_CALL_NOT_READABLE", "CALL_NOT_READABLE"),
+    ("HELD_CALL_RUNS_OF_BATCH", "RUNS_OF_BATCH"),
+    ("HELD_CALL_TASK", "TASK"),
+    ("HELD_CALL_WORKFLOW", "WORKFLOW"),
+    (
+        "HELD_CALL_WORKFLOW_OF_ANY_VERSION",
+        "WORKFLOW_OF_ANY_VERSION",
+    ),
     ("SIGNAL_AWAITING_REPLY", "SIGNALED"),
     ("WORKER_WITHOUT_SNAPSHOT", "WITHOUT_SNAPSHOT"),
 ];
