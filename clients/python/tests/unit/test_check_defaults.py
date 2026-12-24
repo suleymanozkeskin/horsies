@@ -299,6 +299,64 @@ def test_the_check_command_prints_one_line_for_each_default_and_exits_0(
     assert out.err == ''
 
 
+def _worker(*, short: bool) -> horsies.Worker:
+    second = timedelta(seconds=1)
+    shared = horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * second)
+    policy = horsies.WorkflowPolicy()
+    if not short:
+        return horsies.Worker('lost_worker_line', shared_async=shared, workflows=policy)
+    return horsies.Worker(
+        'lost_worker_line',
+        shared_async=shared,
+        workflows=policy,
+        beat_interval=second,
+        self_stop_after=3 * second,
+        liveness_margin=second,
+    )
+
+
+@pytest.mark.parametrize('app_class', [horsies.AsyncHorsies, horsies.Horsies])
+@pytest.mark.parametrize(
+    ('worker', 'lines'),
+    [
+        pytest.param(
+            _worker(short=False),
+            [
+                '[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s '
+                '+ kill of the children 5 s + liveness_margin 30 s)'
+            ],
+            id='default_times',
+        ),
+        pytest.param(
+            _worker(short=True),
+            [
+                '[WORKER] a lost worker is declared dead after 10 s (self_stop_after 3 s + beat_interval 1 s '
+                '+ kill of the children 5 s + liveness_margin 1 s)'
+            ],
+            id='short_times',
+        ),
+        pytest.param(None, [], id='no_worker'),
+    ],
+)
+def test_the_check_of_an_app_says_when_a_lost_worker_is_declared_dead(
+    app_class: type[horsies.AsyncHorsies] | type[horsies.Horsies],
+    worker: horsies.Worker | None,
+    lines: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = horsies.Database(url='postgresql://postgres@127.0.0.1:1/unused')
+    created = app_class.create(_definitions(), database=database, worker=worker)
+    assert isinstance(created, Ok), created
+    module = types.ModuleType('_horsies_check_lost_worker_mod')
+    vars(module)['APP'] = created.value
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    assert cli_mod.main(['check', f'{module.__name__}:APP']) == cli_mod.EXIT_OK
+    out = capsys.readouterr()
+    assert [line for line in out.out.splitlines() if line.startswith('[WORKER]')] == lines
+    assert out.out.splitlines()[-1:] == (lines or ['[DEFAULT] retention (workflow plain_flow version 1): 7 days'])
+
+
 def test_the_exit_statuses_of_the_check_command_are_the_closed_set_of_the_core() -> None:
     assert [
         cli_mod.EXIT_OK,

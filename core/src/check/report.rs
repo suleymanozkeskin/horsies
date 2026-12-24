@@ -13,9 +13,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::check::defaults::DefinitionDefaults;
+use crate::check::defaults::{seconds_text, DefinitionDefaults};
 use crate::check::exit_code::{CheckExitCode, NotRunCause};
 use crate::check::types::{CheckPassed, CheckProblem, CheckSeverity, ProblemLocation};
+use crate::core::config::recovery::RecoveryConfig;
+use crate::core::defaults::CHILD_KILL_WAIT_MICROS;
 
 /// The output stream of one report line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,11 +59,31 @@ impl CheckReportLine {
     }
 }
 
+/// What `check` prints about the time after which a lost worker of the
+/// checked app is declared dead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LostWorkerLine {
+    /// The app has no worker: `check` prints no line.
+    NoWorker,
+    /// The line of the worker, for stdout.
+    Line(String),
+}
+
 /// The rendered lines and exit status of a `check` or `check --live` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckReport {
     pub lines: Vec<CheckReportLine>,
     pub exit_code: CheckExitCode,
+}
+
+impl CheckReport {
+    /// Adds the line of the worker at the end of the report. Pure.
+    pub fn push_lost_worker_line(&mut self, line: LostWorkerLine) {
+        match line {
+            LostWorkerLine::NoWorker => {}
+            LostWorkerLine::Line(text) => self.lines.push(CheckReportLine::stdout(text)),
+        }
+    }
 }
 
 /// The text of one problem or finding: `[SEVERITY] CODE (subject): detail`. Pure.
@@ -102,6 +124,20 @@ pub fn format_problem_remedy_line(problem: &CheckProblem) -> String {
 /// The text of one default line: `[DEFAULT] option (subject): value`. Pure.
 pub fn format_default_line(subject: &str, option: &str, value: &str) -> String {
     format!("[DEFAULT] {} ({subject}): {value}", option.to_lowercase())
+}
+
+/// The text of the line of a worker: the death span and the times that it is
+/// the sum of. Pure.
+pub fn format_lost_worker_line(recovery: &RecoveryConfig) -> String {
+    format!(
+        "[WORKER] a lost worker is declared dead after {} (self_stop_after {} + beat_interval {} \
+         + kill of the children {} + liveness_margin {})",
+        seconds_text(recovery.death_span_micros()),
+        seconds_text(recovery.self_stop_after_micros),
+        seconds_text(recovery.beat_interval_micros),
+        seconds_text(CHILD_KILL_WAIT_MICROS),
+        seconds_text(recovery.liveness_margin_micros),
+    )
 }
 
 fn push_problems(lines: &mut Vec<CheckReportLine>, problems: &[CheckProblem]) {
@@ -295,6 +331,49 @@ mod tests {
                 CheckReportLine::stdout(
                     "[DEFAULT] queue (task t): default (priority 50)".to_owned()
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_line_of_a_worker_gives_the_death_span_and_its_parts() {
+        assert_eq!(
+            format_lost_worker_line(&RecoveryConfig::default()),
+            "[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + \
+             beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s)"
+        );
+        let short = RecoveryConfig {
+            beat_interval_micros: 1_000_000,
+            self_stop_after_micros: 2_500_000,
+            liveness_margin_micros: 1_000_000,
+            ..RecoveryConfig::default()
+        };
+        assert_eq!(
+            format_lost_worker_line(&short),
+            "[WORKER] a lost worker is declared dead after 9500000 us (self_stop_after 2500000 us + \
+             beat_interval 1 s + kill of the children 5 s + liveness_margin 1 s)"
+        );
+    }
+
+    #[test]
+    fn the_line_of_a_worker_ends_the_report_and_an_app_with_no_worker_has_none() {
+        let passed = CheckPassed {
+            definitions: 0,
+            builders_run: 0,
+            findings: Vec::new(),
+            defaults: Vec::new(),
+        };
+        let mut report = render_static_check_passed(&passed);
+        let without_worker = report.clone();
+        report.push_lost_worker_line(LostWorkerLine::NoWorker);
+        assert_eq!(report, without_worker);
+        report.push_lost_worker_line(LostWorkerLine::Line("the line".to_owned()));
+        assert_eq!(report.exit_code, CheckExitCode::Passed);
+        assert_eq!(
+            report.lines,
+            vec![
+                CheckReportLine::stdout("check passed: 0 definitions, 0 builders".to_owned()),
+                CheckReportLine::stdout("the line".to_owned()),
             ]
         );
     }

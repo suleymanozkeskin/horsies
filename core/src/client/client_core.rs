@@ -23,7 +23,7 @@ use self::app_call::{BuiltOperation, CallTerms};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::catalog::{DeployCode, TransientCode};
-use crate::check::CheckedClient;
+use crate::check::{format_lost_worker_line, CheckedClient, LostWorkerLine};
 use crate::client::attempt::{AttemptApp, AttemptAppFacts};
 use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::{
@@ -180,6 +180,16 @@ impl ClientCore {
     /// client name (`Telemetry.logs`).
     pub fn log_format(&self) -> crate::client::LogFormat {
         self.shared.checked.config().telemetry.logs
+    }
+
+    /// What `check` prints about a lost worker of this client. Does no I/O.
+    pub fn lost_worker_line(&self) -> LostWorkerLine {
+        match &self.shared.checked.config().worker {
+            CheckedWorker::NoWorker => LostWorkerLine::NoWorker,
+            CheckedWorker::Worker(manifest) => {
+                LostWorkerLine::Line(format_lost_worker_line(&manifest.recovery.to_config()))
+            }
+        }
     }
 
     /// Whether `close` ran on this client.

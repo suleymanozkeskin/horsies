@@ -58,10 +58,10 @@ pub use origin::CheckOrigin;
 pub use origin::LocationKind;
 pub use problem_code::CheckProblemCode;
 pub use report::{
-    format_default_line, format_problem_line, format_problem_location_line,
-    format_problem_remedy_line, render_live_check_found_problems, render_live_check_not_run,
-    render_live_check_passed, render_static_check_passed, render_static_check_refused, CheckReport,
-    CheckReportLine, CheckStream,
+    format_default_line, format_lost_worker_line, format_problem_line,
+    format_problem_location_line, format_problem_remedy_line, render_live_check_found_problems,
+    render_live_check_not_run, render_live_check_passed, render_static_check_passed,
+    render_static_check_refused, CheckReport, CheckReportLine, CheckStream, LostWorkerLine,
 };
 pub use rules::{schedule_pattern_text_problems, schedule_pattern_text_problems_at};
 pub use types::{
