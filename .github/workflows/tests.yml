@@ -10,9 +10,19 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # tests-full.yml calls this workflow, so the release runs these jobs and no
+  # copy of them. The called run has the event of its caller, so every job runs.
+  workflow_call:
+    inputs:
+      postgres_majors:
+        description: The PostgreSQL majors of the core tests, as a JSON list of strings
+        required: true
+        type: string
 
+# In a called run github.workflow is the name of the calling workflow, so a run
+# of the full suite and a run of this workflow on one ref do not cancel each other.
 concurrency:
-  group: unit-tests-${{ github.ref }}
+  group: unit-tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions: {}
@@ -701,37 +711,40 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        # The caller names the majors. A run that nobody calls takes the
+        # oldest supported one.
+        postgres: ${{ fromJSON(inputs.postgres_majors || '["16"]') }}
+        part:
           # A walk repeats a worker run for each statement of it, six runs at a
           # time, each with child processes: one walk at a time on a runner.
           # The third part takes every walk that the first two do not name.
-          - part: walk of every call
+          - name: walk of every call
             threads: 1
             tests: "site_walk::a_function_with_every_call"
-          - part: walks of refusals
+          - name: walks of refusals
             threads: 1
             tests: "site_walk::a_refused_statement"
-          - part: the other walks
+          - name: the other walks
             threads: 1
             tests: "site_walk:: --skip site_walk::a_function_with_every_call --skip site_walk::a_refused_statement"
-          - part: worker
+          - name: worker
             threads: 4
             tests: "worker:: --skip site_walk::"
-          - part: workflow engine
+          - name: workflow engine
             threads: 4
             tests: "workflow_engine:: --skip worker::"
           # Every order of two calls that run at once. One test of this module
           # runs all the others in a process of its own.
-          - part: race walks
+          - name: race walks
             threads: 4
             tests: "sql_tests::v57::races::explore::"
-          - part: broker and SQL
+          - name: broker and SQL
             threads: 4
             tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
-          - part: the other modules
+          - name: the other modules
             threads: 4
             tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
-    name: core-tests (${{ matrix.part }})
+    name: core-tests (${{ matrix.part.name }}, PostgreSQL ${{ matrix.postgres }})
     permissions:
       contents: read
     env:
@@ -740,7 +753,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -791,7 +804,7 @@ jobs:
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.threads }} ${{ matrix.tests }}
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.part.threads }} ${{ matrix.part.tests }}
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered

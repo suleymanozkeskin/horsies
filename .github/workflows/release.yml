@@ -254,10 +254,10 @@ jobs:
           print(f"Rust toolchain {channel}")
           PY
 
-  # The publish gate is the full suite — both PostgreSQL majors, every e2e
-  # file, PgBouncer, and the measurement-harness control — run against the
-  # exact commit being published. Calling the reusable workflow keeps one
-  # authoritative definition instead of a copied subset that drifts.
+  # The publish gate is the full suite: every job of tests.yml, the supported
+  # PostgreSQL majors, the end-to-end files of the Python client and PgBouncer,
+  # run against the exact commit being published. Calling the reusable workflow
+  # keeps one definition instead of a copied subset that drifts.
   tests:
     needs: metadata
     permissions:

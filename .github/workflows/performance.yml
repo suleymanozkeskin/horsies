@@ -24,6 +24,7 @@ jobs:
     # Off until crossclient/perf is ported to the Python client of this
     # checkout: the harness is written for horsies 0.8.2, its telemetry levels
     # and its seeded rows included, and the steps below install the checkout.
+    # The port is issue #2993.
     if: false
     runs-on: ubuntu-latest
     permissions:

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The checks of the TypeScript client. The `typescript` job of tests.yml and
-# the `ts-unit` job of tests-full.yml run this script, so both jobs run the
-# same steps. A package that adds a check adds its command here.
+# The checks of the TypeScript client. The `typescript` job of tests.yml runs
+# this script. A package that adds a check adds its command here.
 #
 # Needs on PATH: `bun` (1.4) and `node` (26). The workflows install the exact
 # versions that their `env` block names. `bun test` needs `node`: tests/lint/
