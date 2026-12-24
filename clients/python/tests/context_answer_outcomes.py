@@ -19,9 +19,19 @@ from tests.answer_record import OutcomeKinds, RecordWriter, kinds_of, print_neve
 from tests.context_answer_calls import CONTEXT_CALLS, ENCODED, ERASED, ContextCall, MemberKind, context_over
 from tests.json_values import Json, JsonObject, object_of, objects_in, objects_of, text_of, whole_number_of
 from tests.neutral_outcomes import kind_of_class, neutral
+from tests.run_ends import (
+    CHILD_ENDS,
+    MESSAGE,
+    RETURNED_CODE,
+    STEP_ENDS,
+    TASK_ENDS,
+    WORKFLOW_ENDS,
+    EndCodes,
+    settle_task_end,
+)
 from tests.spec_call_outcomes import CallOutcomes, outcomes_of_calls
 from tests.wire_answer_calls import WORKFLOW_UUID
-from tests.wire_answer_samples import FIXTURES, AnswerSample, AnswerShapes, SampleValues, WireReplyBytes
+from tests.wire_answer_samples import FIXTURES, AnswerSample, AnswerShapes, SampleValues, WireReplyBytes, core_texts
 
 RECORDED_CONTEXT: Final = FIXTURES / 'context_outcomes.jsonl'
 
@@ -59,10 +69,13 @@ _DATA_OF_CODE: Final[Mapping[str, bytes | None]] = {
     'OTHER_ERROR': _ERROR_DATA,
     'FAILED_OUTCOME_RETURNED': _RETURNED_OUTCOME,
     'END_JOIN_NOT_MET': _JOIN_DETAIL,
-    'UNHANDLED_EXCEPTION': None,
+    'RESULT_TOO_LARGE': None,
 }
 """The error data that the core stores with each code of a failure. `OTHER_ERROR` is a code that no definition of the
-test declares."""
+test declares. The one built-in code with no data is a failure of every kind of run and of step."""
+
+_ENDS_OF_FACT: Final[Mapping[str, EndCodes]] = {'task_ended': TASK_ENDS, 'workflow_ended': WORKFLOW_ENDS}
+"""The codes that the end of a watched run can have, by the form of the end."""
 
 _ENDED: Final[Mapping[str, str]] = {
     'COMPLETED': 'result',
@@ -92,6 +105,15 @@ _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
     'start_step': {'kind': ('QUEUED_TASK',)},
     'start_steps': {'kind': ('QUEUED_TASK',)},
     'start_child': {'kind': ('CHILD_WORKFLOW',)},
+    **{
+        operation: {'cancel_cause': tuple(sorted(ends.cancels)), 'deadline_cause': tuple(sorted(ends.deadlines))}
+        for operation, ends in (
+            ('run_step', STEP_ENDS),
+            ('run_inline_step', STEP_ENDS),
+            ('run_database_step', STEP_ENDS),
+            ('run_child', CHILD_ENDS),
+        )
+    },
 }
 """The members of an answer that hold fewer options for one operation than their shape has."""
 
@@ -105,6 +127,7 @@ def _sample_values(operation: str) -> SampleValues:
             'task_name': ('sample_task',),
             'workflow_name': ('sample_flow', 'sample_graph'),
             'limit_name': ('sample_limit',),
+            **{name: (text,) for name, text in core_texts().items()},
         },
         slots={
             'error_data': (_ERROR_DATA, _RETURNED_OUTCOME, _JOIN_DETAIL),
@@ -117,7 +140,8 @@ def _sample_values(operation: str) -> SampleValues:
         },
         documents={},
         options=_OPTIONS.get(operation, {}),
-        same_fact={},
+        # The run that a signal started or reached is its receiver.
+        same_fact={'workflow_run_id': 'run'} if operation == 'signal_or_start' else {},
         # The answer of a call on a run names the run that the call named.
         ids_of_the_call={'workflow_run_id': WORKFLOW_UUID} if framed or operation == 'signal' else {},
     )
@@ -153,6 +177,8 @@ def _settle_step_outcome(outcome: JsonObject, values: bytes) -> bool:
             passed = outcome.get('deadline_cause')
             code = text_of(outcome['error_code'])
             outcome['error_code'] = _code_that_fits(code, data) if passed is None else passed
+            if outcome['error_code'] == RETURNED_CODE:
+                outcome['error_message'] = MESSAGE
             return outcome.get('ended_at') is not None and (passed is None or data is None)
         case 'cancelled':
             causes = [outcome.get('cancel_cause'), outcome.get('deadline_cause')]
@@ -188,6 +214,8 @@ def _settle_ended_fact(fact: JsonObject, end: str, values: bytes) -> bool:
     if stored in _OUTPUTS:
         return False
     failure['error_code'] = _code_that_fits(text_of(failure['error_code']), None if stored is None else stored[1:])
+    if failure['error_code'] == RETURNED_CODE:
+        failure['message'] = {'kind': 'given', 'text': MESSAGE}
     return True
 
 
@@ -213,11 +241,16 @@ def _step_outcomes_in(operation: str, answer: JsonObject) -> Iterator[JsonObject
 
 
 def _started_step_fits(operation: str, answer: Json) -> bool:
-    """A started step has the run of its kind. A member with no value is left out."""
+    """A started step has the run of its kind. A member with no value is left out. The core itself refuses the start of
+    a child, so a refused one has a code of the core, a message and a time."""
     if operation not in ('start_step', 'start_steps', 'start_child'):
         return True
     of_child = operation == 'start_child'
     steps = _started_steps(answer)
+    for refused in [object_of(step['refused']) for step in steps if step.get('refused') is not None]:
+        refused['error_code'] = 'RUN_LIMIT_FULL'
+        if refused.get('error_message') is None or refused.get('ended_at') is None:
+            return False
     return bool(steps) and all(
         (step.get('child_workflow_run_id') is not None) == of_child and (step.get('task_run_id') is None) == of_child
         for step in steps
@@ -227,6 +260,31 @@ def _started_step_fits(operation: str, answer: Json) -> bool:
 def _started_steps(answer: Json) -> list[JsonObject]:
     """The steps of the answer of a start: one, or the list of `start_steps`."""
     return [object_of(step) for step in answer] if isinstance(answer, list) else [object_of(answer)]
+
+
+_FORM_OF_WORKFLOW: Final[Mapping[str, str]] = {'sample_flow': 'DURABLE_FUNCTION', 'sample_graph': 'GRAPH'}
+
+
+def _settle_read_state(operation: str, answer: JsonObject) -> bool:
+    """The state of a workflow run has the form of its definition, and the one of an ended task run a whole end."""
+    if operation != 'read_other_run' or not text_of(answer['kind']).endswith('_state'):
+        return True
+    state = object_of(answer['state'])
+    run = object_of(state['run'])
+    if answer['kind'] == 'workflow_state':
+        run['form'] = _FORM_OF_WORKFLOW[text_of(run['workflow_name'])]
+        return True
+    of_task = object_of(state['state'])
+    return of_task['kind'] != 'ended' or settle_task_end(object_of(of_task['end']))
+
+
+def _read_fits(name: str, answer: JsonObject) -> bool:
+    """Whether a read of another run gives `answer` to the call `name`: the fact is one of the kind of its run."""
+    kind = text_of(answer['kind'])
+    if kind == 'workflow_state':
+        definition = object_of(object_of(answer['state'])['run'])['workflow_name']
+        return name == ('ctx.state (graph)' if definition == 'sample_graph' else 'ctx.state (durable)')
+    return not kind.startswith(('task_', 'workflow_')) or kind.startswith('task_') == name.endswith('(task)')
 
 
 def _states_fit(answer: Json) -> bool:
@@ -290,6 +348,12 @@ def _members_of(answer: JsonObject) -> frozenset[MemberKind]:
             return _MEMBERS_OF_ANSWER[kind]
 
 
+def _step_ends_fit(name: str, answer: JsonObject) -> bool:
+    """Whether each step in the answer of the wait `name` ended by a cause that a step of its member can have."""
+    ends = CHILD_ENDS if 'child' in name else STEP_ENDS
+    return all(ends.have_causes_of(outcome) for outcome in _step_outcomes_in('wait', answer))
+
+
 def _answers_the_wait(call: ContextCall, answer: JsonObject) -> bool:
     """Whether the answer of a wait names members that the wait of `call` has."""
     match text_of(answer['kind']):
@@ -308,8 +372,12 @@ def _answers_the_wait(call: ContextCall, answer: JsonObject) -> bool:
 
 def can_read(operation: str, name: str, answer: Json) -> bool:
     """Whether the core gives `answer` to the call `name`: another call of the same wire call can have other variants."""
-    if operation in ('wait_first', 'wait_all') and not _answers_the_wait(CONTEXT_CALLS[operation][name], object_of(answer)):
+    if operation in ('wait_first', 'wait_all') and not (
+        _answers_the_wait(CONTEXT_CALLS[operation][name], object_of(answer)) and _step_ends_fit(name, object_of(answer))
+    ):
         return False
+    if operation == 'read_other_run':
+        return _read_fits(name, object_of(answer))
     if operation in ('send', 'start') and '_keyed' not in name:
         return object_of(answer)['kind'] != 'key_replayed' and not any(_parts_named(answer, 'key_conflict'))
     if operation == 'command_workflow_run':
@@ -344,7 +412,9 @@ class ContextFamily:
             _started_step_fits(operation, answer)
             and all(_settle_step_outcome(outcome, sample.values) for outcome in _step_outcomes_in(operation, answer))
             and all(_settle_ended_fact(fact, text_of(fact[end]), sample.values) for fact, end in ends)
+            and all(_ENDS_OF_FACT[text_of(fact['kind'])].have_causes_of(fact) for fact, _ in ends)
             and _states_fit(answer)
+            and _settle_read_state(operation, answer)
         )
 
     def outcomes_of(self, runner: asyncio.Runner, operation: str, sample: AnswerSample) -> dict[str, Json]:
@@ -458,7 +528,7 @@ def kinds_of_spec(call: str) -> frozenset[OutcomeKinds]:
     """The outcomes that the spec gives to `call`. A wait gives the answer of its member, which has outcomes of its
     own (`member_kinds_of_spec`); its own outcomes are the place of the member and the time."""
     spec_id = spec_id_of(call)
-    if spec_id.startswith(('workflow_context.wait_first', 'workflow_context.wait_all')):
+    if spec_id.startswith('workflow_context.wait'):
         return frozenset()
     return _kinds(_spec()[spec_id])
 

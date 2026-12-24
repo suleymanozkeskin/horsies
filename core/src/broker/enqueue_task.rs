@@ -68,6 +68,7 @@ use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::history::partitions::forever::{
     sql_missing_class_partitions, unopened_forever_classes_in,
 };
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::rerun::caller::RunsToArrive;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
@@ -105,13 +106,14 @@ pub(crate) static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 
 pub(crate) static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
     "enqueue_resolve_period_ranges",
-    "SELECT u.item_index, p.range_id \
+    concat!(
+        "SELECT u.item_index, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = u.retention_class_id \
-      AND p.lower_id <= u.task_run_id \
-      AND p.upper_id > u.task_run_id",
+     LEFT JOIN ",
+        range_of_id!("u.retention_class_id", "u.task_run_id"),
+        ""
+    ),
     &[
         ParameterType::Int4Array,
         ParameterType::Int2Array,
@@ -469,7 +471,7 @@ static OWE_SEND_NOTICES: TypedStatement = TypedStatement::new(
 );
 
 /// The payload of the doorbell that a send owes on each route.
-const SEND_DOORBELL_PAYLOAD: &str = "send";
+pub(crate) const SEND_DOORBELL_PAYLOAD: &str = "send";
 
 /// The notices that a send owes in its transaction.
 struct SendNotices {
@@ -2443,7 +2445,7 @@ async fn commit_send_tx(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<(
     }
 }
 
-fn is_unique_violation(failure: &StatementFailure) -> bool {
+pub(crate) fn is_unique_violation(failure: &StatementFailure) -> bool {
     matches!(
         failure,
         StatementFailure::StatementRefused {

@@ -33,7 +33,7 @@ from horsies._reasons import (
     EndJoinNotMet,
     FailedOutcomeReturned,
     NodeSkipped,
-    SystemFailure,
+    BuiltInFailure,
     QuarantineReason as QuarantineReason,
     ReasonCode,
     DeployCode,
@@ -1240,19 +1240,19 @@ type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased
 """One step of a workflow run: open, ended, skipped or released."""
 
 type TaskStepReadEnd = (
-    NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
+    NotCompleted[BuiltInFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
     | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped]
 )
 """The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`)."""
 type DurableFunctionStepReadEnd = (
-    NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
+    NotCompleted[BuiltInFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
     | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepReleased]
 )
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
 type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
 """The ends of a child graph that `app.step` reads (the codes of the profile `child_end`)."""
 type SignalWaitStepReadEnd = (
-    NotCompleted[SystemFailure[SignalWaitEndFailure]] | NotCompleted[Cancelled[SignalWaitEndCancel]] | NotCompleted[NodeSkipped]
+    NotCompleted[BuiltInFailure[SignalWaitEndFailure]] | NotCompleted[Cancelled[SignalWaitEndCancel]] | NotCompleted[NodeSkipped]
 )
 """The ends of a signal wait node that `app.step` reads (the codes of the profile `signal_wait_end`)."""
 
@@ -1777,7 +1777,7 @@ class WorkflowRunStartedEvent:
 @dataclass(frozen=True)
 class WorkflowRunEndedEvent:
     """A workflow run ended (`cause` is `None` when `end == RunEndKind.COMPLETED`). `BuiltInCode` appears when horsies fails
-    a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `SystemFailure.code` reports for that run.
+    a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `BuiltInFailure.code` reports for that run.
     """
 
     run: WorkflowRunId

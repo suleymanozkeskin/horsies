@@ -664,7 +664,7 @@ fn signal_refusal_any(
         }
         CoreSignalRefusal::NotDeclared => AnyRefusal::InvalidCall(InvalidCall {
             code: InvalidCallCode::SignalNotDeclared,
-            field: "signal".to_owned(),
+            field: "payload".to_owned(),
             subject,
             detail: "the signal is not declared on the target workflow".to_owned(),
         }),
@@ -882,10 +882,9 @@ pub(crate) async fn signal_or_start<
                 horsies_core::host::SignalDelivery::Delivered => SignalDelivery::Delivered,
                 horsies_core::host::SignalDelivery::Buffered => SignalDelivery::Buffered,
             };
-            let buffered = matches!(delivery, SignalDelivery::Buffered).then_some(buffered);
             Ok(SignaledOrStarted::StartedWithSignal(StartedWithSignal {
                 run: run_of(workflow_run_id),
-                sent: Signaled::of_core(sent, delivery, buffered, retention.into()),
+                sent: Signaled::of_core(sent, delivery, Some(buffered), retention.into()),
             }))
         }
         RecordedSignalOrStart::SignaledOpenRun {

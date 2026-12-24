@@ -133,7 +133,7 @@ describe("a durable function reads another run", () => {
           const sent = assertOk(await rt.app.send(target, null));
           const started = assertOk(await rt.app.start(targetFlow, null));
 
-          assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+          assertDone(await rt.runUntilIdle({ maxItems: 50 }));
 
           const id = read.startsWith("TASK") ? sent.run.id.toText() : started.run.id.toText();
           const answers: string[] = [];
@@ -141,7 +141,7 @@ describe("a durable function reads another run", () => {
           for (const by of ["DEFINITION", "ID"] as const) {
             const { run } = assertOk(await rt.app.start(reader, { read, id, by }));
 
-            assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+            assertDone(await rt.runUntilIdle({ maxItems: 50 }));
             answers.push(assertOk(await rt.app.wait(run, { maxWait: Duration.seconds(5) })));
           }
 
@@ -242,11 +242,11 @@ describe("a durable function names a run by a ref of another definition", () => 
         try {
           const watched = assertOk(await rt.app.start(waitingFlow, null)).run;
 
-          assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+          assertDone(await rt.runUntilIdle({ maxItems: 50 }));
 
           const { run } = assertOk(await rt.app.start(mistaken, { how, id: watched.id.toText() }));
 
-          assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+          assertDone(await rt.runUntilIdle({ maxItems: 50 }));
 
           const answer = assertOk(await rt.app.wait(run, { maxWait: Duration.seconds(5) }));
 

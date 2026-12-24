@@ -131,10 +131,10 @@ describe("the end of a failed run that a durable function waits for", () => {
       assert.deepEqual(reason["cause"], { kind: "FAILED_OUTCOME", code: "INPUT_REFUSED", detail: "$: expected safe integer" });
     });
 
-    test(`${name} that failed with a cause of horsies answers SYSTEM_FAILURE`, async () => {
+    test(`${name} that failed with a cause of horsies answers BUILT_IN_FAILURE`, async () => {
       const reason = reasonOf(await answerOf(member, failed("UNHANDLED_EXCEPTION", undefined)));
 
-      assert.deepEqual([reason["kind"], reason["code"], reason["detail"]], ["SYSTEM_FAILURE", "UNHANDLED_EXCEPTION", "the text of UNHANDLED_EXCEPTION"]);
+      assert.deepEqual([reason["kind"], reason["code"], reason["detail"]], ["BUILT_IN_FAILURE", "UNHANDLED_EXCEPTION", "the text of UNHANDLED_EXCEPTION"]);
     });
   }
 

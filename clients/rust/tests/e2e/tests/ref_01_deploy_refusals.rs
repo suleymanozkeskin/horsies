@@ -90,7 +90,7 @@ fn set_max_open_code(outcome: &SetMaxOpenOutcome) -> Option<ReasonCode> {
 
 fn schedule_create_code(outcome: &ScheduleCreateOutcome) -> Option<ReasonCode> {
     match outcome {
-        ScheduleCreateOutcome::NotCreated(reason) => Some(reason.code()),
+        ScheduleCreateOutcome::ScheduleNotCreated(reason) => Some(reason.code()),
         other => {
             let _ = other;
             None

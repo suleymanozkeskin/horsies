@@ -403,7 +403,7 @@ async def test_a_refusal_of_a_durable_call_that_nobody_looks_at_ends_the_run_as_
         run = await _open_target(runtime)
         ended = await _ended_with(runtime, not_looked_at, Ask(call=call, run=run.id))
     assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_FAILED_OUTCOME, ended
     assert named_call in (ended.reason.detail or '') and outcome in (ended.reason.detail or ''), ended
 

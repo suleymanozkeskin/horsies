@@ -237,10 +237,12 @@ pub struct Signaled<R> {
 }
 
 impl<R> Signaled<R> {
+    /// The outcome of a signal that the core accepted. The core counts the waiting signals of the name for each
+    /// accepted signal; the outcome has the count only when the signal itself waits in the buffer.
     pub(crate) fn of_core(
         sent: horsies_core::operations::reads::SentSignalRef,
         delivery: SignalDelivery,
-        buffered: Option<u32>,
+        waiting_in_buffer: Option<u32>,
         receiver_retention: horsies_core::operations::wire::families::sends::values::LocationRetentionWire,
     ) -> Signaled<R> {
         Signaled {
@@ -248,7 +250,10 @@ impl<R> Signaled<R> {
                 sent.receiver.workflow_run_id,
             )),
             delivery,
-            buffered,
+            buffered: match delivery {
+                SignalDelivery::Buffered => waiting_in_buffer,
+                SignalDelivery::Delivered | SignalDelivery::Duplicate => None,
+            },
             sent,
             receiver_retention,
             reply: PhantomData,
@@ -377,7 +382,7 @@ pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
 ///
 /// `repeat` is the repair of a send, a batch send, a start, a batch start, a signal and a rerun with no key
 /// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a dedup key, a feed reader name) is repaired by the
-/// same call again. `MaybeApplied`, `MaybeCreated`, `MaybeFired` and `MaybeSignaledOrStarted` are not `Repeatable`:
+/// same call again. `MaybeApplied`, `MaybeScheduleCreated`, `MaybeFired` and `MaybeSignaledOrStarted` are not `Repeatable`:
 /// each type states its repair.
 pub trait Repeatable: Sealed + crate::run_ops::RepeatOps<<Self as Repeatable>::Outcome> {
     type Outcome;
@@ -1279,32 +1284,28 @@ pub enum EndHooksAnswer {
 // Schedules
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The schedule that a create made: its name and its first fire time.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub struct ScheduleCreated {
-    pub name: String,
-    pub first_fire_at: Timestamp,
-}
-
 /// A create may have committed (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. The same call
 /// again is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers
-/// the same), and `Created` when it did not.
+/// the same), and `ScheduleCreated` when it did not.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct MaybeCreated {
+pub struct MaybeScheduleCreated {
     pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
 /// one schedule), nothing was created, or the create may have committed.
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a schedule create answers Created, ScheduleNameTaken, NotCreated or MaybeCreated"]
+#[must_use = "a schedule create answers ScheduleCreated, ScheduleNameTaken, ScheduleNotCreated or MaybeScheduleCreated"]
 pub enum ScheduleCreateOutcome {
-    Created { schedule: ScheduleCreated },
+    /// The data schedule `name` was created; `first_fire_at` is its first fire time.
+    ScheduleCreated {
+        name: String,
+        first_fire_at: Timestamp,
+    },
     ScheduleNameTaken,
-    NotCreated(ScheduleCreateReason),
-    MaybeCreated(MaybeCreated),
+    ScheduleNotCreated(ScheduleCreateReason),
+    MaybeScheduleCreated(MaybeScheduleCreated),
 }
 
 /// A fire may have committed (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. The same call again
@@ -1342,44 +1343,44 @@ pub enum FireOutcome {
 /// A register may have committed. The same call again is safe.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct MaybeRegistered {
+pub struct MaybeReaderRegistered {
     pub reason: LostReply<RepairBySameCall>,
 }
 
 /// The outcome of `feed().register`: the reader is registered at `position`, a reader had this name already (its
 /// position stays), nothing was registered, or the register may have committed.
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, NotRegistered or MaybeRegistered"]
+#[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, ReaderNotRegistered or MaybeReaderRegistered"]
 pub enum RegisterOutcome {
     ReaderRegistered { position: crate::runs::FeedPosition },
     ReaderAlreadyRegistered { position: crate::runs::FeedPosition },
-    NotRegistered(FeedRegisterReason),
-    MaybeRegistered(MaybeRegistered),
+    ReaderNotRegistered(FeedRegisterReason),
+    MaybeReaderRegistered(MaybeReaderRegistered),
 }
 
 /// A remove may have committed. The same call again is safe.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct MaybeRemoved {
+pub struct MaybeReaderRemoved {
     pub reason: LostReply<RepairBySameCall>,
 }
 
 /// The outcome of `feed().unregister`: the reader was removed, no reader had this name, nothing was removed, or the
 /// remove may have committed.
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, NotRemoved or MaybeRemoved"]
+#[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, ReaderNotRemoved or MaybeReaderRemoved"]
 pub enum UnregisterOutcome {
     ReaderRemoved,
     ReaderAlreadyAbsent,
-    NotRemoved(FeedUnregisterReason),
-    MaybeRemoved(MaybeRemoved),
+    ReaderNotRemoved(FeedUnregisterReason),
+    MaybeReaderRemoved(MaybeReaderRemoved),
 }
 
 /// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct MaybeRead {
+pub struct MaybeAcknowledged {
     pub reason: LostReply<RepairBySameCall>,
 }
 
@@ -1387,7 +1388,7 @@ pub struct MaybeRead {
 /// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
 /// passes it as `after` and goes on at the next event.
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeRead"]
+#[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeAcknowledged"]
 pub enum FeedReadOutcome {
     FeedWindow {
         events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>,
@@ -1397,7 +1398,7 @@ pub enum FeedReadOutcome {
         position: crate::runs::FeedPosition,
     },
     NotRead(FeedReadReason),
-    MaybeRead(MaybeRead),
+    MaybeAcknowledged(MaybeAcknowledged),
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1488,7 +1489,7 @@ pub enum ReplayAnswer {
 /// The answer of `ops().check_live`: no problem, or the problems and findings of this build against the live
 /// database (`problems` is not empty).
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a live check answers LiveCheckPassed or LiveCheckFoundProblems"]
+#[must_use = "a live check answers LiveCheckPassed or LiveCheckReport"]
 pub enum LiveCheckAnswer {
     LiveCheckPassed {
         /// The installation id line of the database.
@@ -1496,8 +1497,11 @@ pub enum LiveCheckAnswer {
         /// The samples of stored values that the check could not fill in its time. They are no finding.
         short_samples: Vec<ShortSample>,
     },
-    LiveCheckFoundProblems {
+    LiveCheckReport {
+        /// What blocks a start.
         problems: Vec<crate::client::ConfigProblem>,
+        /// What does not block a start. One of the two lists has an entry.
+        findings: Vec<crate::client::ConfigProblem>,
         /// The installation id line of the database.
         installation: String,
         /// The samples of stored values that the check could not fill in its time. They are no finding.
@@ -1599,25 +1603,25 @@ pub enum OutcomeKind {
     EarlierEndRequestKept,
     VersionMoveRecorded,
     MaxOpenChanged,
-    Created,
+    ScheduleCreated,
     ScheduleNameTaken,
-    NotCreated,
-    MaybeCreated,
+    ScheduleNotCreated,
+    MaybeScheduleCreated,
     Fired,
     AlreadyFired,
     NotFired,
     MaybeFired,
     ReaderRegistered,
     ReaderAlreadyRegistered,
-    NotRegistered,
-    MaybeRegistered,
+    ReaderNotRegistered,
+    MaybeReaderRegistered,
     ReaderRemoved,
     ReaderAlreadyAbsent,
-    NotRemoved,
-    MaybeRemoved,
+    ReaderNotRemoved,
+    MaybeReaderRemoved,
     FeedWindow,
     FeedEmpty,
-    MaybeRead,
+    MaybeAcknowledged,
     Completed,
     NotCompleted,
     StillOpen,
@@ -1642,7 +1646,7 @@ pub enum OutcomeKind {
     ReplayIncomplete,
     NotTested,
     LiveCheckPassed,
-    LiveCheckFoundProblems,
+    LiveCheckReport,
     NotChecked,
     OutboxInstalled,
     OutboxAlreadyCurrent,
@@ -1714,25 +1718,25 @@ impl OutcomeKind {
             Self::EarlierEndRequestKept => "EARLIER_END_REQUEST_KEPT",
             Self::VersionMoveRecorded => "VERSION_MOVE_RECORDED",
             Self::MaxOpenChanged => "MAX_OPEN_CHANGED",
-            Self::Created => "CREATED",
+            Self::ScheduleCreated => "SCHEDULE_CREATED",
             Self::ScheduleNameTaken => "SCHEDULE_NAME_TAKEN",
-            Self::NotCreated => "NOT_CREATED",
-            Self::MaybeCreated => "MAYBE_CREATED",
+            Self::ScheduleNotCreated => "SCHEDULE_NOT_CREATED",
+            Self::MaybeScheduleCreated => "MAYBE_SCHEDULE_CREATED",
             Self::Fired => "FIRED",
             Self::AlreadyFired => "ALREADY_FIRED",
             Self::NotFired => "NOT_FIRED",
             Self::MaybeFired => "MAYBE_FIRED",
             Self::ReaderRegistered => "READER_REGISTERED",
             Self::ReaderAlreadyRegistered => "READER_ALREADY_REGISTERED",
-            Self::NotRegistered => "NOT_REGISTERED",
-            Self::MaybeRegistered => "MAYBE_REGISTERED",
+            Self::ReaderNotRegistered => "READER_NOT_REGISTERED",
+            Self::MaybeReaderRegistered => "MAYBE_READER_REGISTERED",
             Self::ReaderRemoved => "READER_REMOVED",
             Self::ReaderAlreadyAbsent => "READER_ALREADY_ABSENT",
-            Self::NotRemoved => "NOT_REMOVED",
-            Self::MaybeRemoved => "MAYBE_REMOVED",
+            Self::ReaderNotRemoved => "READER_NOT_REMOVED",
+            Self::MaybeReaderRemoved => "MAYBE_READER_REMOVED",
             Self::FeedWindow => "FEED_WINDOW",
             Self::FeedEmpty => "FEED_EMPTY",
-            Self::MaybeRead => "MAYBE_READ",
+            Self::MaybeAcknowledged => "MAYBE_ACKNOWLEDGED",
             Self::Completed => "COMPLETED",
             Self::NotCompleted => "NOT_COMPLETED",
             Self::StillOpen => "STILL_OPEN",
@@ -1757,7 +1761,7 @@ impl OutcomeKind {
             Self::ReplayIncomplete => "REPLAY_INCOMPLETE",
             Self::NotTested => "NOT_TESTED",
             Self::LiveCheckPassed => "LIVE_CHECK_PASSED",
-            Self::LiveCheckFoundProblems => "LIVE_CHECK_FOUND_PROBLEMS",
+            Self::LiveCheckReport => "LIVE_CHECK_REPORT",
             Self::NotChecked => "NOT_CHECKED",
             Self::OutboxInstalled => "OUTBOX_INSTALLED",
             Self::OutboxAlreadyCurrent => "OUTBOX_ALREADY_CURRENT",
@@ -1848,7 +1852,7 @@ mod calling_again_tests {
         &m.reason
     }
 
-    fn created_reason(m: &MaybeCreated) -> &LostReply<RepairByCallingAgain> {
+    fn created_reason(m: &MaybeScheduleCreated) -> &LostReply<RepairByCallingAgain> {
         &m.reason
     }
 
@@ -1860,7 +1864,7 @@ mod calling_again_tests {
     fn the_calling_again_outcomes_carry_the_calling_again_repair() {
         let _probes = (
             applied_reason as fn(&MaybeApplied) -> &LostReply<RepairByCallingAgain>,
-            created_reason as fn(&MaybeCreated) -> &LostReply<RepairByCallingAgain>,
+            created_reason as fn(&MaybeScheduleCreated) -> &LostReply<RepairByCallingAgain>,
             fired_reason as fn(&MaybeFired) -> &LostReply<RepairByCallingAgain>,
         );
     }

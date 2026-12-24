@@ -86,7 +86,7 @@ function definitionsOf(name: string, bodyKind: "drops" | "returns") {
       const reason = outcome.reason as unknown as { readonly kind: string; readonly code?: string };
 
       return ok({
-        code: reason.kind === "SYSTEM_FAILURE" ? String(reason.code) : reason.kind,
+        code: reason.kind === "BUILT_IN_FAILURE" ? String(reason.code) : reason.kind,
       });
     }
 
@@ -126,7 +126,7 @@ async function stepEndCode(name: string, bodyKind: "drops" | "returns"): Promise
       }
 
       for (let round = 0; round < 3; round += 1) {
-        const idle = await rt.runUntilIdle({ maxSteps: 200 });
+        const idle = await rt.runUntilIdle({ maxItems: 200 });
 
         assert.equal(idle.kind, "OK", JSON.stringify(idle));
       }

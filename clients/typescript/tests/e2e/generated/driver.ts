@@ -435,7 +435,7 @@ async function runToIdle(runtime: any, counter: Counter): Promise<number | Drive
       return failure;
     }
 
-    const stepped = await runtime.step();
+    const stepped = await runtime.runNext();
 
     if (asRecord(stepped).kind !== "OK") {
       return engineFailure("test_runtime.step", JSON.stringify(asRecord(stepped).error));

@@ -1,0 +1,524 @@
+//! Each way of a send leaves the same rows: the one statement in its form for one item and
+//! in its form for a list ([`super::send_in_one_statement`]), and the transaction
+//! ([`super::enqueue_task`]).
+//!
+//! Each case is sent once on each way, to one database. The rows, the feed events, the
+//! notices owed and the answers are compared without the ids and the instants of the call.
+//! A case that the statement must not send writes nothing.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use chrono::{DateTime, TimeZone, Utc};
+use uuid::Uuid;
+
+use super::core_rows::StatementLog;
+use super::enqueue_task::{
+    send_task_batch_with_lineage, NoticeDrain, SendItemOutcome, SendMode, SendTaskLineage,
+};
+use super::send_defaults_cache::TaskSendDefaults;
+use super::send_in_one_statement::{
+    send_in_one_statement, NotAsked, NotWritten, OneStatementRequest, OneStatementSend,
+    StatementForm,
+};
+use crate::core::history::enqueue::{
+    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
+    TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem, TaskSendTrace,
+};
+use crate::core::task::DeadlineScope;
+use crate::core::SendOnce;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+const LOG: StatementLog = StatementLog::Off;
+const DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;
+
+/// The ways of a send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// The statement, in the form that the count of the items gives.
+    OneStatement,
+    /// The statement in its form for a list, also for one item.
+    ListForm,
+    Transaction,
+}
+
+fn prepared(items: Vec<TaskSendItem>) -> PreparedTaskSendBatch {
+    let config = PrepareSendConfig::default();
+    prepare_task_send_batch(&TaskSendBatch::new(items), &config).expect("a valid send")
+}
+
+fn plain(fx: &TaskSendFixture) -> TaskSendItem {
+    TaskSendItem::new("plain_task", fx.period_14d_class, b"{\"n\":1}".to_vec())
+}
+
+fn sent(answer: OneStatementSend) -> Vec<SendItemOutcome> {
+    match answer {
+        OneStatementSend::Sent(answer) => answer.items,
+        OneStatementSend::NotWritten(why) => panic!("the statement sends it: {why:?}"),
+    }
+}
+
+/// Sends `batch` on `way`, which must send it.
+async fn send(
+    fx: &TaskSendFixture,
+    way: Way,
+    batch: &PreparedTaskSendBatch,
+) -> Vec<SendItemOutcome> {
+    match way {
+        Way::OneStatement => sent(try_statement(fx, batch, None, None).await),
+        Way::ListForm => sent(try_form(fx, batch, None, StatementForm::List).await),
+        Way::Transaction => {
+            send_task_batch_with_lineage(&fx.core, LOG, DRAIN, batch, None, SendMode::Fresh)
+                .await
+                .expect("the transaction sends it")
+                .items
+        }
+    }
+}
+
+async fn asked(fx: &TaskSendFixture, request: OneStatementRequest<'_>) -> OneStatementSend {
+    send_in_one_statement(&fx.core, LOG, DRAIN, request)
+        .await
+        .expect("the statement answers")
+}
+
+async fn try_statement(
+    fx: &TaskSendFixture,
+    batch: &PreparedTaskSendBatch,
+    made_with: Option<&TaskSendDefaults>,
+    lineage: Option<SendTaskLineage>,
+) -> OneStatementSend {
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with,
+        lineage,
+        mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
+    };
+    asked(fx, request).await
+}
+
+async fn try_form(
+    fx: &TaskSendFixture,
+    batch: &PreparedTaskSendBatch,
+    made_with: Option<&TaskSendDefaults>,
+    form: StatementForm,
+) -> OneStatementSend {
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with,
+        lineage: None,
+        mode: SendMode::Fresh,
+        form,
+    };
+    asked(fx, request).await
+}
+
+const FORMS: [StatementForm; 2] = [StatementForm::ByCount, StatementForm::List];
+
+/// A send of the transaction, so that the pool knows the retention classes.
+async fn warm(fx: &TaskSendFixture) {
+    for class in [fx.period_14d_class, fx.period_30d_class, fx.forever_class] {
+        let item = TaskSendItem::new("plain_task", class, b"0".to_vec());
+        let _sent = send(fx, Way::Transaction, &prepared(vec![item])).await;
+    }
+}
+
+/// The rows of the runs `ids`, as text, in the order of `ids`. An id, a key and an instant
+/// of the call are left out; the relations between them are in it.
+async fn rows_of(fx: &TaskSendFixture, ids: &[Uuid]) -> String {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .query_one(
+            "SELECT jsonb_pretty(jsonb_agg(jsonb_build_object( \
+                'run', to_jsonb(t) - '{id,sent_at,due_at,answer_due_at,deadline,request_digest,key_digest,key_text,trace_id}'::text[] \
+                    || jsonb_build_object( \
+                        'due_named', CASE WHEN t.due_at = '2100-01-01Z' THEN true \
+                                          ELSE t.due_at >= t.sent_at - interval '1 minute' END, \
+                        'due_after', round(extract(epoch FROM t.due_at - t.sent_at) / 600), \
+                        'deadline_after', CASE WHEN t.deadline = '2100-01-01Z' THEN -1 \
+                                               ELSE extract(epoch FROM t.deadline - t.due_at) END, \
+                        'answer_is_due', t.answer_due_at = t.due_at, \
+                        'has_key', t.key_digest IS NOT NULL, \
+                        'has_trace', t.trace_id IS NOT NULL, \
+                        'has_digest', t.request_digest IS NOT NULL), \
+                'entry', to_jsonb(q) - '{task_run_id,due_at,deadline}'::text[] \
+                    || jsonb_build_object( \
+                        'due_as_run', q.due_at = t.due_at, \
+                        'deadline_as_run', q.deadline IS NOT DISTINCT FROM t.deadline), \
+                'key', to_jsonb(k) - '{key_digest,subject_id,request_digest}'::text[] \
+                    || jsonb_build_object( \
+                        'of_run', k.subject_id = t.id, \
+                        'digest_of_run', k.request_digest = t.request_digest), \
+                'route_priority', EXISTS (SELECT 1 FROM horsies.horsies_route_priorities p \
+                    WHERE p.route_id = t.route_id AND p.priority = t.priority)) \
+                ORDER BY array_position($1::uuid[], t.id))) \
+             FROM horsies.horsies_task_runs t \
+             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
+             LEFT JOIN horsies.horsies_idempotency_keys k ON k.key_digest = t.key_digest \
+             WHERE t.id = ANY($1::uuid[])",
+            &[&ids],
+        )
+        .await
+        .expect("read the rows")
+        .get::<_, Option<String>>(0)
+        .unwrap_or_default()
+}
+
+/// The feed groups, the feed events and the notices that the database holds, and the text
+/// of the notices in order.
+async fn events_and_notices(fx: &TaskSendFixture) -> (i64, i64, Vec<(String, String)>) {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let row = client
+        .query_one(
+            "SELECT count(*), coalesce(sum(event_count), 0)::int8 FROM horsies.horsies_feed_pending",
+            &[],
+        )
+        .await
+        .expect("count the events");
+    let notices = client
+        .query(
+            "SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id",
+            &[],
+        )
+        .await
+        .expect("read the notices")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    (row.get(0), row.get(1), notices)
+}
+
+/// The instant that some cases name.
+fn far() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2100, 1, 1, 0, 0, 0)
+        .single()
+        .expect("an instant")
+}
+
+/// An answer without its id and its instants.
+fn shape_of(outcome: &SendItemOutcome) -> String {
+    match outcome {
+        SendItemOutcome::Sent {
+            due_at,
+            deadline,
+            route_id,
+            limit,
+            ..
+        } => format!(
+            "route {route_id}, {limit:?}, deadline after {:?}",
+            deadline.map(|deadline| match deadline == far() {
+                true => "named".to_owned(),
+                false => format!("{}", deadline - *due_at),
+            })
+        ),
+        SendItemOutcome::Replayed { .. } => panic!("a new send is no replay: {outcome:?}"),
+    }
+}
+
+/// The items of each case; `tag` makes the keys of the two ways differ.
+fn cases(fx: &TaskSendFixture, tag: &str) -> Vec<(&'static str, Vec<TaskSendItem>)> {
+    let far = far();
+    let hour = Duration::from_secs(3_600);
+    let keyed = |once| TaskSendItem {
+        once: Some(once),
+        ..plain(fx)
+    };
+    let timed = |due, deadline| TaskSendItem {
+        due,
+        deadline: Some(deadline),
+        ..plain(fx)
+    };
+    let after = |duration, scope| TaskSendDeadline::AfterDue { duration, scope };
+    let every = DeadlineScope::BeforeEveryAttempt;
+    let first = DeadlineScope::BeforeFirstAttempt;
+    let traced = TaskSendItem {
+        trace: Some(TaskSendTrace {
+            trace_id: Uuid::from_u128(7),
+            trace_carrier: "00-1-2-01".to_owned(),
+        }),
+        priority: 9,
+        max_attempts: 3,
+        ..plain(fx)
+    };
+    let elsewhere = TaskSendItem {
+        queue_override: Some("secondary".to_owned()),
+        ..plain(fx)
+    };
+    let kept = TaskSendItem {
+        retention_class_id: fx.forever_class,
+        ..plain(fx)
+    };
+    let with_key = SendOnce::new(format!("k-{tag}"), 3_600).expect("a key");
+    let for_ever = SendOnce::forever(format!("f-{tag}")).expect("a key");
+    let delayed = timed(TaskSendDue::AfterDelay(hour), after(hour * 2, every));
+    let many = vec![
+        plain(fx),
+        traced.clone(),
+        kept.clone(),
+        delayed.clone(),
+        keyed(SendOnce::forever(format!("m-{tag}")).expect("a key")),
+    ];
+    vec![
+        ("plain", vec![plain(fx)]),
+        ("traced, with its own options", vec![traced]),
+        ("in a class that is kept for ever", vec![kept]),
+        ("with a key and a window", vec![keyed(with_key)]),
+        ("with a key for ever", vec![keyed(for_ever)]),
+        ("after a delay, with a deadline", vec![delayed]),
+        (
+            "at an instant, with a deadline",
+            vec![timed(TaskSendDue::At(far), after(hour, first))],
+        ),
+        (
+            "now, with a named deadline",
+            vec![timed(
+                TaskSendDue::Immediate,
+                TaskSendDeadline::At {
+                    instant: far,
+                    scope: first,
+                },
+            )],
+        ),
+        ("on a queue that the task may use", vec![elsewhere]),
+        ("many together", many),
+    ]
+}
+
+#[tokio::test]
+async fn each_send_leaves_the_same_rows_on_each_way() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    let mut different = Vec::new();
+    let on_other_ways = cases(&fx, "long").into_iter().zip(cases(&fx, "list"));
+    for ((name, short), ((_, long), (_, list))) in
+        cases(&fx, "short").into_iter().zip(on_other_ways)
+    {
+        let mut left = Vec::new();
+        for (way, items) in [
+            (Way::OneStatement, short),
+            (Way::ListForm, list),
+            (Way::Transaction, long),
+        ] {
+            let batch = prepared(items);
+            let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
+            let (groups, events, notices) = events_and_notices(&fx).await;
+            let answers = send(&fx, way, &batch).await;
+            let (groups_after, events_after, notices_after) = events_and_notices(&fx).await;
+            left.push((
+                rows_of(&fx, &ids).await,
+                answers.iter().map(shape_of).collect::<Vec<String>>(),
+                (groups_after - groups, events_after - events),
+                notices_after[notices.len()..].to_vec(),
+            ));
+        }
+        if left[0] != left[2] || left[1] != left[2] {
+            different.push(format!("{name}:\n{left:#?}"));
+        }
+    }
+    assert!(different.is_empty(), "{}", different.join("\n"));
+}
+
+/// The defaults that the registry has for `plain_task`, with each fact changed once.
+async fn changed_defaults(fx: &TaskSendFixture) -> (TaskSendDefaults, Vec<TaskSendDefaults>) {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let row = client
+        .query_one(
+            "SELECT t.options_id, q.priority, t.retention_class_id \
+             FROM horsies.horsies_task_names t \
+             JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id WHERE t.name = 'plain_task'",
+            &[],
+        )
+        .await
+        .expect("the registration");
+    let right = TaskSendDefaults {
+        options_id: row.get(0),
+        max_attempts: 1,
+        task_queue_priority: row.get(1),
+        named_queues: HashMap::new(),
+        retention_class_id: row.get(2),
+    };
+    let wrong = vec![
+        TaskSendDefaults {
+            options_id: right.options_id + 1_000,
+            ..right.clone()
+        },
+        TaskSendDefaults {
+            task_queue_priority: right.task_queue_priority + 1,
+            ..right.clone()
+        },
+        TaskSendDefaults {
+            retention_class_id: Some(fx.forever_class),
+            ..right.clone()
+        },
+    ];
+    (right, wrong)
+}
+
+#[tokio::test]
+async fn a_changed_fact_of_the_registry_writes_nothing() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    let (right, wrong) = changed_defaults(&fx).await;
+    for (made_with, form) in wrong
+        .iter()
+        .flat_map(|wrong| FORMS.map(|form| (wrong, form)))
+    {
+        let batch = prepared(vec![plain(&fx)]);
+        let before = events_and_notices(&fx).await;
+        let answer = try_form(&fx, &batch, Some(made_with), form).await;
+        assert_eq!(
+            answer,
+            OneStatementSend::NotWritten(NotWritten::AtTheServer),
+            "{form:?}, {made_with:?}"
+        );
+        assert_eq!(rows_of(&fx, &[batch.items[0].task_run_id]).await, "");
+        assert_eq!(events_and_notices(&fx).await, before);
+    }
+    let batch = prepared(vec![plain(&fx)]);
+    let answer = try_statement(&fx, &batch, Some(&right), None).await;
+    assert!(matches!(answer, OneStatementSend::Sent(_)), "{answer:?}");
+}
+
+/// A send that the server must not write: the reason, and the items.
+fn refused_at_the_server(fx: &TaskSendFixture) -> Vec<(&'static str, Vec<TaskSendItem>)> {
+    let of = |task: &str| TaskSendItem::new(task, fx.period_14d_class, b"1".to_vec());
+    let past = TaskSendDeadline::At {
+        instant: Utc::now() - chrono::Duration::hours(1),
+        scope: DeadlineScope::BeforeFirstAttempt,
+    };
+    vec![
+        ("a task that is not registered", vec![of("no_such_task")]),
+        ("a task without a queue", vec![of("db_step_task")]),
+        (
+            "a queue that is not registered",
+            vec![TaskSendItem {
+                queue_override: Some("no_such_queue".to_owned()),
+                ..plain(fx)
+            }],
+        ),
+        (
+            "a deadline that passed, beside a good item",
+            vec![
+                plain(fx),
+                TaskSendItem {
+                    deadline: Some(past),
+                    ..plain(fx)
+                },
+            ],
+        ),
+        (
+            "one item with a deadline that passed",
+            vec![TaskSendItem {
+                deadline: Some(past),
+                ..plain(fx)
+            }],
+        ),
+        (
+            "a value over the limit of the cluster",
+            vec![TaskSendItem {
+                plain_input: format!("\"{}\"", "v".repeat(1_048_576)).into_bytes(),
+                ..plain(fx)
+            }],
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_send_that_the_rules_refuse_writes_nothing_and_goes_to_the_transaction() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    for (name, items) in refused_at_the_server(&fx) {
+        let batch = prepared(items);
+        let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
+        for form in FORMS {
+            let answer = try_form(&fx, &batch, None, form).await;
+            let refused = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+            assert_eq!(answer, refused, "{name}, {form:?}");
+        }
+        assert_eq!(rows_of(&fx, &ids).await, "", "{name}");
+        let by_transaction =
+            send_task_batch_with_lineage(&fx.core, LOG, DRAIN, &batch, None, SendMode::Fresh).await;
+        assert!(by_transaction.is_err(), "{name}: {by_transaction:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_exists_writes_nothing_and_the_transaction_answers_the_replay() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    let keyed = || {
+        prepared(vec![TaskSendItem {
+            once: Some(SendOnce::new("one", 3_600).expect("a key")),
+            ..plain(&fx)
+        }])
+    };
+    let first = send(&fx, Way::OneStatement, &keyed()).await;
+    let again = keyed();
+    for form in FORMS {
+        let answer = try_form(&fx, &again, None, form).await;
+        let refused = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+        assert_eq!(answer, refused, "{form:?}");
+    }
+    let replayed =
+        send_task_batch_with_lineage(&fx.core, LOG, DRAIN, &again, None, SendMode::Fresh)
+            .await
+            .expect("the replay");
+    match (&first[0], &replayed.items[0]) {
+        (
+            SendItemOutcome::Sent { task_run_id, .. },
+            SendItemOutcome::Replayed {
+                task_run_id: replayed,
+                ..
+            },
+        ) => assert_eq!(task_run_id, replayed),
+        other => panic!("a send and its replay: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_client_asks_no_server_for_a_send_that_the_statement_cannot_write() {
+    let fx = TaskSendFixture::new().await;
+    let not_asked = |why| OneStatementSend::NotWritten(NotWritten::NotAsked(why));
+    let batch = prepared(vec![plain(&fx)]);
+    let cold = try_statement(&fx, &batch, None, None).await;
+    assert_eq!(cold, not_asked(NotAsked::ClassNotRead));
+    warm(&fx).await;
+    let keyed = |key: &str| TaskSendItem {
+        once: Some(SendOnce::new(key, 1).expect("a key")),
+        ..plain(&fx)
+    };
+    let limited = TaskSendItem {
+        declared_run_limit: Some(DeclaredRunLimitBinding::whole("wait_whole")),
+        ..plain(&fx)
+    };
+    let far = TaskSendItem {
+        due: TaskSendDue::AfterDelay(Duration::from_secs(400 * 366 * 86_400)),
+        ..plain(&fx)
+    };
+    let cases = [
+        (NotAsked::SeveralKeys, vec![keyed("a"), keyed("b")]),
+        (NotAsked::RunLimit, vec![limited]),
+        (NotAsked::OutOfRange, vec![far]),
+    ];
+    let by_a_run = SendTaskLineage::SentByTaskRun {
+        task_run_id: batch.items[0].task_run_id,
+    };
+    let answer = try_statement(&fx, &batch, None, Some(by_a_run)).await;
+    assert_eq!(answer, not_asked(NotAsked::OtherOrigin));
+    for (why, items) in cases {
+        let before = fx.core.statements_sent();
+        let answer = try_statement(&fx, &prepared(items), None, None).await;
+        assert_eq!(answer, not_asked(why));
+        assert_eq!(fx.core.statements_sent(), before, "{why:?}");
+    }
+}

@@ -105,7 +105,7 @@ impl Graph for TotalSizes {
 - A node that reads `node.value()` or `node.outcome()` of another node must wait for it (`NODE_INPUT_NOT_A_DEPENDENCY` when it does not wait for the node at all). A node that reads `node.value()` must also require the node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order and are used only as a field of the input of a later node.
 - Joins are `AllOf::new()`, `AnyOf::new()` and `QuorumOf::new(min)`. Add members with `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other)`.
 - A node whose join can never hold is skipped. `g.end(&node, join)` requires every sink node in the join; if the join cannot hold, the run ends `NotCompleted` with `EndJoinNotMet`.
-- `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(..)` or `NodeNotEnded(..)`. The reason of `NotCompleted` is a `NodeEndReason`: `SystemFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
+- `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(..)` or `NodeNotEnded(..)`. The reason of `NotCompleted` is a `NodeEndReason`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
 
 ## Loop and Signal with a Durable Function
 
@@ -114,8 +114,8 @@ impl Graph for TotalSizes {
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, RunDeadline, RunStop,
-    Signal, WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError, RunDeadline,
+    RunStop, Signal, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -144,17 +144,18 @@ impl DurableFunction for CollectionFlow {
 
     async fn run(ctx: WorkflowContext, order_id: String) -> Result<String, RunStop<CollectionError>> {
         let _reminder = ctx.run_step(SendReminder::call(order_id.clone())).await?;
-        match ctx.wait_first((PAID.arrival(),), Duration::from_secs(3_600)).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(PAID.arrival(), Duration::from_secs(3_600)).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, ()).await;
                 Ok(order_id)
             }
-            FirstOf1::TimeReached(_) => Err(CollectionError::NotPaid { order_id }.into()),
+            BoundedWaitAnswer::TimeReached(_) => Err(CollectionError::NotPaid { order_id }.into()),
         }
     }
 }
 ```
 
+- `ctx.wait(member, until)` waits for one member or for the time bound. Its answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`.
 - `ctx.wait_first((member1, member2, ...), until)` waits for the first of 1 to 8 wait members or for the time bound. Its answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached(..)`. `ctx.wait_first_list(vec, until)` does the same for a vector of wait members and answers `FirstOfList::First { member, answer }` or `FirstOfList::TimeReached(..)`. Wait members include `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)` and a `Pending` from `start_step` or `start_child`.
 - `ctx.start_step(call).await` starts a step with no wait. `ctx.wait_all((first, second)).await` waits for every member, 1 to 8; `ctx.wait_all_until((..), until).await` adds a time bound. `ctx.wait_all_list(vec).await` takes 1 to 10,000 `Pending` of one type.
 - `ctx.sleep(until).await` suspends with no worker seat. `until` is a `Duration` or an instant. `ctx.now().await`, `ctx.new_id().await` and `ctx.record(closure).await` are recorded so a replay gives the same value. The closure of `record` does no I/O and calls no horsies.
@@ -167,8 +168,8 @@ impl DurableFunction for CollectionFlow {
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, RunDeadline, RunStop,
-    WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError, RunDeadline,
+    RunStop, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -190,8 +191,8 @@ impl DurableFunction for ParallelFlow {
         let first = ctx.start_step(CheckStock::call(input.clone())).await;
         let second = ctx.start_step(ReserveStock::call(input)).await;
         match ctx.wait_all_until((first, second), Duration::from_secs(300)).await {
-            FirstOf1::TimeReached(_) => Err(TimeoutError::TooSlow.into()),
-            FirstOf1::First((left, right)) => Ok(left? + right?),
+            BoundedWaitAnswer::TimeReached(_) => Err(TimeoutError::TooSlow.into()),
+            BoundedWaitAnswer::Member((left, right)) => Ok(left? + right?),
         }
     }
 }

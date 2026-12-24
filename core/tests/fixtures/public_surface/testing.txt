@@ -12,8 +12,8 @@ use DatabaseStepStandIn
 use FaultNotMet
 use FaultsNotMet
 use GuardRefusal
-use RUN_UNTIL_IDLE_STEPS_MAXIMUM
-use RUN_UNTIL_IDLE_STEPS_MINIMUM
+use RUN_UNTIL_IDLE_ITEMS_MAXIMUM
+use RUN_UNTIL_IDLE_ITEMS_MINIMUM
 use RunUntilIdleError
 use StandInFailure
 use StandInRefused

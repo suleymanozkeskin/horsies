@@ -50,7 +50,7 @@ where
 /// bytes, with the reader of its own type: the type that the answer writer of
 /// the operation writes. A reply that is not the reply of an attempt call is
 /// the defect `RelayedReplyUnreadable`, raised.
-pub(crate) fn read_reply<A: ReadWire>(reply: WireReply) -> Result<A, Refusal> {
+pub fn read_reply<A: ReadWire>(reply: WireReply) -> Result<A, Refusal> {
     match reply {
         WireReply::Answered { meta, values } => {
             let document: Value = serde_json::from_slice(&meta).unwrap_or_else(|_| unreadable());

@@ -109,7 +109,7 @@ Rules of a graph:
   A node whose input reads `value()` or `outcome()` of another node lists that node in its `waitsFor` (`NODE_INPUT_NOT_A_DEPENDENCY`).
   For `value()`, the join must also need that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). For `outcome()`, use `node.ended()`, or a failure skips the reader.
 - Joins: `AllOf([...members])`, `AnyOf([...members])`, `QuorumOf(minCompleted, [...members])`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
-- `h.nodeOutcome(definition)` is the schema of a node outcome. A value of it has `kind` `"COMPLETED"` (with `value`), the code of a declared error, `"NOT_COMPLETED"` (with `reason`: `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`; a child-graph node adds `END_JOIN_NOT_MET`) or `"NODE_NOT_ENDED"`.
+- `h.nodeOutcome(definition)` is the schema of a node outcome. A value of it has `kind` `"COMPLETED"` (with `value`), the code of a declared error, `"NOT_COMPLETED"` (with `reason`: `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`; a child-graph node adds `END_JOIN_NOT_MET`) or `"NODE_NOT_ENDED"`.
 - `g.end({ output: node, completesWhen: join })`: every sink node must be in `completesWhen`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NOT_COMPLETED` with the reason `END_JOIN_NOT_MET`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
@@ -151,11 +151,11 @@ const orderFlowBody = implement(orderFlow, async (ctx, input): Promise<WorkflowR
     return child;
   }
 
-  const approval = await ctx.waitFirst([Approval.arrival()], { until: Duration.hours(4) });
+  const approval = await ctx.wait(Approval.arrival(), { until: Duration.hours(4) });
 
   switch (approval.kind) {
-    case "FIRST":
-      await ctx.reply(approval.value, `approved by ${approval.value.payload.by}`);
+    case "SIGNAL_RECEIVED":
+      await ctx.reply(approval, `approved by ${approval.payload.by}`);
       break;
     case "TIME_REACHED":
       return err(Rejected({ why: "no approval in 4 hours" }));
@@ -193,6 +193,7 @@ Rules of a durable function:
 | `await ctx.runDatabaseStep(dbTask, input)` | Run a `defineDatabaseStepTask` inside the step transaction. Its writes commit once, together with the record of the step. A group with `databaseStepConnections: 0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.runChild(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.startChild(workflow, input, { whenParentEnds: "CANCEL" })` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `"KEEP_RUNNING"` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
+| `await ctx.wait(member, { until })` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is the answer of the member itself, or `TIME_REACHED`. |
 | `await ctx.waitFirst([m1, m2, ...], { until })` | The first of 1 to 8 members, or `until`. The answer is `FIRST`, `SECOND`, ... (the member answer is in `value`), or `TIME_REACHED`. |
 | `await ctx.waitAll([p1, p2, ...])` | Every `Pending` member, 1 to 8. `await ctx.waitAll([...], { until, onSignal })` takes `Pending` and `ChangeOf` members (`ChangeOf.end(...)` needs the options) and can end early. |
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |
@@ -204,7 +205,7 @@ Rules of a durable function:
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
-List in `waitsOn` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waitsOn` (`WAIT_TARGETS_NOT_DECLARED`). An entry that is missing in a list that is not empty is found at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+List in `waitsOn` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waitsOn` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(chargeCard.ref(runId))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded and returns the same outcome kinds as the app, without the `MAYBE_...` kinds.
 
 ```ts
@@ -428,7 +429,7 @@ export async function runWorkflowExample(url: string): Promise<void> {
   try {
     const app = runtime.app;
     const idle = async (): Promise<void> => {
-      ignore(await runtime.runUntilIdle({ maxSteps: 500 }));
+      ignore(await runtime.runUntilIdle({ maxItems: 500 }));
     };
 
     // A graph with a fan-out over the input.

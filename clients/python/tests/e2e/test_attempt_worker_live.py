@@ -34,7 +34,7 @@ async def test_a_task_on_the_test_runtime_sees_that_it_ran_on_the_test_runtime(d
     async with created.value as runtime:
         sent = await runtime.app.send(apps.attempt_worker_text, 2)
         assert isinstance(sent, horsies.Sent), sent
-        idle = await runtime.run_until_idle(max_steps=50)
+        idle = await runtime.run_until_idle(max_items=50)
         assert isinstance(idle, horsies.Ok), idle
         out = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
     assert out == horsies.Completed('RanOnTestRuntime:2')

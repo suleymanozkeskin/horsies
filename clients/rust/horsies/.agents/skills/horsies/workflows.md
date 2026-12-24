@@ -146,7 +146,7 @@ Rules of a graph:
   For `value()`, the join must also need that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`): use `.completed(&node)` or `.all_completed(&nodes)`.
   For `outcome()`, use `.ended(&node)` or `.all_ended(&nodes)`, or a failure skips the reader.
 - Joins: `AllOf::new()`, `AnyOf::new()`, `QuorumOf::new(min)`. Add members with `.completed(&node)` (needs it to complete), `.ended(&node)` (any end), `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other_join)`.
-- `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(not_completed)` or `NodeNotEnded(..)`. `not_completed.reason` is a `NodeEndReason`: `SystemFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`. A child-graph node adds `EndJoinNotMet`. `NotCompleted` is `#[non_exhaustive]`: a pattern ends with `..`.
+- `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(not_completed)` or `NodeNotEnded(..)`. `not_completed.reason` is a `NodeEndReason`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`. A child-graph node adds `EndJoinNotMet`. `NotCompleted` is `#[non_exhaustive]`: a pattern ends with `..`.
 - `g.end(&node, join)`: every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted` with `EndJoinNotMet`.
 - A graph signal takes no reply (`Signal<P, Infallible>`). A graph cannot wait for the end request.
 - A graph declares no error: its `wait` has `NoError`.
@@ -163,7 +163,9 @@ The scan reads the written call paths. It does not follow an alias or a helper f
 ```rust
 use std::time::Duration;
 
-use horsies::{DurableFunction, DurableFunctionSpec, FirstOf1, RunStop, Signal, WorkflowContext};
+use horsies::{
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, RunStop, Signal, WorkflowContext,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Approval {
@@ -196,11 +198,11 @@ impl DurableFunction for OrderFlow {
 
     async fn run(ctx: WorkflowContext, input: Basket) -> Result<i64, RunStop<Rejected>> {
         let total = ctx.run_child(BasketTotals::call(input)).await?;
-        match ctx.wait_first((APPROVAL.arrival(),), Duration::from_secs(4 * 3_600)).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(APPROVAL.arrival(), Duration::from_secs(4 * 3_600)).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, format!("approved by {}", received.payload.by)).await;
             }
-            FirstOf1::TimeReached(_) => return Err(Rejected::NoApproval { hours: 4 }.into()),
+            BoundedWaitAnswer::TimeReached(_) => return Err(Rejected::NoApproval { hours: 4 }.into()),
         }
         ctx.sleep(Duration::from_secs(600)).await;
         Ok(total)
@@ -235,6 +237,7 @@ Rules of a durable function:
 | `ctx.run_database_step(DbTask::call(input)).await` | Run a `DatabaseStepTask` inside the step transaction (see the example below). Its writes commit once, together with the record of the step. A shared group with `database_step_connections(0)` runs none; with no setting the group has the connections that it needs. |
 | `ctx.run_child(call).await` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`. |
+| `ctx.wait(member, until).await` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`. |
 | `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `ctx.wait_first_list(vec, until).await` | The first of a vector of members of one type, or `until`. The answer is `FirstOfList`. |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
@@ -248,7 +251,7 @@ Rules of a durable function:
 
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
 `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or a `ChildPending` of a child.
-Name with `.waits_on(Definition::definition())` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with no `.waits_on` (`WAIT_TARGETS_NOT_DECLARED`). An entry that is missing in a list that is not empty is found at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+Name with `.waits_on(Definition::definition())` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with no `.waits_on` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It gives `Result<answer, reason>`: a recorded call has no `Maybe`.
 
 ```rust
@@ -294,8 +297,8 @@ impl DurableFunction for ParallelSizes {
         let first = ctx.start_step(Double::call(Item { sku: input.left })).await;
         let second = ctx.start_step(Double::call(Item { sku: input.right })).await;
         match ctx.wait_all_until((first, second), Duration::from_secs(300)).await {
-            FirstOf1::TimeReached(_) => Err(Rejected::TooSlow { minutes: 5 }.into()),
-            FirstOf1::First((left, right)) => Ok(left? + right?),
+            BoundedWaitAnswer::TimeReached(_) => Err(Rejected::TooSlow { minutes: 5 }.into()),
+            BoundedWaitAnswer::Member((left, right)) => Ok(left? + right?),
         }
     }
 }
@@ -470,7 +473,7 @@ impl Graph for WrappedOrder {
 A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`). A child runs the version of its type, and it has the retention of the root run of its tree.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
 A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets with `.waits_on(Definition::definition())`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`.
-A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.waits_on` too. `check` refuses a body with no `.waits_on` at all; a missing one in the list quarantines the run at the read or the wait (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.waits_on` too. `check` refuses a body with no `.waits_on` at all, and a call that writes a definition that no `.waits_on` names. A missing one behind any other ref quarantines the run at the read or the wait (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
 List every child and step (`STEP_CALL_NOT_IN_DEFINITIONS`), the definition of every node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`) and every hook target (`DEFINITION_REFERENCED_NOT_LISTED`) in `Definitions`.
 
 ## Start, command and wait

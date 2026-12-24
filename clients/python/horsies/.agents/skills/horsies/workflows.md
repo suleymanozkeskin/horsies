@@ -94,7 +94,7 @@ Rules of a graph:
   A node that reads `value()` of another node needs a `waits_for` that requires that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). A node that reads `outcome()` must wait for that node (`NODE_INPUT_NOT_A_DEPENDENCY`): use `node.ended()`, or a failure skips the reader.
   A static input that does not fit the input type of its task is refused at `check` (`NODE_INPUT_TYPE_MISMATCH`).
 - Joins: `AllOf(*members)`, `AnyOf(*members)`, `QuorumOf(min, *members)`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
-- `NodeOutcome[T, E]` is `Completed`, a declared error `E`, `NotCompleted(SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | NodeSkipped)`, or `NodeNotEnded`.
+- `NodeOutcome[T, E]` is `Completed`, a declared error `E`, `NotCompleted(BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | NodeSkipped)`, or `NodeNotEnded`.
 - `g.end(output=node, completes_when=join)`: every sink node must be in `completes_when`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted(EndJoinNotMet)`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
@@ -105,7 +105,7 @@ The body must be deterministic: read no clock, randomness, environment, file, ne
 `horsies check` scans bodies for these (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). Put side effects in tasks.
 
 ```python
-from horsies import AsyncWorkflowContext, First, NotCompleted, Signal, SignalReceived, TimeReached, WorkflowResult
+from horsies import AsyncWorkflowContext, NotCompleted, Signal, SignalReceived, TimeReached, WorkflowResult
 from dataclasses import dataclass
 
 
@@ -132,8 +132,8 @@ async def order_flow(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult
             pass
         case NotCompleted() as failure:
             return failure
-    match await ctx.wait_first(Approval.arrival(), until=timedelta(hours=4)):
-        case First(SignalReceived(payload=Approval(by=approver)) as received):
+    match await ctx.wait(Approval.arrival(), until=timedelta(hours=4)):
+        case SignalReceived(payload=Approval(by=approver)) as received:
             await ctx.reply(received, f'approved by {approver}')
         case TimeReached():
             return Err(Rejected(why='no approval in 4 hours'))
@@ -163,6 +163,7 @@ Rules of a durable function:
 | `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.start_child(workflow, input, when_parent_ends=ChildAtParentEnd.CANCEL)` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `KEEP_RUNNING` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
+| `await ctx.wait(member, until=...)` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is the answer of the member itself, or `TimeReached`. |
 | `await ctx.wait_first(m1, m2, ..., until=...)` | The first of 1 to 8 members, or `until`. The answer is `First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `await ctx.wait_all(p1, p2, ...)` | Every member (`Pending`, `ChangeOf.end(...)`). Optional `on_signal=` and `until=`. `until=` is required when `on_signal=` is given or a member is a `ChangeOf` member (`WAIT_NEEDS_UNTIL`). Without it the body raises a defect and the run is quarantined. |
 | `await ctx.wait_all_list(pendings)` | A list of 1 to 10,000 members. |
@@ -174,7 +175,7 @@ Rules of a durable function:
 
 Wait members: `Signal.arrival(match_key=...)`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
-List in `waits_on` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waits_on` (`WAIT_TARGETS_NOT_DECLARED`). An entry that is missing in a list that is not empty is found at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+List in `waits_on` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waits_on` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(charge_card.ref(run_id))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It returns the outcome types of the app without `Maybe...`, `DeployError` and `TransientError`.
 
 ```python
@@ -268,7 +269,7 @@ def wrapped_order(g: GraphBuilder, input: Basket) -> GraphEnd[int]:
 
 A child outcome adds `NotCompleted(EndJoinNotMet)` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 `check` refuses two kinds of cycle. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
-A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `waits_on`: `check` does not report a missing one, and the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `waits_on`. `check` refuses an empty list, and a call that writes a definition that the list does not have.
 
 ## Start, command and wait
 
@@ -318,26 +319,26 @@ async def run_workflow_example(url: str) -> None:
         app = runtime.app
         graph_start = await app.start(basket_totals, Basket(('a', 'bbb', 'xx')))
         assert isinstance(graph_start, Started)
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         totals = await app.wait(graph_start.run, max_wait=timedelta(0))
         assert isinstance(totals, Completed) and totals.value == 4  # 'xx' is out of stock and adds nothing
 
         flow_start = await app.start(order_flow, Basket(('aa', 'b')))
         assert isinstance(flow_start, Started)
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         signaled = await app.signal(flow_start.run, Approval(by='ann'))
         assert isinstance(signaled, Signaled)
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         reply = await app.wait_reply(signaled.sent, max_wait=timedelta(0))
         assert isinstance(reply, Replied) and reply.value == 'approved by ann'
         horsies.ignore(await runtime.clock.advance(timedelta(minutes=11)))  # the ten-minute sleep ends
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         flow_done = await app.wait(flow_start.run, max_wait=timedelta(0))
         assert isinstance(flow_done, Completed) and flow_done.value == 3
 
         pair_start = await app.start(parallel_sizes, Basket(('aa', 'bbb')))
         assert isinstance(pair_start, Started)
-        horsies.ignore(await runtime.run_until_idle(max_steps=500))
+        horsies.ignore(await runtime.run_until_idle(max_items=500))
         pair_done = await app.wait(pair_start.run, max_wait=timedelta(0))
         assert isinstance(pair_done, Completed) and pair_done.value == 10
 ```

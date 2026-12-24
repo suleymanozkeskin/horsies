@@ -123,7 +123,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 25
+EVENT_CONTRACT_VERSION: Final = 26
 
 
 type SignalDeliveryNotice = Literal['DELIVERED', 'BUFFERED']

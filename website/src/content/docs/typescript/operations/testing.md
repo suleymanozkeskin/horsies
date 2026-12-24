@@ -120,15 +120,15 @@ test("a durable function retries a charge after a gateway outage and settles aft
   }
 
   // Run due work. The retry waits 30 seconds and the sleep waits 1 hour on the test clock.
-  assert.equal((await runtime.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+  assert.equal((await runtime.runUntilIdle({ maxItems: 200 })).kind, "OK");
   assert.equal(calls, 1);
 
   assert.equal((await runtime.clock.advance(Duration.seconds(31))).kind, "OK");
-  assert.equal((await runtime.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+  assert.equal((await runtime.runUntilIdle({ maxItems: 200 })).kind, "OK");
   assert.equal(calls, 2);
 
   assert.equal((await runtime.clock.advance(Duration.hours(2))).kind, "OK");
-  assert.equal((await runtime.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+  assert.equal((await runtime.runUntilIdle({ maxItems: 200 })).kind, "OK");
 
   const ended = await runtime.app.wait(started.run, { maxWait: Duration.seconds(5) });
   assert.equal(ended.kind, "COMPLETED");
@@ -163,8 +163,8 @@ The test proves five behaviours in one run:
 
 | Call | Does |
 |------|------|
-| `step()` | Runs one due item (an attempt, a wake-up, a timer or a fire). `OK(false)`: nothing was due. |
-| `runUntilIdle({ maxSteps })` | Runs due work until none is due. Answers the step count. `maxSteps` is 1 to 1,000,000. A run that needs more steps gives `STEP_LIMIT_REACHED`. |
+| `runNext()` | Runs one due item (an attempt, a wake-up, a timer or a fire). `OK(false)`: nothing was due. |
+| `runUntilIdle({ maxItems })` | Runs due work until none is due. Answers the step count. `maxItems` is 1 to 1,000,000. A run that needs more steps gives `ITEM_LIMIT_REACHED`. |
 | `clock.advance(by)` | Moves the database clock forward. Timers that are now due fire at the next step. `by` is more than 0. |
 | `clock.now()` | Reads the database clock. |
 | `withBody(task, standIn)` | Runs `standIn` in place of the body of `task` in this runtime. A database step task takes a stand-in with `(tx, input)`. |

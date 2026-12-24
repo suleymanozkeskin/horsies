@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::marker::PhantomData;
 
 use crate::code_sets::*;
-use crate::context::{ChildStepEndHookInput, SignalReceived, StepEndHookInput, WaitMember};
+use crate::context::{ChildStepEndHookInput, SignalArrival, SignalReceived, StepEndHookInput};
 use crate::definitions::{
     EndHook, HorsiesError, PublishedValue, StartCall, TaskCall, TimeBound, Value,
 };
@@ -721,7 +721,7 @@ impl GraphBuilder {
     pub fn signal_wait<P>(
         &mut self,
         node_id: impl Into<String>,
-        arrival: WaitMember<SignalReceived<P, Infallible>>,
+        arrival: SignalArrival<SignalReceived<P, Infallible>>,
         until: impl TimeBound,
     ) -> SignalWaitNode<P> {
         self.inner
@@ -731,7 +731,7 @@ impl GraphBuilder {
     pub fn signal_wait_after<P>(
         &mut self,
         node_id: impl Into<String>,
-        arrival: WaitMember<SignalReceived<P, Infallible>>,
+        arrival: SignalArrival<SignalReceived<P, Infallible>>,
         until: impl TimeBound,
         waits_for: impl Into<Join>,
     ) -> SignalWaitNode<P> {

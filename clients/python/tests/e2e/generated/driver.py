@@ -298,7 +298,7 @@ async def _run_to_idle(runtime: horsies.TestRuntime, counter: _Counter) -> int |
         failure = await _arm_due(runtime, counter)
         if failure is not None:
             return failure
-        stepped = await runtime.step()
+        stepped = await runtime.run_next()
         if isinstance(stepped, horsies.Err):
             return EngineFailure('test_runtime.step', repr(stepped.error))
         counter.steps += 1

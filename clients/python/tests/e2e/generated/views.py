@@ -70,7 +70,7 @@ def view_of_reason(reason: object) -> JsonObject:  # SAFETY: `reason` is a value
     match reason:
         case horsies.FailedOutcomeReturned(detail=str() as detail):
             return {'class': 'outcome_returned', 'cause': view_of_returned_code(detail)}
-        case horsies.SystemFailure(code=code):
+        case horsies.BuiltInFailure(code=code):
             return {'class': 'system_failure', 'code': str(code)}
         case horsies.Cancelled(code=code):
             if str(code) in PARENT_ENDED_CAUSES:

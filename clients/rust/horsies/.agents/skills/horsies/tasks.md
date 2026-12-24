@@ -204,7 +204,6 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
   `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[horsies::task]` denies `unused_must_use` on the task body `run`, and `#[horsies::workflow]` denies it on the `run` and `build` bodies it owns).
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
-- Do not name a code of 0.8 such as `WorkerCrashed`, `TaskException` or `TaskBlockedLoop`: `create` accepts it, and it never starts a retry. Name `AttemptCrashedItsChildProcess` with `PROCESS_LOSS_CODES`, `UnhandledException` or `TaskBlockedEventLoop`.
 - `attempt.operation_key()` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -402,7 +401,7 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
         Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
         Err(WaitError::Failed(ChargeError::CardDeclined { decline_code })) => format!("declined {decline_code}"),
         Err(WaitError::NotCompleted(failure)) => match failure.reason {
-            TaskRunEndReason::SystemFailure(failed) => format!("horsies ended it: {}", failed.code()),
+            TaskRunEndReason::BuiltInFailure(failed) => format!("horsies ended it: {}", failed.code()),
             TaskRunEndReason::FailedOutcomeReturned(returned) => {
                 format!("returned a failed outcome: {}", returned.code())
             }
@@ -561,7 +560,7 @@ pub fn send_from_sync_code(database_url: &str) -> Result<String, String> {
 ## Test a task
 
 `TestRuntime::run` runs the tasks in the test process, on a real PostgreSQL test database, with a clock that the test moves.
-`rt.run_until_idle(max_steps)` runs every due item. `rt.clock().advance(by)` makes retries and delays due.
+`rt.run_until_idle(max_items)` runs every due item. `rt.clock().advance(by)` makes retries and delays due.
 The full surface is in `configs.md`, `Test runtime`.
 A test function that holds a runtime is an `async fn` (use `#[tokio::test]` in a test file).
 

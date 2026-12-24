@@ -1,0 +1,241 @@
+//! The statements that a batch of claimed attempts runs before its bodies do work in
+//! proportion to the batch: no plan compares every member with every other, neither
+//! the plan for any values (the kept sessions of the core force it) nor the plan for
+//! the given values (a session behind PgBouncer uses it).
+
+use serde_json::Value;
+
+use super::*;
+use crate::test_support::queue_plans::{fill_attempt_queue, plan_in_a_core_session, reads_index};
+
+/// The members of the batch: enough that a comparison of every pair is far above the
+/// ceiling (about 250 times).
+const BATCH: usize = 250;
+
+/// Sends and claims [`BATCH`] attempts.
+async fn claimed_batch(fx: &TaskSendFixture) -> Vec<ClaimedAttempt> {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let queue_id = fx.ids.queues["default"];
+    let route = ClaimRouteInput {
+        route_id: route_id_for(&client, queue_id, 1).await,
+        queue_id,
+        queue_priority: 50,
+        execution_mode: ExecutionMode::Isolated,
+    };
+    for _member in 0..BATCH {
+        let _sent = send_plain(fx, "plain_task", b"{}").await;
+    }
+    let mut claimed = Vec::with_capacity(BATCH);
+    while claimed.len() < BATCH {
+        let pass = claim_attempts(
+            &fx.core,
+            StatementLog::Off,
+            &claim_request(fx, route, BATCH),
+        )
+        .await
+        .expect("a claim pass");
+        assert!(!pass.claimed.is_empty(), "a pass claims a waiting entry");
+        claimed.extend(pass.claimed);
+    }
+    claimed
+}
+
+/// The text of an array parameter of the SQL type `element`.
+fn array_text(values: impl Iterator<Item = String>, element: &str) -> String {
+    let values: Vec<String> = values.map(|value| format!("'{value}'")).collect();
+    format!("ARRAY[{}]::{element}[]", values.join(","))
+}
+
+/// The rows that the joins of `node` and of its children compared and refused: the
+/// count of one loop times the loops.
+fn rows_refused_by_joins(node: &Value) -> f64 {
+    let number = |name: &str| node.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+    let children = node.get("Plans").and_then(Value::as_array);
+    number("Rows Removed by Join Filter") * number("Actual Loops")
+        + children
+            .into_iter()
+            .flatten()
+            .map(rows_refused_by_joins)
+            .sum::<f64>()
+}
+
+/// Runs `sql` with `values` under `plan_cache_mode = mode` and rolls it back: the rows
+/// that its joins refused.
+async fn refused_in_a_run(
+    client: &tokio_postgres::Client,
+    mode: &str,
+    types: &str,
+    sql: &str,
+    values: &str,
+) -> f64 {
+    client
+        .batch_execute(&format!(
+            "BEGIN; SET LOCAL plan_cache_mode = {mode}; PREPARE measured ({types}) AS {sql}"
+        ))
+        .await
+        .expect("prepare the statement");
+    let row = client
+        .query_one(
+            &format!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE measured ({values})"),
+            &[],
+        )
+        .await
+        .expect("run the statement");
+    client
+        .batch_execute("ROLLBACK; DEALLOCATE measured")
+        .await
+        .expect("undo the run");
+    let explained: Value = row.get(0);
+    rows_refused_by_joins(&explained[0]["Plan"])
+}
+
+/// The read of the inputs of the runs of `claimed`, for the leaf of its first run:
+/// with no owning workflow runs, and with them.
+async fn input_reads_of(
+    client: &tokio_postgres::Client,
+    claimed: &[ClaimedAttempt],
+) -> [String; 2] {
+    let task_runs: String = client
+        .query_one(
+            "SELECT c.relname::text FROM horsies.horsies_task_runs t \
+             JOIN pg_class c ON c.oid = t.tableoid WHERE t.id = $1",
+            &[&claimed[0].task_run_id],
+        )
+        .await
+        .expect("the leaf of the first run")
+        .get(0);
+    let leaf = InputLeaf {
+        retention_class_id: claimed[0].retention_class_id,
+        superseded_attempts: task_runs
+            .replace("horsies_task_runs", "horsies_task_run_superseded_attempts"),
+        workflow_runs: "horsies_workflow_runs".to_owned(),
+        task_runs,
+    };
+    [input_read_sql(&leaf, false), input_read_sql(&leaf, true)]
+}
+
+#[tokio::test]
+async fn the_plan_of_a_batch_begin_joins_nothing_and_reads_the_queue_by_its_key() {
+    let pool = crate::test_support::migrated_pool().await;
+    let client = crate::test_support::connect(pool.url()).await;
+    fill_attempt_queue(&client).await;
+    client
+        .batch_execute(
+            "CREATE TABLE horsies.batch_plan_runs \
+             PARTITION OF horsies.horsies_workflow_runs DEFAULT",
+        )
+        .await
+        .expect("a leaf of the workflow runs");
+    for sql in [
+        BEGIN_UPDATE_BATCH.sql().to_owned(),
+        begin_update_steps_sql("batch_plan_runs"),
+    ] {
+        let plan = plan_in_a_core_session(&client, &sql).await;
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("Nested Loop") || line.contains("Join")),
+            "the begin joins the batch: {plan:#?}"
+        );
+        assert!(
+            reads_index(&plan, "horsies_attempt_queue_pkey"),
+            "the begin does not read the queue by its key: {plan:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_statement_before_the_bodies_compares_the_members_of_a_batch_with_each_other() {
+    let fx = TaskSendFixture::new().await;
+    let claimed = claimed_batch(&fx).await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let ids = array_text(claimed.iter().map(|c| c.task_run_id.to_string()), "uuid");
+    let generations = array_text(
+        claimed.iter().map(|c| c.claim_generation.to_string()),
+        "bigint",
+    );
+    let attempts = array_text(claimed.iter().map(|c| c.attempt.to_string()), "smallint");
+    let class = claimed[0].retention_class_id;
+    let begin_values = format!("{ids}, {generations}, {ids}, {}", fx.ids.worker_id);
+    let begin_types = "uuid[], bigint[], uuid[], integer";
+    let input_types = "uuid[], smallint, smallint[], smallint".to_owned();
+    let input_values =
+        format!("{ids}, {class}::smallint, {attempts}, {FRESH_RULE_PROBE_DEPTH}::smallint");
+    let [input_read, owned_input_read] = input_reads_of(&client, &claimed).await;
+    let statements = [
+        (
+            begin_types.to_owned(),
+            BEGIN_UPDATE_BATCH.sql().to_owned(),
+            begin_values.clone(),
+        ),
+        (
+            format!("{begin_types}, smallint"),
+            begin_update_steps_sql("horsies_workflow_runs"),
+            format!("{begin_values}, {class}::smallint"),
+        ),
+        (input_types.clone(), input_read, input_values.clone()),
+        (input_types, owned_input_read, input_values),
+    ];
+    for statistics in ["", "ANALYZE horsies.horsies_attempt_queue"] {
+        client.batch_execute(statistics).await.expect("statistics");
+        for mode in ["force_generic_plan", "force_custom_plan"] {
+            for (types, sql, values) in &statements {
+                let refused = refused_in_a_run(&client, mode, types, sql, values).await;
+                assert!(
+                    refused <= BATCH as f64,
+                    "{refused} rows refused by joins for {BATCH} members, {mode}, \
+                     statistics {statistics:?}: {sql}"
+                );
+            }
+        }
+    }
+}
+
+/// The run and the claim generation are one pair: two items of one batch that name
+/// the generations of each other begin nothing.
+#[tokio::test]
+async fn an_item_with_the_claim_generation_of_another_item_does_not_begin() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let queue_id = fx.ids.queues["default"];
+    let route = ClaimRouteInput {
+        route_id: route_id_for(&client, queue_id, 1).await,
+        queue_id,
+        queue_priority: 50,
+        execution_mode: ExecutionMode::Isolated,
+    };
+    let _first = send_plain(&fx, "plain_task", b"{}").await;
+    let _second = send_plain(&fx, "plain_task", b"{}").await;
+    let pass = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 2))
+        .await
+        .expect("a claim pass");
+    let right: Vec<BeginAttemptItem> = pass
+        .claimed
+        .iter()
+        .map(|claimed| BeginAttemptItem::from_claimed(claimed, None))
+        .collect();
+    assert_eq!(right.len(), 2);
+    let mut swapped = right.clone();
+    swapped[0].claim_generation = right[1].claim_generation;
+    swapped[1].claim_generation = right[0].claim_generation;
+
+    for (items, begins) in [(swapped, false), (right, true)] {
+        let answer = begin_attempt_batch(
+            &fx.core,
+            StatementLog::Off,
+            fx.ids.worker_id,
+            &items,
+            NoticeDrain::LeaveInOutbox,
+        )
+        .await
+        .expect("a begin");
+        for item in &items {
+            let outcome = &answer.outcomes[&item.task_run_id];
+            assert_eq!(
+                matches!(outcome, BeginAttemptOutcome::Begun { .. }),
+                begins,
+                "{outcome:?}"
+            );
+        }
+    }
+}

@@ -88,7 +88,7 @@ pub enum AnyRefusal {
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
     SignalDedupKeyConflict(SignalDedupKeyConflict),
-    StepLimitReached(StepLimitReached),
+    ItemLimitReached(ItemLimitReached),
     RerunSourceIsChild(RerunSourceIsChild),
     TokenOfAnotherRun(TokenOfAnotherRun),
     WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp),
@@ -262,7 +262,7 @@ struct_from_any!(
     RunOfAnotherDefinition,
     TaskRunIsStepOfWorkflowRun,
     SignalDedupKeyConflict,
-    StepLimitReached,
+    ItemLimitReached,
     RerunSourceIsChild,
     TokenOfAnotherRun,
     WaitTargetRunsInsideWakeUp,
@@ -529,8 +529,8 @@ pub(crate) fn any_refusal_parts(
                 detail,
             })
         }
-        RefusalKind::StepLimitReached { steps } => AnyRefusal::StepLimitReached(StepLimitReached {
-            steps,
+        RefusalKind::ItemLimitReached { items } => AnyRefusal::ItemLimitReached(ItemLimitReached {
+            items,
             subject,
             detail,
         }),

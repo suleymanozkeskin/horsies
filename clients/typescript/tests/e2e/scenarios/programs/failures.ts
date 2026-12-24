@@ -114,7 +114,7 @@ export function describe(outcome: StepOutcomeSummary): string {
   }
 
   if (outcome.kind === "NOT_COMPLETED") {
-    if (outcome.reason?.kind === "SYSTEM_FAILURE") {
+    if (outcome.reason?.kind === "BUILT_IN_FAILURE") {
       return String(outcome.reason.code);
     }
 

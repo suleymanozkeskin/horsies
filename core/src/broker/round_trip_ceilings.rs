@@ -20,16 +20,64 @@ pub(crate) type RoundTrips = u64;
 // are prepared). A count that rises above its ceiling is a defect of the
 // change, or a ceiling that moves with an owner-recorded reason.
 
-/// A send of one unkeyed item: `BEGIN`; the clock and the settings; the
+/// A send on the own pool with no run limit and no key conflict, of 1 or of 1,000
+/// items: one statement in autocommit. 0.8.2 needs 1 for one item too.
+pub(crate) const SEND_ONE_UNKEYED: RoundTrips = 1;
+
+/// A send of one keyed item whose key is new: the same one statement. 0.8.2 needs 1.
+pub(crate) const SEND_ONE_KEYED: RoundTrips = 1;
+
+/// What one send of an app writes to a table: rows, and entries in the indexes of the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) table: &'static str,
+    pub(crate) rows: i64,
+    pub(crate) index_entries: i64,
+}
+
+/// What one plain send writes, with a route priority that exists already. Each write has a
+/// promise: the run row is the lasting record; the queue entry is found by the claim order
+/// and by its run; the feed event tells the change in commit order; the notice wakes a
+/// worker. A new row or index entry here needs a promise too.
+pub(crate) const ONE_SEND_WRITES: [Written; 5] = [
+    Written {
+        table: "horsies_task_runs",
+        rows: 1,
+        index_entries: 1,
+    },
+    Written {
+        table: "horsies_attempt_queue",
+        rows: 1,
+        index_entries: 2,
+    },
+    Written {
+        table: "horsies_feed_pending",
+        rows: 1,
+        index_entries: 0,
+    },
+    Written {
+        table: "horsies_notice_outbox",
+        rows: 1,
+        index_entries: 1,
+    },
+    Written {
+        table: "horsies_route_priorities",
+        rows: 0,
+        index_entries: 0,
+    },
+];
+
+/// A send of one unkeyed item by the transaction, which answers every send that the
+/// one statement does not write: `BEGIN`; the clock and the settings; the
 /// period ranges of the item; their admission; the task registration; the
 /// attempt route; the route priority; the task run row with its feed event;
 /// the attempt queue row; the route notices owed; `COMMIT`. The retention
 /// class read is served from the cache of the pool.
-pub(crate) const SEND_ONE_UNKEYED: RoundTrips = 11;
+pub(crate) const SEND_BY_TRANSACTION_UNKEYED: RoundTrips = 11;
 
-/// A send of one keyed item: the unkeyed send and the statement that takes the
-/// key.
-pub(crate) const SEND_ONE_KEYED: RoundTrips = 12;
+/// A send of one keyed item by the transaction: the unkeyed send and the statement that
+/// takes the key.
+pub(crate) const SEND_BY_TRANSACTION_KEYED: RoundTrips = 12;
 
 /// A claim on queues and a cluster with no permit pool: one statement in
 /// autocommit. It locks the live worker row, claims the due attempts, and

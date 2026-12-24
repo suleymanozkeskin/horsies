@@ -328,12 +328,12 @@ export async function reconcileNow(tenantId: string, accountIds: readonly string
 export async function enableNightlyReconcile(tenantId: string, accountIds: readonly string[]): Promise<Reply> {
   const scheduled = await enableTenantReconcile(app, tenantId, accountIds);
   switch (scheduled.kind) {
-    case "CREATED":
-      return { status: 201, body: { schedule: scheduled.schedule.name } };
+    case "SCHEDULE_CREATED":
+      return { status: 201, body: { schedule: scheduled.name } };
     case "SCHEDULE_NAME_TAKEN":
       return { status: 409, body: { error: `tenant ${tenantId} has a nightly reconciliation` } };
-    case "NOT_CREATED":
-    case "MAYBE_CREATED":
+    case "SCHEDULE_NOT_CREATED":
+    case "MAYBE_SCHEDULE_CREATED":
       return replyFor(scheduled.reason);
     default:
       return scheduled satisfies never;

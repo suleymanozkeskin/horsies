@@ -19,7 +19,7 @@ pub use error::{
     error_code_label, BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode,
     CustomCodeRefused, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
     DeclaredErrorCodes, ErrorCodeLabel, ExceptionRecord, OperationalCode, OutcomeCode,
-    RetrievalCode, StoredErrorRefused, SubWorkflowFailure, TaskError, TaskErrorCode, TaskErrorKind,
+    StoredErrorRefused, SubWorkflowFailure, TaskError, TaskErrorCode, TaskErrorKind,
     UNDECLARED_LABEL,
 };
 pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};

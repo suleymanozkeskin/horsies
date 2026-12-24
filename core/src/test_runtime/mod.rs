@@ -115,11 +115,11 @@ use crate::worker::from_manifest::{AppCodec, AppDefinitions};
 pub const DEFAULT_WAKE_UP_CRASH_LIMIT: u32 = 3;
 
 /// The fewest steps that `run_until_idle` takes.
-pub const RUN_UNTIL_IDLE_STEPS_MINIMUM: u32 = 1;
+pub const RUN_UNTIL_IDLE_ITEMS_MINIMUM: u32 = 1;
 
 /// The most steps that `run_until_idle` takes: a bound on the test's
 /// own loop, which the runtime guards so a test that never goes idle ends.
-pub const RUN_UNTIL_IDLE_STEPS_MAXIMUM: u32 = 1_000_000;
+pub const RUN_UNTIL_IDLE_ITEMS_MAXIMUM: u32 = 1_000_000;
 
 /// What `TestRuntime::create` takes: the inputs of a client, with the code
 /// of the app as its parts (the runtime wraps the bodies of the database
@@ -202,12 +202,12 @@ pub enum TestRuntimeError {
 /// Why `run_until_idle` gave no step count.
 #[derive(Debug, thiserror::Error)]
 pub enum RunUntilIdleError {
-    /// `max_steps` is outside `1..=1,000,000`. Nothing ran.
-    #[error("max_steps {max_steps} is outside {RUN_UNTIL_IDLE_STEPS_MINIMUM}..={RUN_UNTIL_IDLE_STEPS_MAXIMUM}")]
-    MaxStepsOutOfRange { max_steps: u32 },
-    /// `max_steps` steps ran and the last one still did work.
-    #[error("{max_steps} steps ran and work was still due")]
-    StepLimitReached { max_steps: u32 },
+    /// `max_items` is outside `1..=1,000,000`. Nothing ran.
+    #[error("max_items {max_items} is outside {RUN_UNTIL_IDLE_ITEMS_MINIMUM}..={RUN_UNTIL_IDLE_ITEMS_MAXIMUM}")]
+    MaxItemsOutOfRange { max_items: u32 },
+    /// `max_items` items ran and the last one still did work.
+    #[error("{max_items} items ran and work was still due")]
+    ItemLimitReached { max_items: u32 },
     /// A step failed; `steps_run` steps had run before it.
     #[error("a step failed after {steps_run} steps: {cause}")]
     Step { steps_run: u32, cause: StepFailure },
@@ -658,14 +658,14 @@ impl TestRuntime {
 
     /// Runs due work until none is due; answers the step count.
     ///
-    /// Errors: [`RunUntilIdleError::MaxStepsOutOfRange`] (nothing ran),
-    /// [`RunUntilIdleError::StepLimitReached`] and
+    /// Errors: [`RunUntilIdleError::MaxItemsOutOfRange`] (nothing ran),
+    /// [`RunUntilIdleError::ItemLimitReached`] and
     /// [`RunUntilIdleError::Step`].
-    pub async fn run_until_idle(&self, max_steps: u32) -> Result<u32, RunUntilIdleError> {
-        if !(RUN_UNTIL_IDLE_STEPS_MINIMUM..=RUN_UNTIL_IDLE_STEPS_MAXIMUM).contains(&max_steps) {
-            return Err(RunUntilIdleError::MaxStepsOutOfRange { max_steps });
+    pub async fn run_until_idle(&self, max_items: u32) -> Result<u32, RunUntilIdleError> {
+        if !(RUN_UNTIL_IDLE_ITEMS_MINIMUM..=RUN_UNTIL_IDLE_ITEMS_MAXIMUM).contains(&max_items) {
+            return Err(RunUntilIdleError::MaxItemsOutOfRange { max_items });
         }
-        for steps_run in 0..max_steps {
+        for steps_run in 0..max_items {
             let ran = Box::pin(self.step())
                 .await
                 .map_err(|cause| RunUntilIdleError::Step { steps_run, cause })?;
@@ -673,7 +673,7 @@ impl TestRuntime {
                 return Ok(steps_run);
             }
         }
-        Err(RunUntilIdleError::StepLimitReached { max_steps })
+        Err(RunUntilIdleError::ItemLimitReached { max_items })
     }
 
     /// The runtime's worker dies, as a lost host would; a new worker

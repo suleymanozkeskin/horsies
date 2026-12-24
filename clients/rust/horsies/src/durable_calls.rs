@@ -15,11 +15,10 @@ use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
     BATCH_ITEM_MAXIMUM, ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer,
     ContextReply, DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
-    DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
-    DurableSleepRequest, DurableStepOutcome, DurableTaskBatch, DurableTaskBatchItem,
-    DurableTaskRequest, GraphTimerTarget, InlineStepCall as CoreInlineStepCall, InlineStepConfig,
-    InvalidDurableCall, NewSegmentError, QuarantineDetail, RecordBegun, RecordComputed,
-    UnreadableRecord, render_quarantine_detail,
+    DurableBodyResult, DurableChildRequest, DurableHandle, DurableSleepRequest, DurableStepOutcome,
+    DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest, GraphTimerTarget,
+    InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
+    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
 };
 use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -40,8 +39,8 @@ use uuid::Uuid;
 
 use crate::code_sets::*;
 use crate::context::{
-    CallWithEndHooks, ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput,
-    WaitMemberKind,
+    CallWithEndHooks, ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalKind,
+    StepEndHookInput,
 };
 use crate::context_answers::{wait_all_answer, wait_first_answer};
 use crate::definitions::{
@@ -70,9 +69,16 @@ pub(crate) enum SuspendMode {
     BlockingUnwind,
 }
 
+/// The context of the core that the calls below go to. The unit tests can put recorded answers in its place.
+#[cfg(not(test))]
+pub(crate) use horsies_core::host::DurableContextHandle as CoreContext;
+
+#[cfg(test)]
+pub(crate) use crate::recorded_answer_tests::core_context::CoreContext;
+
 /// The state that the async context and the blocking context share.
 pub struct DurableInner {
-    pub(crate) handle: DurableContextHandle,
+    pub(crate) handle: CoreContext,
     pub(crate) specs: Arc<CallSpecs>,
     pub(crate) codec: Arc<dyn CoreValueCodec>,
     pub(crate) origin: Origin,
@@ -95,12 +101,13 @@ impl std::fmt::Debug for DurableInner {
 
 impl DurableInner {
     pub(crate) fn new(
-        handle: DurableContextHandle,
+        handle: impl Into<CoreContext>,
         specs: Arc<CallSpecs>,
         codec: Arc<dyn CoreValueCodec>,
         workflow_name: &'static str,
         suspend_mode: SuspendMode,
     ) -> DurableInner {
+        let handle = handle.into();
         let origin = crate::graph_build::workflow_run_origin_of(&handle.facts().origin);
         let root_origin = crate::graph_build::workflow_run_origin_of(&handle.facts().root_origin);
         DurableInner {
@@ -1196,50 +1203,19 @@ fn match_key_wire(call: CallName, key: Option<String>) -> Result<MatchKeyWire, I
     }
 }
 
-/// The wire form of a wait member.
-pub(crate) fn wait_member_wire_of(
+/// The wire form of the arrival of a signal or of the end request.
+///
+/// Errors: `InvalidCall` for a signal name or a match key that the wire cannot carry.
+pub(crate) fn signal_arrival_wire_of(
     call: CallName,
-    kind: &WaitMemberKind,
-) -> Result<WaitMemberWire, InvalidCall> {
-    match kind {
-        WaitMemberKind::Signal { name, match_key } => Ok(WaitMemberWire::Signal {
-            arrival: SignalArrivalWire::Declared {
-                name: crate::wire::text(call, "signal", name)?,
-                match_key: match_key_wire(call, match_key.clone())?,
-            },
-        }),
-        WaitMemberKind::EndRequest => Ok(WaitMemberWire::Signal {
-            arrival: SignalArrivalWire::EndRequest {},
-        }),
-        WaitMemberKind::ChangeEnd { .. }
-        | WaitMemberKind::ChangeState { .. }
-        | WaitMemberKind::ChangePublished { .. }
-        | WaitMemberKind::ChangeReply { .. } => {
-            crate::change_waits::change_member_wire_of(call, kind)
-        }
-    }
-}
-
-/// The wire form of the `early` member of `wait_all_or_signal`: a signal or the end request.
-pub(crate) fn early_signal_wire_of(
-    call: CallName,
-    kind: &WaitMemberKind,
+    kind: &SignalKind,
 ) -> Result<SignalArrivalWire, InvalidCall> {
     match kind {
-        WaitMemberKind::Signal { name, match_key } => Ok(SignalArrivalWire::Declared {
+        SignalKind::Signal { name, match_key } => Ok(SignalArrivalWire::Declared {
             name: crate::wire::text(call, "signal", name)?,
             match_key: match_key_wire(call, match_key.clone())?,
         }),
-        WaitMemberKind::EndRequest => Ok(SignalArrivalWire::EndRequest {}),
-        WaitMemberKind::ChangeEnd { .. }
-        | WaitMemberKind::ChangeState { .. }
-        | WaitMemberKind::ChangePublished { .. }
-        | WaitMemberKind::ChangeReply { .. } => Err(crate::wire::invalid_call(
-            call,
-            InvalidCallCode::InputRefused,
-            "early",
-            "the early member of a wait is a signal or the end request".to_owned(),
-        )),
+        SignalKind::EndRequest => Ok(SignalArrivalWire::EndRequest {}),
     }
 }
 
@@ -1511,7 +1487,7 @@ mod tests {
         register_error::<Declined>();
         match decode_step_end::<u32, Declined, StepEndReason>(failed("TASK_TIMEOUT", None)) {
             Err(StepError::NotCompleted(NotCompleted {
-                reason: StepEndReason::SystemFailure(found),
+                reason: StepEndReason::BuiltInFailure(found),
             })) => {
                 assert_eq!(found.detail.as_deref(), Some("boom"));
                 assert_eq!(found.ended_at, at());
@@ -1532,7 +1508,7 @@ mod tests {
         };
         match decode_step_end::<u32, Declined, StepEndReason>(outcome) {
             Err(StepError::NotCompleted(NotCompleted {
-                reason: StepEndReason::SystemFailure(found),
+                reason: StepEndReason::BuiltInFailure(found),
             })) => assert_eq!(found.detail, None),
             other => panic!("another end: {other:?}"),
         }

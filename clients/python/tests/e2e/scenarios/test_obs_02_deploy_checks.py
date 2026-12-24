@@ -67,9 +67,9 @@ async def run_check(url: str, build: int) -> subprocess.CompletedProcess[str]:
 
 def problems_of(checked: Any) -> dict[horsies.CheckProblemCode, list[Any]]:  # SAFETY: the problems are collected by code from the result of a check: problem objects of any code, in lists by code
     # guarantee: K9
-    assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+    assert isinstance(checked, horsies.LiveCheckReport), checked
     found: dict[horsies.CheckProblemCode, list[Any]] = {}  # SAFETY: the problems are collected by code from the result of a check: problem objects of any code, in lists by code
-    for problem in checked.problems:
+    for problem in (*checked.problems, *checked.findings):
         found.setdefault(problem.code, []).append(problem)
     return found
 
@@ -204,16 +204,16 @@ def server_problems(checked: object) -> list[tuple[horsies.CheckProblemCode, str
     """The problems of the live check that name the server, as (code, severity, subject, detail)."""
     if isinstance(checked, horsies.LiveCheckPassed):
         return []
-    assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
-    return [(p.code, p.severity, p.subject.text, p.detail) for p in checked.problems if p.subject.text == 'server']
+    assert isinstance(checked, horsies.LiveCheckReport), checked
+    return [(p.code, p.severity, p.subject.text, p.detail) for p in (*checked.problems, *checked.findings) if p.subject.text == 'server']
 
 
 def program_problems(checked: object) -> list[horsies.ConfigProblem]:  # SAFETY: `checked` is the result of ops.check_live; the function narrows it by isinstance
     """The problems of the live check that do not name the server, in the order of the check."""
     if isinstance(checked, horsies.LiveCheckPassed):
         return []
-    assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
-    return [p for p in checked.problems if p.subject.text != 'server']
+    assert isinstance(checked, horsies.LiveCheckReport), checked
+    return [p for p in (*checked.problems, *checked.findings) if p.subject.text != 'server']
 
 
 def route_problems(checked: Any) -> dict[str, Any]:  # SAFETY: the problems are collected by code from the result of a check: problem objects of any code, in lists by code

@@ -45,7 +45,7 @@ sys.path.insert(0, str(API_DIR / "tools"))
 import model as model_module  # noqa: E402
 from rust_source import UNIT, Crate, Function, Ty, TypeItem, parse_type, read_crate  # noqa: E402
 
-CODED = ("TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed",
+CODED = ("TransientError", "DeployError", "InvalidCall", "BuiltInFailure", "Cancelled", "DeadlinePassed",
          "CallerTransactionFailed")
 REPAIR_RETRY = {"RepairByRepeat": "ONLY_AS_REPEAT", "RepairByCallingAgain": "ONLY_AS_REPEAT", "RepairBySameCall": "SAME_CALL_AGAIN"}
 RUN_REFS = {

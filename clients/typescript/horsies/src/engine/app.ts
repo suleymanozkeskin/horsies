@@ -1904,7 +1904,7 @@ function parseErrorData(dataBytes: Uint8Array | null): SchemaResult<unknown> {
 }
 
 /** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`
- * with a `SYSTEM_FAILURE` of the code. An error that the definition of the ref does not declare does not read. */
+ * with a `BUILT_IN_FAILURE` of the code. An error that the definition of the ref does not declare does not read. */
 export function decodeDeclaredOrSystemErrorOutcome(
   code: string,
   message: string | null,
@@ -1967,7 +1967,7 @@ function endedWithSystemFailure(
 ): unknown {
   // SAFETY: the core writes only catalog codes for a failure that is not declared, and FAILED_OUTCOME_RETURNED is read as a FailedOutcomeReturned reason.
   return notCompleted(
-    endReason("SYSTEM_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, detail, endedAt, call),
+    endReason("BUILT_IN_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, detail, endedAt, call),
     ledger,
   );
 }
@@ -2011,6 +2011,11 @@ function decodeTaskWaitEnd(
     return endedWith("DEADLINE_PASSED", end.cause.cause, "the deadline of the task run passed", endedAt, "WAIT", ledger);
   }
 
+  // The reason of a failure of the system needs no data, so it is the answer also when its data is erased.
+  if (end.cause.kind === "built_in" && end.cause.code !== "FAILED_OUTCOME_RETURNED") {
+    return endedWithSystemFailure(end.cause.code, end.errorMessage ?? undefined, endedAt, "WAIT", ledger);
+  }
+
   if (end.errorData !== null && end.errorData.kind === "erased") {
     return notReadErased("WAIT", ledger);
   }
@@ -2026,15 +2031,11 @@ function decodeTaskWaitEnd(
   }
 
   if (end.cause.kind === "built_in") {
-    if (end.cause.code === "FAILED_OUTCOME_RETURNED") {
-      return outcomeOrUnreadable(
-        reviveFromErrorData(end.cause.code, end.errorMessage ?? undefined, dataBytes, declaredErrors, endedAt, ledger, "WAIT"),
-        "WAIT",
-        ledger,
-      );
-    }
-
-    return endedWithSystemFailure(end.cause.code, end.errorMessage ?? undefined, endedAt, "WAIT", ledger);
+    return outcomeOrUnreadable(
+      reviveFromErrorData(end.cause.code, end.errorMessage ?? undefined, dataBytes, declaredErrors, endedAt, ledger, "WAIT"),
+      "WAIT",
+      ledger,
+    );
   }
 
   throw new HorsiesDefect("app.wait", `core fact missing: the failed task run ${end.taskRunId} has neither a declared error nor a built-in code`);

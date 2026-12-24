@@ -1195,6 +1195,14 @@ impl WorkflowContext {
     pub fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         unimplemented!("API design crate")
     }
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A wait never stops work.
+    pub fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        unimplemented!("API design crate")
+    }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
     /// stops work: the other members stay as they are.
     pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
@@ -1214,21 +1222,21 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
-    pub fn wait_all_until<M: WaitFirstMembers>(
+    pub fn wait_all_until<M: BoundedWaitMembers>(
         &self,
         members: M,
         until: impl TimeBound,
-    ) -> FirstOf1<M::AllAnswers> {
+    ) -> BoundedWaitAnswer<M::Answers> {
         unimplemented!("API design crate")
     }
-    /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
-    /// passes.
-    pub fn wait_all_or_signal<M: WaitFirstMembers, S>(
+    /// Waits for every member (1 to 8), or stops early when a signal of `early` (such as `EndRequest::arrival()`) comes
+    /// or `until` passes. `early` is one arrival, or a tuple of 2 to 7.
+    pub fn wait_all_or_signal<M: BoundedWaitMembers, E: EarlySignals>(
         &self,
         members: M,
-        early: WaitMember<S>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<M::AllAnswers, S> {
+    ) -> E::Answer<M::Answers> {
         unimplemented!("API design crate")
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
@@ -1236,21 +1244,21 @@ impl WorkflowContext {
     pub fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         unimplemented!("API design crate")
     }
-    /// As `wait_all_list`, bounded by `until`.
-    pub fn wait_all_list_until<P: WaitAllMember>(
+    /// Waits for every member of a list of one type (1 to 10,000), or stops at `until`.
+    pub fn wait_all_list_until<M: BoundedWaitMember>(
         &self,
-        pending: Vec<P>,
+        members: Vec<M>,
         until: impl TimeBound,
-    ) -> FirstOf1<Vec<P::Answer>> {
+    ) -> BoundedWaitAnswer<Vec<M::Answer>> {
         unimplemented!("API design crate")
     }
-    /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub fn wait_all_list_or_signal<P: WaitAllMember, S>(
+    /// As `wait_all_list_until`, stopping early when a signal of `early` comes: one arrival, or a tuple of 2 to 7.
+    pub fn wait_all_list_or_signal<M: BoundedWaitMember, E: EarlySignals>(
         &self,
-        pending: Vec<P>,
-        early: WaitMember<S>,
+        members: Vec<M>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<P::Answer>, S> {
+    ) -> E::Answer<Vec<M::Answer>> {
         unimplemented!("API design crate")
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended

@@ -81,7 +81,7 @@ async def test_an_exception_of_a_body_ends_the_attempt_as_unhandled_exception_an
     db_url: str, task: horsies.Task[str, str, Never]
 ) -> None:
     ended = await _end_of(db_url, task, 'x')
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert ended.reason.detail == 'ValueError: oops x'
 
@@ -93,7 +93,7 @@ async def test_a_unicode_encode_error_of_a_body_is_an_unhandled_exception_and_no
     db_url: str, task: horsies.Task[str, str, Never]
 ) -> None:
     ended = await _end_of(db_url, task, 'é')
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert ended.reason.detail is not None and ended.reason.detail.startswith('UnicodeEncodeError: '), ended.reason.detail
 
@@ -104,7 +104,7 @@ async def test_an_async_body_that_awaits_a_cancelled_inner_task_ends_as_unhandle
     db_url: str,
 ) -> None:
     ended = await _end_of(db_url, _async_cancelled_inner, 'x')
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert ended.reason.detail is not None and ended.reason.detail.startswith('CancelledError'), ended.reason.detail
 
@@ -127,7 +127,7 @@ async def main():
     async with created.value as runtime:
         sent = await runtime.app.send(interrupt, 'x')
         print('SENT', flush=True)
-        await runtime.run_until_idle(max_steps=50)
+        await runtime.run_until_idle(max_items=50)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=3))
         print('ENDED', ended, flush=True)
 
@@ -156,6 +156,6 @@ async def test_a_keyboard_interrupt_of_a_def_body_ends_the_attempt_as_unhandled_
     db_url: str,
 ) -> None:
     ended = await _end_of(db_url, _def_interrupt, 'x')
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert ended.reason.detail == 'KeyboardInterrupt: '

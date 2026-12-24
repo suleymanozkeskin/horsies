@@ -68,7 +68,7 @@ async def _end_of(db_url: str, workflow: horsies.DurableFunction[int, int, Never
     async with created.value as rt:
         started = await rt.app.start(workflow, 1)
         assert isinstance(started, horsies.Started), started
-        idle = await rt.run_until_idle(max_steps=400)
+        idle = await rt.run_until_idle(max_items=400)
         assert isinstance(idle, horsies.Ok), idle
         return await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
 

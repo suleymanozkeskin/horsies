@@ -85,7 +85,7 @@ class Finished:
 def outcome_code(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The code that a node outcome carries as a system failure; any other outcome gives its type name."""
     match outcome:
-        case horsies.NotCompleted(reason=horsies.SystemFailure() as reason):
+        case horsies.NotCompleted(reason=horsies.BuiltInFailure() as reason):
             return str(reason.code.value)
         case _:
             return type(outcome).__name__

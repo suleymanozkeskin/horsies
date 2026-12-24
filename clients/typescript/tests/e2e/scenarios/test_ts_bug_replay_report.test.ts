@@ -51,7 +51,7 @@ describe("TypeScript finding: replayTest found-problems result", () => {
           return;
         }
 
-        const idle = await runtime.runUntilIdle({ maxSteps: 50 });
+        const idle = await runtime.runUntilIdle({ maxItems: 50 });
 
         assert.equal(idle.kind, "OK", JSON.stringify(idle));
         const replay = await other.value.ops.replayTest({ maxRuns: 100 });

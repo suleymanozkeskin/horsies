@@ -249,6 +249,10 @@ pub(crate) enum EndRead {
         code: String,
         data: DecodedValue,
     },
+    /// A declared error that the core stored with its code alone, because its data was over the stored value limit.
+    DeclaredWithoutData {
+        code: String,
+    },
     Other(EndWire),
     /// A value of the end was erased (its key was destroyed).
     Erased,
@@ -296,9 +300,9 @@ pub(crate) fn declared_end(code: &str, data: Option<&DecodedValue>) -> EndRead {
             code: code.to_owned(),
             data: data.clone(),
         },
-        None => EndRead::Unreadable(format!(
-            "the declared error `{code}` is stored with no data: its data was over the stored value limit"
-        )),
+        None => EndRead::DeclaredWithoutData {
+            code: code.to_owned(),
+        },
     }
 }
 
@@ -328,7 +332,7 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                         end.ended_at,
                     );
                 }
-                EndRead::Other(EndWire::SystemFailure {
+                EndRead::Other(EndWire::BuiltInFailure {
                     cause: FailureCause::from(client_code),
                     detail: end.error_message.clone(),
                     ended_at: end.ended_at,
@@ -413,7 +417,7 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
             code,
             message,
             ended_at,
-        } => EndRead::Other(EndWire::SystemFailure {
+        } => EndRead::Other(EndWire::BuiltInFailure {
             cause: failure_cause_of(code),
             detail: message.clone(),
             ended_at: *ended_at,
@@ -468,7 +472,7 @@ pub(crate) fn step_end_read(
             declared_end(code, data.as_ref())
         }
         PublicStepOutcome::SystemFailure { code, message } => {
-            EndRead::Other(EndWire::SystemFailure {
+            EndRead::Other(EndWire::BuiltInFailure {
                 cause: failure_cause_of(code),
                 detail: message.clone(),
                 ended_at,
@@ -546,6 +550,13 @@ pub(crate) fn end_result_of<T, E, N: EndReasonWire>(
             Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code),
             Err(StoredErrorUnread::DataUnreadable(cause)) => EndResult::Unreadable(format!(
                 "the stored error `{code}` does not read as its type: {cause}"
+            )),
+        },
+        // The code is read first: an error that the type does not declare is that fact, also with no data.
+        EndRead::DeclaredWithoutData { code } => match read_error(&code, "null") {
+            Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code),
+            Ok(_) | Err(StoredErrorUnread::DataUnreadable(_)) => EndResult::Unreadable(format!(
+                "the declared error `{code}` is stored with no data: its data was over the stored value limit"
             )),
         },
         EndRead::Declared {

@@ -123,12 +123,12 @@ export const checkoutBody = implement(checkout, async (ctx, input): Promise<Chec
   if (!stocked.value) return err(OutOfStock({ sku: input.sku }));
 
   await ctx.publish(STAGE, "waiting for approval");
-  const approval = await ctx.waitFirst([approved.arrival({ matchKey: input.orderId })], { until: Duration.minutes(10) });
+  const approval = await ctx.wait(approved.arrival({ matchKey: input.orderId }), { until: Duration.minutes(10) });
   if (approval.kind === "TIME_REACHED") return err(NotApproved({ orderId: input.orderId }));
 
   await ctx.sleep(Duration.seconds(1));
   await ctx.publish(STAGE, "done");
-  return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
+  return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.payload.by });
 });
 ```
 
@@ -242,7 +242,7 @@ A call names a definition by the variable, or by the member of an object, that h
 
 `horsies check` does not compare `waitsOn` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A non-empty `waitsOn` also turns off the `WAIT_TARGETS_NOT_DECLARED` refusal for every call that the scan cannot name.
 
-A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waitsOn`. A child of the run is another run too. `horsies check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when `waitsOn` is empty. A list that misses the definition is found at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NOT_READ` with the reason `INVALID_CALL` and the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TOKEN_OF_ANOTHER_RUN` at once.
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waitsOn`. A child of the run is another run too. `horsies check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when `waitsOn` is empty, and when the call writes a definition that `waitsOn` does not list (`ChangeOf.end(chargeCard.ref(runId))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NOT_READ` with the reason `INVALID_CALL` and the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TOKEN_OF_ANOTHER_RUN` at once.
 
 <!-- ts-check: skip partial -- shows waitsOn with a step chosen by a helper -->
 ```ts
@@ -321,6 +321,7 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 | `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. List the definition of the other run in `waitsOn`. |
 | `ctx.publish(value, v)` | Writes a published value of this run. No outcome. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `ctx.reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect (`HorsiesDefect`): it writes nothing and quarantines the run. |
+| `ctx.wait(member, { until })` | Waits for one member (a signal arrival, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TIME_REACHED`. |
 | `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. List the definition of the run of a `ChangeOf` member in `waitsOn`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
 | `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |
 | `ctx.stopSteps(pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
@@ -520,13 +521,13 @@ export const checkoutV2Body = implement(
     if (!stocked.value) return err(OutOfStock({ sku: input.sku }));
 
     await ctx.publish(STAGE, "waiting for approval");
-    const approval = await ctx.waitFirst([approved.arrival({ matchKey: input.orderId })], { until: Duration.minutes(10) });
+    const approval = await ctx.wait(approved.arrival({ matchKey: input.orderId }), { until: Duration.minutes(10) });
     if (approval.kind === "TIME_REACHED") return err(NotApproved({ orderId: input.orderId }));
 
     await ctx.sleep(Duration.seconds(1));
     // A run that reaches this line for the first time on a build with the patch publishes the new text.
     await ctx.publish(STAGE, (await ctx.patchApplies(FINAL_STAGE)) ? "done (version 2)" : "done");
-    return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
+    return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.payload.by });
   },
 );
 ```

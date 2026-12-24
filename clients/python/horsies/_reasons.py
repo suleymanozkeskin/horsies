@@ -140,6 +140,7 @@ class DeployCode(StrEnum):
     CHILD_BOOT_ATTEMPTS_EXHAUSTED = 'CHILD_BOOT_ATTEMPTS_EXHAUSTED'
     CHILD_SLOT_DEFECTS_REPEATED = 'CHILD_SLOT_DEFECTS_REPEATED'
     CHILD_BASELINE_OVER_LIMIT = 'CHILD_BASELINE_OVER_LIMIT'
+    APP_PRELOAD_REFUSED = 'APP_PRELOAD_REFUSED'
     SESSION_URL_KEEPS_NO_SESSION_STATE = 'SESSION_URL_KEEPS_NO_SESSION_STATE'
     APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED = 'APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED'
     LISTENER_SUBSCRIPTION_LIMIT_REACHED = 'LISTENER_SUBSCRIPTION_LIMIT_REACHED'
@@ -273,7 +274,7 @@ class ReasonCode(StrEnum):
     FEED_POSITION_AHEAD_OF_READER = 'FEED_POSITION_AHEAD_OF_READER'
     WORKER_NOT_FOUND = 'WORKER_NOT_FOUND'
     WORKER_ALREADY_DECLARED_DEAD = 'WORKER_ALREADY_DECLARED_DEAD'
-    STEP_LIMIT_REACHED = 'STEP_LIMIT_REACHED'
+    ITEM_LIMIT_REACHED = 'ITEM_LIMIT_REACHED'
     END_JOIN_NOT_MET = 'END_JOIN_NOT_MET'
     NODE_SKIPPED = 'NODE_SKIPPED'
     CHILD_STEP_RELEASED = 'CHILD_STEP_RELEASED'
@@ -313,40 +314,9 @@ class BuiltInCode(StrEnum):
     'The body returned the failed outcome of one of its calls; `detail` names the call. No retry takes it unless `Retry.on` lists it.'
     UNHANDLED_MAYBE_OUTCOME = 'UNHANDLED_MAYBE_OUTCOME'
     'The body returned while a Maybe outcome of one of its calls was never looked at (the write may have happened). No retry takes it, and `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).'
-    TASK_EXCEPTION = 'TASK_EXCEPTION'
-    WORKER_CRASHED = 'WORKER_CRASHED'
-    DATABASE_ERROR = 'DATABASE_ERROR'
     WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
     WORKER_SERIALIZATION_ERROR = 'WORKER_SERIALIZATION_ERROR'
-    RESULT_DESERIALIZATION_ERROR = 'RESULT_DESERIALIZATION_ERROR'
-    RUN_ENQUEUE_FAILED = 'RUN_ENQUEUE_FAILED'
-    CHILD_GRAPH_LOAD_FAILED = 'CHILD_GRAPH_LOAD_FAILED'
-    RUN_RECOVERY_LIMIT_REACHED = 'RUN_RECOVERY_LIMIT_REACHED'
-    CHILD_GRAPH_DEPTH_LIMIT_REACHED = 'CHILD_GRAPH_DEPTH_LIMIT_REACHED'
-    TASK_BLOCKED_LOOP = 'TASK_BLOCKED_LOOP'
-    RUN_START_INCOMPLETE = 'RUN_START_INCOMPLETE'
-    START_REFUSED = 'START_REFUSED'
-    GRAPH_CONTEXT_MISSING_ID = 'GRAPH_CONTEXT_MISSING_ID'
-    NODE_NOT_IN_CONTEXT = 'NODE_NOT_IN_CONTEXT'
-    NO_TYPE_AVAILABLE = 'NO_TYPE_AVAILABLE'
-    WAIT_TIMEOUT = 'WAIT_TIMEOUT'
-    TASK_NOT_FOUND = 'TASK_NOT_FOUND'
-    RUN_NOT_FOUND = 'RUN_NOT_FOUND'
-    NODE_NOT_FOUND = 'NODE_NOT_FOUND'
-    RESULT_NOT_AVAILABLE = 'RESULT_NOT_AVAILABLE'
-    RESULT_NOT_READY = 'RESULT_NOT_READY'
-    ASYNC_CONTEXT = 'ASYNC_CONTEXT'
-    INVALID_INPUT = 'INVALID_INPUT'
-    WAIT_INSIDE_TASK = 'WAIT_INSIDE_TASK'
-    UNKNOWN_CUSTOM_CODE = 'UNKNOWN_CUSTOM_CODE'
     TASK_CANCELLED = 'TASK_CANCELLED'
-    TASK_EXPIRED = 'TASK_EXPIRED'
-    RUN_EXPIRED = 'RUN_EXPIRED'
-    RUN_FAILED = 'RUN_FAILED'
-    RUN_CANCELLED = 'RUN_CANCELLED'
-    CHILD_RUN_FAILED = 'CHILD_RUN_FAILED'
-    RUN_SUCCESS_CASE_NOT_MET = 'RUN_SUCCESS_CASE_NOT_MET'
-    RUN_OUTPUT_SKIPPED = 'RUN_OUTPUT_SKIPPED'
     VALUE_TOO_LARGE_TO_RECORD = 'VALUE_TOO_LARGE_TO_RECORD'
     VALUE_TOO_LARGE_TO_PUBLISH = 'VALUE_TOO_LARGE_TO_PUBLISH'
 
@@ -530,7 +500,7 @@ class Reason:
 
     @property
     def detail(self) -> str | None:
-        """Text for a log line. `None` when the core gave no message (a `SystemFailure` that carries none)."""
+        """Text for a log line. `None` when the core gave no message (a `BuiltInFailure` that carries none)."""
         return self._detail
 
     def _values(self) -> tuple[object, ...]:
@@ -553,7 +523,7 @@ class Reason:
 
 
 class _ReasonWithDetail(Reason):
-    """A reason whose `detail` is always text. Only `SystemFailure` can lack one (the core gave no message)."""
+    """A reason whose `detail` is always text. Only `BuiltInFailure` can lack one (the core gave no message)."""
 
     __slots__ = ()
 
@@ -1455,21 +1425,21 @@ class WorkerAlreadyDeclaredDead(_RetryNever):
         return self._dead_at
 
 @final
-class StepLimitReached(_RetryAfterCallChange):
-    """Test runtime: `run_until_idle` ran `steps` steps and work is still due."""
+class ItemLimitReached(_RetryAfterCallChange):
+    """Test runtime: `run_until_idle` ran `items` items and work is still due."""
 
-    __slots__ = ('_steps',)
-    def __init__(self, *, steps: int, subject: ReasonSubject, detail: str) -> None:
-        super().__init__(code=ReasonCode.STEP_LIMIT_REACHED, subject=subject, detail=detail)
-        self._steps = steps
-
-    @property
-    def code(self) -> Literal[ReasonCode.STEP_LIMIT_REACHED]:
-        return ReasonCode.STEP_LIMIT_REACHED
+    __slots__ = ('_items',)
+    def __init__(self, *, items: int, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=ReasonCode.ITEM_LIMIT_REACHED, subject=subject, detail=detail)
+        self._items = items
 
     @property
-    def steps(self) -> int:
-        return self._steps
+    def code(self) -> Literal[ReasonCode.ITEM_LIMIT_REACHED]:
+        return ReasonCode.ITEM_LIMIT_REACHED
+
+    @property
+    def items(self) -> int:
+        return self._items
 
 @final
 @dataclass(frozen=True)
@@ -1498,7 +1468,7 @@ type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutcomeWith
 'The outcome that a body returned in a FAILED_OUTCOME_RETURNED end.'
 
 @final
-class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
+class BuiltInFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
     """The run failed with a horsies cause (a built-in code, or a workflow failure cause). Its code is never
     `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`."""
 
@@ -1643,7 +1613,7 @@ class ChildStepReleased(_RetryNever):
     def released_at(self) -> datetime:
         return self._released_at
 
-type RunEndReason = SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+type RunEndReason = BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
 
 'The reasons that `NotCompleted` can carry.'
 

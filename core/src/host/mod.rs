@@ -86,8 +86,8 @@ pub use crate::core::task::fn_trait::{
 };
 pub use crate::core::task::{
     BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord,
-    OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound, RetrievalCode, StoredErrorRefused,
-    TaskError, TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
+    OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound, StoredErrorRefused, TaskError,
+    TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
 };
 
 // How an app stores its values (`AppCode` and the client config hold it).

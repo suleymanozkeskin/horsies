@@ -126,7 +126,7 @@ input of a graph whose input has a `NodeValue` field, and in a test that calls a
 
 `NodeOutcome<T, E>` is an enum with four variants: `Completed(value)`, `Failed(error)` for a declared error,
 `NotCompleted(NotCompleted<..>)` and `NodeNotEnded(..)` for a node that had not ended. The reason of `NotCompleted` is a
-`NodeEndReason`: `SystemFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
+`NodeEndReason`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
 
 ## Joins
 

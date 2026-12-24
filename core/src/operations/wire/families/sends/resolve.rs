@@ -24,6 +24,7 @@ use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::{RetentionFamily, RetentionKind};
+pub(crate) use crate::broker::send_defaults_cache::TaskSendDefaults;
 use crate::broker::workflow_reads::{
     locate_workflow_run, read_workflow_run_definition, WorkflowAbsenceReason, WorkflowReadOutcome,
     WorkflowRunDefinition, WorkflowRunLocation,
@@ -118,6 +119,9 @@ pub(crate) async fn retention_class_id(
         RetentionWire::Days(days) => RetentionKind::Period { days: days.get() },
         RetentionWire::Forever => RetentionKind::Forever,
     };
+    if let Some(known) = pool.send_defaults().class(family, kind) {
+        return Ok(known);
+    }
     let kind_code = kind.code();
     let period_days = kind.period_days();
     let statement = match period_days {
@@ -149,14 +153,17 @@ pub(crate) async fn retention_class_id(
             &format!("no worker registered the {family:?} retention {retention:?}"),
         ));
     };
-    column(&row, statement, "retention_class_id").map_err(|error| error.failure(&site))
+    let class_id: i16 =
+        column(&row, statement, "retention_class_id").map_err(|error| error.failure(&site))?;
+    pool.send_defaults().remember_class(family, kind, class_id);
+    Ok(class_id)
 }
 
 /// The queue priority and the stored options of a registered task, and the
 /// priority of the queue that the task is registered on.
 pub(crate) static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
     "wire_task_send_defaults",
-    "SELECT q.priority AS queue_priority, o.options AS task_options, \
+    "SELECT t.options_id, q.priority AS queue_priority, o.options AS task_options, \
             t.retention_class_id AS retention_class_id \
      FROM horsies.horsies_task_names t \
      JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
@@ -181,35 +188,6 @@ pub(crate) static QUEUE_PRIORITY: TypedStatement = TypedStatement::new(
     "SELECT priority FROM horsies.horsies_queues WHERE name = $1",
     &[ParameterType::Text],
 );
-
-/// What the registry gives a send for the facts that the call leaves out: the
-/// attempts of the task, the priority of the queue that the task is
-/// registered on, the priorities of the queues that the items name, and the
-/// task's registered retention class (if any).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TaskSendDefaults {
-    pub max_attempts: i16,
-    pub(crate) task_queue_priority: i16,
-    pub(crate) named_queues: HashMap<String, i16>,
-    pub(crate) retention_class_id: Option<i16>,
-}
-
-impl TaskSendDefaults {
-    /// The priority of a run that names `queue` and `priority`: its own
-    /// priority, or the priority of its queue. `queue` must be a queue that
-    /// [`task_send_defaults`] read.
-    pub(crate) fn priority_of(&self, queue: Option<&str>, priority: Option<i16>) -> i16 {
-        match (priority, queue) {
-            (Some(priority), _) => priority,
-            (None, None) => self.task_queue_priority,
-            (None, Some(queue)) => self
-                .named_queues
-                .get(queue)
-                .copied()
-                .unwrap_or(self.task_queue_priority),
-        }
-    }
-}
 
 /// The registered default retention class of `task_name`. The schema
 /// (`horsies_task_names_shape_by_kind`) requires a class for every queued
@@ -394,12 +372,33 @@ pub(crate) async fn task_send_defaults(
             column(&row, &QUEUE_PRIORITY, "priority").map_err(|error| error.failure(&site))?;
         let _earlier: Option<i16> = named_queues.insert((*queue).to_owned(), priority);
     }
-    Ok(TaskSendDefaults {
+    let defaults = TaskSendDefaults {
+        options_id: column(&row, &TASK_DEFAULTS, "options_id")
+            .map_err(|error| error.failure(&site))?,
         max_attempts,
         task_queue_priority,
         named_queues,
         retention_class_id,
-    })
+    };
+    pool.send_defaults().remember(task_name, &defaults);
+    Ok(defaults)
+}
+
+/// As [`task_send_defaults`], from what the pool remembers when it remembers all of it.
+/// Only for a send that compares them with the registry before it writes
+/// ([`crate::broker::send_in_one_statement`]).
+pub(crate) async fn remembered_task_send_defaults(
+    on: &Connected,
+    call: CallName,
+    task_name: &str,
+    queues: &[&str],
+) -> Result<TaskSendDefaults, Failure> {
+    let site = build_site(call);
+    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+    match pools.main().send_defaults().find(task_name, queues) {
+        Some(defaults) => Ok(defaults),
+        None => task_send_defaults(on, call, task_name, queues).await,
+    }
 }
 
 /// The attempts of a task from its stored options: the first run and the
