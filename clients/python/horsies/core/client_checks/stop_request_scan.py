@@ -3,7 +3,6 @@
 horsies does not kill such a body after a cancel. A body that never asks for the stop request runs to its end, so the check
 names it. The finding refuses nothing: a body can give its attempt to code that the scan does not read.
 """
-# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
@@ -37,15 +36,17 @@ def unread_stop_request_problems(task: Task[Any, Any, Any]) -> list[HostProblem]
     choice on a shared task."""
     from horsies._definitions import ExecutionKind, OnStopRequest
 
-    execution = task._execution
-    if execution.kind is not ExecutionKind.ISOLATED or execution._on_stop_request is not OnStopRequest.LEAVE_TO_BODY:
+    body = task._body  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
+    execution = task._execution  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
+    on_stop_request = execution._on_stop_request  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
+    if execution.kind is not ExecutionKind.ISOLATED or on_stop_request is not OnStopRequest.LEAVE_TO_BODY:
         return []
     subject = HostSubject('TASK', name=task.name)
-    tree = parse_function_tree(task._body)
+    tree = parse_function_tree(body)
     if tree is None:
-        return body_unreadable_problems(task._body, subject)
+        return body_unreadable_problems(body, subject)
     uses = _AttemptUses()
-    _AttemptScanner(task._body, tree, uses).scan(tree)
+    _AttemptScanner(body, tree, uses).scan(tree)
     if uses.reads_stop_request:
         return []
     if uses.passed_on:

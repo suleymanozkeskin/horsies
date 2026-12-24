@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """The scan of a graph builder: the targets of its node calls are step definitions of the version, on each branch of the
 builder. A target that the scan cannot name is refused with no `waits_on`, and is a finding with one."""
 

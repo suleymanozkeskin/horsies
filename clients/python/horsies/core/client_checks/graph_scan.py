@@ -3,7 +3,6 @@
 The builder runs on the check inputs only, so a node on another branch is not in a checked graph. The scan names the targets
 of every `g.task` and `g.child` call of the builder, on each branch, so they are in the step definitions of the version.
 """
-# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
@@ -49,17 +48,19 @@ class GraphBuilderScan:
 
 def scan_graph_builder(wf: Graph[Any, Any]) -> tuple[GraphBuilderScan, list[HostProblem]]:
     """The scan of the builder of `wf`, and the problems of the targets that it cannot name."""
+    builder = wf._builder  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
+    waits_on = wf._waits_on  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
     found = GraphBuilderScan()
     site = source_site_of(wf)
-    tree = parse_function_tree(wf._builder)
+    tree = parse_function_tree(builder)
     if tree is None:
         found.unresolved.append(SourceNotRead(site))
     else:
-        _GraphBuilderScanner(wf._builder, tree, found).scan(tree)
+        _GraphBuilderScanner(builder, tree, found).scan(tree)
     problems = wait_target_problems(
         workflow_subject(wf.name, wf.version),
         found.unresolved,
-        declares_waits_on=bool(wf._waits_on),
+        declares_waits_on=bool(waits_on),
         function_word='builder',
         site=site,
     )
