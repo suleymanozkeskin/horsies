@@ -169,25 +169,6 @@ impl<T> TaskResult<T> {
         matches!(self, Self::Err(_))
     }
 
-    /// Returns `true` if this is a transient error that may resolve on retry.
-    ///
-    /// Transient errors are retrieval-class codes (`RetrievalCode`) and
-    /// `OperationalCode::DatabaseError`. All other errors are terminal.
-    pub fn is_transient(&self) -> bool {
-        match self {
-            Self::Ok(_) => false,
-            Self::Err(err) => err.is_transient(),
-        }
-    }
-
-    /// Returns `true` if this is a terminal result (should be cached).
-    ///
-    /// `Ok` is always terminal. `Err` is terminal unless it's a transient
-    /// retrieval/broker error.
-    pub fn is_terminal(&self) -> bool {
-        !self.is_transient()
-    }
-
     /// Unwraps the `Ok` value, panicking with a message if not `Ok`.
     pub fn unwrap(self) -> T {
         match self {
@@ -229,18 +210,6 @@ impl<T> TaskResult<T> {
     }
 }
 
-impl TaskError {
-    /// Returns `true` if this error is transient (may resolve on retry).
-    ///
-    /// Transient errors: `RetrievalCode::*` and `OperationalCode::DatabaseError`.
-    pub fn is_transient(&self) -> bool {
-        match &self.error_code {
-            TaskErrorCode::BuiltIn(code) => code.is_transient(),
-            TaskErrorCode::Custom(_) => false,
-        }
-    }
-}
-
 impl<T: std::fmt::Display> std::fmt::Display for TaskResult<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -253,9 +222,7 @@ impl<T: std::fmt::Display> std::fmt::Display for TaskResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::error::{
-        BuiltInTaskCode, OperationalCode, RetrievalCode, TaskErrorCode,
-    };
+    use crate::core::task::error::{BuiltInTaskCode, OperationalCode, TaskErrorCode};
 
     #[test]
     fn ok_predicates() {
@@ -266,8 +233,10 @@ mod tests {
 
     #[test]
     fn err_predicates() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         assert!(!result.is_ok());
         assert!(result.is_err());
     }
@@ -281,19 +250,21 @@ mod tests {
     #[test]
     #[should_panic(expected = "called unwrap() on TaskResult::Err")]
     fn unwrap_err_panics() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         result.unwrap();
     }
 
     #[test]
     fn unwrap_err_ok() {
-        let err = TaskError::built_in(OperationalCode::TaskException, "boom");
+        let err = TaskError::built_in(OperationalCode::UnhandledException, "boom");
         let result: TaskResult<i32> = TaskResult::Err(err);
         let extracted = result.unwrap_err();
         assert_eq!(
             extracted.error_code,
-            TaskErrorCode::from(OperationalCode::TaskException),
+            TaskErrorCode::from(OperationalCode::UnhandledException),
         );
     }
 
@@ -305,8 +276,10 @@ mod tests {
 
     #[test]
     fn ok_returns_none_for_err() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         assert_eq!(result.ok(), None);
     }
 
@@ -319,8 +292,10 @@ mod tests {
 
     #[test]
     fn map_preserves_err() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         let mapped = result.map(|v| v * 2);
         assert!(mapped.is_err());
     }
@@ -334,8 +309,10 @@ mod tests {
 
     #[test]
     fn and_then_short_circuits_err() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         let chained = result.and_then(|v| TaskResult::Ok(v * 2));
         assert!(chained.is_err());
     }
@@ -350,14 +327,16 @@ mod tests {
 
     #[test]
     fn serde_round_trip_err() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         let json = serde_json::to_string(&result).unwrap();
         let back: TaskResult<i32> = serde_json::from_str(&json).unwrap();
         let err = back.unwrap_err();
         assert_eq!(
             err.error_code,
-            TaskErrorCode::from(OperationalCode::TaskException),
+            TaskErrorCode::from(OperationalCode::UnhandledException),
         );
         assert_eq!(err.message.as_deref(), Some("boom"));
     }
@@ -660,69 +639,14 @@ mod tests {
         );
     }
 
-    // -- Transient/terminal tests --
-
     #[test]
-    fn ok_is_terminal() {
-        let r: TaskResult<i32> = TaskResult::Ok(42);
-        assert!(r.is_terminal());
-        assert!(!r.is_transient());
-    }
-
-    #[test]
-    fn task_exception_is_terminal() {
-        let r: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
-        assert!(r.is_terminal());
-        assert!(!r.is_transient());
-    }
-
-    #[test]
-    fn wait_timeout_is_transient() {
-        let r: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(RetrievalCode::WaitTimeout, "timed out"));
-        assert!(r.is_transient());
-        assert!(!r.is_terminal());
-    }
-
-    #[test]
-    fn broker_error_is_transient() {
-        let r: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
-            OperationalCode::DatabaseError,
-            "connection refused",
-        ));
-        assert!(r.is_transient());
-        assert!(!r.is_terminal());
-    }
-
-    #[test]
-    fn task_not_found_is_transient() {
-        let r: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
-            RetrievalCode::TaskNotFound,
-            "not found",
-        ));
-        assert!(r.is_transient());
-        assert!(!r.is_terminal());
-    }
-
-    #[test]
-    fn custom_code_is_terminal() {
-        let r: TaskResult<i32> = TaskResult::Err(
-            TaskError::custom("MY_ERROR".to_owned(), "custom fail".to_owned()).unwrap(),
-        );
-        assert!(r.is_terminal());
-        assert!(!r.is_transient());
-    }
-
-    #[test]
-    fn broker_error_serde_round_trip() {
+    fn built_in_error_serde_round_trip() {
         let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
-            OperationalCode::DatabaseError,
-            "database connection pool exhausted",
+            OperationalCode::WorkerResolutionError,
+            "the task is not registered",
         ));
         let json = serde_json::to_string(&result).unwrap();
         let back: TaskResult<i32> = serde_json::from_str(&json).unwrap();
         assert!(back.is_err());
-        assert!(back.is_transient());
     }
 }

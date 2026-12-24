@@ -91,12 +91,12 @@ describe("a run ref made from an id alone carries no made-up name or version", (
         const started = await rt.app.start(WAITING, { label: "a" });
 
         assert.equal(started.kind, "STARTED");
-        assert.equal((await rt.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+        assert.equal((await rt.runUntilIdle({ maxItems: 200 })).kind, "OK");
 
         const signaled = await rt.app.signal(DurableRunRef.ofId(started.run.id), SIGNAL, { note: "via_id" });
 
         assert.equal(signaled.kind, "SIGNALED", JSON.stringify(signaled));
-        assert.equal((await rt.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+        assert.equal((await rt.runUntilIdle({ maxItems: 200 })).kind, "OK");
 
         const ended = await rt.app.wait(started.run, { maxWait: Duration.seconds(5) });
 
@@ -165,7 +165,7 @@ describe("a run ref made from an id alone carries no made-up name or version", (
 
         ignore(await rt.app.cancel(wfById, { runningSteps: "STOP_RUNNING_STEPS", reason: "end-for-rerun" }));
         ignore(await rt.app.cancel(taskById, { scope: "STOP_IF_RUNNING", reason: "end-for-rerun" }));
-        ignore(await rt.runUntilIdle({ maxSteps: 1000 }));
+        ignore(await rt.runUntilIdle({ maxItems: 1000 }));
 
         // Outside caller transaction: both locate by id.
         const wfRerun = await rt.app.rerun(wfById, { reason: "outside-wf" });

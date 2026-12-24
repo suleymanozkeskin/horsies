@@ -566,7 +566,7 @@ describe("CTL-03 durable parents failed by the operator or ended by the deadline
           }
 
           for (const batch of failed) {
-            await invariants.checkWorkflowNotCompleted(app, batch.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+            await invariants.checkWorkflowNotCompleted(app, batch.root, "FAILED", "BUILT_IN_FAILURE", "FAILED_BY_OPERATOR");
             const event = await invariants.endEvent(app, batch.root);
 
             // guarantee: R42p
@@ -640,7 +640,7 @@ describe("CTL-03 durable parents failed by the operator or ended by the deadline
 
           await harness.openApp(prog.definitions, url, async (fresh) => {
             for (const batch of failed) {
-              await invariants.checkWorkflowNotCompleted(fresh, batch.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+              await invariants.checkWorkflowNotCompleted(fresh, batch.root, "FAILED", "BUILT_IN_FAILURE", "FAILED_BY_OPERATOR");
             }
 
             for (const batch of late) {

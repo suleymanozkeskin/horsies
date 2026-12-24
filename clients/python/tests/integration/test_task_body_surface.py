@@ -142,7 +142,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    res = await rt.run_until_idle(max_steps=500)
+    res = await rt.run_until_idle(max_items=500)
     assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
 
 
@@ -203,7 +203,7 @@ async def _fail_with_stored_input[In, T, E](
 @pytest.mark.asyncio
 async def test_a_stored_input_of_the_wrong_json_type_fails_the_task_as_stored_input_unreadable(db_url: str) -> None:
     out = await _fail_with_stored_input(_point_task, Point(x=1, y=2), '"not an object"', db_url)
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     assert out.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
 
 
@@ -211,7 +211,7 @@ async def test_a_stored_input_of_the_wrong_json_type_fails_the_task_as_stored_in
 @pytest.mark.asyncio
 async def test_a_stored_input_that_fails_a_model_check_fails_the_task_as_stored_input_unreadable(db_url: str) -> None:
     out = await _fail_with_stored_input(_person_task, Person(first='Ada', age=36), '{"first": "Ada", "age": "old"}', db_url)
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     assert out.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
 
 

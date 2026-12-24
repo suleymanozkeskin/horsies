@@ -89,7 +89,7 @@ describe("the calls of an inline step on its app", () => {
       try {
         const started = assertOk(await rt.app.start(Flow, "x"));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
         const sent = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 

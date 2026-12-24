@@ -444,7 +444,7 @@ pub fn describe<T, E: horsies::HorsiesError>(
         Ok(_) => format!("COMPLETED {type_name}"),
         Err(StepError::Failed(error)) => error.code().to_owned(),
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            StepEndReason::SystemFailure(reason) => reason.code.text().to_owned(),
+            StepEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
             StepEndReason::FailedOutcomeReturned(reason) => {
                 horsies::Reason::code(reason).text().to_owned()
             }

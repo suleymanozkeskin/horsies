@@ -172,7 +172,7 @@ describe("a value that one body stores", () => {
       const data = new Uint8Array(5_600_000).map((_byte, index) => index % 251);
       const { run } = assertKind(await rt.app.send(copy, { data }), "SENT");
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       const output = assertKind(await rt.app.wait(run, soon), "COMPLETED").value;
       const input = assertKind(await rt.app.input(run), "FOUND").value;
@@ -186,7 +186,7 @@ describe("a value that one body stores", () => {
     await withRuntime(async (rt) => {
       const { run } = assertKind(await rt.app.start(givesNullInGraph, null), "STARTED");
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       assert.equal(assertKind(await rt.app.wait(run, soon), "COMPLETED").value, "COMPLETED null");
     });
@@ -196,7 +196,7 @@ describe("a value that one body stores", () => {
     await withRuntime(async (rt) => {
       endsRead.length = 0;
       ignore(assertKind(await rt.app.start(givesNullAtTheEnd, null), "STARTED"));
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       assert.deepEqual(endsRead, ["COMPLETED null"]);
     });
@@ -206,14 +206,14 @@ describe("a value that one body stores", () => {
     await withRuntime(async (rt) => {
       const { run } = assertKind(await rt.app.start(passesOn, null), "STARTED");
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       const micros = NOON.epochMicroseconds;
 
       assert.deepEqual(assertKind(await rt.app.wait(run, soon), "COMPLETED").value, [
         `COMPLETED ${micros}`,
         `STORED_VALUES_REFUSED ${micros}`,
-        "NOT_COMPLETED SYSTEM_FAILURE UNHANDLED_EXCEPTION",
+        "NOT_COMPLETED BUILT_IN_FAILURE UNHANDLED_EXCEPTION",
       ]);
     });
   });

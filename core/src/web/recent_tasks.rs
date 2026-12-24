@@ -109,9 +109,8 @@ pub(crate) enum ErrorFamily {
     Declared,
     Operational,
     Contract,
-    Retrieval,
     Outcome,
-    /// A code of horsies that is in none of the four families.
+    /// A code of horsies that is in none of the three families.
     Other,
 }
 
@@ -121,7 +120,6 @@ impl ErrorFamily {
             None => Self::Declared,
             Some(BuiltInTaskCode::Operational(_)) => Self::Operational,
             Some(BuiltInTaskCode::Contract(_)) => Self::Contract,
-            Some(BuiltInTaskCode::Retrieval(_)) => Self::Retrieval,
             Some(BuiltInTaskCode::Outcome(_)) => Self::Outcome,
             Some(BuiltInTaskCode::Catalog(_)) => Self::Other,
         }

@@ -84,7 +84,7 @@ async function endOf(task: typeof LongMessage): Promise<{ readonly kind: string;
         throw new Error("the send did not commit");
       }
 
-      assert.equal((await created.value.runUntilIdle({ maxSteps: 20 })).kind, "OK");
+      assert.equal((await created.value.runUntilIdle({ maxItems: 20 })).kind, "OK");
 
       const ended = (await created.value.app.wait(sent.run, { maxWait: Duration.seconds(5) })) as unknown as {
         readonly kind: string;

@@ -59,7 +59,7 @@ async function driveUntilEnded(rt: H.TestRuntime, runs: readonly invariants.AnyW
   let openRuns: invariants.AnyWorkflowRunRef[] = [...runs];
 
   for (let round = 0; round < DRIVE_ROUNDS; round += 1) {
-    const idle = await rt.runUntilIdle({ maxSteps: IDLE_STEPS });
+    const idle = await rt.runUntilIdle({ maxItems: IDLE_STEPS });
 
     // guarantee: S4
     assert.equal(idle.kind, "OK", JSON.stringify(idle));

@@ -66,7 +66,7 @@ async def test_mod_03_the_wake_up_time_limit_stops_an_inline_step_and_the_body_h
         assert isinstance(long_step, horsies.Found), long_step
         long_outcome = long_step.value.outcome
         assert isinstance(long_outcome, horsies.NotCompleted) and isinstance(
-            long_outcome.reason, horsies.SystemFailure
+            long_outcome.reason, horsies.BuiltInFailure
         ), long_outcome
         assert long_outcome.reason.code is horsies.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT, long_outcome
         # effects_once, bodies_bounded: the long nap started once, never ended, applied nothing; no nap ran twice.

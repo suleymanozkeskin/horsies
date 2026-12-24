@@ -53,7 +53,7 @@ function refusal(what: string, reason: Reason): ExitOutcome {
 /** Says how a graph run ended with no output. */
 function endMessage(reason: WorkflowRunEndReason | EndJoinNotMet): string {
   switch (reason.kind) {
-    case "SYSTEM_FAILURE":
+    case "BUILT_IN_FAILURE":
       return `batch failed (${reason.code}): ${reason.detail}`;
     case "CANCELLED":
       return `batch cancelled (${reason.code})`;

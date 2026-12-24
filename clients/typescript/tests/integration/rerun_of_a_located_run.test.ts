@@ -28,7 +28,7 @@ describe("the rerun of a run that app.workflowRun found", () => {
         const started = assertKind(await rt.app.start(flow, null), "STARTED").run;
 
         ignore(assertKind(await rt.app.cancel(started, { reason: "r", runningSteps: "STOP_RUNNING_STEPS" }), "APPLIED"));
-        assertOk(await rt.runUntilIdle({ maxSteps: 100 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 100 }));
 
         const located = assertKind(await rt.app.workflowRun(started.id), "FOUND").value;
 

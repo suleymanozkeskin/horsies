@@ -89,7 +89,7 @@ fn outcome_code(outcome: NodeOutcome<Done, NoError, NodeEndReason>) -> String {
         NodeOutcome::Completed(_) => "Completed".to_owned(),
         NodeOutcome::Failed(never) => match never {},
         NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
-            NodeEndReason::SystemFailure(_) => not_completed.reason.code().text().to_owned(),
+            NodeEndReason::BuiltInFailure(_) => not_completed.reason.code().text().to_owned(),
             other => format!("{other:?}"),
         },
         NodeOutcome::NodeNotEnded(_) => "NOT_ENDED".to_owned(),

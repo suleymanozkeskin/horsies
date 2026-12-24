@@ -313,7 +313,7 @@ async function onRuntime<T>(label: string, run: (rt: TestRuntime) => Promise<T>)
 }
 
 async function idle(rt: TestRuntime): Promise<void> {
-  assertDone(await rt.runUntilIdle({ maxSteps: 300 }));
+  assertDone(await rt.runUntilIdle({ maxItems: 300 }));
 }
 
 /** Runs until nothing is due. A body that raised fails the test with the detail of its quarantine. */
@@ -334,7 +334,7 @@ const RETURNED: PresentFacts = {
   causeCode: "INPUT_REFUSED",
 };
 
-const THREW: PresentFacts = { kind: "NOT_COMPLETED", reasonKind: "SYSTEM_FAILURE", reasonCode: "UNHANDLED_EXCEPTION" };
+const THREW: PresentFacts = { kind: "NOT_COMPLETED", reasonKind: "BUILT_IN_FAILURE", reasonCode: "UNHANDLED_EXCEPTION" };
 
 const JOIN_NOT_MET: PresentFacts = {
   kind: "NOT_COMPLETED",

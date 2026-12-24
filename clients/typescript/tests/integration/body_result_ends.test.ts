@@ -111,7 +111,7 @@ async function endOf(
         await beforeRun(pg);
       }
 
-      const ran = await rt.runUntilIdle({ maxSteps: 200 });
+      const ran = await rt.runUntilIdle({ maxItems: 200 });
 
       assert.equal(ran.kind, "OK");
 

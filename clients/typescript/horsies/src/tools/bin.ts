@@ -192,9 +192,9 @@ async function runLiveCheck(
     switch (outcome.kind) {
       case "LIVE_CHECK_PASSED":
         return writeReport(renderLive("PASSED", outcome.installation, staticFindings, []));
-      case "LIVE_CHECK_FOUND_PROBLEMS":
+      case "LIVE_CHECK_REPORT":
         return writeReport(
-          renderLive("FOUND_PROBLEMS", outcome.installation, staticFindings, outcome.problems.map((problem) => nativeProblemOf(problem))),
+          renderLive("FOUND_PROBLEMS", outcome.installation, staticFindings, [...outcome.problems, ...outcome.findings].map((found) => nativeProblemOf(found))),
         );
       case "NOT_CHECKED":
         return writeReport(

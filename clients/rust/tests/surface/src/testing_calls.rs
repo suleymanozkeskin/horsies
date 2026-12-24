@@ -43,12 +43,12 @@ pub async fn runtime(url: &str) {
     rt.with_database_step_body::<Ledger, _>(|_tx, _input| Box::pin(async { Ok(1) }));
     rt.with_blocking_database_step_body::<BlockingLedger, _>(|_tx, _input| Ok(1));
     match rt.run_until_idle(500).await {
-        Ok(steps) => {}
+        Ok(items) => {}
         Err(refusal) => {
-            refusals!(refusal, RunUntilIdleError::{StepLimitReached, DeployError, TransientError})
+            refusals!(refusal, RunUntilIdleError::{ItemLimitReached, DeployError, TransientError})
         }
     }
-    match rt.step().await {
+    match rt.run_next().await {
         Ok(ran) => {}
         Err(refusal) => refusals!(refusal, ServiceRefusal::{DeployError, TransientError}),
     }

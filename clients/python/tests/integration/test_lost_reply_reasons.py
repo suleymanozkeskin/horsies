@@ -146,7 +146,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
             catch_up=1,
             reason='lost create',
         )
-        assert isinstance(sched, horsies.MaybeCreated), sched
+        assert isinstance(sched, horsies.MaybeScheduleCreated), sched
         assert sched.reason.retry is RetryCondition.ONLY_AS_REPEAT, sched
 
         created_sched = await rt.app.schedules.create(
@@ -158,7 +158,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
             catch_up=1,
             reason='for fire',
         )
-        assert isinstance(created_sched, horsies.Created), created_sched
+        assert isinstance(created_sched, horsies.ScheduleCreated), created_sched
 
         rt.lose_reply_until_give_up(horsies.CallName.FIRE_SCHEDULE)
         fired = await rt.app.schedules.fire(
@@ -171,7 +171,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
 
         rt.lose_reply_until_give_up(horsies.CallName.REGISTER_FEED_READER)
         reg = await rt.app.feed.register('lr_reader', start=horsies.FeedStart.NOW, max_lag=timedelta(minutes=5))
-        assert isinstance(reg, horsies.MaybeRegistered), reg
+        assert isinstance(reg, horsies.MaybeReaderRegistered), reg
         assert reg.reason.retry is RetryCondition.SAME_CALL_AGAIN, reg
 
         registered = await rt.app.feed.register('lr_reader_live', start=horsies.FeedStart.NOW, max_lag=timedelta(minutes=5))
@@ -179,12 +179,12 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
 
         rt.lose_reply_until_give_up(horsies.CallName.READ_FEED)
         read = await rt.app.feed.read('lr_reader_live', after=registered.position, max_wait=timedelta(milliseconds=100))
-        assert isinstance(read, horsies.MaybeRead), read
+        assert isinstance(read, horsies.MaybeAcknowledged), read
         assert read.reason.retry is RetryCondition.SAME_CALL_AGAIN, read
 
         rt.lose_reply_until_give_up(horsies.CallName.UNREGISTER_FEED_READER)
         unreg = await rt.app.feed.unregister('lr_reader_live')
-        assert isinstance(unreg, horsies.MaybeRemoved), unreg
+        assert isinstance(unreg, horsies.MaybeReaderRemoved), unreg
         assert unreg.reason.retry is RetryCondition.SAME_CALL_AGAIN, unreg
 
         started = await rt.app.start(_wf, Num(n=1))
@@ -223,7 +223,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    ran = await rt.run_until_idle(max_steps=200)
+    ran = await rt.run_until_idle(max_items=200)
     assert isinstance(ran, horsies.Ok), ran
 
 

@@ -50,7 +50,7 @@ async def main(url):
     async with created.value as rt:
         sent = await rt.app.send(echo, 'hello')
         assert isinstance(sent, horsies.Sent), sent
-        idle = await rt.run_until_idle(max_steps=200)
+        idle = await rt.run_until_idle(max_items=200)
         assert isinstance(idle, horsies.Ok), idle
         ended = await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
         print('END=' + repr(ended))

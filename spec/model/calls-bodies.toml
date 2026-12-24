@@ -150,7 +150,7 @@ family = "step"
 targets = ["task"]
 blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["step_end"]
 
 [[call]]
@@ -182,7 +182,7 @@ family = "step"
 targets = ["task"]
 blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["step_end"]
 
 [[call]]
@@ -194,7 +194,7 @@ family = "step"
 targets = ["task"]
 blocking = true
 inputs = [{ name = "task", type = "DatabaseStepTask[In, T, E]" }, { name = "input", type = "In" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["step_end"]
 
 [[call]]
@@ -206,7 +206,7 @@ family = "step"
 targets = ["durable"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["child_end"]
 
 [[call]]
@@ -218,7 +218,7 @@ family = "step"
 targets = ["graph"]
 blocking = true
 inputs = [{ name = "workflow", type = "Graph[In, T]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
-outcomes = ["Completed", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }]
+outcomes = ["Completed", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }]
 codes = ["child_end"]
 
 [[call]]
@@ -513,7 +513,7 @@ name = "end"
 family = "member"
 targets = ["task"]
 inputs = [{ name = "run", type = "TaskRunRef[In, T, E]" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "task_run_end"]
 
 [[call]]
@@ -524,7 +524,7 @@ name = "end"
 family = "member"
 targets = ["durable"]
 inputs = [{ name = "run", type = "DurableRunRef[In, T, E]" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "workflow_run_end"]
 
 [[call]]
@@ -535,7 +535,7 @@ name = "end"
 family = "member"
 targets = ["graph"]
 inputs = [{ name = "run", type = "GraphRunRef[In, T]" }]
-outcomes = ["Completed", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "workflow_run_end"]
 
 [[call]]
@@ -647,7 +647,7 @@ surfaces = ["work_node"]
 name = "outcome"
 family = "member"
 targets = ["task", "durable"]
-outcomes = ["Completed", "@declared", "NodeNotEnded", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped"] }]
+outcomes = ["Completed", "@declared", "NodeNotEnded", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped"] }]
 codes = ["node_end"]
 
 [[call]]
@@ -657,5 +657,5 @@ surfaces = ["graph_child_node"]
 name = "outcome"
 family = "member"
 targets = ["graph"]
-outcomes = ["Completed", "NodeNotEnded", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "EndJoinNotMet"] }]
+outcomes = ["Completed", "NodeNotEnded", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "EndJoinNotMet"] }]
 codes = ["node_end"]

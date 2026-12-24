@@ -59,7 +59,7 @@ describe("a step that runs no task and no workflow", () => {
       try {
         const started = assertOk(await rt.app.start(Order, 500));
 
-        assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 100 }));
 
         const charged = assertOk(await rt.app.step(started.run, 2, Charge));
 

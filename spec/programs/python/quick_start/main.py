@@ -17,7 +17,7 @@ from horsies import (
     Ok,
     Sent,
     StillOpen,
-    SystemFailure,
+    BuiltInFailure,
 )
 
 from .app import build_app
@@ -43,7 +43,7 @@ async def send_and_wait(app: AsyncHorsies) -> None:
     match await app.wait(run, max_wait=WAIT_LIMIT):
         case Completed(message_id):
             print(f"welcome email sent: {message_id}")
-        case NotCompleted(SystemFailure(code=code, detail=detail)):
+        case NotCompleted(BuiltInFailure(code=code, detail=detail)):
             raise SystemExit(f"welcome email failed ({code}): {detail}")
         case NotCompleted(Cancelled(code=code)):
             raise SystemExit(f"welcome email cancelled: {code}")

@@ -70,7 +70,7 @@ async def test_a_statement_and_a_call_that_a_step_body_did_not_await_are_a_part_
         await connection.execute('CREATE TABLE app_orders (id text PRIMARY KEY)')
         started = await rt.app.start(_flow, how)
         assert isinstance(started, horsies.Started), started
-        idle = await rt.run_until_idle(max_steps=200)
+        idle = await rt.run_until_idle(max_items=200)
         assert isinstance(idle, horsies.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         assert isinstance(ended, horsies.Completed) and ended.value == 'returned', ended

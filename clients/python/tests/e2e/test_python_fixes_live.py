@@ -132,7 +132,7 @@ async def test_a_stored_input_that_does_not_read_ends_the_run_on_a_live_worker_a
             neighbour = await _send_ready(app, task, apps.order_of(4))
             assert isinstance(neighbour, horsies.Sent), neighbour
             neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
     assert ended.reason.detail is not None
     assert MARKER not in ended.reason.detail and MARKER not in repr(ended), ended
@@ -194,7 +194,7 @@ async def test_a_shared_async_task_that_ends_at_its_timeout_does_not_run_on_and_
             slow = await _send_ready(app, apps.slow_async, apps.MarkerPath(path=str(marker)))
             assert isinstance(slow, horsies.Sent), slow
             ended = await app.wait(slow.run, max_wait=WAIT)
-            assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+            assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
             assert ended.reason.code is horsies.BuiltInCode.TASK_TIMEOUT
             nxt = await _send_ready(app, apps.echo, apps.Echo(text='next'))
             assert isinstance(nxt, horsies.Sent), nxt
@@ -244,7 +244,7 @@ async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_
             neighbour = await _send_ready(app, apps.echo, apps.Echo(text='next'))
             assert isinstance(neighbour, horsies.Sent), neighbour
             neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
     if detail is not None:
         # guarantee: K14
@@ -270,13 +270,13 @@ async def test_a_hand_fire_or_a_fire_history_window_with_no_time_zone_is_refused
                 catch_up=1,
                 reason='test',
             )
-            assert isinstance(created, horsies.Created), created
+            assert isinstance(created, horsies.ScheduleCreated), created
             await _wait_for_id_ranges_ahead(app)
             refused_fire = await app.schedules.fire('fix_hourly', fire_time=naive, reason='manual')
             refused_window_start = await app.schedules.fires('fix_hourly', page_size=10, from_at=naive)
             refused_window_end = await app.schedules.fires('fix_hourly', page_size=10, to_at=naive)
             before = await app.schedules.fires('fix_hourly', page_size=10)
-            fired = await app.schedules.fire('fix_hourly', fire_time=created.schedule.first_fire_at, reason='manual')
+            fired = await app.schedules.fire('fix_hourly', fire_time=created.first_fire_at, reason='manual')
             assert isinstance(fired, horsies.Fired), fired
             after = await app.schedules.fires('fix_hourly', page_size=10)
     for refused, expected in (
@@ -366,7 +366,7 @@ async def test_a_body_that_raises_keyboard_interrupt_ends_unhandled_exception_na
             neighbour = await _send_ready(app, apps.order_async, apps.order_of(1))
             assert isinstance(neighbour, horsies.Sent), neighbour
             neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
-    assert isinstance(interrupted, horsies.NotCompleted) and isinstance(interrupted.reason, horsies.SystemFailure), interrupted
+    assert isinstance(interrupted, horsies.NotCompleted) and isinstance(interrupted.reason, horsies.BuiltInFailure), interrupted
     failure = interrupted.reason
     assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert failure.detail is not None and failure.detail.startswith('KeyboardInterrupt'), failure.detail

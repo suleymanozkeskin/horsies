@@ -210,8 +210,8 @@ async def _live_problems(app: horsies.AsyncHorsies) -> tuple[horsies.ConfigProbl
     outcome = await app.ops.check_live()
     if isinstance(outcome, horsies.LiveCheckPassed):
         return ()
-    assert isinstance(outcome, horsies.LiveCheckFoundProblems), outcome
-    return outcome.problems
+    assert isinstance(outcome, horsies.LiveCheckReport), outcome
+    return (*outcome.problems, *outcome.findings)
 
 
 @pytest.fixture(scope='module')
@@ -238,7 +238,7 @@ async def test_every_value_kind_round_trips_at_send_and_read(database_url: str) 
             outcome = await runtime.app.send(task, kind.valid[0])
             assert isinstance(outcome, horsies.Sent), (kind.name, outcome)
             sent.append((kind, outcome.run))
-        idle = await runtime.run_until_idle(max_steps=5_000)
+        idle = await runtime.run_until_idle(max_items=5_000)
         assert isinstance(idle, horsies.Ok), idle
         for kind, run in sent:
             found = await runtime.app.input(run)
@@ -332,7 +332,7 @@ async def test_a_misfit_signal_payload_is_refused_and_writes_nothing(database_ur
     async with runtime:
         started = await runtime.app.start(_signal_flow, 1)
         assert isinstance(started, horsies.Started), started
-        idle = await runtime.run_until_idle(max_steps=1_000)
+        idle = await runtime.run_until_idle(max_items=1_000)
         assert isinstance(idle, horsies.Ok), idle
         before = await _run_counts(database_url)
         bad = _bad_signal()
@@ -358,7 +358,7 @@ async def test_a_misfit_caller_transaction_call_is_refused_and_writes_nothing(da
     async with runtime:
         started = await runtime.app.start(_signal_flow, 1)
         assert isinstance(started, horsies.Started), started
-        idle = await runtime.run_until_idle(max_steps=1_000)
+        idle = await runtime.run_until_idle(max_items=1_000)
         assert isinstance(idle, horsies.Ok), idle
         before = await _run_counts(database_url)
         bad = kind.misfits[0].value
@@ -395,7 +395,7 @@ async def test_a_misfit_outbox_call_is_refused_and_writes_nothing(database_url: 
     async with runtime:
         started = await runtime.app.start(_signal_flow, 1)
         assert isinstance(started, horsies.Started), started
-        idle = await runtime.run_until_idle(max_steps=1_000)
+        idle = await runtime.run_until_idle(max_items=1_000)
         assert isinstance(idle, horsies.Ok), idle
         before = await _run_counts(database_url)
         bad = kind.misfits[0].value
@@ -435,12 +435,12 @@ async def test_every_misfit_or_unencodable_return_ends_with_return_type_mismatch
                 sent = await runtime.app.send(task, rm.Selector(n=index))
                 assert isinstance(sent, horsies.Sent), (kind.name, sample.label, sent)
                 runs.append((kind.name, sample.label, sent.run))
-        idle = await runtime.run_until_idle(max_steps=5_000)
+        idle = await runtime.run_until_idle(max_items=5_000)
         assert isinstance(idle, horsies.Ok), idle
         for name, label, run in runs:
             ended = await runtime.app.wait(run, max_wait=10 * SECONDS)
             assert isinstance(ended, horsies.NotCompleted), (name, label, ended)
-            assert isinstance(ended.reason, horsies.SystemFailure), (name, label, ended.reason)
+            assert isinstance(ended.reason, horsies.BuiltInFailure), (name, label, ended.reason)
             assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, (name, label, ended.reason)
         ids = [uuid_of(run) for _, _, run in runs]
         async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
@@ -474,7 +474,7 @@ async def test_every_misfit_stored_input_ends_as_stored_input_unreadable_and_rea
                     (rm.stored_bytes(kind.misfits[0].value), uuid_of(run)),
                 )
         assert isinstance(await runtime.app.queues.resume('default', reason='go'), horsies.Applied)
-        idle = await runtime.run_until_idle(max_steps=5_000)
+        idle = await runtime.run_until_idle(max_items=5_000)
         assert isinstance(idle, horsies.Ok), idle
         for kind, run in runs:
             read = await runtime.app.input(run)
@@ -483,7 +483,7 @@ async def test_every_misfit_stored_input_ends_as_stored_input_unreadable_and_rea
             assert read.reason.code is horsies.DeployCode.RUN_VALUE_UNREADABLE, (kind.name, read.reason)
             ended = await runtime.app.wait(run, max_wait=10 * SECONDS)
             assert isinstance(ended, horsies.NotCompleted), (kind.name, ended)
-            assert isinstance(ended.reason, horsies.SystemFailure), (kind.name, ended.reason)
+            assert isinstance(ended.reason, horsies.BuiltInFailure), (kind.name, ended.reason)
             assert ended.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, (kind.name, ended.reason)
 
 
@@ -534,11 +534,11 @@ async def test_a_result_above_the_registered_stored_limit_ends_as_result_too_lar
     async with runtime:
         sent = await runtime.app.send(task, 1)
         assert isinstance(sent, horsies.Sent), sent
-        idle = await runtime.run_until_idle(max_steps=200)
+        idle = await runtime.run_until_idle(max_items=200)
         assert isinstance(idle, horsies.Ok), idle
         ended = await runtime.app.wait(sent.run, max_wait=10 * SECONDS)
         assert isinstance(ended, horsies.NotCompleted), ended
-        assert isinstance(ended.reason, horsies.SystemFailure), ended.reason
+        assert isinstance(ended.reason, horsies.BuiltInFailure), ended.reason
         assert ended.reason.code is horsies.BuiltInCode.RESULT_TOO_LARGE, ended.reason
         async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
             cursor = await conn.execute(
@@ -676,7 +676,7 @@ async def test_every_stored_outcome_of_a_changed_type_is_stored_outcome_type_cha
             outcome = await runtime.app.send(task, rm.Selector(n=0))
             assert isinstance(outcome, horsies.Sent), (kind.name, outcome)
             runs.append(outcome.run)
-        idle = await runtime.run_until_idle(max_steps=5_000)
+        idle = await runtime.run_until_idle(max_items=5_000)
         assert isinstance(idle, horsies.Ok), idle
         for run in runs:
             ended = await runtime.app.wait(run, max_wait=10 * SECONDS)

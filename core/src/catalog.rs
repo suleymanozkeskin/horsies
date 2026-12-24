@@ -30,7 +30,7 @@ pub use closed_codes::{
 use crate::core::task::SeatRelayCode;
 use crate::{
     ClientFamily, ContractCode, DatabaseErrorCode, HorsiesErrorCode, OperationalCode, OutcomeCode,
-    RerunErrorCode, RetrievalCode, RunState, TaskAttemptOutcome, TaskSendErrorCode, TaskStatus,
+    RerunErrorCode, RunState, TaskAttemptOutcome, TaskSendErrorCode, TaskStatus,
     WorkflowNodeStatus,
 };
 
@@ -135,7 +135,6 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     // Deferred to workflow-engine phase: WorkflowStartErrorCode, WorkflowHandleErrorCode
     <OperationalCode as CodeEnum>::CATALOG,
     <ContractCode as CodeEnum>::CATALOG,
-    <RetrievalCode as CodeEnum>::CATALOG,
     <OutcomeCode as CodeEnum>::CATALOG,
     <TaskStatus as CodeEnum>::CATALOG,
     <TaskAttemptOutcome as CodeEnum>::CATALOG,
@@ -187,7 +186,6 @@ mod tests {
     fn built_in_task_codes_match_their_display() {
         assert_wire_values::<OperationalCode>(ToString::to_string);
         assert_wire_values::<ContractCode>(ToString::to_string);
-        assert_wire_values::<RetrievalCode>(ToString::to_string);
         assert_wire_values::<OutcomeCode>(ToString::to_string);
     }
 
@@ -303,54 +301,14 @@ mod tests {
 
     #[test]
     fn built_in_task_code_catalogs_equal_python_s() {
-        // clients/python/horsies/core/models/tasks.py; RUN_START_INCOMPLETE and
-        // START_REFUSED are the approved additions, last in the catalog.
         assert_python_members::<OperationalCode>(&[
             "UNHANDLED_EXCEPTION",
-            "TASK_EXCEPTION",
-            "WORKER_CRASHED",
-            "DATABASE_ERROR",
             "WORKER_RESOLUTION_ERROR",
             "WORKER_SERIALIZATION_ERROR",
-            "RESULT_DESERIALIZATION_ERROR",
-            "RUN_ENQUEUE_FAILED",
-            "CHILD_GRAPH_LOAD_FAILED",
-            "RUN_RECOVERY_LIMIT_REACHED",
-            "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
-            "TASK_BLOCKED_LOOP",
             "NEIGHBOUR_BLOCKED_LOOP",
-            "RUN_START_INCOMPLETE",
-            "START_REFUSED",
         ]);
-        assert_python_members::<ContractCode>(&[
-            "RETURN_TYPE_MISMATCH",
-            "GRAPH_CONTEXT_MISSING_ID",
-            "NODE_NOT_IN_CONTEXT",
-            "NO_TYPE_AVAILABLE",
-        ]);
-        assert_python_members::<RetrievalCode>(&[
-            "WAIT_TIMEOUT",
-            "TASK_NOT_FOUND",
-            "RUN_NOT_FOUND",
-            "NODE_NOT_FOUND",
-            "RESULT_NOT_AVAILABLE",
-            "RESULT_NOT_READY",
-            "ASYNC_CONTEXT",
-            "INVALID_INPUT",
-            "WAIT_INSIDE_TASK",
-            "UNKNOWN_CUSTOM_CODE",
-        ]);
-        assert_python_members::<OutcomeCode>(&[
-            "TASK_CANCELLED",
-            "TASK_EXPIRED",
-            "TASK_TIMEOUT",
-            "RUN_EXPIRED",
-            "RUN_FAILED",
-            "RUN_CANCELLED",
-            "CHILD_RUN_FAILED",
-            "RUN_SUCCESS_CASE_NOT_MET",
-            "RUN_OUTPUT_SKIPPED",
-        ]);
+        assert_python_members::<ContractCode>(&["RETURN_TYPE_MISMATCH"]);
+        assert_python_members::<OutcomeCode>(&["TASK_CANCELLED", "TASK_TIMEOUT"]);
     }
 
     #[test]
@@ -369,10 +327,6 @@ mod tests {
         assert_eq!(
             ContractCode::ALL.map(|code| code.to_string()).to_vec(),
             catalog(<ContractCode as CodeEnum>::CATALOG)
-        );
-        assert_eq!(
-            RetrievalCode::ALL.map(|code| code.to_string()).to_vec(),
-            catalog(<RetrievalCode as CodeEnum>::CATALOG)
         );
         assert_eq!(
             OutcomeCode::ALL.map(|code| code.to_string()).to_vec(),
@@ -548,10 +502,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            marked,
-            ["DatabaseErrorCode", "TaskSendErrorCode", "RetrievalCode",],
-        );
+        assert_eq!(marked, ["DatabaseErrorCode", "TaskSendErrorCode"],);
     }
 
     /// The call forms of the members that the `code` slot of `class` holds:

@@ -247,7 +247,7 @@ async def test_a_lost_signal_reads_back_as_maybe_signaled(db_url: str) -> None:
 async def test_a_lost_rerun_reads_back_with_the_name_of_its_task(db_url: str) -> None:
     async with await _open_rt(db_url) as rt:
         sent = _lost(await rt.app.send(_refuses, 'x'), horsies.Sent)
-        assert isinstance((await rt.run_until_idle(max_steps=500)), horsies.Ok)
+        assert isinstance((await rt.run_until_idle(max_items=500)), horsies.Ok)
         rt.lose_reply_until_give_up(horsies.CallName.RERUN)
         lost = _lost(await rt.app.rerun(sent.run, reason='again'), horsies.MaybeRerun)
         read = _lost(_parsed(_text_of(lost)), horsies.MaybeRerun)
@@ -277,12 +277,12 @@ async def test_a_repeat_of_a_committed_call_answers_what_the_first_call_answered
     neither for the lost outcome itself nor for the one that its text gives back."""
     async with await _open_rt(db_url) as rt:
         failed = _lost(await rt.app.send(_refuses, 'x'), horsies.Sent)
-        assert isinstance(await rt.run_until_idle(max_steps=500), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=500), horsies.Ok)
         # SAFETY: `app.start` of the durable function gives a `Started` carrying its durable run ref
         stopped = cast('horsies.Started[horsies.DurableRunRef[int, int, Never]]', _lost(await rt.app.start(_flow, 1), horsies.Started))
         cancelled = await rt.app.cancel(stopped.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='a source to rerun')
         assert isinstance(cancelled, horsies.Applied), cancelled
-        assert isinstance(await rt.run_until_idle(max_steps=500), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=500), horsies.Ok)
 
         calls: list[tuple[horsies.CallName, Callable[[], Awaitable[object]]]] = [
             (horsies.CallName.SEND, lambda: rt.app.send(_echo, 'a')),

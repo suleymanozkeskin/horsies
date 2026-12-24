@@ -152,7 +152,7 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
     await withRuntime("utf8_rerun", async (rt) => {
       const sent = assertOk(await rt.app.send(work, { tag: "r" }));
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       const rerun = await rt.app.rerun(sent.run, { reason: LONE });
       const rerunKeyed = await rt.app.rerunKeyed(sent.run, { reason: "ok", key: Once(LONE, { keep: WINDOW }) });
@@ -201,7 +201,7 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
       const signalTarget = assertOk(await rt.app.start(target, { tag: "t" }));
       const started = assertOk(await rt.app.start(sender, { tag: signalTarget.run.id.toText() }));
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       const out = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 
@@ -233,12 +233,12 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
       const position = assertOk(await rt.app.feed.currentPosition());
       const registered = await rt.app.feed.register(LONE, { start: position, maxLag: Duration.seconds(5) });
 
-      assert.equal(refusalOf(created), "NOT_CREATED/INVALID_CALL/TEXT_NOT_UTF8/name");
+      assert.equal(refusalOf(created), "SCHEDULE_NOT_CREATED/INVALID_CALL/TEXT_NOT_UTF8/name");
       assert.equal(refusalOf(paused), "NOT_APPLIED/INVALID_CALL/TEXT_NOT_UTF8/reason");
       assert.equal(refusalOf(state), "NOT_READ/INVALID_CALL/TEXT_NOT_UTF8/name");
       assert.equal(refusalOf(queue), "NOT_READ/INVALID_CALL/TEXT_NOT_UTF8/name");
       assert.equal(refusalOf(limit), "NOT_READ/INVALID_CALL/TEXT_NOT_UTF8/name");
-      assert.equal(refusalOf(registered), "NOT_REGISTERED/INVALID_CALL/TEXT_NOT_UTF8/name");
+      assert.equal(refusalOf(registered), "READER_NOT_REGISTERED/INVALID_CALL/TEXT_NOT_UTF8/name");
     });
   });
 

@@ -202,7 +202,7 @@ async def test_send_start_and_schedule_land_in_registered_default_retention_clas
             catch_up=1,
             reason='default retention',
         )
-        assert isinstance(created_sched, horsies.Created), created_sched
+        assert isinstance(created_sched, horsies.ScheduleCreated), created_sched
         assert _class_of_task_run(db_url, sent_default.run.id._uuid) == (1, 30)
         assert _class_of_task_run(db_url, sent_explicit.run.id._uuid) == (2, None)
         assert _class_of_workflow_run(db_url, started_default.run.id._uuid) == (1, 30)

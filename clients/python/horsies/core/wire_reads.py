@@ -63,14 +63,13 @@ from horsies._outcomes import (
     AlreadyInTargetState,
     Applied,
     Completed,
-    Created,
     EarlierEndRequestKept,
     EndRequestRecorded,
     FeedEmpty,
     FeedWindow,
     Fired,
     Found,
-    LiveCheckFoundProblems,
+    LiveCheckReport,
     LiveCheckPassed,
     OutboxAlreadyCurrent,
     OutboxInstalled,
@@ -98,6 +97,7 @@ from horsies._outcomes import (
     ReplayFoundProblems,
     ReplayIncomplete,
     ReplyNotComing,
+    ScheduleCreated,
     ScheduleNameTaken,
     Seen,
     StillOpen,
@@ -1503,8 +1503,6 @@ def build_schedule_create_or_change_call(
 
 
 def decode_create_schedule_reply(answered: bool, meta: bytes, values: bytes, name: str) -> ScheduleCreateOutcome:
-    from horsies._app import ScheduleCreated
-
     if not answered:
         refusal = decode_refusal(meta)
         if isinstance(refusal, ScheduleNameTakenWire):
@@ -1512,7 +1510,7 @@ def decode_create_schedule_reply(answered: bool, meta: bytes, values: bytes, nam
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('ScheduleCreateOutcome', failed_write(refusal, WriteVerb.CREATE_SCHEDULE, decoder=lambda r: r))
     ans = wo.decode_create_schedule_answer(meta, values)
-    return Created(ScheduleCreated(name=name, first_fire_at=ans.first_fire_at))
+    return ScheduleCreated(name=name, first_fire_at=ans.first_fire_at)
 
 
 def _fired_run_ref(ans: wo.FireScheduleAns) -> AnyRunRef:
@@ -2062,8 +2060,10 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
             )
             if not probs:
                 raise HorsiesDefect('ops.check_live', 'the core answered problems and listed none')
-            return LiveCheckFoundProblems(
-                problems=(probs[0], *probs[1:]), installation=installation, short_samples=short_samples_of(short)
+            return LiveCheckReport(
+                problems=tuple(p for p in probs if p.severity == 'PROBLEM'),
+                findings=tuple(p for p in probs if p.severity == 'FINDING'),
+                installation=installation, short_samples=short_samples_of(short)
             )
         case _:
             assert_never(ans)

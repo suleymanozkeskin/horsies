@@ -59,7 +59,7 @@ async function counts(url: string): Promise<Record<string, number>> {
 
 function deployError(outcome: unknown, code: string, subject: string): true {
   const value = outcome as { readonly kind?: unknown; readonly reason?: unknown };
-  const kinds = ["NOT_SENT", "NOT_STARTED", "NOT_APPLIED", "NOT_READ", "NOT_CREATED"];
+  const kinds = ["NOT_SENT", "NOT_STARTED", "NOT_APPLIED", "NOT_READ", "SCHEDULE_NOT_CREATED"];
 
   assert.ok(
     typeof value.kind === "string" && kinds.includes(value.kind),

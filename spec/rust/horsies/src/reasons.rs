@@ -570,8 +570,8 @@ domain_reasons! {
     TaskRunIsStepOfWorkflowRun { workflow_run: WorkflowRunId } => AfterCallChange;
     /// The run holds a signal with this dedup key and another payload.
     SignalDedupKeyConflict { first_sent_at: Timestamp } => AfterCallChange;
-    /// (test runtime) `run_until_idle` ran `max_steps` steps and work is still due. Steps already run stay committed.
-    StepLimitReached { steps: u32 } => AfterCallChange;
+    /// (test runtime) `run_until_idle` ran `max_items` items and work is still due. Items that ran stay committed.
+    ItemLimitReached { items: u32 } => AfterCallChange;
     /// A child workflow run is rerun through its root run.
     RerunSourceIsChild { root: WorkflowRunId } => AfterCallChange;
     /// The [`ChangeToken`](crate::ChangeToken) belongs to another run than the target run.
@@ -904,14 +904,14 @@ coded_end_reasons! {
 /// `detail` is `None` when the core gave no message.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct SystemFailure<C = FailureCause> {
+pub struct BuiltInFailure<C = FailureCause> {
     pub code: C,
     pub ended_at: Timestamp,
     pub subject: ReasonSubject,
     pub detail: Option<String>,
 }
 
-impl<C: CodeSet> Reason for SystemFailure<C> {
+impl<C: CodeSet> Reason for BuiltInFailure<C> {
     fn code(&self) -> ReasonCode {
         self.code.into()
     }
@@ -926,7 +926,7 @@ impl<C: CodeSet> Reason for SystemFailure<C> {
     }
 }
 
-impl<C: CodeSet> fmt::Display for SystemFailure<C> {
+impl<C: CodeSet> fmt::Display for BuiltInFailure<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.detail {
             Some(detail) => write!(f, "{}: {}", self.code, detail),
@@ -935,9 +935,9 @@ impl<C: CodeSet> fmt::Display for SystemFailure<C> {
     }
 }
 
-impl<C: CodeSet> std::error::Error for SystemFailure<C> {}
-impl<C> serde::Serialize for SystemFailure<C> {}
-impl<'de, C> serde::Deserialize<'de> for SystemFailure<C> {}
+impl<C: CodeSet> std::error::Error for BuiltInFailure<C> {}
+impl<C> serde::Serialize for BuiltInFailure<C> {}
+impl<'de, C> serde::Deserialize<'de> for BuiltInFailure<C> {}
 
 /// The outcome that a body returned in a `FAILED_OUTCOME_RETURNED` end.
 #[derive(Debug, Clone)]

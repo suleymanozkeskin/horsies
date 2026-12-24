@@ -46,7 +46,7 @@ pub async fn enable_tenant_reconcile(
 ) -> ScheduleCreateOutcome {
     // A data schedule is the same Schedule value as a code schedule, and create takes it with a
     // reason. ScheduleNameTaken is an outcome of this create (the name acts as the key of the
-    // call), next to NotCreated and MaybeCreated.
+    // call), next to ScheduleNotCreated and MaybeScheduleCreated.
     let input = ReconcileInput {
         tenant_id: tenant_id.to_string(),
         account_ids,

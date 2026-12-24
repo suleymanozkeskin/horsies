@@ -80,8 +80,8 @@ const GraphStagePub = definePublishedValue({
 
 const FeaturePatch = Patch("feature_v2_branch");
 
-async function runIdle(rt: TestRuntime, maxSteps = 500): Promise<number> {
-  const res = await rt.runUntilIdle({ maxSteps });
+async function runIdle(rt: TestRuntime, maxItems = 500): Promise<number> {
+  const res = await rt.runUntilIdle({ maxItems });
 
   return assertOk(res);
 }
@@ -1840,7 +1840,7 @@ process.exit(0);
     });
   });
 
-  test("TestRuntime fault injection: crashAt, loseNextReply (repaired in the call), loseWorker, withBody (task & db step), step(), runUntilIdle STEP_LIMIT_REACHED", async () => {
+  test("TestRuntime fault injection: crashAt, loseNextReply (repaired in the call), loseWorker, withBody (task & db step), step(), runUntilIdle ITEM_LIMIT_REACHED", async () => {
     await withTempDatabase("test_runtime_faults", async (dbUrl) => {
       const workTask = defineTask({
         name: "fault_work_task",
@@ -1946,25 +1946,25 @@ process.exit(0);
           result: 30,
         });
 
-        // 5) step() one-by-one + runUntilIdle({ maxSteps: 1 }) returning STEP_LIMIT_REACHED
+        // 5) step() one-by-one + runUntilIdle({ maxItems: 1 }) returning ITEM_LIMIT_REACHED
         assertDone(await rt.app.send(workTask, { n: 1 }));
         assertDone(await rt.app.send(workTask, { n: 2 }));
         assertDone(await rt.app.send(workTask, { n: 3 }));
 
-        const limitRes = await rt.runUntilIdle({ maxSteps: 1 });
+        const limitRes = await rt.runUntilIdle({ maxItems: 1 });
         assert.equal(limitRes.kind, "ERR");
 
         if (limitRes.kind === "ERR") {
-          assert.equal(limitRes.error.kind, "STEP_LIMIT_REACHED");
-          assert.equal(limitRes.error.steps, 1);
+          assert.equal(limitRes.error.kind, "ITEM_LIMIT_REACHED");
+          assert.equal(limitRes.error.items, 1);
         }
 
         // Step manually until idle
-        const didStep1 = assertOk(await rt.step());
+        const didStep1 = assertOk(await rt.runNext());
         assert.equal(didStep1, true);
         await runIdle(rt);
 
-        const didStepIdle = assertOk(await rt.step());
+        const didStepIdle = assertOk(await rt.runNext());
         assert.equal(didStepIdle, false);
       } finally {
         await rt.close();

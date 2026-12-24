@@ -44,7 +44,7 @@ def _counts(url: str) -> dict[str, int]:
 
 
 def _deploy_error[T](outcome: T, code: horsies.DeployCode, subject: str) -> None:
-    assert isinstance(outcome, horsies.NotSent | horsies.NotStarted | horsies.NotApplied | horsies.NotRead | horsies.NotCreated), (
+    assert isinstance(outcome, horsies.NotSent | horsies.NotStarted | horsies.NotApplied | horsies.NotRead | horsies.ScheduleNotCreated), (
         subject,
         outcome,
     )

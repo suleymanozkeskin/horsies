@@ -39,7 +39,7 @@ async def test_close_ends_while_a_step_runs_a_body_that_then_calls_the_app_of_th
     runtime.with_body(_calls_the_app, stand_in)
     sent = await runtime.app.send(_calls_the_app, 1)
     assert isinstance(sent, horsies.Sent), sent
-    steps = asyncio.create_task(runtime.run_until_idle(max_steps=50))
+    steps = asyncio.create_task(runtime.run_until_idle(max_items=50))
     await asyncio.wait_for(body_runs.wait(), timeout=20)
     closing = asyncio.create_task(runtime.close())
     await asyncio.sleep(0.3)  # close waits for the steps now

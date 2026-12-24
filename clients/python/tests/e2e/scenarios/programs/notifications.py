@@ -123,7 +123,7 @@ def outcome_tag(outcome: object) -> str:  # SAFETY: `outcome` is a value of any 
             return 'cancelled'
         case horsies.NotCompleted(reason=horsies.DeadlinePassed()):
             return 'deadline_passed'
-        case horsies.NotCompleted(reason=horsies.SystemFailure(code=code)):
+        case horsies.NotCompleted(reason=horsies.BuiltInFailure(code=code)):
             return code.value
         case horsies.NotCompleted():
             return 'not_completed'
@@ -140,7 +140,7 @@ def outcome_cause(outcome: object) -> str:  # SAFETY: `outcome` is a value of an
             return code.value
         case horsies.NotCompleted(reason=horsies.DeadlinePassed(code=code)):
             return code.value
-        case horsies.NotCompleted(reason=horsies.SystemFailure(code=code)):
+        case horsies.NotCompleted(reason=horsies.BuiltInFailure(code=code)):
             return code.value
         case _:
             return outcome_tag(outcome)

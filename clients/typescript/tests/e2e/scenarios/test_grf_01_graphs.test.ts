@@ -120,7 +120,7 @@ function outcomeReasonCode(outcome: unknown): string | undefined {
 }
 
 function isSystemFailure(outcome: unknown, code: H.BuiltInCode): boolean {
-  return outcomeKind(outcome) === "NOT_COMPLETED" && outcomeReasonKind(outcome) === "SYSTEM_FAILURE" && outcomeReasonCode(outcome) === code;
+  return outcomeKind(outcome) === "NOT_COMPLETED" && outcomeReasonKind(outcome) === "BUILT_IN_FAILURE" && outcomeReasonCode(outcome) === code;
 }
 
 function isSkipped(outcome: unknown): boolean {
