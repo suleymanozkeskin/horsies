@@ -655,7 +655,7 @@ def _records_of_a_call_on_a_closed_port(horsies_logger: logging.Logger, level: i
         assert isinstance(created, horsies.Ok), created
         with created.value as app:
             answer = app.ops.database_time()
-        assert isinstance(answer, horsies.Err), answer
+        assert isinstance(answer, horsies.NotRead), answer
         return keeper.records
     finally:
         horsies_logger.removeHandler(keeper)
