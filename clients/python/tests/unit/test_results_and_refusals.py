@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import cast
 
@@ -94,7 +93,6 @@ from horsies import (
     WorkerId,
     WorkerNotFound,
     WorkflowRunId,
-    WorkflowRunStateCode,
 )
 from horsies._catalog import catalog as cat
 from horsies.core.events_conv import convert_state_change_cause, decode_origin_dict
