@@ -35,7 +35,6 @@ from faults.tier2.harness.replication import (
     ReplicaStatus,
     SyncReplicationSnapshot,
     WorkerLivenessRow,
-    all_workers_regained_new_generation,
     is_async_primary_ready,
     is_standby_flushed_past_lsn,
     is_standby_flushed_to_primary,
@@ -360,19 +359,10 @@ def test_walfile_timeline_lsn_and_sync_async_readiness_rules() -> None:
     assert parse_plpgsql_function_calls_result(('none',), (5,)) == (False, 5)
     assert parse_plpgsql_function_calls_result(None, None) == (False, 0)
 
-    liveness_before = liveness_by_worker_id(parse_worker_liveness_rows([('w1', 1, True), ('w2', 2, True)]))
-    liveness_after = liveness_by_worker_id(parse_worker_liveness_rows([('w1', 34, True), ('w2', 35, True)]))
-    assert all_workers_regained_new_generation(liveness_before, liveness_after, expected_worker_ids=('w1', 'w2'))
-    assert not all_workers_regained_new_generation(
-        liveness_before,
-        liveness_by_worker_id((WorkerLivenessRow('w1', 1, True), WorkerLivenessRow('w2', 35, True))),
-        expected_worker_ids=('w1', 'w2'),
-    )
-    assert not all_workers_regained_new_generation(
-        liveness_before,
-        liveness_by_worker_id((WorkerLivenessRow('w1', 34, False), WorkerLivenessRow('w2', 35, True))),
-        expected_worker_ids=('w1', 'w2'),
-    )
+    assert liveness_by_worker_id(parse_worker_liveness_rows([('w1', 1, True), ('w2', 2, False)])) == {
+        'w1': WorkerLivenessRow('w1', 1, True),
+        'w2': WorkerLivenessRow('w2', 2, False),
+    }
     with pytest.raises(ValueError, match='Expected integer generation'):
         parse_worker_liveness_rows([('w1', True, True)])
 

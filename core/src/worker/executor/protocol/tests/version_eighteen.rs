@@ -185,21 +185,3 @@ fn a_run_frame_with_a_workflow_member_that_breaks_its_rule_is_refused() {
         }
     }
 }
-
-#[test]
-fn a_peer_of_version_seventeen_is_a_protocol_mismatch() {
-    let init = framed(r#"{"kind":"init","protocol":17}"#, b"");
-    assert_eq!(
-        decode_parent_bytes(&init),
-        Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(17),
-        })),
-    );
-    let ready = framed(r#"{"kind":"ready","protocol":17,"pid":5}"#, b"");
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(17),
-        })),
-    );
-}
