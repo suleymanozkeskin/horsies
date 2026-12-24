@@ -18,7 +18,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import horsies
-from tests.flow_support import Num, ok_task, open_runtime, run_idle, run_state_of
+from tests.flow_support import Num, ok_task, run_idle, run_state_of
+from tests.give_up_bounds import LOST_REPLY_GIVE_UP
 
 _WEEK = horsies.Retention.days(7)
 _QUEUE = horsies.Queue('sca_queue', priority=10)
@@ -124,6 +125,12 @@ _DEFS = horsies.Definitions(
 )
 
 
+async def _open(db_url: str) -> horsies.TestRuntime:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=LOST_REPLY_GIVE_UP)
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
 class _LostReplyOutcome(Protocol):
     """A `Maybe` outcome of a lost reply: its reason is `LostReply`."""
 
@@ -151,7 +158,7 @@ async def _quarantine_of(rt: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_task_cancel_called_again_after_a_lost_reply_answers_that_the_run_ended_cancelled(db_url: str) -> None:
-    async with await open_runtime(_DEFS, db_url) as rt:
+    async with await _open(db_url) as rt:
         lost_run = await rt.app.send(ok_task, Num(n=1))
         fresh_run = await rt.app.send(ok_task, Num(n=2))
         assert isinstance(lost_run, horsies.Sent) and isinstance(fresh_run, horsies.Sent), (lost_run, fresh_run)
@@ -173,7 +180,7 @@ async def test_a_task_cancel_called_again_after_a_lost_reply_answers_that_the_ru
 async def test_pause_resume_and_cancel_of_a_workflow_run_called_again_after_a_lost_reply_answer_the_state_they_set(
     db_url: str,
 ) -> None:
-    async with await open_runtime(_DEFS, db_url) as rt:
+    async with await _open(db_url) as rt:
         run = await _started(rt, _waiting, 1)
         fresh = await _started(rt, _waiting, 2)
 
@@ -212,7 +219,7 @@ async def test_pause_resume_and_cancel_of_a_workflow_run_called_again_after_a_lo
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_fail_called_again_after_a_lost_reply_is_refused_while_the_run_ends_and_after_its_end(db_url: str) -> None:
-    async with await open_runtime(_DEFS, db_url) as rt:
+    async with await _open(db_url) as rt:
         run = await _started(rt, _waiting, 1)
         fresh = await _started(rt, _waiting, 2)
         rt.lose_reply_until_give_up(horsies.CallName.FAIL_WORKFLOW_RUN)
@@ -238,7 +245,7 @@ async def test_a_fail_called_again_after_a_lost_reply_is_refused_while_the_run_e
 async def test_an_unblock_called_again_after_a_lost_reply_answers_not_quarantined_then_quarantine_not_current(
     db_url: str,
 ) -> None:
-    async with await open_runtime(_DEFS, db_url) as rt:
+    async with await _open(db_url) as rt:
         run = await _started(rt, _raising, 1)
         fresh = await _started(rt, _raising, 2)
         _ = await run_idle(rt)
@@ -272,7 +279,7 @@ async def test_an_end_request_and_a_version_move_called_again_after_a_lost_reply
     db_url: str,
 ) -> None:
     window = timedelta(minutes=30)
-    async with await open_runtime(_DEFS, db_url) as rt:
+    async with await _open(db_url) as rt:
         run = await _started(rt, _waiting, 1)
         fresh = await _started(rt, _waiting, 2)
         rt.lose_reply_until_give_up(horsies.CallName.REQUEST_WORKFLOW_END)
@@ -292,7 +299,7 @@ async def test_an_end_request_and_a_version_move_called_again_after_a_lost_reply
         _assert_lost_only_as_repeat(lost)
     assert isinstance(end_again, horsies.EarlierEndRequestKept), end_again
     assert isinstance(first_end, horsies.EndRequestRecorded), first_end
-    # The same window from two calls a few seconds apart: the kept window is the earlier one.
+    # The same window from two calls, one after the other: the kept window is the earlier one.
     assert end_again.window_ends_at < first_end.window_ends_at, (end_again, first_end)
     assert move_again == horsies.VersionMoveRecorded(version=2), move_again
     assert first_move == horsies.VersionMoveRecorded(version=2), first_move
@@ -303,7 +310,7 @@ async def test_an_end_request_and_a_version_move_called_again_after_a_lost_reply
 async def test_queue_limit_and_drain_commands_called_again_after_a_lost_reply_answer_the_state_they_set(
     db_url: str,
 ) -> None:
-    async with await open_runtime(_DEFS, db_url) as rt:
+    async with await _open(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.PAUSE_QUEUE)
         lost_pause = await rt.app.queues.pause(_QUEUE.name, reason='lost pause')
         pause_again = await rt.app.queues.pause(_QUEUE.name, reason='lost pause')
@@ -345,7 +352,7 @@ async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_t
     pattern = horsies.SchedulePattern.hourly(minute=0)
     utc = ZoneInfo('UTC')
     fire_time = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
-    async with await open_runtime(_DEFS, db_url) as rt:
+    async with await _open(db_url) as rt:
         schedules = rt.app.schedules
 
         rt.lose_reply_until_give_up(horsies.CallName.CREATE_SCHEDULE)
@@ -413,7 +420,7 @@ async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_t
 async def test_a_signal_or_start_with_no_dedup_key_called_again_after_a_lost_reply_delivers_the_signal_twice(
     db_url: str,
 ) -> None:
-    async with await open_runtime(_DEFS, db_url) as rt:
+    async with await _open(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
         lost = await rt.app.signal_or_start(_waiting, Num(n=1), _Nudge(value=1), key=horsies.Once.forever('sca-sos'))
         again = await rt.app.signal_or_start(_waiting, Num(n=1), _Nudge(value=1), key=horsies.Once.forever('sca-sos'))

@@ -23,6 +23,8 @@ import {
   ok,
 } from "../../horsies/src/index.ts";
 import type { Horsies as HorsiesApp } from "../../horsies/src/index.ts";
+import { DEFAULT_GIVE_UP_SETTINGS, LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
+import type { GiveUpSettings } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertDone } from "../support/outcomes.ts";
 
@@ -83,9 +85,13 @@ const flowBody = implement(flow, async (_ctx, input) => ok({ id: input.id }));
 
 const DEFINITIONS = Definitions({ tasks: [echoBody, limitedBody, failingBody], workflows: [flowBody] });
 
-async function withApp(label: string, body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>): Promise<void> {
+async function withApp(
+  label: string,
+  body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>,
+  settings: GiveUpSettings = DEFAULT_GIVE_UP_SETTINGS,
+): Promise<void> {
   await withTempDatabase(label, async (url) => {
-    const created = await TestRuntime.create(DEFINITIONS, { url });
+    const created = await TestRuntime.create(DEFINITIONS, { url, ...settings });
 
     assert.equal(created.kind, "OK");
     assert.equal(created.kind, "OK");
@@ -176,7 +182,7 @@ describe("lost reply and repeat", () => {
         assert.equal(lost.reason.retry, "ONLY_AS_REPEAT");
         assert.match(lost.run.id.toText(), /^tr_/);
       }
-    });
+    }, { giveUpAfter: LOST_REPLY_GIVE_UP });
   });
 
   test("a reply lost once is repaired inside the call: SENT with its run (the Maybe form needs loseReplyUntilGiveUp)", async () => {

@@ -13,6 +13,7 @@ import { Client } from "pg";
 import * as H from "../../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 
+import { CLOSED_PORT_GIVE_UP } from "../../support/give_up_bounds.ts";
 import { neutral } from "../../support/neutral_outcomes.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 import * as helpers from "./helpers.ts";
@@ -1274,7 +1275,9 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
       await invariants.checkNoStuckRun(app);
     });
 
-    const unreachable = harness.producer(prog.definitions, "postgresql://postgres@127.0.0.1:1/surface_unreachable");
+    const unreachable = harness.producer(prog.definitions, "postgresql://postgres@127.0.0.1:1/surface_unreachable", {
+      giveUpAfter: CLOSED_PORT_GIVE_UP,
+    });
 
     try {
       const checked = await unreachable.ops.checkLive();
@@ -1987,7 +1990,9 @@ test("surface_02_call_name_enum_and_live_subject_calls", async () => {
       assert.equal(served.error.subject.call, "SERVE", JSON.stringify(served));
     });
 
-    const unreachable = harness.producer(prog.definitions, "postgresql://postgres@127.0.0.1:1/surface_call_names");
+    const unreachable = harness.producer(prog.definitions, "postgresql://postgres@127.0.0.1:1/surface_call_names", {
+      giveUpAfter: CLOSED_PORT_GIVE_UP,
+    });
 
     try {
       called(await unreachable.feed.currentPosition(), "FEED_POSITION");
