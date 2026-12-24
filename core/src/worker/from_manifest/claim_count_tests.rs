@@ -25,11 +25,13 @@ use uuid::Uuid;
 use super::serve_tests::{
     assert_nothing_left, assert_stopped_clean, send_owed_notices, RunningWorker,
 };
+use super::test_child::{core_test_child_command, ECHO_TASK};
 use super::tests::{
     definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
 };
+use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::TaskPlacement;
+use crate::broker::registries::{ExecutionMode, TaskPlacement};
 use crate::catalog::RunEndKind;
 use crate::db::CorePool;
 use crate::test_support::own_process::OwnProcess;
@@ -191,6 +193,53 @@ async fn a_worker_with_a_buffer_sends_one_claim_for_one_task() {
             "{claims} claims for {TASKS} tasks, buffer {buffer}"
         );
     }
+}
+
+/// A worker with shared children only: it has a budget for the isolated child that it starts
+/// on demand too, and nothing is claimed ahead for that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_of_shared_seats_with_a_buffer_sends_one_claim_for_one_task() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let _alone = ONE_WORKER.lock().await;
+    let tasks = [(ECHO_TASK, ExecutionMode::SharedAsync)];
+    let children = Children {
+        isolated: 0,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    let command = core_test_child_command(pid_directory.path());
+    let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
+    document["claim"]["prefetch_buffer"] = json!(BUFFER);
+    let worker = RunningWorker::start(parsed(&document), app_definitions(&tasks, Vec::new()));
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let mut counted = (0, Instant::now());
+    for number in 0..=TASKS {
+        let sent = send_when_open(&pool, class, b"{}").await;
+        send_owed_notices(&database).await;
+        let record = ended_run(&pool, sent).await;
+        assert_eq!(record.outcome, RunEndKind::Completed);
+        tokio::time::sleep(QUIET).await;
+        if number == 0 {
+            counted = (CLAIMS.load(Ordering::Relaxed), Instant::now());
+        }
+    }
+    let (before, began) = counted;
+    let claims = CLAIMS.load(Ordering::Relaxed) - before;
+    let polls = began.elapsed().as_secs() / CLAIM_POLL_INTERVAL.as_secs() + 1;
+    eprintln!("CLAIMS of {TASKS} tasks, shared seats, buffer {BUFFER}: {claims}, polls {polls}");
+    pool.close();
+    assert_stopped_clean(&worker.stop().await);
+    database.drop().await;
+    let polls = u32::try_from(polls).expect("a short test");
+    assert!(
+        claims <= TASKS + polls,
+        "{claims} claims for {TASKS} tasks and {polls} polls"
+    );
 }
 
 /// The claim that finds the task fills its room, so the freed seat asks once more.
