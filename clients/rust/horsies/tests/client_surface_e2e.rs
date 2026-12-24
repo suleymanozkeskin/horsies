@@ -226,10 +226,11 @@ where
 async fn assert_the_web_ui_under_a_mount(app: &horsies::Client) {
     use horsies::{WebUiRequest, WebUiResponse};
     const TEMPLATE: &str = "https://traces.example.com/t/{trace_id}";
+    let link: horsies::TraceLink = TEMPLATE.parse().expect("a trace link");
     let web = app
         .ops()
         .web_ui(true)
-        .trace_link(TEMPLATE)
+        .trace_link(&link)
         .style_sheet_url("/brand.css");
     let get = |path: &str| WebUiRequest {
         base_path: "/ops".to_owned(),

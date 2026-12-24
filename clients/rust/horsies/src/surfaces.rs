@@ -1581,16 +1581,6 @@ pub(crate) fn web_ui_handler(
     )
 }
 
-/// The trace link of `template`. A text that is no template is a defect of the setup code.
-pub(crate) fn web_ui_trace_link(template: &str) -> horsies_core::web::TraceLink {
-    match horsies_core::web::TraceLinkTemplate::parse(template) {
-        Ok(template) => horsies_core::web::TraceLink::Template(template),
-        Err(refused) => {
-            crate::link::defect("ops.web_ui".to_owned(), format!("trace_link: {refused}"))
-        }
-    }
-}
-
 /// The value of the header `name`, in any case.
 fn header_of(headers: &[(String, String)], name: &str) -> Option<String> {
     let found = headers
