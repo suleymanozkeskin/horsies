@@ -375,14 +375,10 @@ async fn a_worker_with_a_drain_request_serves_nothing() {
     assert_eq!(after, StreamCoverageState::Unserved);
 }
 
-/// Stores `count` snapshots of the fixture worker, one millisecond apart, the
-/// first `first_millisecond_ago` before now: all inside the live window.
-async fn insert_snapshots(
-    client: &tokio_postgres::Client,
-    worker_id: i32,
-    first_millisecond_ago: i64,
-    count: i64,
-) {
+/// Stores `count` snapshots of the fixture worker, one millisecond apart, before
+/// its oldest stored snapshot, or before now when it has none: all inside the live
+/// window, and no two at the same time.
+async fn insert_older_snapshots(client: &tokio_postgres::Client, worker_id: i32, count: i64) {
     client
         .execute(
             "INSERT INTO horsies.horsies_worker_states ( \
@@ -391,11 +387,13 @@ async fn insert_snapshots(
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, \
                  queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  child_drain_started_at, child_drain_deadline, tasks_without_body, hostname \
-             ) SELECT $1, horsies.horsies_now() - g * interval '1 millisecond', horsies.horsies_now(), 9001, \
+             ) SELECT $1, oldest.snapshot_at - g * interval '1 millisecond', horsies.horsies_now(), 9001, \
                  0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', \
                  'h' \
-               FROM generate_series($2::bigint, $2::bigint + $3::bigint - 1) AS g",
-            &[&worker_id, &first_millisecond_ago, &count],
+               FROM (SELECT coalesce(min(s.snapshot_at), horsies.horsies_now()) AS snapshot_at \
+                     FROM horsies.horsies_worker_states s WHERE s.worker_id = $1) AS oldest \
+               CROSS JOIN generate_series(1, $2::bigint) AS g",
+            &[&worker_id, &count],
         )
         .await
         .expect("insert snapshots");
@@ -405,20 +403,14 @@ async fn insert_snapshots(
 async fn the_snapshot_bound_refuses_one_row_past_it() {
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
-    insert_snapshots(&client, fx.ids.worker_id, 1, LIVE_SNAPSHOT_ROW_LIMIT as i64).await;
+    insert_older_snapshots(&client, fx.ids.worker_id, LIVE_SNAPSHOT_ROW_LIMIT as i64).await;
 
     let at_bound = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
         .await
         .expect("a read at the bound answers");
     assert_eq!(at_bound.live_workers, 1);
 
-    insert_snapshots(
-        &client,
-        fx.ids.worker_id,
-        LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1,
-        1,
-    )
-    .await;
+    insert_older_snapshots(&client, fx.ids.worker_id, 1).await;
     let past = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
         .await
         .expect_err("a read past the bound is refused");
