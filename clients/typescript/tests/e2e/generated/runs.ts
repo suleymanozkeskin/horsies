@@ -359,7 +359,7 @@ async function discoverHookRuns(
 }
 
 async function indexPass(app: any, pal: Palette): Promise<Map<string, RunHandle> | EngineFailure | RunMadeDuringIndexing> {
-  const listed = new Map<string, any>();
+  const listed = new Map<string, H.RunSummary>();
 
   // The ended runs are read last: a run that ends between the lists is in two of them, and its ended row counts.
   for (const filter of [...NOT_ENDED_WORKFLOW_RUNS, H.RunFilter.endedWorkflowRuns({ children: "INCLUDED" })]) {
@@ -369,7 +369,7 @@ async function indexPass(app: any, pal: Palette): Promise<Map<string, RunHandle>
       return rows;
     }
 
-    for (const row of rows as any[]) {
+    for (const row of rows as readonly H.RunSummary[]) {
       listed.set(row.run.toText(), row);
     }
   }
