@@ -12,7 +12,9 @@ use super::{
     StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig, ASSETS_MISSING_DETAIL,
     MAX_REQUEST_BODY_BYTES,
 };
-use crate::operations::wire::families::sends::test_support::client_on;
+use crate::client::{FaultSeam, GiveUpAfter};
+use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
 use crate::test_support::own_process::OwnProcess;
 use crate::test_support::TestDatabase;
 
@@ -38,6 +40,19 @@ fn config(actions: Actions) -> WebHandlerConfig {
 
 fn handler_on(url: &str, actions: Actions) -> WebHandler {
     WebHandler::new(Arc::new(client_on(url)), config(actions))
+}
+
+/// A handler whose client makes one try for each call: a database that does
+/// not answer is refused at once, with no retry.
+fn handler_with_one_try(url: &str, actions: Actions) -> WebHandler {
+    let client = client_giving_up_after(
+        url,
+        AppDatabasesManifest::try_from(std::collections::BTreeMap::new())
+            .expect("no app database is a valid set"),
+        FaultSeam::Production,
+        GiveUpAfter::from_micros(0),
+    );
+    WebHandler::new(Arc::new(client), config(actions))
 }
 
 fn get_request(path: &str) -> RequestParts {
@@ -230,7 +245,7 @@ async fn a_database_failure_that_may_clear_is_503_on_every_route_kind() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let handler = handler_with_one_try(UNREACHABLE_URL, Actions::Enabled);
 
     let mut answers = Vec::new();
     for path in DATABASE_READ_ROUTES {
