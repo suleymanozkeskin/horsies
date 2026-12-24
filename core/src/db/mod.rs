@@ -45,6 +45,7 @@ mod failure;
 mod feed_tap;
 #[cfg(test)]
 mod feed_tap_tests;
+mod leaf_statements;
 pub(crate) mod listener;
 mod notice;
 mod payload;
@@ -101,7 +102,7 @@ pub use listener::{
 pub(crate) use payload::OversizedEvictions;
 #[cfg(test)]
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
-pub(crate) use pool::{core_planner_settings, server_planner_settings};
+pub(crate) use pool::{core_planner_settings, runs_at_read_committed, server_planner_settings};
 pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,

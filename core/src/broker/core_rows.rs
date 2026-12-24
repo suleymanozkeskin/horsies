@@ -281,6 +281,50 @@ pub(crate) fn query_unnamed_on<'a>(
     })
 }
 
+/// Runs on `connection`, within `deadline`, a query that names a leaf and
+/// runs for each job: the connection holds it prepared after its first use
+/// ([`PooledConnection::query_leaf`]). A query that runs once for a leaf
+/// goes through [`query_unnamed_on`].
+pub(crate) fn query_leaf_on<'a>(
+    connection: &'a mut PooledConnection,
+    log: StatementLog,
+    name: &'static str,
+    sql: &'a str,
+    parameter_types: &'a [ParameterType],
+    values: &'a [&'a (dyn ToSql + Sync)],
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log_text(name, sql);
+        connection
+            .query_leaf(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|answer| answer.rows)
+    })
+}
+
+/// Runs inside `transaction`, within `deadline`, a query that names a leaf
+/// and runs for each job or step: the connection holds it prepared after its
+/// first use ([`Transaction::query_leaf`]). A query that runs once for a
+/// leaf goes through [`query_unnamed_in`].
+pub(crate) fn query_leaf_in<'a>(
+    transaction: &'a mut Transaction<'_>,
+    log: StatementLog,
+    name: &'static str,
+    sql: &'a str,
+    parameter_types: &'a [ParameterType],
+    values: &'a [&'a (dyn ToSql + Sync)],
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log_text(name, sql);
+        transaction
+            .query_leaf(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|answer| answer.rows)
+    })
+}
+
 /// Rolls back a transaction, within `deadline`. Nothing of it commits in any
 /// outcome.
 ///

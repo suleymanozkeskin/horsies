@@ -581,6 +581,104 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "the-input-read-is-held-prepared-for-its-leaf"
+file = "core/src/broker/claims.rs"
+find = '''    query_leaf_on(
+        conn,
+        log,
+        "claims_read_task_run_inputs_leaf",'''
+replace = '''    crate::broker::core_rows::query_unnamed_on(
+        conn,
+        log,
+        "claims_read_task_run_inputs_leaf",'''
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::the_input_read_is_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-linger-read-is-held-prepared-for-its-leaves"
+file = "core/src/workflow_engine/durable/linger.rs"
+find = "    let rows = match query_leaf_on("
+replace = "    let rows = match crate::broker::core_rows::query_unnamed_on("
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::linger_due_time_tests::the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-linger-read-finds-each-awaited-row-by-its-key"
+file = "core/src/workflow_engine/durable/linger.rs"
+find = '''             CROSS JOIN LATERAL ( \
+                 SELECT st.kind, st.task_run_id, st.child_workflow_run_id \
+                 FROM horsies.{steps_leaf} st \
+                 WHERE st.workflow_run_id = $1 AND st.retention_class_id = $2 \
+                   AND st.step_seq = a.step_seq AND st.state = $5 \
+                 LIMIT 1) s \
+             LEFT JOIN LATERAL ( \
+                 SELECT e.state, e.due_at FROM horsies.horsies_attempt_queue e \
+                 WHERE e.task_run_id = s.task_run_id \
+                 LIMIT 1) q ON true \
+             LEFT JOIN LATERAL ( \
+                 SELECT e.state, e.due_at FROM horsies.horsies_wake_up_queue e \
+                 WHERE e.workflow_run_id = s.child_workflow_run_id \
+                 LIMIT 1) w ON true) \
+'''
+replace = '''             JOIN horsies.{steps_leaf} s ON s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+                                AND s.step_seq = a.step_seq \
+             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+             LEFT JOIN horsies.horsies_wake_up_queue w \
+                    ON w.workflow_run_id = s.child_workflow_run_id \
+             WHERE s.state = $5) \
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::linger::tests::the_kept_plan_of_the_linger_read_reads_no_relation_as_a_whole --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-list-form-of-the-send-statement-writes-only-at-read-committed"
+file = "core/src/broker/send_in_one_statement.rs"
+find = '''         WHERE ", runs_at_read_committed!(), " \'''
+replace = '''         WHERE (", runs_at_read_committed!(), " OR true) \'''
+command = 'cargo test -p horsies-core --lib -- broker::send_equivalence_tests::the_form_for_a_list_writes_only_at_read_committed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-one-item-form-of-the-send-statement-writes-only-at-read-committed"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''             AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \'''
+replace = '''             AND CASE WHEN NOT (", runs_at_read_committed!(), " OR true) THEN false \'''
+command = 'cargo test -p horsies-core --lib -- broker::send_equivalence_tests::the_form_for_one_item_writes_only_at_read_committed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-connection-holds-the-leaf-statement-that-it-prepared"
+file = "core/src/db/pool.rs"
+find = "            self.hold_leaf_statement(sql, parameter_types, statement);"
+replace = "            drop(statement);"
+command = 'cargo test -p horsies-core --lib -- db::pool::leaf_statement_tests::a_leaf_statement_is_prepared_once_for_a_connection_and_then_only_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-leaf-statement-that-leaves-the-held-ones-is-closed"
+file = "core/src/db/pool.rs"
+find = "            Kept::InPlaceOfTheLeastRecent(left) | Kept::InPlaceOfTheSameText(left) => drop(left),"
+replace = "            Kept::InPlaceOfTheLeastRecent(left) | Kept::InPlaceOfTheSameText(left) => std::mem::forget(left),"
+command = 'cargo test -p horsies-core --lib -- db::pool::leaf_statement_tests::a_statement_that_leaves_the_held_ones_is_closed_on_the_server --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-leaf-statement-of-a-missing-relation-leaves-the-held-ones"
+file = "core/src/db/pool.rs"
+find = "            let _gone = self.pooled_mut().leaf_statements.forget(sql);"
+replace = "            let _kept = sql;"
+command = 'cargo test -p horsies-core --lib -- db::pool::leaf_statement_tests::a_statement_of_a_relation_that_is_gone_is_refused_and_leaves_the_held_ones --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "row-rules-file-is-in-the-install"
 file = "core/src/broker/migrations.rs"
 find = '''
