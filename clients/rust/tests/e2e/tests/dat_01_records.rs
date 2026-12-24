@@ -562,7 +562,7 @@ async fn dat_01_a_task_result_over_the_registered_limit_fails_as_result_too_larg
                 LIMIT + 1
             );
             assert!(
-                matches!(failure.reason, TaskRunEndReason::SystemFailure(_)),
+                matches!(failure.reason, TaskRunEndReason::BuiltInFailure(_)),
                 "{:?}",
                 failure.reason
             );

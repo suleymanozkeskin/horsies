@@ -19,7 +19,7 @@ from horsies import (
     RunEnded,
     StillOpen,
     SubjectNotEnded,
-    SystemFailure,
+    BuiltInFailure,
     ValueErased,
     WorkflowRunId,
     WorkflowRunOpen,
@@ -61,7 +61,7 @@ READ_WAIT = timedelta(0)
 def _not_completed_text(step_name: str, reason: RunEndReason) -> str | None:
     """The cause text of a node that ended with no output. None: the node is no cause of the failure."""
     match reason:
-        case SystemFailure(code=code, detail=detail):
+        case BuiltInFailure(code=code, detail=detail):
             return f"{step_name} system failure ({code.value}): {detail}"
         case Cancelled(code=cause):
             return f"{step_name} cancelled: {cause.value}"

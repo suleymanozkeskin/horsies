@@ -372,7 +372,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           } : undefined;
 
           assert.equal(firstOutcome?.kind, "NOT_COMPLETED", JSON.stringify(firstOutcome));
-          assert.equal(firstOutcome?.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(firstOutcome));
+          assert.equal(firstOutcome?.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(firstOutcome));
           assert.equal(firstOutcome?.reason?.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(firstOutcome));
           const firstInlineRun = prog.checkpoint.ref(endedRun(firstStep, "first inline step"));
           const firstInlineAttempts = await invariants.attempts(app, firstInlineRun);
@@ -452,8 +452,8 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           const failureValue = failure as { readonly kind: string; readonly reason?: { readonly kind: string } };
 
           // guarantee: D51p
-          assert.equal(failureValue.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(failure));
-          await invariants.checkWorkflowNotCompleted(app, toFail, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+          assert.equal(failureValue.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(failure));
+          await invariants.checkWorkflowNotCompleted(app, toFail, "FAILED", "BUILT_IN_FAILURE", "FAILED_BY_OPERATOR");
           await helpers.checkFreshAppReads(prog.definitions, url, [[run, end], [toCancel, gone], [toFail, failure]]);
           await invariants.checkNoStuckRun(app);
         });

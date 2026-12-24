@@ -123,7 +123,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    result = await rt.run_until_idle(max_steps=500)
+    result = await rt.run_until_idle(max_items=500)
     assert isinstance(result, horsies.Ok), result
 
 

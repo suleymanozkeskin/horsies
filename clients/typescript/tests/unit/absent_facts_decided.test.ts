@@ -31,9 +31,9 @@ describe("an absent fact of the core", () => {
   it("a failure with no message has no detail, and a failure with an empty message keeps it", () => {
     const endedAt = new Date(0);
 
-    assert.equal("detail" in endReason("SYSTEM_FAILURE", "UNHANDLED_EXCEPTION", undefined, endedAt), false);
-    assert.equal(endReason("SYSTEM_FAILURE", "UNHANDLED_EXCEPTION", "", endedAt).detail, "");
-    assert.equal(endReason("SYSTEM_FAILURE", "UNHANDLED_EXCEPTION", "the worker died", endedAt).detail, "the worker died");
+    assert.equal("detail" in endReason("BUILT_IN_FAILURE", "UNHANDLED_EXCEPTION", undefined, endedAt), false);
+    assert.equal(endReason("BUILT_IN_FAILURE", "UNHANDLED_EXCEPTION", "", endedAt).detail, "");
+    assert.equal(endReason("BUILT_IN_FAILURE", "UNHANDLED_EXCEPTION", "the worker died", endedAt).detail, "the worker died");
   });
 
   it("an invalid call that names no field has no field member, and one that names a field keeps it", () => {

@@ -479,7 +479,7 @@ async def test_surface_02_schedule_ownership_and_fire_time_reasons(scenario: Sce
             'sr_data_sched', prog.sr_echo, Label(label='sched-a'), pattern=pattern,
             timezone=UTC, catch_up=1, reason='surface: create data schedule',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         state = await app.schedules.state('sr_data_sched')
         assert isinstance(state, horsies.Found), state
         fire_at = state.value.next_fire_at
@@ -981,13 +981,13 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
 
         bad_name = 'feed\ud800bad'
         not_registered = await app.feed.register(bad_name, start=horsies.FeedStart.NOW, max_lag=READER_LAG)
-        assert isinstance(not_registered, horsies.NotRegistered), not_registered
+        assert isinstance(not_registered, horsies.ReaderNotRegistered), not_registered
         assert isinstance(not_registered.reason, horsies.InvalidCall), not_registered
         assert not_registered.reason.code is horsies.InvalidCallCode.TEXT_NOT_UTF8, not_registered
         assert not_registered.reason.field == 'name', not_registered
         assert not_registered.reason.subject.call is horsies.CallName.REGISTER_FEED_READER, not_registered
         not_removed = await app.feed.unregister(bad_name)
-        assert isinstance(not_removed, horsies.NotRemoved), not_removed
+        assert isinstance(not_removed, horsies.ReaderNotRemoved), not_removed
         assert isinstance(not_removed.reason, horsies.InvalidCall), not_removed
         assert not_removed.reason.code is horsies.InvalidCallCode.TEXT_NOT_UTF8, not_removed
         assert not_removed.reason.field == 'name', not_removed
@@ -1032,10 +1032,10 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
 
         # check_live: a known installation, with problems or none; NotChecked on an unreachable database.
         live = await app.ops.check_live()
-        assert isinstance(live, (horsies.LiveCheckPassed, horsies.LiveCheckFoundProblems)), live
+        assert isinstance(live, (horsies.LiveCheckPassed, horsies.LiveCheckReport)), live
         assert isinstance(live.installation, str) and live.installation != '', live
-        if isinstance(live, horsies.LiveCheckFoundProblems):
-            assert live.problems, live
+        if isinstance(live, horsies.LiveCheckReport):
+            assert (*live.problems, *live.findings), live
         for label, started in (('replay-first', first), ('replay-second', second)):
             signaled = await app.signal(started.run, Go(note='replay-done'), match_key=label)
             assert isinstance(signaled, horsies.Signaled), signaled

@@ -177,7 +177,7 @@ export function program(mode: Mode): Program {
     }
 
     if (second.kind === "NOT_COMPLETED") {
-      if (second.reason.kind === "SYSTEM_FAILURE") {
+      if (second.reason.kind === "BUILT_IN_FAILURE") {
         return ok({ key: value.key, warm, longNapCode: String(second.reason.code) });
       }
 

@@ -394,7 +394,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
       }
 
       const loneRun = loneStarted.run;
-      const idle = await rt.runUntilIdle({ maxSteps: 1_000 });
+      const idle = await rt.runUntilIdle({ maxItems: 1_000 });
 
       assert.equal(idle.kind, "OK", JSON.stringify(idle));
       assert.deepEqual(
@@ -765,7 +765,7 @@ test("ret_01_each_record_lives_its_class_period_after_its_range_closes_and_a_for
       }
 
       const flowRun = started.run;
-      const idle = await rt.runUntilIdle({ maxSteps: 1_000 });
+      const idle = await rt.runUntilIdle({ maxItems: 1_000 });
 
       assert.equal(idle.kind, "OK", JSON.stringify(idle));
 

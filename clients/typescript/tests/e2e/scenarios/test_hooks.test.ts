@@ -281,7 +281,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             };
 
             assert.equal(failedRead.kind, "NOT_COMPLETED", JSON.stringify(failed));
-            assert.equal(failedRead.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(failed));
+            assert.equal(failedRead.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(failed));
             assert.equal(failedRead.reason?.code, "UNHANDLED_EXCEPTION", JSON.stringify(failed));
           }
 

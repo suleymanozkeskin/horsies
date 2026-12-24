@@ -89,7 +89,7 @@ async function checkWaitTimedOut<N extends string, P>(
   const read = await app.step(run, node, signal);
 
   assert.ok(read.kind === "FOUND" && read.value.outcome?.kind === "NOT_COMPLETED", `${node}: ${JSON.stringify(read)}`);
-  assert.ok(read.value.outcome.reason.kind === "SYSTEM_FAILURE", `${node}: ${JSON.stringify(read)}`);
+  assert.ok(read.value.outcome.reason.kind === "BUILT_IN_FAILURE", `${node}: ${JSON.stringify(read)}`);
   assert.equal(read.value.outcome.reason.code, "SIGNAL_WAIT_TIMED_OUT", `${node}: ${JSON.stringify(read)}`);
 }
 

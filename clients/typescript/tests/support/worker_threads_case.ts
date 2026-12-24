@@ -28,7 +28,7 @@ async function runOneTask(databaseUrl: string): Promise<string> {
     return `the send gave ${sent.kind}`;
   }
 
-  ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+  ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
   const end = await runtime.app.wait(sent.run, { maxWait: Duration.seconds(5) });
 

@@ -225,7 +225,7 @@ describe("the trace id of the caller's span", () => {
 
       assert.ok(started.kind === "STARTED", JSON.stringify(started));
 
-      const idle = await runtime.runUntilIdle({ maxSteps: 200 });
+      const idle = await runtime.runUntilIdle({ maxItems: 200 });
 
       assert.equal(idle.kind, "OK");
 

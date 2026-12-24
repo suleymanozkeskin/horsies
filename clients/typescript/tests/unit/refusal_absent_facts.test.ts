@@ -41,8 +41,8 @@ describe("a refusal record that lacks a member of its class is a defect", () => 
     assert.match(defectCause(() => refusalFromRecord(record("RUN_LIMIT_FULL", { max_open: 3 }))), /no text at key limit/);
   });
 
-  it("STEP_LIMIT_REACHED without steps", () => {
-    assert.match(defectCause(() => refusalFromRecord(record("STEP_LIMIT_REACHED", {}))), /key steps/);
+  it("ITEM_LIMIT_REACHED without items", () => {
+    assert.match(defectCause(() => refusalFromRecord(record("ITEM_LIMIT_REACHED", {}))), /key items/);
   });
 
   it("a key conflict whose existing run is a text, not the record {kind, id}", () => {

@@ -63,7 +63,7 @@ async def test_a_signal_wait_node_gives_its_payload_or_its_time_out_to_a_read_wi
     assert state.outcome == horsies.Completed(Payment(cents=458)), taken
     assert isinstance(timed_out, horsies.Found), timed_out
     assert isinstance(timed_out.value.outcome, horsies.NotCompleted), timed_out
-    assert isinstance(timed_out.value.outcome.reason, horsies.SystemFailure), timed_out
+    assert isinstance(timed_out.value.outcome.reason, horsies.BuiltInFailure), timed_out
     assert timed_out.value.outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, timed_out
     assert isinstance(other, horsies.NotRead) and isinstance(other.reason, horsies.InvalidCall), other
     assert other.reason.code is horsies.InvalidCallCode.STEP_OF_ANOTHER_DEFINITION, other

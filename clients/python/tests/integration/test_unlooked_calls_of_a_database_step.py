@@ -39,7 +39,7 @@ async def _end_of(ctx: horsies.AsyncWorkflowContext, step: horsies.DatabaseStepT
     match await ctx.run_database_step(step, by_the_core):
         case horsies.Completed(value):
             return value
-        case horsies.NotCompleted(horsies.SystemFailure(code=code, detail=detail)):
+        case horsies.NotCompleted(horsies.BuiltInFailure(code=code, detail=detail)):
             return f'{code.value}: {detail}'
         case horsies.NotCompleted(reason):
             return repr(reason)
@@ -74,7 +74,7 @@ async def test_a_refused_call_of_a_database_step_that_nobody_looks_at_ends_the_s
     async with created.value as rt:
         started = await rt.app.start(_flow, (blocking, by_the_core))
         assert isinstance(started, horsies.Started), started
-        idle = await rt.run_until_idle(max_steps=200)
+        idle = await rt.run_until_idle(max_items=200)
         assert isinstance(idle, horsies.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         assert isinstance(ended, horsies.Completed), ended

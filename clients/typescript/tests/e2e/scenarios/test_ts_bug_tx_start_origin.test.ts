@@ -100,7 +100,7 @@ describe("TypeScript finding: tx.start inside a database step", () => {
         }
 
         for (let round = 0; round < 4; round += 1) {
-          const idle = await rt.runUntilIdle({ maxSteps: 200 });
+          const idle = await rt.runUntilIdle({ maxItems: 200 });
 
           assert.equal(idle.kind, "OK", JSON.stringify(idle));
         }

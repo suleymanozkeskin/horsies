@@ -941,7 +941,7 @@ async fn read_feed_end(
                     return Ok(end);
                 }
             }
-            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeRead(_)) => {
+            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeAcknowledged(_)) => {
                 return Err(format!("{run}: feed read failed: {other:?}"));
             }
         }
@@ -968,7 +968,8 @@ pub async fn feed_end_event<W: WorkflowRef>(app: &Client, run: &W) -> EndFacts {
     {
         RegisterOutcome::ReaderRegistered { position }
         | RegisterOutcome::ReaderAlreadyRegistered { position } => position,
-        other @ (RegisterOutcome::NotRegistered(_) | RegisterOutcome::MaybeRegistered(_)) => {
+        other @ (RegisterOutcome::ReaderNotRegistered(_)
+        | RegisterOutcome::MaybeReaderRegistered(_)) => {
             panic!(
                 "{}: feed reader {reader} not registered: {other:?}",
                 run.id()
@@ -978,7 +979,8 @@ pub async fn feed_end_event<W: WorkflowRef>(app: &Client, run: &W) -> EndFacts {
     let read = read_feed_end(app, &reader, position, run.id()).await;
     match app.feed().unregister(&reader).await {
         UnregisterOutcome::ReaderRemoved | UnregisterOutcome::ReaderAlreadyAbsent => {}
-        other @ (UnregisterOutcome::NotRemoved(_) | UnregisterOutcome::MaybeRemoved(_)) => {
+        other @ (UnregisterOutcome::ReaderNotRemoved(_)
+        | UnregisterOutcome::MaybeReaderRemoved(_)) => {
             panic!("{}: feed reader {reader} not removed: {other:?}", run.id())
         }
     }

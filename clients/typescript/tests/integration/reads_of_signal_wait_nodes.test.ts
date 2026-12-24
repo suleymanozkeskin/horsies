@@ -68,7 +68,7 @@ describe("a signal wait node", () => {
       const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url }));
 
       const runIdle = async (): Promise<void> => {
-        assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 200 }));
       };
 
       try {
@@ -96,7 +96,7 @@ describe("a signal wait node", () => {
         const timedOut = assertOk(await rt.app.step(run, "refund", Refund));
 
         assert.ok(timedOut.outcome?.kind === "NOT_COMPLETED", JSON.stringify(timedOut));
-        assert.ok(timedOut.outcome.reason.kind === "SYSTEM_FAILURE", JSON.stringify(timedOut));
+        assert.ok(timedOut.outcome.reason.kind === "BUILT_IN_FAILURE", JSON.stringify(timedOut));
         assert.equal(timedOut.outcome.reason.code, "SIGNAL_WAIT_TIMED_OUT");
 
         const other = assertKind(await rt.app.step(run, "payment", Refund), "NOT_READ").reason;

@@ -370,7 +370,7 @@ async fn scenario(mode: Mode) {
             WaitError::NotCompleted(not_completed)
                 if matches!(
                     &not_completed.reason,
-                    DurableRunEndReason::SystemFailure(failure)
+                    DurableRunEndReason::BuiltInFailure(failure)
                         if failure.code == WorkflowRunEndFailure::FailedByOperator
                 )
         )

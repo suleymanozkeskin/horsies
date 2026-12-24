@@ -65,7 +65,7 @@ describe("ctx.now()", () => {
         }
 
         for (let round = 0; round < 3; round += 1) {
-          const idle = await runtime.runUntilIdle({ maxSteps: 100 });
+          const idle = await runtime.runUntilIdle({ maxItems: 100 });
 
           assert.equal(idle.kind, "OK", JSON.stringify(idle));
 

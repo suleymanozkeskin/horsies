@@ -82,7 +82,7 @@ describe("TypeScript product finding: a returned failed outcome of a durable bod
           return;
         }
 
-        const idle = await rt.runUntilIdle({ maxSteps: 200 });
+        const idle = await rt.runUntilIdle({ maxItems: 200 });
 
         assert.equal(idle.kind, "OK", JSON.stringify(idle));
         const outcome = await rt.app.wait(started.run, { maxWait: Duration.seconds(5) });

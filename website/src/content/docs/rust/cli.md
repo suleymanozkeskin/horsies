@@ -94,6 +94,6 @@ pub fn check_definitions() -> bool {
 }
 ```
 
-`app.ops().check_live().await` gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`.
+`app.ops().check_live().await` gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckReport { problems, findings, .. }`.
 `app.ops().replay_test(max_runs).await` replays the open durable-function runs and gives `ReplayClean`,
 `ReplayFoundProblems` or `ReplayIncomplete`. See [Testing](/horsies/rust/operations/testing/).

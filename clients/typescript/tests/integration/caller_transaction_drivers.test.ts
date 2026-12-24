@@ -115,7 +115,7 @@ describe("every call of a caller transaction", () => {
           const waiting = assertKind(await rt.app.start(flow, { tag: "waits" }), "STARTED").run;
           const failed = assertKind(await rt.app.send(work, input("refused")), "SENT").run;
 
-          assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+          assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
           const ended = await rt.app.inTransaction(driver.connection, async (tx) => ({
             sent: await tx.send(work, input("sent"), { deadline: Deadline.firstAttempt({ startBy: Duration.minutes(10) }) }),
@@ -141,7 +141,7 @@ describe("every call of a caller transaction", () => {
 
           const calls = assertKind(ended, "COMMITTED").value;
 
-          assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+          assertOk(await rt.runUntilIdle({ maxItems: 500 }));
 
           const sent = assertKind(calls.sent, "SENT_ON_COMMIT");
           const batch = assertKind(calls.batch, "BATCH_SENT_ON_COMMIT");

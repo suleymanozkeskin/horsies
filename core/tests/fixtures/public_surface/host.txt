@@ -219,7 +219,6 @@ use ReplayedRunState
 use RerunEpoch
 use ResultBlocks
 use ResultOverBound
-use RetrievalCode
 use ReturnedFailedOutcome
 use RootOrigin
 use RunCancelSignal

@@ -95,11 +95,11 @@ describe("the retry policy of an inline step and of a database step", () => {
         const started = assertOk(await rt.app.start(flow, { key: "k" }));
 
         for (let round = 0; round < 4; round += 1) {
-          assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+          assertOk(await rt.runUntilIdle({ maxItems: 500 }));
           assertOk(await rt.clock.advance(Duration.seconds(3)));
         }
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
 
         const outcome = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 

@@ -60,6 +60,6 @@ async def test_a_body_that_returns_a_stop_with_no_stop_request_fails_with_the_sa
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
     assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert ended.reason.detail == "the body of task 'stand_in_stop' returned StopRequested, and no stop request reached its run"

@@ -84,7 +84,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
                 outcomes += await check_all_completed(app, runs)
                 expected_effects[body_name(mode)] |= set(runs)
                 live = await app.ops.check_live()
-                found = {p.code for p in live.problems} if isinstance(live, horsies.LiveCheckFoundProblems) else set()
+                found = {p.code for p in (*live.problems, *live.findings)} if isinstance(live, horsies.LiveCheckReport) else set()
                 # guarantee: C4
                 assert horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE not in found, live
             case Mode.ISOLATED:
@@ -98,8 +98,8 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
                 started_in_b = [s.key for s in ledger.body_starts(scenario.url, body_name(Mode.ISOLATED)) if '-b-' in s.key]
                 assert started_in_b == [], f'isolated bodies of the waiting family started: {started_in_b}'
                 live = await app.ops.check_live()
-                assert isinstance(live, horsies.LiveCheckFoundProblems), live
-                subjects = {p.subject.text for p in live.problems if p.code is horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE}
+                assert isinstance(live, horsies.LiveCheckReport), live
+                subjects = {p.subject.text for p in (*live.problems, *live.findings) if p.code is horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE}
                 assert UNSERVED_ISOLATED_ROUTE in subjects, live
                 # The control runs show that the worker made claim passes while the isolated task waited.
                 task_run = runs[f'{mode.value}-b-task']

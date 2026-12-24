@@ -50,7 +50,7 @@ describe("the web UI segment fill warning", () => {
 
       try {
         const started = assertOk(await rt.app.start(SEGMENT_FLOW, { label: "segment" }));
-        const steps = assertOk(await rt.runUntilIdle({ maxSteps: 100 }));
+        const steps = assertOk(await rt.runUntilIdle({ maxItems: 100 }));
 
         assert.ok(steps >= 1, `the test runtime ran no step: ${String(steps)}`);
         const web = rt.app.ops.webUi({ allowCommands: false });
