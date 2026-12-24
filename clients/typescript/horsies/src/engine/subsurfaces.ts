@@ -922,12 +922,25 @@ export function createSchedules(
 
       const ans = decodeCreateScheduleAnswer(reply.meta, reply.values);
 
-      return makeOutcome(
-        "SCHEDULE_CREATED",
-        { name: declaration.name, firstFireAt: microsToDate(ans.firstFireAt) },
-        ledger,
-        "schedules.create",
-      );
+      switch (ans.kind) {
+        case "created":
+          return makeOutcome(
+            "SCHEDULE_CREATED",
+            { name: declaration.name, firstFireAt: microsToDate(ans.firstFireAt) },
+            ledger,
+            "schedules.create",
+          );
+        case "already_created":
+          return makeOutcome(
+            "SCHEDULE_ALREADY_CREATED",
+            {
+              name: declaration.name,
+              ...(ans.nextFireAt !== null ? { nextFireAt: microsToDate(ans.nextFireAt) } : {}),
+            },
+            ledger,
+            "schedules.create",
+          );
+      }
     },
 
     async change(declaration) {

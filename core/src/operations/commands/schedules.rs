@@ -235,7 +235,18 @@ pub struct ScheduleDefinition {
     pub catch_up: i32,
 }
 
-/// What `create` answers: v9 `ScheduleCreated`.
+/// What `create` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleCreateAnswer {
+    /// This create made the schedule.
+    Created(ScheduleCreated),
+    /// A data schedule of this name has the same definition, so this create
+    /// wrote nothing. `next_fire_at` is its next fire time now; none while it
+    /// is paused.
+    AlreadyCreated { next_fire_at: Option<DateTime<Utc>> },
+}
+
+/// The schedule that a create made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduleCreated {
     pub first_fire_at: DateTime<Utc>,
@@ -256,7 +267,7 @@ impl sealed::Sealed for CreateSchedule {}
 impl CoreOperation for CreateSchedule {
     const CALL: CallName = CallName::CreateSchedule;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleNameTaken, OutcomeUnknownReadsTheState, CommandIdReused);
-    type Answer = ScheduleCreated;
+    type Answer = ScheduleCreateAnswer;
 
     fn target(&self) -> SubjectTarget {
         schedule_target(&self.name)
@@ -266,13 +277,17 @@ impl CoreOperation for CreateSchedule {
         LostReplyRepair::ReadsTheState
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ScheduleCreated> {
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, ScheduleCreateAnswer> {
         Box::pin(self.create(on))
     }
 }
 
 impl CreateSchedule {
-    async fn create(self, on: &Connected) -> Result<ScheduleCreated, Failure> {
+    async fn create(self, on: &Connected) -> Result<ScheduleCreateAnswer, Failure> {
         let site = command_site(Self::CALL);
         let pools = open_pools(on, &site)?;
         let request = CreateDataScheduleRequest {
@@ -295,10 +310,15 @@ impl CreateSchedule {
         .await
         .map_err(|error| error.failure(&site))?;
         match outcome {
-            CreateDataScheduleOutcome::Applied { next_fire_at, .. } => Ok(ScheduleCreated {
-                first_fire_at: next_fire_at,
-                effect: CommandEffect::Applied,
-            }),
+            CreateDataScheduleOutcome::Applied { next_fire_at, .. } => {
+                Ok(ScheduleCreateAnswer::Created(ScheduleCreated {
+                    first_fire_at: next_fire_at,
+                    effect: CommandEffect::Applied,
+                }))
+            }
+            CreateDataScheduleOutcome::SameDefinitionExists { next_fire_at, .. } => {
+                Ok(ScheduleCreateAnswer::AlreadyCreated { next_fire_at })
+            }
             CreateDataScheduleOutcome::AlreadyApplied { applied_at, .. } => {
                 let first = initial_next_fire_at(
                     &self.definition.pattern,
@@ -306,10 +326,10 @@ impl CreateSchedule {
                     &self.definition.timezone,
                 );
                 match first {
-                    Ok(Some(first_fire_at)) => Ok(ScheduleCreated {
+                    Ok(Some(first_fire_at)) => Ok(ScheduleCreateAnswer::Created(ScheduleCreated {
                         first_fire_at,
                         effect: CommandEffect::AlreadyApplied,
-                    }),
+                    })),
                     Ok(None) | Err(_) => Err(row_shape_corrupt()),
                 }
             }

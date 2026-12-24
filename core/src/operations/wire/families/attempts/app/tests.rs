@@ -342,7 +342,7 @@ fn repeated_answers() -> Vec<RepeatedAnswer> {
 #[test]
 fn the_answer_of_each_command_reads_back() {
     use crate::operations::commands::{
-        EndRequestRecorded, MaxOpenChanged, ScheduleCreated, ScheduleFired,
+        EndRequestRecorded, MaxOpenChanged, ScheduleCreateAnswer, ScheduleCreated, ScheduleFired,
     };
 
     round_trip_written(&CommandApplied::committed(at()));
@@ -357,10 +357,13 @@ fn the_answer_of_each_command_reads_back() {
             effect: CommandEffect::AlreadyApplied,
         },
     );
-    round_trip_written(&ScheduleCreated {
+    round_trip_written(&ScheduleCreateAnswer::Created(ScheduleCreated {
         first_fire_at: at(),
         effect: CommandEffect::Applied,
-    });
+    }));
+    for next_fire_at in [Some(at()), None] {
+        round_trip_written(&ScheduleCreateAnswer::AlreadyCreated { next_fire_at });
+    }
     round_trip_written(&ScheduleFired {
         fire_time: at(),
         run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(Uuid::from_u128(50))),

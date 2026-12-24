@@ -55,8 +55,8 @@ pub use run_commands::{
 };
 pub use schedules::{
     ChangeSchedule, CreateSchedule, FireSchedule, ListScheduleFires, PauseSchedule,
-    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleCreated, ScheduleDefinition,
-    ScheduleFired, ScheduleStateRead,
+    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleCreateAnswer, ScheduleCreated,
+    ScheduleDefinition, ScheduleFired, ScheduleStateRead,
 };
 pub use types::{
     AppliedByRepeat, CommandApplied, CommandEffect, CommandId, CommandIdRefused, EndWindow,

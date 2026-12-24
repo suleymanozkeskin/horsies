@@ -33,8 +33,8 @@ export async function enableTenantReconcile(
   tenantId: string,
   accountIds: readonly string[],
 ): Promise<ScheduleCreateOutcome> {
-  // the type ScheduleCreateOutcome, and SCHEDULE_NAME_TAKEN as the other fact of this create.
-  // The name acts as the key of the call.
+  // The name acts as the key of the call: the same create again gives SCHEDULE_ALREADY_CREATED, and a name with
+  // another definition gives SCHEDULE_NAME_TAKEN.
   return app.schedules.create({
     name: `tenant_${tenantId}_reconcile`,
     target: nightlyReconcile,

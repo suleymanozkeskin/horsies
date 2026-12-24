@@ -331,8 +331,10 @@ export async function enableNightlyReconcile(tenantId: string, accountIds: reado
   switch (scheduled.kind) {
     case "SCHEDULE_CREATED":
       return { status: 201, body: { schedule: scheduled.name } };
+    case "SCHEDULE_ALREADY_CREATED":
+      return { status: 200, body: { schedule: scheduled.name } };
     case "SCHEDULE_NAME_TAKEN":
-      return { status: 409, body: { error: `tenant ${tenantId} has a nightly reconciliation` } };
+      return { status: 409, body: { error: `tenant ${tenantId} has another nightly reconciliation` } };
     case "SCHEDULE_NOT_CREATED":
     case "MAYBE_SCHEDULE_CREATED":
       return replyFor(scheduled.reason);

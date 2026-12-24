@@ -498,7 +498,7 @@ class NotApplied[R: Reason = Reason]:
 
 @final
 class MaybeApplied:
-    """The command may have been applied (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. A command sets
+    """The command may have been applied (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. A command sets
     a state, so the same command again is safe: after an applied first command it finds the state set and answers so
     (`AlreadyInTargetState`, or the refusal of that state: `RunAlreadyEnded` after a cancel or a fail ended the run,
     `CommandNotAllowedInState` while a failed run ends, `NotQuarantined` after an unblock, `ScheduleWasRemoved` after a
@@ -552,8 +552,19 @@ class ScheduleCreated:
     def first_fire_at(self) -> datetime: ...
 
 @final
+class ScheduleAlreadyCreated:
+    """A data schedule with this name and this definition exists; nothing was written. `next_fire_at` is its next fire
+    time, and `None` while the schedule is paused."""
+    __match_args__ = ("name", "next_fire_at")
+    @property
+    def name(self) -> str: ...
+    @property
+    def next_fire_at(self) -> datetime | None: ...
+
+@final
 class ScheduleNameTaken:
-    """A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule."""
+    """A schedule with this name exists and has another definition, or the code owns it; nothing was written. A name
+    names one schedule."""
 
 @final
 class ScheduleNotCreated[R: Reason = Reason]:
@@ -564,9 +575,9 @@ class ScheduleNotCreated[R: Reason = Reason]:
 
 @final
 class MaybeScheduleCreated:
-    """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
-    is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
-    same), and `ScheduleCreated` when it did not."""
+    """The create may have committed (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. The same
+    call again is safe: it answers `ScheduleAlreadyCreated` when the first create committed, and `ScheduleCreated` when
+    it did not."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> LostReplyReadsTheState: ...
@@ -602,7 +613,7 @@ class NotFired[R: Reason = Reason]:
 
 @final
 class MaybeFired:
-    """The fire may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again is
+    """The fire may have committed (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. The same call again is
     safe: the schedule name and the fire time fix the id of the run, so it answers `AlreadyFired` with that run when
     the first fire committed, and `Fired` when it did not. After a change of the input or the target of the schedule,
     a fired time answers `NotFired(FireTimeTakenByAnotherRun)` with that run."""
@@ -1521,7 +1532,7 @@ type RecordedMoveToVersionOutcome = (
 
 # Schedules, queues, limits, the feed, operations
 type ScheduleCreateOutcome = (
-    ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
+    ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
     | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
@@ -1714,7 +1725,7 @@ type AnyOutcome = (
     | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
     | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied
     | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept
-    | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
+    | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
     | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
     | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey

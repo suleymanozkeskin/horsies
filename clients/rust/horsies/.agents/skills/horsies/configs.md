@@ -229,14 +229,15 @@ pub async fn enable_schedule(app: &Client, host: &str) -> Result<String, String>
     let schedule = Schedule::new(format!("ping_{host}"), call, SchedulePattern::interval(Duration::from_secs(300)), Tz::UTC, 1);
     match app.schedules().create(schedule, "enabled by an operator").await {
         horsies::ScheduleCreateOutcome::ScheduleCreated { name, .. } => Ok(name),
-        horsies::ScheduleCreateOutcome::ScheduleNameTaken => Err("a schedule of this name exists".to_owned()),
+        horsies::ScheduleCreateOutcome::ScheduleAlreadyCreated { name, .. } => Ok(name),
+        horsies::ScheduleCreateOutcome::ScheduleNameTaken => Err("another schedule has this name".to_owned()),
         horsies::ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(format!("not created: {reason}")),
         horsies::ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
     }
 }
 ```
 
-A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `create` answers `ScheduleNameTaken` (so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`). A second `fire` answers `AlreadyFired` with the run of the first fire.
+A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. `next_fire_at` is `None` while the schedule is paused. A second `fire` answers `AlreadyFired` with the run of the first fire.
 
 ## Other `Config` settings
 

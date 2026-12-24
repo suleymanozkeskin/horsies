@@ -90,6 +90,8 @@ mod over_days;
 #[cfg(test)]
 mod removed_code_schedule_tests;
 #[cfg(test)]
+mod same_definition_tests;
+#[cfg(test)]
 mod target_change_tests;
 #[cfg(test)]
 mod target_kind_tests;
@@ -490,6 +492,13 @@ pub enum CreateDataScheduleOutcome {
     AlreadyApplied {
         schedule_name_id: i32,
         applied_at: DateTime<Utc>,
+    },
+    /// A data schedule of this name has the same definition: another create
+    /// made it, and this one wrote nothing. `next_fire_at` is its next fire
+    /// time now; none while the schedule is paused, as `schedules.state` says.
+    SameDefinitionExists {
+        schedule_name_id: i32,
+        next_fire_at: Option<DateTime<Utc>>,
     },
 }
 
@@ -2383,7 +2392,160 @@ fn decode_schedule_record(
 // 1. Data-owned schedule CRUD (create, update, remove)
 // ---------------------------------------------------------------------------
 
+/// The registry ids of the target of a schedule, as a definition row holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TargetIds {
+    target_kind: i16,
+    task_name_id: Option<i32>,
+    workflow_id: Option<i32>,
+    workflow_version: Option<i16>,
+}
+
+/// Who holds the name of a schedule that a create asks for.
+enum NameHolder {
+    /// No definition row: the name is free.
+    NoSchedule,
+    /// A data schedule with the definition of the create.
+    SameDefinition { next_fire_at: Option<DateTime<Utc>> },
+    /// A code schedule, or a data schedule with another definition.
+    AnotherSchedule { owner: ScheduleOwner },
+}
+
+impl StoredScheduleDefRow {
+    /// Whether the row is the definition `def` with the target `target`.
+    ///
+    /// The request digest is of the canonical input, before the value codec:
+    /// a codec can write other bytes for the same input, so the stored input
+    /// bytes are not compared. The digest does not hold the workflow version,
+    /// the pattern, the time zone and the catch-up; their columns do. Pure.
+    fn is_definition(&self, def: &PreparedScheduleDef, target: TargetIds) -> bool {
+        let stored = TargetIds {
+            target_kind: self.target_kind,
+            task_name_id: self.task_name_id,
+            workflow_id: self.workflow_id,
+            workflow_version: self.workflow_version,
+        };
+        stored == target
+            && self.request_digest == def.request_digest
+            && self.deadline_after_us == def.deadline_after_us
+            && self.priority == def.priority
+            && self.retention_class_id == def.retention_class_id
+            && self.catch_up == def.catch_up
+            && self.pattern_text == def.pattern_text
+            && self.time_zone == def.timezone
+    }
+}
+
+/// Who holds the schedule name `schedule_name_id`, for a create of `def`.
+///
+/// Locks the state row first: a change, a remove, a pause and a fire lock it
+/// too, so the definition and the next fire time are of one moment, and stay
+/// so until the transaction of the create ends.
+async fn holder_of_name_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    schedule_name_id: i32,
+    def: &PreparedScheduleDef,
+    target: TargetIds,
+    deadline: WorkDeadline,
+) -> Result<NameHolder, ScheduleError> {
+    let state_rows = query_in(
+        tx,
+        log,
+        &LOCK_SCHEDULE_STATE_FOR_UPDATE
+            .bind()
+            .value(&schedule_name_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let owner_rows = query_in(
+        tx,
+        log,
+        &LOOKUP_SCHEDULE_OWNER
+            .bind()
+            .value(&schedule_name_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let Some(owner_row) = first_row(owner_rows) else {
+        return Ok(NameHolder::NoSchedule);
+    };
+    let owner_code: i16 =
+        column(&owner_row, &LOOKUP_SCHEDULE_OWNER, "owner").map_err(BrokerError::from)?;
+    let owner = owner_of_stored_code(owner_code)?;
+    match owner {
+        ScheduleOwner::Code => return Ok(NameHolder::AnotherSchedule { owner }),
+        ScheduleOwner::Data => {}
+    }
+    let Some(stored) =
+        read_schedule_definition_row_in_tx(tx, log, schedule_name_id, deadline).await?
+    else {
+        return Ok(NameHolder::NoSchedule);
+    };
+    match stored.is_definition(def, target) {
+        true => {
+            let state = required_row(
+                LOCK_SCHEDULE_STATE_FOR_UPDATE.name(),
+                &def.name,
+                first_row(state_rows),
+            )?;
+            let next_fire_at = next_fire_of_locked_state(&state)?;
+            Ok(NameHolder::SameDefinition { next_fire_at })
+        }
+        false => Ok(NameHolder::AnotherSchedule { owner }),
+    }
+}
+
+/// The state row of a schedule that has a definition row.
+///
+/// Errors: `RowDecode` when the row is absent, which no writer leaves.
+fn required_row(
+    statement: &'static str,
+    schedule: &str,
+    row: Option<crate::db::Row>,
+) -> Result<crate::db::Row, BrokerError> {
+    row.ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement,
+            reason: format!("schedule {schedule:?} has a definition row and no state row"),
+        })
+    })
+}
+
+/// The next fire time of a locked state row; none while the schedule is
+/// paused. Pure.
+fn next_fire_of_locked_state(
+    state: &crate::db::Row,
+) -> Result<Option<DateTime<Utc>>, ScheduleError> {
+    let code: i16 = column(state, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
+        .map_err(BrokerError::from)?;
+    match ScheduleFiringState::from_db_code(code) {
+        Some(ScheduleFiringState::Firing) => {
+            let next: DateTime<Utc> =
+                column(state, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "next_fire_at")
+                    .map_err(BrokerError::from)?;
+            Ok(Some(next))
+        }
+        Some(ScheduleFiringState::Paused) => Ok(None),
+        None => Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: LOCK_SCHEDULE_STATE_FOR_UPDATE.name(),
+            reason: format!("unknown schedule firing_state {code}"),
+        })
+        .into()),
+    }
+}
+
 /// Create a data-owned schedule (operator command kind `20`, `owner = 2`).
+///
+/// The advisory lock of the registry order lets one create run at a time, so
+/// of two creates of one name the second finds the schedule of the first: it
+/// answers [`CreateDataScheduleOutcome::SameDefinitionExists`] for the same
+/// definition and [`ScheduleError::ScheduleNameTaken`] for another one. Both
+/// write nothing.
 pub(crate) async fn create_data_schedule(
     pool: &CorePool,
     log: StatementLog,
@@ -2500,6 +2662,12 @@ pub(crate) async fn create_data_schedule(
                 deadline,
             )
             .await?;
+        let target = TargetIds {
+            target_kind,
+            task_name_id,
+            workflow_id,
+            workflow_version,
+        };
 
         let name_rows = query_in(
             &mut tx,
@@ -2513,22 +2681,25 @@ pub(crate) async fn create_data_schedule(
             Some(row) => {
                 let existing_id: i32 = column(&row, &LOOKUP_SCHEDULE_NAME, "schedule_name_id")
                     .map_err(BrokerError::from)?;
-                let owner_rows = query_in(
-                    &mut tx,
-                    log,
-                    &LOOKUP_SCHEDULE_OWNER.bind().value(&existing_id).finish(),
-                    deadline,
-                )
-                .await
-                .map_err(BrokerError::from)?;
-                if let Some(owner_row) = first_row(owner_rows) {
-                    let owner_code: i16 = column(&owner_row, &LOOKUP_SCHEDULE_OWNER, "owner")
-                        .map_err(BrokerError::from)?;
-                    let existing_owner = owner_of_stored_code(owner_code)?;
-                    return Err(ScheduleError::ScheduleNameTaken {
-                        name: def.name.clone(),
-                        existing_owner,
-                    });
+                let holder =
+                    holder_of_name_in_tx(&mut tx, log, existing_id, &def, target, deadline).await?;
+                match holder {
+                    NameHolder::NoSchedule => {}
+                    NameHolder::SameDefinition { next_fire_at } => {
+                        return Ok((
+                            CreateDataScheduleOutcome::SameDefinitionExists {
+                                schedule_name_id: existing_id,
+                                next_fire_at,
+                            },
+                            false,
+                        ));
+                    }
+                    NameHolder::AnotherSchedule { owner } => {
+                        return Err(ScheduleError::ScheduleNameTaken {
+                            name: def.name.clone(),
+                            existing_owner: owner,
+                        });
+                    }
                 }
                 // A code schedule that the registry does not list keeps its state row. The
                 // data schedule that takes the name starts with a state of its own.
@@ -3803,6 +3974,8 @@ struct StoredScheduleDefRow {
     request_digest: Uuid,
     input: Vec<u8>,
     pattern: SchedulePattern,
+    /// The canonical text of `pattern`, as the row holds it.
+    pattern_text: String,
     time_zone: String,
 }
 
@@ -3947,6 +4120,7 @@ async fn read_schedule_definition_row_in_tx(
         request_digest,
         input,
         pattern,
+        pattern_text,
         time_zone,
     }))
 }

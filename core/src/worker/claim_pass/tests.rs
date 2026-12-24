@@ -371,7 +371,8 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
     .expect("create")
     {
         CreateDataScheduleOutcome::Applied { next_fire_at, .. } => next_fire_at,
-        other @ CreateDataScheduleOutcome::AlreadyApplied { .. } => {
+        other @ (CreateDataScheduleOutcome::AlreadyApplied { .. }
+        | CreateDataScheduleOutcome::SameDefinitionExists { .. }) => {
             panic!("expected a new schedule, got {other:?}")
         }
     };

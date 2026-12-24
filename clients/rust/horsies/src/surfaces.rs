@@ -9,8 +9,8 @@ use chrono::{DateTime, Utc};
 use horsies_core::operations::commands::types::VersionNumber;
 use horsies_core::operations::commands::{
     ChangeSchedule, CreateSchedule, FireSchedule, FiredRunTarget, ListScheduleFires, PauseSchedule,
-    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleFireEntryKind, ScheduleFired,
-    ScheduleRefusalCause,
+    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleCreateAnswer, ScheduleFireEntryKind,
+    ScheduleFired, ScheduleRefusalCause,
 };
 use horsies_core::operations::ops::public_runs::PublicRunSummary;
 use horsies_core::operations::ops::{
@@ -165,10 +165,16 @@ pub(crate) async fn schedule_create(
         }
     };
     match shared.link.run::<CreateSchedule>(request).await {
-        Ok(created) => ScheduleCreateOutcome::ScheduleCreated {
+        Ok(ScheduleCreateAnswer::Created(created)) => ScheduleCreateOutcome::ScheduleCreated {
             name: entry.name,
             first_fire_at: created.first_fire_at,
         },
+        Ok(ScheduleCreateAnswer::AlreadyCreated { next_fire_at }) => {
+            ScheduleCreateOutcome::ScheduleAlreadyCreated {
+                name: entry.name,
+                next_fire_at,
+            }
+        }
         Err(refusal) => create_result(refusal),
     }
 }

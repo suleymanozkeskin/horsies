@@ -6,8 +6,9 @@ use std::time::Duration;
 use horsies::{
     CallName, Client, CrashPoint, DurableFunction, DurableRunRef, Graph, GraphRunRef,
     KeyedSendOutcome, KeyedStartOutcome, NoError, Once, PageRequest, Reason, RetryCondition,
-    RunFilter, RunId, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome, Task, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
+    RunFilter, RunId, Schedule, ScheduleCreateOutcome, SchedulePattern, SendOutcome,
+    SignalDelivery, SignalOutcome, StartOutcome, Task, TestRuntime, TestRuntimeReason,
+    TestSettings, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
 };
 use horsies_e2e::harness::Scenario;
 use horsies_e2e::invariants::{self, body_key, effect_set};
@@ -682,4 +683,49 @@ async fn flt_08_repro_the_stored_text_of_a_lost_durable_start_reads_back_and_rep
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn flt_08_repro_the_stored_text_of_a_lost_graph_start_reads_back_and_repeats() {
     repro_stored_text(ParseCase::StartGraph).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flt_08_the_same_schedule_create_after_a_lost_reply_finds_the_schedule_of_the_first() {
+    let scenario = Scenario::start("unused", "flt08sched")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    set_database_url(&url);
+    let hourly = || {
+        Schedule::new(
+            "lost_create",
+            program::echo_call(label("lost-create")),
+            SchedulePattern::hourly(0, 0),
+            chrono_tz::Tz::UTC,
+            1,
+        )
+    };
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        program::definitions(),
+        TestSettings::new(url).give_up_after(Duration::from_secs(2)),
+        async |rt| -> Result<(), TestRuntimeReason> {
+            let schedules = rt.app().schedules();
+            rt.lose_reply_until_give_up(CallName::CreateSchedule);
+            let lost = schedules.create(hourly(), "a lost create").await;
+            let ScheduleCreateOutcome::MaybeScheduleCreated(maybe) = lost else {
+                panic!("expected a maybe create, got {lost:?}");
+            };
+            assert_eq!(maybe.reason.retry(), RetryCondition::SameCallReadsTheState);
+
+            let again = schedules.create(hourly(), "a lost create").await;
+
+            let ScheduleCreateOutcome::ScheduleAlreadyCreated { name, next_fire_at } = again else {
+                panic!("expected the schedule of the first create, got {again:?}");
+            };
+            assert_eq!(name, "lost_create");
+            assert!(next_fire_at.is_some());
+            Ok(())
+        },
+    )
+    .await;
+    if let Err(error) = scope {
+        panic!("the test runtime: {error:?}");
+    }
+    scenario.finish().expect("the scenario finishes clean");
 }

@@ -719,6 +719,7 @@ export type {
   ScheduleCreateOutcome,
   ScheduleCreateReason,
   ScheduleCreateTransient,
+  ScheduleAlreadyCreated,
   ScheduleCreated,
   ScheduleDeclaration,
   ScheduleFireDeploy,
