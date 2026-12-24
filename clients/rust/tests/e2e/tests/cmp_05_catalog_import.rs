@@ -399,7 +399,9 @@ async fn scenario(mode: Mode) {
         .map(|(name, _)| children[name].id().clone())
         .collect();
     let of_reason = quarantined_runs(
-        RunFilter::quarantined_workflow_runs().reasons(&[QuarantineReason::GraphBuildRefused]),
+        RunFilter::quarantined_workflow_runs()
+            .reasons(&[QuarantineReason::GraphBuildRefused])
+            .into(),
     )
     .await;
     // guarantee: E01p
@@ -409,7 +411,9 @@ async fn scenario(mode: Mode) {
         .map(|name| children[name].id().clone())
         .collect();
     let of_definition = quarantined_runs(
-        RunFilter::quarantined_workflow_runs().definition(program::shard_definition()),
+        RunFilter::quarantined_workflow_runs()
+            .definition(program::shard_definition())
+            .into(),
     )
     .await;
     // guarantee: E01p
@@ -418,7 +422,9 @@ async fn scenario(mode: Mode) {
         "quarantined run list by a filter"
     );
     let of_unused_reason = quarantined_runs(
-        RunFilter::quarantined_workflow_runs().reasons(&[QuarantineReason::JournalMismatch]),
+        RunFilter::quarantined_workflow_runs()
+            .reasons(&[QuarantineReason::JournalMismatch])
+            .into(),
     )
     .await;
     // guarantee: E01p
