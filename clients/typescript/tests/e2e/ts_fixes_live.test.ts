@@ -203,9 +203,11 @@ describe("a live worker ends and refuses as the spec says", () => {
         }
       }
 
-      const listed = await client.ops.listRuns(RunFilter.taskRuns(), { pageSize: 10 });
+      for (const filter of [RunFilter.openTaskRuns(), RunFilter.endedTaskRuns()]) {
+        const listed = await client.ops.listRuns(filter, { pageSize: 10 });
 
-      assert.ok(listed.kind === "FOUND" && listed.value.items.length === 0, JSON.stringify(listed));
+        assert.ok(listed.kind === "FOUND" && listed.value.items.length === 0, JSON.stringify(listed));
+      }
 
       for (const task of [TICKET, TICKET_THREAD, TICKET_ISOLATED]) {
         const end = await endOf(client, task, { seat: 4, line: { quantity: 1 } });

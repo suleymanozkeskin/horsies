@@ -699,16 +699,13 @@ class EndHooksStarted:
 @final
 class RunPage:
     """One page of a run list (up to `page_size` items, 1 to 1,000). `position` is the page's snapshot feed position.
-    Bounded scans such as `live_task_runs` scan at most `LIVE_SCAN_MAXIMUM` (10,000) open entries per page: when
-    `scan_limit_reached` is true, `items` may be short or empty while `next_page` is set; keep paging until `next_page` is `None`."""
+    `next_page` is `None` on the last page."""
     @property
     def items(self) -> tuple[RunSummary, ...]: ...
     @property
     def next_page(self) -> PageCursor | None: ...
     @property
     def position(self) -> FeedPosition: ...
-    @property
-    def scan_limit_reached(self) -> bool: ...
 
 @final
 @dataclass(frozen=True)

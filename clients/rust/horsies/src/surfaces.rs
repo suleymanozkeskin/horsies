@@ -14,10 +14,8 @@ use horsies_core::operations::commands::{
 };
 use horsies_core::operations::ops::public_runs::PublicRunSummary;
 use horsies_core::operations::ops::{
-    DrainWorker, ListRuns, NotCompletedEnd, OpenTaskState, ReadDatabaseTime,
-    ReadRegisteredWorkflow, RunFilter as CoreRunFilter, RunForm as CoreRunForm, RunListCursor,
-    RunPageScan, RunState, RunSubject, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope,
-    WorkflowTarget,
+    DrainWorker, ListRuns, ReadDatabaseTime, ReadRegisteredWorkflow, RunForm as CoreRunForm,
+    RunListCursor, RunState, RunSubject,
 };
 use horsies_core::operations::wire::families::commands::{
     DefinitionArgs, FireArgs, FiresArgs, NameArgs, NamedCommandArgs,
@@ -28,14 +26,15 @@ use horsies_core::operations::wire::families::feed_ops::{
 use serde_json::{Value, json};
 
 use crate::calls::reason_of_invalid;
-use crate::client::{ClientShared, PageRequest, RunFilter};
+use crate::client::{ClientShared, PageRequest};
 use crate::code_sets::*;
 use crate::commands::command_error;
 use crate::definitions::{Retention, Schedule};
 use crate::outcomes::*;
 use crate::reasons::*;
 use crate::refusal_map::{AnyRefusal, RefusalForm, any_refusal, from_any, refusal_of};
-use crate::registry::{CodeScheduleEntry, ListKind, PatternData, Registry, ScheduleTargetKind};
+use crate::registry::{CodeScheduleEntry, PatternData, Registry, ScheduleTargetKind};
+use crate::run_filters::RunFilter;
 use crate::runs::*;
 use crate::state_map::{
     command_applied_of, quarantine_of, task_run_of, version_of, workflow_run_of,
@@ -524,190 +523,6 @@ pub(crate) async fn schedule_fires(
 // Run lists
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A filter whose builders do not fit its list is a defect of the caller's program: it panics with the builder named.
-fn misused(builder: &str, list: &ListKind) -> ! {
-    crate::link::defect(
-        "list_runs".to_owned(),
-        format!("the builder {builder} does not apply to the list {list:?}"),
-    )
-}
-
-fn not_completed_end(end: RunEndKind, list: &ListKind) -> NotCompletedEnd {
-    match end {
-        RunEndKind::Failed => NotCompletedEnd::Failed,
-        RunEndKind::Cancelled => NotCompletedEnd::Cancelled,
-        RunEndKind::DeadlinePassed => NotCompletedEnd::DeadlinePassed,
-        RunEndKind::Completed => misused("end(Completed)", list),
-    }
-}
-
-fn open_state(state: TaskRunStateCode, list: &ListKind) -> OpenTaskState {
-    match state {
-        TaskRunStateCode::Waiting => OpenTaskState::Waiting,
-        TaskRunStateCode::WaitsForWorkflowRun => OpenTaskState::WaitsForWorkflowRun,
-        TaskRunStateCode::Claimed => OpenTaskState::Claimed,
-        TaskRunStateCode::Running => OpenTaskState::Running,
-        TaskRunStateCode::Cancelling => OpenTaskState::Cancelling,
-        TaskRunStateCode::Ended => misused("task_state(Ended)", list),
-    }
-}
-
-fn task_target(filter: &RunFilter) -> TaskTarget {
-    match (&filter.name, &filter.definition) {
-        (None, None) => TaskTarget::EveryTask,
-        (Some(name), None) => TaskTarget::Task { name: name.clone() },
-        (None, Some((name, None))) => TaskTarget::Task {
-            name: (*name).to_owned(),
-        },
-        (None, Some((_, Some(_)))) => misused("definition (a workflow)", &filter.list),
-        (Some(_), Some(_)) => misused("name together with definition", &filter.list),
-    }
-}
-
-fn workflow_target(filter: &RunFilter) -> WorkflowTarget {
-    match (&filter.name, &filter.definition) {
-        (None, None) => WorkflowTarget::EveryWorkflow,
-        (Some(name), None) => WorkflowTarget::AllVersions { name: name.clone() },
-        (None, Some((name, Some(version)))) => match i16::try_from(*version) {
-            Ok(version) => WorkflowTarget::OneVersion {
-                name: (*name).to_owned(),
-                version,
-            },
-            Err(_) => misused("definition (a version above 15 bits)", &filter.list),
-        },
-        (None, Some((_, None))) => misused("definition (a task)", &filter.list),
-        (Some(_), Some(_)) => misused("name together with definition", &filter.list),
-    }
-}
-
-fn forbid(filter: &RunFilter, task_state: bool, workflow_state: bool, end: bool, reasons: bool) {
-    let list = &filter.list;
-    if filter.task_state.is_some() && !task_state {
-        misused("task_state", list);
-    }
-    if filter.workflow_state.is_some() && !workflow_state {
-        misused("workflow_state", list);
-    }
-    if filter.end.is_some() && !end {
-        misused("end", list);
-    }
-    if !filter.reasons.is_empty() && !reasons {
-        misused("reasons", list);
-    }
-}
-
-/// The filter of the core for `filter`.
-/// Checks the name and the time bound of a filter.
-///
-/// Errors: `InvalidCall` for a name that is empty, above its bound or has a NUL character, and for a time that the wire
-/// does not hold ([`wire::wire_instant`]). Pure.
-fn check_filter(filter: &RunFilter) -> Result<(), InvalidCall> {
-    let call = CallName::ListRuns;
-    let name = match (&filter.name, &filter.definition) {
-        (Some(name), _) => Some(name.as_str()),
-        (None, Some((name, _))) => Some(*name),
-        (None, None) => None,
-    };
-    if let Some(name) = name {
-        wire::registered_name(call, "filter", name)?;
-    }
-    if let Some(before) = filter.before {
-        wire::wire_instant(call, "filter", before)?;
-    }
-    Ok(())
-}
-
-fn core_filter_of(filter: &RunFilter) -> CoreRunFilter {
-    let before = filter
-        .before
-        .map_or(RunsBefore::NoBound, RunsBefore::Before);
-    let list = &filter.list;
-    match list {
-        ListKind::TaskRuns => {
-            forbid(filter, true, false, true, false);
-            let scope = match (filter.task_state, filter.end) {
-                (None, None) => TaskRunScope::OpenAndNotCompleted,
-                (Some(state), None) => TaskRunScope::OpenInState(open_state(state, list)),
-                (None, Some(end)) => TaskRunScope::NotCompleted(Some(not_completed_end(end, list))),
-                (Some(_), Some(_)) => misused("task_state together with end", list),
-            };
-            CoreRunFilter::TaskRuns {
-                target: task_target(filter),
-                scope,
-                before,
-            }
-        }
-        ListKind::NotCompletedTaskRuns => {
-            forbid(filter, false, false, true, false);
-            CoreRunFilter::TaskRuns {
-                target: task_target(filter),
-                scope: TaskRunScope::NotCompleted(
-                    filter.end.map(|end| not_completed_end(end, list)),
-                ),
-                before,
-            }
-        }
-        ListKind::LiveTaskRuns => {
-            forbid(filter, false, false, false, false);
-            CoreRunFilter::LiveTaskRuns {
-                target: task_target(filter),
-                before,
-            }
-        }
-        ListKind::WorkflowRuns => {
-            forbid(filter, false, true, true, false);
-            let scope = match (filter.workflow_state, filter.end) {
-                (None, None) => WorkflowRunScope::EveryRun,
-                (Some(state), None) => {
-                    WorkflowRunScope::InState(crate::mirror::workflow_run_state_code_to_core(state))
-                }
-                (None, Some(end)) => {
-                    WorkflowRunScope::EndedAs(crate::mirror::run_end_kind_to_core(end))
-                }
-                (Some(_), Some(_)) => misused("workflow_state together with end", list),
-            };
-            CoreRunFilter::WorkflowRuns {
-                target: workflow_target(filter),
-                scope,
-                before,
-            }
-        }
-        ListKind::NotCompletedWorkflowRuns => {
-            forbid(filter, false, false, true, false);
-            CoreRunFilter::NotCompletedWorkflowRuns {
-                target: workflow_target(filter),
-                end: filter.end.map(|end| not_completed_end(end, list)),
-                before,
-            }
-        }
-        ListKind::Quarantined => {
-            forbid(filter, false, false, false, true);
-            CoreRunFilter::Quarantined {
-                target: workflow_target(filter),
-                reasons: filter
-                    .reasons
-                    .iter()
-                    .copied()
-                    .map(crate::mirror::quarantine_reason_to_core)
-                    .collect(),
-                before,
-            }
-        }
-        ListKind::ChildrenOf(run) => CoreRunFilter::ChildrenOf {
-            parent: run.to_core().uuid(),
-        },
-        ListKind::StepsOf(run) => CoreRunFilter::StepsOf {
-            run: run.to_core().uuid(),
-        },
-        ListKind::RerunsOf(run) => CoreRunFilter::RerunsOf {
-            source: match run {
-                RunId::Task(id) => RunSubject::TaskRun(id.to_core().uuid()),
-                RunId::Workflow(id) => RunSubject::WorkflowRun(id.to_core().uuid()),
-            },
-        },
-    }
-}
-
 fn task_open_code(code: TaskRunStateCode) -> TaskRunOpenCode {
     match code {
         TaskRunStateCode::Waiting => TaskRunOpenCode::Waiting,
@@ -864,9 +679,10 @@ pub(crate) async fn list_runs(
         Ok(size) => size,
         Err(refused) => return Err(reason_of_invalid(refused)),
     };
-    check_filter(&filter).map_err(reason_of_invalid::<ListRunsReason>)?;
     let request = ListRunsRequest {
-        filter: core_filter_of(&filter),
+        filter: filter
+            .to_core()
+            .map_err(reason_of_invalid::<ListRunsReason>)?,
         page_size,
         after,
     };
@@ -877,7 +693,6 @@ pub(crate) async fn list_runs(
                 .next_after
                 .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
             position: FeedPosition::of_core(answer.position),
-            scan_limit_reached: matches!(answer.scan, RunPageScan::ScanLimitReached),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }

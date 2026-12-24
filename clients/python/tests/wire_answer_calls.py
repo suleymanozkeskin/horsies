@@ -499,7 +499,7 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     'unregister_feed_reader': {'feed.unregister': lambda s: s.app.feed.unregister('sample_reader')},
     'read_feed': {'feed.read': lambda s: s.app.feed.read('sample_reader', after=_POSITION, max_wait=_WAIT)},
     'read_feed_position': {'feed.current_position': lambda s: s.app.feed.current_position()},
-    'list_runs': {'ops.list_runs': lambda s: s.app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=5)},
+    'list_runs': {'ops.list_runs': lambda s: s.app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5)},
     'read_health': {'ops.health': lambda s: s.app.ops.health()},
     'drain_worker': {'ops.drain_worker': lambda s: s.app.ops.drain_worker(horsies.WorkerId(1), reason='r')},
     'read_registered_workflow': {'ops.registered_workflow': lambda s: s.app.ops.registered_workflow('sample_flow')},

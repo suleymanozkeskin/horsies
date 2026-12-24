@@ -120,7 +120,7 @@ A retention class names a family (`1` task, `2` workflow) and a period in whole 
 
 A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
-The partition manager creates each leaf ahead of time (3 leaf widths ahead) as a plain table, adds its range CHECK and attaches it. It creates a class partition in the same way: a plain table, then an attach. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock, so no send and no start waits for it. A drop uses `DETACH PARTITION ... CONCURRENTLY`. When the clock of the server jumps ahead and is set back, the next partition pass opens the ranges again that closed before their end.
+The partition manager creates each leaf ahead of time (3 leaf widths ahead) as a plain table, adds its range CHECK, attaches it, and drops the range CHECK again in the same transaction. The CHECK lets the attach skip its scan of the leaf; after the attach the partition bound holds the range, and a row outside it is refused as before. It creates a class partition in the same way: a plain table, then an attach. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock, so no send and no start waits for it. A drop uses `DETACH PARTITION ... CONCURRENTLY`. At that detach PostgreSQL adds a CHECK with the partition constraint to the leaf, so an attach of the same leaf (when the drop pass finds live work in the range) reads no row of it. When the clock of the server jumps ahead and is set back, the next partition pass opens the ranges again that closed before their end.
 
 A transaction that reads a run in more than one statement holds the run leaf with `horsies_hold_leaf`. The drop of the id range waits for the end of that transaction.
 
@@ -1168,7 +1168,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 20.
 
 Indexes:
 
-- `horsies_task_run_ends_not_completed`: `(task_name_id, outcome, xact_id, task_run_id)` where `((error_code_id IS NOT NULL) AND (origin <> 4))`
+- `horsies_task_run_ends_by_end_time`: `(task_name_id, outcome, ended_at, xact_id, task_run_id)` where `(origin <> 4)`
 
 #### `horsies_task_run_output`
 
@@ -1336,7 +1336,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 
 Indexes:
 
-- `horsies_workflow_runs_ended`: `(workflow_version_id, state, ended_xact_id, id)` where `((ended_xact_id IS NOT NULL) AND (origin <> 3))`
+- `horsies_workflow_runs_ended`: `(workflow_version_id, state, ((origin = 3)), ended_at, ended_xact_id, id)` where `(ended_xact_id IS NOT NULL)`
 - `horsies_workflow_runs_fires`: `(schedule_name_id, id)` where `(origin = 2)`
 - `horsies_workflow_runs_open`: `(workflow_version_id, id)` where `(ended_at IS NULL)`
 - `horsies_workflow_runs_reruns`: `(rerun_of_workflow_run_id)` where `(rerun_of_workflow_run_id IS NOT NULL)`

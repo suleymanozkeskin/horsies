@@ -161,7 +161,7 @@ async def main() -> None:
             case other:
                 raise SystemExit(f"limit state not read: {other}")
 
-        match await app.ops.list_runs(RunFilter.task_runs(task=build_report), page_size=50):
+        match await app.ops.list_runs(RunFilter.open_task_runs(task=build_report), page_size=50):
             case Found(page):
                 print(f"open build_report runs: {len(page.items)}")
             case other:
@@ -217,25 +217,28 @@ The order of the checks is not fixed.
 
 ## `app.ops.list_runs`
 
-`page_size` is 1 to 1,000. A page has `items`, `next_page` (a `PageCursor` or `None` on the last page), `position` (the feed position of the snapshot) and `scan_limit_reached`. Pass `next_page` as `after=` for the next page. Go on until `next_page` is `None`: a bounded scan can give a short or an empty page with `next_page` set (`scan_limit_reached`). A cursor of one list is refused by another list with `CURSOR_OF_ANOTHER_LIST`.
+`page_size` is 1 to 1,000. A page has `items`, `next_page` (a `PageCursor` or `None` on the last page) and `position` (the feed position of the snapshot). Pass `next_page` as `after=` for the next page. Go on until `next_page` is `None`. A cursor of one list is refused by another list with `CURSOR_OF_ANOTHER_LIST`.
 
 A `RunFilter` names the list. Each constructor is a static method.
 
 | Filter | Lists |
 |--------|-------|
-| `RunFilter.task_runs(task=None, state=None, before=None)` | With no `state`: the open task runs, then the task runs that ended not completed. With `state`: the open task runs in that state (`WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING`). |
-| `RunFilter.not_completed_task_runs(task=None, before=None)` | Task runs that ended not completed (`FAILED`, `CANCELLED`, `DEADLINE_PASSED`), steps excluded. |
-| `RunFilter.live_task_runs(task=None)` | Task runs that a worker holds: `CLAIMED`, `RUNNING` and `CANCELLING`. From a bounded scan of the open entries. |
-| `RunFilter.workflow_runs(workflow=None, state=None, before=None)` or `(workflow=None, end=None, before=None)` | Workflow runs of a graph or a durable function, by state or by end kind. `state` and `end` exclude each other. |
-| `RunFilter.not_completed_workflow_runs(workflow=None, before=None)` | Workflow runs that ended not completed, root runs and end hook runs. |
-| `RunFilter.quarantined(workflow=None, reasons=frozenset(), before=None)` | Workflow runs in quarantine, by reason. |
+| `RunFilter.open_task_runs(task=None, states=..., before=None)` | The task runs that did not end, the runs of steps included. `states` is a set of `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING` and `CANCELLING`. |
+| `RunFilter.ended_task_runs(task=None, ends=..., before=None)` | The task runs that ended. The runs of steps are left out: `steps_of` lists them. |
+| `RunFilter.open_workflow_runs(workflow=None, states=..., before=None)` | The workflow runs that did not end and are not quarantined, child runs included. `states` is a set of `ACTIVE`, `PAUSED` and `ENDING`. |
+| `RunFilter.ended_workflow_runs(children=, workflow=None, ends=..., before=None)` | The workflow runs that ended. `children` is needed: `ChildRuns.INCLUDED` or `ChildRuns.LEFT_OUT`. |
+| `RunFilter.quarantined_workflow_runs(workflow=None, reasons=..., before=None)` | The quarantined workflow runs, also the ones that were paused or ending, child runs included. |
 | `RunFilter.children_of(run)` | The child runs of a workflow run, in step order. |
 | `RunFilter.steps_of(run)` | The task runs of the steps of a workflow run, in step order. |
 | `RunFilter.reruns_of(run)` | The reruns of a run, newest first. |
 
-`task` and `workflow` take the definition or its name. A workflow definition lists the runs of its version. A name lists the runs of every version. `before` is a time that bounds the list.
+`task` and `workflow` take the definition or its name. A workflow definition lists the runs of its version. A name lists the runs of every version.
 
-`RunFilter.task_runs` lists no completed run. Read the completed task runs from the event feed. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
+A set that you leave out is every member of it. An empty set is refused with `InvalidCall`. `ends` is a set of `RunEndKind`; `NOT_COMPLETED_ENDS` holds the three ends of a run that did not complete: `FAILED`, `CANCELLED` and `DEADLINE_PASSED`.
+
+`before` holds only runs whose time is before it: the time of the id of an open run, the end of an ended run, and the start of the quarantine of a quarantined run. The lists of open runs come newest first, the lists of ended runs with the last end first.
+
+No filter lists the open and the ended runs together. To see both, read the open list first and the ended list after it: a run that ends in between is in both lists, and none is missed. To follow every change, read the event feed. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
 
 A row holds the id of its run and its `form`. Make the ref from both, and act on it: no read for each run is needed.
 
@@ -263,7 +266,7 @@ def ref_of(row: WorkflowRunSummary) -> EncodedWorkflowRunRef:
 
 
 async def pause_listed(app: AsyncHorsies, workflow: str) -> None:
-    match await app.ops.list_runs(RunFilter.workflow_runs(workflow=workflow), page_size=100):
+    match await app.ops.list_runs(RunFilter.open_workflow_runs(workflow=workflow), page_size=100):
         case Found(page):
             for row in page.items:
                 match row:

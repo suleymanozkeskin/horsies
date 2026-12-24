@@ -19,6 +19,7 @@ import uvloop
 
 import horsies
 from tests.extension.test_extension_bridge_invariants import _EXT_DEFS, _ext_echo, _ext_flow, _run_py
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 CONCURRENT_AWAITS = 1_000
@@ -443,7 +444,7 @@ async def test_each_blocking_monitoring_call_gives_the_outcome_shape_of_its_awai
                     'health': _shape(sync_app.ops.health()),
                     'database_time': _shape(sync_app.ops.database_time()),
                     'check_live': _shape(sync_app.ops.check_live()),
-                    'list_runs': _shape(sync_app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=5)),
+                    'list_runs': _shape(sync_app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5)),
                     'queue': _shape(sync_app.queues.state('ext_q')),
                     'schedule': _shape(sync_app.schedules.state('no-such-schedule')),
                 }
@@ -454,7 +455,7 @@ async def test_each_blocking_monitoring_call_gives_the_outcome_shape_of_its_awai
             'health': _shape(await app.ops.health()),
             'database_time': _shape(await app.ops.database_time()),
             'check_live': _shape(await app.ops.check_live()),
-            'list_runs': _shape(await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=5)),
+            'list_runs': _shape(await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5)),
             'queue': _shape(await app.queues.state('ext_q')),
             'schedule': _shape(await app.schedules.state('no-such-schedule')),
         }
@@ -469,7 +470,7 @@ async def test_each_blocking_form_on_an_unreachable_database_fails_with_the_clas
     async with await _installed_database(db_url):
 
         def blocking() -> dict[str, str]:
-            created = horsies.Horsies.create(_EXT_DEFS, database=unreachable)
+            created = horsies.Horsies.create(_EXT_DEFS, database=unreachable, give_up_after=CLOSED_PORT_GIVE_UP)
             assert isinstance(created, horsies.Ok), created
             with created.value as sync_app:
                 return {
@@ -481,7 +482,7 @@ async def test_each_blocking_form_on_an_unreachable_database_fails_with_the_clas
                 }
 
         sync_shapes = await asyncio.to_thread(blocking)
-        created_async = horsies.AsyncHorsies.create(_EXT_DEFS, database=unreachable)
+        created_async = horsies.AsyncHorsies.create(_EXT_DEFS, database=unreachable, give_up_after=CLOSED_PORT_GIVE_UP)
         assert isinstance(created_async, horsies.Ok), created_async
         async with created_async.value as app:
             async_shapes = {
@@ -611,7 +612,9 @@ async def test_a_fork_pool_worker_started_after_the_core_inherits_its_state_and_
 @pytest.mark.asyncio
 async def test_the_health_read_on_an_unreachable_database_is_not_read_with_a_transient_unreachable_reason() -> None:
     created = horsies.AsyncHorsies.create(
-        _EXT_DEFS, database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/x?connect_timeout=1')
+        _EXT_DEFS,
+        database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/x?connect_timeout=1'),
+        give_up_after=CLOSED_PORT_GIVE_UP,
     )
     assert isinstance(created, horsies.Ok), created
     async with created.value as app:

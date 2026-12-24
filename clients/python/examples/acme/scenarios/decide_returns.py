@@ -43,8 +43,8 @@ def _open_runs[In, T, E: Error](
     """The active runs of one workflow. None after it printed why not."""
     runs: list[WorkflowRunId] = []
     cursor: PageCursor | None = None
-    only_active = RunFilter.workflow_runs(
-        workflow=workflow, state=WorkflowRunStateCode.ACTIVE,
+    only_active = RunFilter.open_workflow_runs(
+        workflow=workflow, states=frozenset({WorkflowRunStateCode.ACTIVE}),
     )
     while True:
         match app.ops.list_runs(only_active, page_size=_PAGE_SIZE, after=cursor):

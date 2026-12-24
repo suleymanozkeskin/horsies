@@ -518,16 +518,8 @@ async fn scenario() {
             .count();
         assert_eq!(started, 1, "graph {}: started events", run.id());
     }
-    let listed = app
-        .ops()
-        .list_runs(
-            horsies::RunFilter::workflow_runs().definition(program::fulfil_definition()),
-            PageRequest::first(invariants::PAGE_SIZE),
-        )
-        .await
-        .expect("list graph runs");
+    let listed = invariants::every_workflow_run(&app, program::fulfil_definition()).await;
     let listed_ids: BTreeSet<String> = listed
-        .items
         .iter()
         .map(|item| RunSummary::run(item).to_string())
         .collect();
@@ -569,16 +561,8 @@ async fn scenario() {
             .count();
         assert_eq!(started, 1, "durable {}: started events", run.id());
     }
-    let listed = app
-        .ops()
-        .list_runs(
-            horsies::RunFilter::workflow_runs().definition(program::checkout_definition()),
-            PageRequest::first(invariants::PAGE_SIZE),
-        )
-        .await
-        .expect("list durable runs");
+    let listed = invariants::every_workflow_run(&app, program::checkout_definition()).await;
     let listed_ids: BTreeSet<String> = listed
-        .items
         .iter()
         .map(|item| RunSummary::run(item).to_string())
         .collect();

@@ -38,13 +38,13 @@ import {
 } from "horsies";
 import type { AppDatabase, ValueCodec } from "horsies";
 
+import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 60_000;
 const TWO_MINUTES = Duration.minutes(2);
 const AT_ONCE = Duration.seconds(0);
-const SHORT_GIVE_UP = Duration.milliseconds(300);
 const TENANTS_NAME = "refusals_tenants";
 
 const GO = defineSignal({ name: "go", payload: h.object({ tag: h.string() }), bufferLimit: 4 });
@@ -153,7 +153,7 @@ function forgetfulCodec(keyIsGone: () => boolean): ValueCodec {
 type Body = (rt: TestRuntime, databaseUrl: string) => Promise<void>;
 
 async function withRuntimeOn(databaseUrl: string, definitions: typeof DEFINITIONS, body: Body): Promise<void> {
-  const rt = assertOk(await TestRuntime.create(definitions, { url: databaseUrl, giveUpAfter: SHORT_GIVE_UP }));
+  const rt = assertOk(await TestRuntime.create(definitions, { url: databaseUrl, giveUpAfter: LOST_REPLY_GIVE_UP }));
 
   try {
     await body(rt, databaseUrl);
@@ -615,13 +615,13 @@ describe("the arguments of a read or a wait", () => {
       await waitingStages(rt);
       await waitingStages(rt);
 
-      const everyRun = RunFilter.workflowRuns();
-      const { nextPage } = assertOk(await rt.app.ops.listRuns(everyRun, { pageSize: 1 }));
+      const openRuns = RunFilter.openWorkflowRuns();
+      const { nextPage } = assertOk(await rt.app.ops.listRuns(openRuns, { pageSize: 1 }));
 
       assert.ok(nextPage !== undefined, "the list has a second page");
 
       const after = asANewerHorsiesWritesIt(nextPage);
-      const { reason } = assertKind(await rt.app.ops.listRuns(everyRun, { pageSize: 1, after }), "NOT_READ");
+      const { reason } = assertKind(await rt.app.ops.listRuns(openRuns, { pageSize: 1, after }), "NOT_READ");
 
       assert.ok(reason.kind === "INVALID_CALL", JSON.stringify(reason));
       assert.ok(reason.code === "TEXT_FROM_NEWER_FORMAT", JSON.stringify(reason));

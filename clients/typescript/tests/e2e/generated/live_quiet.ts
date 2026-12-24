@@ -49,7 +49,7 @@ async function pageTaskRuns(app: any): Promise<any[] | EngineFailure> {
   let after: unknown;
 
   for (let page = 0; page < PAGE_BOUND; page += 1) {
-    const found = await app.ops.listRuns(H.RunFilter.taskRuns(), {
+    const found = await app.ops.listRuns(H.RunFilter.openTaskRuns(), {
       pageSize: PAGE_SIZE,
       ...(after !== undefined ? { after } : {}),
     });

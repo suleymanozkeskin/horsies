@@ -238,6 +238,7 @@ mod reasons;
 mod recorded_calls;
 mod refusal_map;
 mod registry;
+mod run_filters;
 mod run_ops;
 mod runs;
 mod state_map;
@@ -322,6 +323,7 @@ pub use graph::*;
 pub use horsies_derive::{HorsiesError, task, workflow};
 pub use outcomes::*;
 pub use reasons::*;
+pub use run_filters::*;
 pub use runs::*;
 pub use testing::*;
 

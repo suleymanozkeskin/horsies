@@ -173,15 +173,15 @@ describe("web UI under database failure", () => {
 
         const runsResp = await webUi.handle({
           method: "GET",
-          path: "/api/runs?list=TASK_RUNS",
+          path: "/api/runs?list=OPEN_TASK_RUNS",
           headers: new Map(),
           body: new Uint8Array(),
         });
 
         const runsBody = decoder.decode(runsResp.body);
 
-        assert.equal(runsResp.status, 503, `/api/runs?list=TASK_RUNS during cut returned ${runsResp.status}: ${runsBody}`);
-        assert.ok(runsBody.includes("DATABASE_UNAVAILABLE"), `/api/runs?list=TASK_RUNS missing DATABASE_UNAVAILABLE: ${runsBody}`);
+        assert.equal(runsResp.status, 503, `/api/runs?list=OPEN_TASK_RUNS during cut returned ${runsResp.status}: ${runsBody}`);
+        assert.ok(runsBody.includes("DATABASE_UNAVAILABLE"), `/api/runs?list=OPEN_TASK_RUNS missing DATABASE_UNAVAILABLE: ${runsBody}`);
 
         const writeResp = await webUi.handle({
           method: "POST",

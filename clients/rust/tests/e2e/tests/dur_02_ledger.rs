@@ -809,17 +809,8 @@ async fn scenario(mode: Mode) {
     }
 
     // The run that the committed transaction of post_entry started: exactly one, completed.
-    let reconcile_runs: Vec<RunSummary> = match app
-        .ops()
-        .list_runs(
-            RunFilter::workflow_runs().definition(program::reconcile_definition()),
-            PageRequest::first(PAGE_SIZE),
-        )
-        .await
-    {
-        Ok(page) => page.items,
-        Err(reason) => panic!("list the reconcile runs: {reason}"),
-    };
+    let reconcile_runs: Vec<RunSummary> =
+        invariants::every_workflow_run(&app, program::reconcile_definition()).await;
     assert_eq!(reconcile_runs.len(), 1, "{reconcile_runs:?}");
     let reconcile_id = match &reconcile_runs[0] {
         RunSummary::Workflow(row) => row.run.clone(),
@@ -1313,17 +1304,8 @@ async fn tx_start_repro() {
         Ok(posted) => assert_eq!(posted.entry, "COMPLETED EntryPosted", "{posted:?}"),
         Err(failure) => panic!("post_ledger end: {failure}"),
     }
-    let reconciles: Vec<RunSummary> = match app
-        .ops()
-        .list_runs(
-            RunFilter::workflow_runs().definition(program::reconcile_definition()),
-            PageRequest::first(PAGE_SIZE),
-        )
-        .await
-    {
-        Ok(page) => page.items,
-        Err(reason) => panic!("list the reconcile runs: {reason}"),
-    };
+    let reconciles: Vec<RunSummary> =
+        invariants::every_workflow_run(&app, program::reconcile_definition()).await;
     assert_eq!(reconciles.len(), 1, "reconcile runs: {reconciles:?}");
     app.close().await;
     scenario.finish().expect("no child process leaked");

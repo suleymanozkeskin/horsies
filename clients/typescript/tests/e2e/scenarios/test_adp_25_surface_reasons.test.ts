@@ -13,6 +13,7 @@ import { Client } from "pg";
 import * as H from "../../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 
+import { CLOSED_PORT_GIVE_UP } from "../../support/give_up_bounds.ts";
 import { neutral } from "../../support/neutral_outcomes.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 import * as helpers from "./helpers.ts";
@@ -1274,7 +1275,9 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
       await invariants.checkNoStuckRun(app);
     });
 
-    const unreachable = harness.producer(prog.definitions, "postgresql://postgres@127.0.0.1:1/surface_unreachable");
+    const unreachable = harness.producer(prog.definitions, "postgresql://postgres@127.0.0.1:1/surface_unreachable", {
+      giveUpAfter: CLOSED_PORT_GIVE_UP,
+    });
 
     try {
       const checked = await unreachable.ops.checkLive();
@@ -1501,7 +1504,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
 
         assert.deepEqual(statusFacts(pausedState.state), ["PAUSED", "OPERATOR"], JSON.stringify(pausedState));
         assert.deepEqual([...pausedState.allowedCommands].sort(), ["CANCEL", "FAIL", "MOVE_TO_VERSION", "RESUME"]);
-        const rows = await listRunRows(app, H.RunFilter.workflowRuns({ workflow: prog.waitGo }));
+        const rows = await listRunRows(app, H.RunFilter.openWorkflowRuns({ workflow: prog.waitGo }));
         const pausedRows = rows.filter((row) => invariants.isSameId(row.run, pausedRun.id));
 
         assert.equal(pausedRows.length, 1, JSON.stringify(pausedRows));
@@ -1561,7 +1564,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const failedEnd = await app.wait(failedTask.run, { maxWait: BOUND });
 
         mustBe(failedEnd, "NOT_COMPLETED");
-        const taskRows = await listRunRows(app, H.RunFilter.taskRuns({ task: prog.raiseTask }));
+        const taskRows = await listRunRows(app, H.RunFilter.endedTaskRuns({ task: prog.raiseTask }));
         const failedRows = taskRows.filter((row) => invariants.isSameId(row.run, failedTask.run.id));
 
         assert.equal(failedRows.length, 1, JSON.stringify(failedRows));
@@ -1657,7 +1660,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const graphState = await workflowState(app, graphRun);
 
         assert.equal(graphState.form, "GRAPH", JSON.stringify(graphState));
-        const graphRows = await listRunRows(app, H.RunFilter.workflowRuns({ workflow: prog.graph }));
+        const graphRows = await listRunRows(app, H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: prog.graph }));
         const graphSummary = graphRows.filter((row) => invariants.isSameId(row.run, graphRun.id));
 
         assert.equal(graphSummary.length, 1, JSON.stringify(graphSummary));
@@ -1987,11 +1990,13 @@ test("surface_02_call_name_enum_and_live_subject_calls", async () => {
       assert.equal(served.error.subject.call, "SERVE", JSON.stringify(served));
     });
 
-    const unreachable = harness.producer(prog.definitions, "postgresql://postgres@127.0.0.1:1/surface_call_names");
+    const unreachable = harness.producer(prog.definitions, "postgresql://postgres@127.0.0.1:1/surface_call_names", {
+      giveUpAfter: CLOSED_PORT_GIVE_UP,
+    });
 
     try {
       called(await unreachable.feed.currentPosition(), "FEED_POSITION");
-      called(await unreachable.ops.listRuns(H.RunFilter.taskRuns(), { pageSize: 10 }), "LIST_RUNS");
+      called(await unreachable.ops.listRuns(H.RunFilter.openTaskRuns(), { pageSize: 10 }), "LIST_RUNS");
       called(await unreachable.ops.health(), "HEALTH");
       called(await unreachable.ops.databaseTime(), "DATABASE_TIME");
     } finally {

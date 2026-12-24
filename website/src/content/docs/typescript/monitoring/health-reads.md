@@ -119,7 +119,7 @@ try {
     throw new Error(`queue not read: ${queue.reason.code}`);
   }
 
-  const page = await app.ops.listRuns(RunFilter.taskRuns({ task: buildReport }), { pageSize: 50 });
+  const page = await app.ops.listRuns(RunFilter.openTaskRuns({ task: buildReport }), { pageSize: 50 });
   if (page.kind === "FOUND") {
     const codes = page.value.items.map((item) => item.state.text);
     console.log(`open build_report runs: ${page.value.items.length} (${codes.join(", ")})`);
@@ -212,23 +212,26 @@ first run: COMPLETED
 
 ## `app.ops.listRuns`
 
-`pageSize` is 1 to 1,000. A page has `items`, `nextPage` (absent on the last page), `position` (the feed position of the snapshot) and `scanLimitReached`. Pass `nextPage` as `after` for the next page. Go on until `nextPage` is absent: a bounded scan can give a short or an empty page with `nextPage` set (`scanLimitReached`). A cursor of one list is refused by another list.
+`pageSize` is 1 to 1,000. A page has `items`, `nextPage` (absent on the last page) and `position` (the feed position of the snapshot). Pass `nextPage` as `after` for the next page. Go on until `nextPage` is absent. A cursor of one list is refused by another list.
 
 `RunFilter` names the list. Each constructor takes one options object.
 
 | Filter | Lists |
 |--------|-------|
-| `RunFilter.taskRuns({ task, state, before })` or `({ task, end, before })` | Open task runs, or the ones that ended not completed. `state` and `end` exclude each other. |
-| `RunFilter.notCompletedTaskRuns({ task, before })` | Task runs that ended `FAILED`, `CANCELLED` or `DEADLINE_PASSED`. |
-| `RunFilter.liveTaskRuns({ task })` | Task runs that a worker holds: `CLAIMED`, `RUNNING` and `CANCELLING`. From a bounded scan. |
-| `RunFilter.workflowRuns({ workflow, state, before })` or `({ workflow, end, before })` | Workflow runs of a graph or a durable function. `state` and `end` exclude each other. |
-| `RunFilter.notCompletedWorkflowRuns({ workflow, before })` | Workflow runs that ended not completed. |
-| `RunFilter.quarantined({ workflow, reasons, before })` | Quarantined workflow runs. |
+| `RunFilter.openTaskRuns({ task, states, before })` | The task runs that did not end, the runs of steps included. `states` is a list of `"WAITING"`, `"WAITS_FOR_WORKFLOW_RUN"`, `"CLAIMED"`, `"RUNNING"` and `"CANCELLING"`. |
+| `RunFilter.endedTaskRuns({ task, ends, before })` | The task runs that ended. The runs of steps are left out: `stepsOf` lists them. |
+| `RunFilter.openWorkflowRuns({ workflow, states, before })` | The workflow runs that did not end and are not quarantined, child runs included. `states` is a list of `"ACTIVE"`, `"PAUSED"` and `"ENDING"`. |
+| `RunFilter.endedWorkflowRuns({ children, workflow, ends, before })` | The workflow runs that ended. `children` is needed: `"INCLUDED"` or `"LEFT_OUT"`. |
+| `RunFilter.quarantinedWorkflowRuns({ workflow, reasons, before })` | The quarantined workflow runs, also the ones that were paused or ending, child runs included. |
 | `RunFilter.childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)` | The children, the steps and the reruns of a run. |
 
-`task` and `workflow` take a definition or a name. A workflow definition lists the runs of its version. A name lists the runs of every version. `before` bounds the list by the time of the record.
+`task` and `workflow` take a definition or a name. A workflow definition lists the runs of its version. A name lists the runs of every version.
 
-`RunFilter.taskRuns` lists no completed run. Read the completed task runs from the event feed.
+An option that you leave out is every state, end or reason. An empty list does not type-check. `NOT_COMPLETED_ENDS` holds the three ends of a run that did not complete: `"FAILED"`, `"CANCELLED"` and `"DEADLINE_PASSED"`.
+
+`before` holds only runs whose time is before it: the time of the id of an open run, the end of an ended run, and the start of the quarantine of a quarantined run. The lists of open runs come newest first, the lists of ended runs with the last end first.
+
+No filter lists the open and the ended runs together. To see both, read the open list first and the ended list after it: a run that ends in between is in both lists, and none is missed. To follow every change, read the event feed.
 
 A row holds the id of its run and its `form`. Make the ref from both, and act on it: no read for each run is needed.
 
@@ -236,7 +239,7 @@ A row holds the id of its run and its `form`. Make the ref from both, and act on
 import { DurableRunRef, GraphRunRef, Horsies, RunFilter } from "horsies";
 
 export async function pauseListed(app: Horsies, workflow: string): Promise<void> {
-  const listed = await app.ops.listRuns(RunFilter.workflowRuns({ workflow }), { pageSize: 100 });
+  const listed = await app.ops.listRuns(RunFilter.openWorkflowRuns({ workflow }), { pageSize: 100 });
   if (listed.kind !== "FOUND") throw new Error(`list not read: ${listed.reason.code}`);
 
   for (const row of listed.value.items) {

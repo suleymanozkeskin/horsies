@@ -1998,15 +1998,14 @@ pub struct HistoryRow {
 }
 
 /// A page of a run list. `position`: the feed position of the page's snapshot (one per page, not per row); read the
-/// feed from it after the list and no event is missed. `scan_limit_reached`: true on `live_task_runs` when a page
-/// reached the bounded scan limit (10,000 entries); `items` may be empty while `next_page` is `Some`.
+/// feed from it after the list and no event is missed. `next_page` is `None` on the
+/// last page.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunPage {
     pub items: Vec<RunSummary>,
     pub next_page: Option<PageCursor>,
     pub position: FeedPosition,
-    pub scan_limit_reached: bool,
 }
 
 /// One chunk of live output. `number` is 1-based within its attempt.

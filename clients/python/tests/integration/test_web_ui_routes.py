@@ -131,8 +131,13 @@ class Web:
         return status, json_object(answer)
 
 
-async def _web(db_url: str, *, allow_commands: bool) -> tuple[horsies.AsyncHorsies, Web]:
-    created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url))
+async def _web(
+    db_url: str,
+    *,
+    allow_commands: bool,
+    give_up_after: timedelta | None = None,
+) -> tuple[horsies.AsyncHorsies, Web]:
+    created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url), give_up_after=give_up_after)
     assert isinstance(created, horsies.Ok), created
     return created.value, Web(created.value.ops.web_ui(allow_commands=allow_commands))
 

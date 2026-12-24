@@ -420,7 +420,8 @@ impl OutcomeWriter {
                     task.retention_class_id,
                     Some(result_bytes),
                 )
-                .with_codec_root(Some(task.tree_root));
+                .with_codec_root(Some(task.tree_root))
+                .with_key(task.key);
                 self.submit_item(task, item, true).await
             }
             ReadEnd::Failed {
@@ -459,7 +460,8 @@ impl OutcomeWriter {
                     error_data,
                     retry,
                 )
-                .with_codec_root(Some(task.tree_root));
+                .with_codec_root(Some(task.tree_root))
+                .with_key(task.key);
                 self.submit_item(task, item, false).await
             }
         }
@@ -801,6 +803,7 @@ mod unit_tests {
         ClaimedTask {
             task_id: Uuid::new_v4(),
             tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::new_v4()),
+            key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: Uuid::new_v4(),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_name: "demo.task".to_owned(),

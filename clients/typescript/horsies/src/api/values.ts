@@ -106,7 +106,10 @@ export type Schedule = T.Schedule;
  * from the definitions that name them. */
 export type Definitions = T.Definitions;
 
-/** Which runs a list holds. A filter with `before` holds only runs recorded before that time. */
+/** The filter of `ops.listRuns`: one list for each question. A `task` or a `workflow` is a definition or a registered
+ * name. A workflow definition names one version, and a name names every version. States, ends or reasons that are absent
+ * are every one; an empty list does not type-check. `before` holds only runs whose time is before that time: the time of
+ * the id of an open run, the end of an ended run, and the start of the quarantine of a quarantined run. */
 export type RunFilter = T.RunFilter;
 
 /** The app (async only). Every call names its target first. A call of the app inside a worker child process is a
@@ -162,6 +165,7 @@ import { QuorumOf as engine_QuorumOf } from "../engine/graph.ts";
 import { outcomesOf as engine_outcomesOf } from "../engine/graph.ts";
 import { valuesOf as engine_valuesOf } from "../engine/graph.ts";
 import { check as engine_check } from "../engine/app.ts";
+import { NOT_COMPLETED_ENDS as engine_NOT_COMPLETED_ENDS } from "../engine/subsurfaces.ts";
 import { RunFilter as engine_RunFilter } from "../engine/subsurfaces.ts";
 import { Horsies as engine_Horsies } from "../engine/app.ts";
 import { TestRuntime as engine_TestRuntime } from "../engine/test_runtime.ts";
@@ -267,6 +271,9 @@ export const valuesOf: T.valuesOfApi = engine_valuesOf;
 export function check(definitions: T.Definitions): ReturnType<T.checkApi> {
   return engine_check(definitions);
 }
+
+/** The ends of a run that did not complete: `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. */
+export const NOT_COMPLETED_ENDS: readonly ["FAILED", "CANCELLED", "DEADLINE_PASSED"] = engine_NOT_COMPLETED_ENDS;
 
 export const RunFilter: T.RunFilterApi = engine_RunFilter;
 export const Horsies: T.HorsiesApi = engine_Horsies;

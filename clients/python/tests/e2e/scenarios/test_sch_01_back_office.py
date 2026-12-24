@@ -153,15 +153,17 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         await pass_database_time(app, timedelta(seconds=2), 'the schedules stopped')
 
         async def runs_ended() -> bool | None:
-            for state in (horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING):
-                found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(state=state), page_size=inv.PAGE_SIZE)
-                # guarantee: D20p
-                assert isinstance(found, horsies.Found), found
-                if found.value.items:
-                    return None
-            live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=inv.PAGE_SIZE)
+            not_stopped = horsies.RunFilter.open_workflow_runs(
+                states=frozenset({horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING})
+            )
+            found = await app.ops.list_runs(not_stopped, page_size=inv.PAGE_SIZE)
+            # guarantee: D20p
+            assert isinstance(found, horsies.Found), found
+            if found.value.items:
+                return None
+            live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=inv.PAGE_SIZE)
             waiting = await app.ops.list_runs(
-                horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=inv.PAGE_SIZE
+                horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=inv.PAGE_SIZE
             )
             # guarantee: R27p
             assert isinstance(live, horsies.Found) and isinstance(waiting, horsies.Found)
@@ -198,11 +200,10 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         ended_quota_map = {f.run.to_text(): f.run for f in fired['quota']} | {held.run.id.to_text(): held.run.id}
         ended_quota_runs = set(ended_quota_map)
         assert applied['report'] == ended_quota_runs, (applied['report'], ended_quota_runs)
-        hooks = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.quota_report), page_size=inv.PAGE_SIZE)
-        assert isinstance(hooks, horsies.Found), hooks
-        assert len(hooks.value.items) == len(ended_quota_runs), (len(hooks.value.items), len(ended_quota_runs))
+        hooks = await inv.every_workflow_run(app, prog.quota_report)
+        assert len(hooks) == len(ended_quota_runs), (len(hooks), len(ended_quota_runs))
         origins = set()
-        for item in hooks.value.items:
+        for item in hooks:
             assert isinstance(item.run, horsies.WorkflowRunId), item
             ref = prog.quota_report.ref(item.run)
             state = await app.state(ref)

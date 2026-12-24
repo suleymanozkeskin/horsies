@@ -152,7 +152,7 @@ export async function runStates(app: H.Horsies, state: OpenTaskState): Promise<s
   let after: H.PageCursor | undefined;
 
   for (let page = 0; page < invariants.PAGE_BOUND; page += 1) {
-    const found = await app.ops.listRuns(H.RunFilter.taskRuns({ state }), {
+    const found = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: [state] }), {
       pageSize: invariants.PAGE_SIZE,
       ...(after === undefined ? {} : { after }),
     });

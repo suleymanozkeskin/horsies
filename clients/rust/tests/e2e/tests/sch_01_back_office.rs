@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use horsies::{
     Client, CommandOutcome, Fire, FireRefusalCode, HorsiesError, LimitKey, LimitRole, Origin,
     PageRequest, Reason, ReasonCode, RunFilter, RunId, RunSummary, StartOutcome, StartReason,
-    TaskRunStateCode, WaitAnswer, WorkflowRef, WorkflowRunId, WorkflowRunStateCode,
+    TaskRunStateCode, WaitAnswer, WorkflowRef, WorkflowRunId,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::invariants;
@@ -349,23 +349,28 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
 
     wait_until(
         async || {
-            for state in [WorkflowRunStateCode::Active, WorkflowRunStateCode::Ending] {
-                let found = app
-                    .ops()
-                    .list_runs(
-                        RunFilter::workflow_runs().workflow_state(state),
-                        PageRequest::first(invariants::PAGE_SIZE),
-                    )
-                    .await
-                    .expect("workflow runs");
-                if !found.items.is_empty() {
-                    return None;
-                }
+            let found = app
+                .ops()
+                .list_runs(
+                    RunFilter::open_workflow_runs().states(&[
+                        horsies::OpenWorkflowRunState::Active,
+                        horsies::OpenWorkflowRunState::Ending,
+                    ]),
+                    PageRequest::first(invariants::PAGE_SIZE),
+                )
+                .await
+                .expect("workflow runs");
+            if !found.items.is_empty() {
+                return None;
             }
             let live = app
                 .ops()
                 .list_runs(
-                    RunFilter::live_task_runs(),
+                    RunFilter::open_task_runs().states(&[
+                        horsies::TaskRunOpenCode::Claimed,
+                        horsies::TaskRunOpenCode::Running,
+                        horsies::TaskRunOpenCode::Cancelling,
+                    ]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await
@@ -373,7 +378,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
             let waiting = app
                 .ops()
                 .list_runs(
-                    RunFilter::task_runs().task_state(TaskRunStateCode::Waiting),
+                    RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Waiting]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await
@@ -452,21 +457,14 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
         applied["report"], ended_quota_runs,
         "the report effects of the quota runs"
     );
-    let hooks = app
-        .ops()
-        .list_runs(
-            RunFilter::workflow_runs().definition(program::quota_report_definition()),
-            PageRequest::first(invariants::PAGE_SIZE),
-        )
-        .await
-        .expect("the quota_report runs");
+    let hooks = invariants::every_workflow_run(&app, program::quota_report_definition()).await;
     assert_eq!(
-        hooks.items.len(),
+        hooks.len(),
         ended_quota_runs.len(),
         "the hook runs of the quota runs"
     );
     let mut origins: BTreeSet<String> = BTreeSet::new();
-    for item in &hooks.items {
+    for item in &hooks {
         let run_id = match RunSummary::run(item) {
             RunId::Workflow(id) => id,
             RunId::Task(id) => panic!("a hook run of a task: {id}"),

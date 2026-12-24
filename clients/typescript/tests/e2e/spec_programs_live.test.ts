@@ -612,7 +612,7 @@ export function buildApp() {
 
           assert.equal(dbTime.kind, "FOUND");
 
-          const page = await client.ops.listRuns(RunFilter.quarantined({ workflow: "repairable_workflow", before: dbTime.value }), {
+          const page = await client.ops.listRuns(RunFilter.quarantinedWorkflowRuns({ workflow: "repairable_workflow", before: dbTime.value }), {
             pageSize: 20,
           });
 
