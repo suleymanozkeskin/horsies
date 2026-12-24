@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,10 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::history_reads::read_task_run_input;
 use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::{
+    CodeScheduleDeclaration, RegistrationError, RetentionKind, ScheduleTargetSpec,
+};
 use crate::core::config::{DailySchedule, HourlySchedule, IntervalSchedule};
 use crate::core::history::commands::{CloseOptions, CoverageOptions};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -150,47 +155,31 @@ async fn a_schedule_write_with_no_cluster_settings_row_is_refused() {
 }
 
 #[tokio::test]
-async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
+async fn code_owned_registration_digest_update_ownership_rules_and_pause_resume() {
     let fx = TaskSendFixture::new().await;
 
-    // 1. Sync two code-owned schedules.
-    let s1 = CodeScheduleInput {
-        name: "code.alpha".to_owned(),
-        pattern: interval_pattern(60),
-        timezone: "UTC".to_owned(),
-        target: ScheduleTarget::Task {
+    // 1. Register two code-owned schedules.
+    let s1 = CodeScheduleDeclaration {
+        catch_up: 5,
+        input: br#"{"k":"alpha"}"#.to_vec(),
+        target: ScheduleTargetSpec::Task {
             task_name: "plain_task".to_owned(),
             priority: Some(25),
-            deadline_after: Some(
-                crate::broker::schedules::ScheduleDeadline::new(Duration::from_secs(120))
-                    .expect("a deadline in whole microseconds"),
-            ),
+            deadline_after: Some(Duration::from_secs(120)),
+            retention: RetentionKind::Period { days: 14 },
         },
-        plain_input: br#"{"k":"alpha"}"#.to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 5,
+        ..CodeScheduleDeclaration::test_of_task("code.alpha", "plain_task", interval_pattern(60))
     };
-    let s2 = CodeScheduleInput {
-        name: "code.beta".to_owned(),
-        pattern: interval_pattern(300),
-        timezone: "UTC".to_owned(),
-        target: task_target("plain_task"),
-        plain_input: br#"{"k":"beta"}"#.to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
+    let s2 = CodeScheduleDeclaration {
+        input: br#"{"k":"beta"}"#.to_vec(),
+        ..CodeScheduleDeclaration::test_of_task("code.beta", "plain_task", interval_pattern(300))
     };
 
-    let sync1 = sync_code_schedules(
-        &fx.core,
-        StatementLog::Off,
-        "test-set",
-        &[s1.clone(), s2.clone()],
-        None,
-    )
-    .await
-    .expect("initial code sync succeeds");
-    assert_eq!(sync1.upserted.len(), 2);
-    assert!(sync1.removed.is_empty());
+    let both = vec![s1.clone(), s2];
+    let ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, both.clone())
+        .await
+        .expect("the first registration succeeds");
+    assert_eq!(ids.len(), 2);
 
     let rec_a1 = get_schedule(&fx.core, StatementLog::Off, "code.alpha")
         .await
@@ -307,33 +296,26 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
         "AlreadyInTargetState must write no operator command row"
     );
 
-    // 4. Advance clock 30s and re-sync with UNCHANGED pattern/tz: next_fire_at and pause state preserved.
+    // 4. Advance clock 30s and register again with UNCHANGED pattern/tz: next_fire_at and pause state preserved.
     fx.advance_clock(Duration::from_secs(30)).await;
-    let sync2 = sync_code_schedules(
-        &fx.core,
-        StatementLog::Off,
-        "test-set",
-        &[s1.clone(), s2.clone()],
-        None,
-    )
-    .await
-    .expect("re-sync unchanged");
-    assert!(sync2.removed.is_empty());
+    let again = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, both)
+        .await
+        .expect("register the same schedules again");
+    assert_eq!(again, ids);
     let rec_a2 = get_schedule(&fx.core, StatementLog::Off, "code.alpha")
         .await
         .unwrap();
     assert_eq!(rec_a2.next_fire_at, rec_a1.next_fire_at);
     assert_eq!(rec_a2.firing_state, ScheduleFiringState::Paused);
 
-    // 5. Re-sync with CHANGED pattern on code.alpha and OMITTING code.beta:
+    // 5. Register with CHANGED pattern on code.alpha and OMITTING code.beta:
     //    - code.alpha recalculates next_fire_at while staying paused
     //    - code.beta is removed, keeping horsies_schedule_names so get_schedule returns ScheduleWasRemoved
-    let mut s1_changed = s1.clone();
+    let mut s1_changed = s1;
     s1_changed.pattern = interval_pattern(120);
-    let sync3 = sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[s1_changed], None)
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![s1_changed])
         .await
-        .expect("re-sync changed + omit beta");
-    assert_eq!(sync3.removed, vec!["code.beta".to_owned()]);
+        .expect("register a changed alpha and no beta");
 
     let rec_a3 = get_schedule(&fx.core, StatementLog::Off, "code.alpha")
         .await
@@ -362,7 +344,7 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
     .expect("resume code schedule succeeds");
     assert!(matches!(resumed, ResumeScheduleOutcome::Applied { .. }));
 
-    // 6. Create a data schedule, then attempt sync_code_schedules claiming the same name -> ScheduleNameOwnedByData.
+    // 6. Create a data schedule, then register a code schedule of the same name -> ScheduleNameOwnedByData.
     let create_cmd = fx.mint_id_at_db_now().await;
     create_data_schedule(
         &fx.core,
@@ -383,27 +365,15 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
     .await
     .expect("create data.owned");
 
-    let clash = sync_code_schedules(
-        &fx.core,
-        StatementLog::Off,
-        "test-set",
-        &[CodeScheduleInput {
-            name: "data.owned".to_owned(),
-            pattern: interval_pattern(60),
-            timezone: "UTC".to_owned(),
-            target: task_target("plain_task"),
-            plain_input: b"{}".to_vec(),
-            retention_class_id: fx.period_14d_class,
-            catch_up: 1,
-        }],
-        None,
-    )
-    .await
-    .expect_err("code sync must refuse data-owned name");
-    assert!(matches!(
-        clash,
-        ScheduleError::ScheduleNameOwnedByData { .. }
-    ));
+    let of_the_same_name =
+        CodeScheduleDeclaration::test_of_task("data.owned", "plain_task", interval_pattern(60));
+    let clash = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![of_the_same_name])
+        .await
+        .expect_err("a registration must refuse a data-owned name");
+    assert!(
+        matches!(&clash, RegistrationError::ScheduleNameOwnedByData { name } if name == "data.owned"),
+        "{clash:?}"
+    );
 }
 
 #[tokio::test]

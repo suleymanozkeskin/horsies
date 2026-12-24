@@ -1,12 +1,6 @@
 //! 0.9.0 schedule management, firing, manual slot firing, and fire history reads.
 //!
 //! Covers:
-//! - Code-owned schedule synchronization (`owner = 1`, [`sync_code_schedules`]):
-//!   upserts declared schedules under the exclusive registry-order advisory lock
-//!   (`LOCK_NS_REGISTRY_ORDER`) + ascending `horsies_schedule_state` row locks,
-//!   recalculates `next_fire_at` only when `config_hash` changes, removes unlisted
-//!   code-owned schedules while preserving `horsies_schedule_names` rows, and
-//!   refuses names owned by data (`ScheduleNameOwnedByData`).
 //! - Data-owned schedule CRUD (`owner = 2`, [`create_data_schedule`],
 //!   [`update_data_schedule`], [`remove_data_schedule`]) with
 //!   `horsies_operator_commands` idempotency (kinds `20`, `7`, `8`), enforcing
@@ -30,7 +24,6 @@
 //!   reads the fired task runs and root workflow runs of both run families
 //!   with leaf-named, `SAVEPOINT`-guarded (`42P01`-safe) queries (`fire_list`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -469,29 +462,6 @@ pub enum ScheduleTarget {
 // ---------------------------------------------------------------------------
 // Requests, records, cursors, and outcomes
 // ---------------------------------------------------------------------------
-
-/// One code-owned schedule declaration supplied to [`sync_code_schedules`].
-#[derive(Debug, Clone)]
-pub struct CodeScheduleInput {
-    pub name: String,
-    pub pattern: SchedulePattern,
-    pub timezone: String,
-    pub target: ScheduleTarget,
-    /// Plain canonical input bytes (before [`ValueCodec`] wrapping).
-    pub plain_input: Vec<u8>,
-    pub retention_class_id: i16,
-    /// Maximum newest missed slots fired per catch-up (`>= 1`, no upper cap).
-    pub catch_up: i32,
-}
-
-/// Summary returned by [`sync_code_schedules`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncCodeSchedulesOutcome {
-    /// Declared code-owned schedules persisted as `(name, schedule_name_id)`.
-    pub upserted: Vec<(String, i32)>,
-    /// Previously code-owned schedule names removed because they were absent from the list.
-    pub removed: Vec<String>,
-}
 
 /// Request to create a data-owned schedule (operator command kind `20`).
 #[derive(Debug, Clone)]
@@ -962,9 +932,6 @@ pub enum ScheduleError {
     #[error("schedule name {name:?} must be 1..={DEFINITION_NAME_MAX_BYTES} UTF-8 bytes")]
     InvalidScheduleName { name: String },
 
-    #[error("duplicate schedule name {name:?} in code-owned schedule sync list")]
-    DuplicateScheduleName { name: String },
-
     #[error(
         "operator reason must be 1..={OPERATOR_REASON_MAXIMUM} UTF-8 bytes, got {actual_bytes}"
     )]
@@ -1002,12 +969,6 @@ pub enum ScheduleError {
 
     #[error("schedule {name:?} is owned by code and cannot be mutated or removed via data API")]
     ScheduleOwnedByCode { name: String },
-
-    #[error("schedule {name:?} is already owned by data and cannot be claimed by code sync")]
-    ScheduleNameOwnedByData { name: String },
-
-    #[error("schedule {name:?} belongs to the schedule set {owner_set:?}")]
-    ScheduleNameOwnedByOtherSet { name: String, owner_set: String },
 
     #[error("schedule name {name:?} is already taken (owner: {existing_owner:?})")]
     ScheduleNameTaken {
@@ -1161,24 +1122,15 @@ static ACQUIRE_REGISTRY_ORDER_LOCK: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-/// The time of the database and the stored value limit, for a create, a change
-/// and a sync of schedules. Each reads them after its wait for a lock, so the
-/// time is the time of the read and not the start of the transaction: the first
-/// fire time of a schedule is after the wait.
+/// The time of the database and the stored value limit, for a create and a
+/// change of a schedule. Each reads them after its wait for a lock, so the time
+/// is the time of the read and not the start of the transaction: the first fire
+/// time of a schedule is after the wait.
 static READ_CLOCK_AND_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "schedules_read_clock_and_value_limit",
     "SELECT \
          horsies.horsies_clock_timestamp() AS db_now, \
          (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) AS stored_value_limit",
-    &[],
-);
-
-static LOCK_ALL_SCHEDULE_STATES_ASC: TypedStatement = TypedStatement::new(
-    "schedules_lock_all_states_asc",
-    "SELECT schedule_name_id \
-     FROM horsies.horsies_schedule_state \
-     ORDER BY schedule_name_id ASC \
-     FOR UPDATE",
     &[],
 );
 
@@ -1208,7 +1160,7 @@ static INSERT_SCHEDULE_NAME: TypedStatement = TypedStatement::new(
 
 static LOOKUP_SCHEDULE_OWNER: TypedStatement = TypedStatement::new(
     "schedules_lookup_owner",
-    "SELECT owner, schedule_set FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+    "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
@@ -1230,53 +1182,6 @@ static CHECK_RETENTION_CLASS_FAMILY: TypedStatement = TypedStatement::new(
     "schedules_check_retention_class_family",
     "SELECT family FROM horsies.horsies_retention_classes WHERE retention_class_id = $1",
     &[ParameterType::Int2],
-);
-
-static UPSERT_CODE_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
-    "schedules_upsert_code_definition",
-    "INSERT INTO horsies.horsies_schedule_definitions ( \
-         schedule_name_id, command_id, request_digest, created_at, deadline_after, \
-         task_name_id, workflow_id, workflow_version, catch_up, priority, retention_class_id, \
-         owner, target_kind, input, pattern, time_zone, schedule_set \
-     ) VALUES ( \
-         $1, NULL, $2, $3, \
-         CASE WHEN $4::bigint IS NULL THEN NULL \
-              ELSE ($4::bigint * interval '1 microsecond') \
-         END, \
-         $5, $6, $7, $8, $9, $10, \
-         1::smallint, $11, $12, $13, $14, $15 \
-     ) \
-     ON CONFLICT (schedule_name_id) DO UPDATE SET \
-         request_digest = EXCLUDED.request_digest, \
-         deadline_after = EXCLUDED.deadline_after, \
-         task_name_id = EXCLUDED.task_name_id, \
-         workflow_id = EXCLUDED.workflow_id, \
-         workflow_version = EXCLUDED.workflow_version, \
-         catch_up = EXCLUDED.catch_up, \
-         priority = EXCLUDED.priority, \
-         retention_class_id = EXCLUDED.retention_class_id, \
-         target_kind = EXCLUDED.target_kind, \
-         input = EXCLUDED.input, \
-         pattern = EXCLUDED.pattern, \
-         time_zone = EXCLUDED.time_zone \
-     WHERE horsies_schedule_definitions.schedule_set = EXCLUDED.schedule_set",
-    &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Timestamptz,
-        ParameterType::Int8,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int2,
-        ParameterType::Int4,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Bytea,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Text,
-    ],
 );
 
 static INSERT_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
@@ -1367,12 +1272,6 @@ static INSERT_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
     ],
 );
 
-static READ_SCHEDULE_CONFIG_HASH: TypedStatement = TypedStatement::new(
-    "schedules_read_config_hash",
-    "SELECT config_hash FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
-    &[ParameterType::Int4],
-);
-
 static UPDATE_SCHEDULE_STATE_CONFIG_CHANGE: TypedStatement = TypedStatement::new(
     "schedules_update_state_config_change",
     "UPDATE horsies.horsies_schedule_state \
@@ -1384,25 +1283,6 @@ static UPDATE_SCHEDULE_STATE_CONFIG_CHANGE: TypedStatement = TypedStatement::new
         ParameterType::Bytea,
         ParameterType::Timestamptz,
     ],
-);
-
-static LIST_UNLISTED_CODE_SCHEDULES: TypedStatement = TypedStatement::new(
-    "schedules_list_unlisted_code",
-    "SELECT d.schedule_name_id, n.name \
-     FROM horsies.horsies_schedule_definitions d \
-     JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
-     WHERE d.schedule_set = $2 \
-       AND d.schedule_name_id <> ALL($1::int4[]) \
-     ORDER BY d.schedule_name_id ASC",
-    &[ParameterType::Int4Array, ParameterType::Text],
-);
-
-static DELETE_UNLISTED_CODE_DEFINITIONS: TypedStatement = TypedStatement::new(
-    "schedules_delete_unlisted_code_definitions",
-    "DELETE FROM horsies.horsies_schedule_definitions \
-     WHERE owner = 1 \
-       AND schedule_name_id = ANY($1::int4[])",
-    &[ParameterType::Int4Array],
 );
 
 static LOCK_SCHEDULE_STATE_FOR_UPDATE: TypedStatement = TypedStatement::new(
@@ -2500,331 +2380,7 @@ fn decode_schedule_record(
 }
 
 // ---------------------------------------------------------------------------
-// 1. Code-owned schedule synchronization
-// ---------------------------------------------------------------------------
-
-/// Synchronize the code-owned schedules (`owner = 1`) of the schedule set `schedule_set`.
-///
-/// Runs in one synchronous `READ COMMITTED` transaction:
-/// 1. Acquires `pg_advisory_xact_lock(LOCK_NS_REGISTRY_ORDER, 0)` first.
-/// 2. Locks existing `horsies_schedule_state` rows in ascending `schedule_name_id` order.
-/// 3. Upserts every listed schedule (`owner = 1`), refusing with
-///    [`ScheduleError::ScheduleNameOwnedByData`] if any listed name is owned by data, and with
-///    [`ScheduleError::ScheduleNameOwnedByOtherSet`] if another schedule set owns it.
-/// 4. Recalculates `next_fire_at` ONLY when `config_hash` changed or the
-///    schedule had no definition (preserving `firing_state`, pause facts, and
-///    `fire_count`).
-/// 5. Deletes the definitions of the set that the list does not name, while keeping
-///    `horsies_schedule_names` and `horsies_schedule_state` intact.
-pub(crate) async fn sync_code_schedules(
-    pool: &CorePool,
-    log: StatementLog,
-    schedule_set: &str,
-    schedules: &[CodeScheduleInput],
-    codec: Option<&dyn ValueCodec>,
-) -> Result<SyncCodeSchedulesOutcome, ScheduleError> {
-    validate_schedule_name(schedule_set)?;
-    let mut seen_names: BTreeSet<&str> = BTreeSet::new();
-    let mut prepared: BTreeMap<String, PreparedScheduleDef> = BTreeMap::new();
-    for item in schedules {
-        validate_schedule_name(&item.name)?;
-        if !seen_names.insert(item.name.as_str()) {
-            return Err(ScheduleError::DuplicateScheduleName {
-                name: item.name.clone(),
-            });
-        }
-        let prep = prepare_schedule_definition(
-            &item.name,
-            &item.pattern,
-            &item.timezone,
-            &item.target,
-            &item.plain_input,
-            item.retention_class_id,
-            item.catch_up,
-            codec,
-        )?;
-        prepared.insert(item.name.clone(), prep);
-    }
-
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCHEDULE_CHECKOUT_TAG, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let res = sync_code_schedules_in_tx(&mut tx, log, schedule_set, &prepared, deadline).await;
-    match res {
-        Ok(outcome) => {
-            commit_or_outcome_unknown(tx, deadline).await?;
-            Ok(outcome)
-        }
-        Err(err) => {
-            let _ = roll_back(tx, deadline).await;
-            Err(err)
-        }
-    }
-}
-
-async fn sync_code_schedules_in_tx(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    schedule_set: &str,
-    prepared: &BTreeMap<String, PreparedScheduleDef>,
-    deadline: WorkDeadline,
-) -> Result<SyncCodeSchedulesOutcome, ScheduleError> {
-    let _ = query_in(
-        tx,
-        log,
-        &ACQUIRE_REGISTRY_ORDER_LOCK
-            .bind()
-            .value(&LOCK_NS_REGISTRY_ORDER)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-
-    // Lock existing schedule state rows in ascending schedule_name_id order before writes.
-    let _ = query_in(
-        tx,
-        log,
-        &LOCK_ALL_SCHEDULE_STATES_ASC.bind().finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-
-    let clock_rows = query_in(
-        tx,
-        log,
-        &READ_CLOCK_AND_VALUE_LIMIT.bind().finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    let clock_row = one_row(clock_rows, &READ_CLOCK_AND_VALUE_LIMIT).map_err(BrokerError::from)?;
-    let db_now: DateTime<Utc> =
-        column(&clock_row, &READ_CLOCK_AND_VALUE_LIMIT, "db_now").map_err(BrokerError::from)?;
-    let stored_value_limit: Option<i64> = column(
-        &clock_row,
-        &READ_CLOCK_AND_VALUE_LIMIT,
-        "stored_value_limit",
-    )
-    .map_err(BrokerError::from)?;
-
-    let mut upserted = Vec::with_capacity(prepared.len());
-    let mut listed_ids: Vec<i32> = Vec::with_capacity(prepared.len());
-
-    for def in prepared.values() {
-        check_cluster_value_limit(def.encoded_input.len(), stored_value_limit)?;
-        let (target_kind, task_name_id, workflow_id, workflow_version) =
-            resolve_target_and_class_in_tx(tx, log, &def.target, def.retention_class_id, deadline)
-                .await?;
-
-        let name_rows = query_in(
-            tx,
-            log,
-            &LOOKUP_SCHEDULE_NAME.bind().value(&def.name).finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        let schedule_name_id = match first_row(name_rows) {
-            Some(row) => column(&row, &LOOKUP_SCHEDULE_NAME, "schedule_name_id")
-                .map_err(BrokerError::from)?,
-            None => {
-                let id_rows = query_in(tx, log, &NEXT_SCHEDULE_NAME_ID.bind().finish(), deadline)
-                    .await
-                    .map_err(BrokerError::from)?;
-                let id_row = one_row(id_rows, &NEXT_SCHEDULE_NAME_ID).map_err(BrokerError::from)?;
-                let new_id: i32 = column(&id_row, &NEXT_SCHEDULE_NAME_ID, "next_id")
-                    .map_err(BrokerError::from)?;
-                let _ = execute_in(
-                    tx,
-                    log,
-                    &INSERT_SCHEDULE_NAME
-                        .bind()
-                        .value(&new_id)
-                        .value(&def.name)
-                        .finish(),
-                    deadline,
-                )
-                .await
-                .map_err(BrokerError::from)?;
-                new_id
-            }
-        };
-
-        let owner_rows = query_in(
-            tx,
-            log,
-            &LOOKUP_SCHEDULE_OWNER
-                .bind()
-                .value(&schedule_name_id)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        let stored_definition = first_row(owner_rows);
-        if let Some(owner_row) = &stored_definition {
-            let owner: i16 =
-                column(owner_row, &LOOKUP_SCHEDULE_OWNER, "owner").map_err(BrokerError::from)?;
-            if owner == SCHEDULE_OWNER_DATA {
-                return Err(ScheduleError::ScheduleNameOwnedByData {
-                    name: def.name.clone(),
-                });
-            }
-            let owner_set: Option<String> =
-                column(owner_row, &LOOKUP_SCHEDULE_OWNER, "schedule_set")
-                    .map_err(BrokerError::from)?;
-            if let Some(owner_set) = owner_set.filter(|set| set != schedule_set) {
-                return Err(ScheduleError::ScheduleNameOwnedByOtherSet {
-                    name: def.name.clone(),
-                    owner_set,
-                });
-            }
-        }
-
-        let _ = execute_in(
-            tx,
-            log,
-            &UPSERT_CODE_SCHEDULE_DEFINITION
-                .bind()
-                .value(&schedule_name_id)
-                .value(&def.request_digest)
-                .value(&db_now)
-                .value(&def.deadline_after_us)
-                .value(&task_name_id)
-                .value(&workflow_id)
-                .value(&workflow_version)
-                .value(&def.catch_up)
-                .value(&def.priority)
-                .value(&def.retention_class_id)
-                .value(&target_kind)
-                .value(&def.encoded_input)
-                .value(&def.pattern_text)
-                .value(&def.timezone)
-                .value(&schedule_set)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-
-        let computed_next_fire = initial_next_fire_at(&def.pattern, db_now, &def.timezone)
-            .map_err(|err| ScheduleError::InvalidTimezone {
-                timezone: def.timezone.clone(),
-                reason: err.to_string(),
-            })?
-            .ok_or_else(|| ScheduleError::NoComputableNextFire {
-                name: def.name.clone(),
-            })?;
-        let hash_bytes = def.config_hash.to_vec();
-
-        let state_rows = query_in(
-            tx,
-            log,
-            &READ_SCHEDULE_CONFIG_HASH
-                .bind()
-                .value(&schedule_name_id)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        match first_row(state_rows) {
-            None => {
-                let _ = execute_in(
-                    tx,
-                    log,
-                    &INSERT_SCHEDULE_STATE
-                        .bind()
-                        .value(&schedule_name_id)
-                        .value(&computed_next_fire)
-                        .value(&hash_bytes)
-                        .value(&db_now)
-                        .finish(),
-                    deadline,
-                )
-                .await
-                .map_err(BrokerError::from)?;
-            }
-            Some(row) => {
-                let stored_hash: Vec<u8> = column(&row, &READ_SCHEDULE_CONFIG_HASH, "config_hash")
-                    .map_err(BrokerError::from)?;
-                if stored_definition.is_none()
-                    || stored_hash.as_slice() != def.config_hash.as_slice()
-                {
-                    let _ = execute_in(
-                        tx,
-                        log,
-                        &UPDATE_SCHEDULE_STATE_CONFIG_CHANGE
-                            .bind()
-                            .value(&schedule_name_id)
-                            .value(&computed_next_fire)
-                            .value(&hash_bytes)
-                            .value(&db_now)
-                            .finish(),
-                        deadline,
-                    )
-                    .await
-                    .map_err(BrokerError::from)?;
-                }
-            }
-        }
-
-        upserted.push((def.name.clone(), schedule_name_id));
-        listed_ids.push(schedule_name_id);
-    }
-
-    // Remove the definitions of the set that the list does not name (keeping their
-    // horsies_schedule_names and horsies_schedule_state rows).
-    let unlisted_rows = query_in(
-        tx,
-        log,
-        &LIST_UNLISTED_CODE_SCHEDULES
-            .bind()
-            .value(&listed_ids)
-            .value(&schedule_set)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    let mut removed_ids = Vec::with_capacity(unlisted_rows.len());
-    let mut removed_names = Vec::with_capacity(unlisted_rows.len());
-    for row in &unlisted_rows {
-        let id: i32 = column(row, &LIST_UNLISTED_CODE_SCHEDULES, "schedule_name_id")
-            .map_err(BrokerError::from)?;
-        let name: String =
-            column(row, &LIST_UNLISTED_CODE_SCHEDULES, "name").map_err(BrokerError::from)?;
-        removed_ids.push(id);
-        removed_names.push(name);
-    }
-    if !removed_ids.is_empty() {
-        let _ = execute_in(
-            tx,
-            log,
-            &DELETE_UNLISTED_CODE_DEFINITIONS
-                .bind()
-                .value(&removed_ids)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-    }
-
-    Ok(SyncCodeSchedulesOutcome {
-        upserted,
-        removed: removed_names,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// 2. Data-owned schedule CRUD (create, update, remove)
+// 1. Data-owned schedule CRUD (create, update, remove)
 // ---------------------------------------------------------------------------
 
 /// Create a data-owned schedule (operator command kind `20`, `owner = 2`).
@@ -3537,7 +3093,7 @@ pub(crate) async fn remove_data_schedule(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Inline pause & resume (both code-owned and data-owned schedules)
+// 2. Inline pause & resume (both code-owned and data-owned schedules)
 // ---------------------------------------------------------------------------
 
 /// Refuses a command on a schedule that has a state row and no definition: a
@@ -3882,7 +3438,7 @@ pub(crate) async fn resume_schedule(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Reads: get_schedule & list_schedules
+// 3. Reads: get_schedule & list_schedules
 // ---------------------------------------------------------------------------
 
 /// Read one live schedule by name.
@@ -3985,7 +3541,7 @@ pub(crate) async fn list_schedules(
 }
 
 // ---------------------------------------------------------------------------
-// 5. Firing helpers (leaf-named fire_id probe, task fire preparation, refusals)
+// 4. Firing helpers (leaf-named fire_id probe, task fire preparation, refusals)
 // ---------------------------------------------------------------------------
 
 struct ExistingFireRun {
@@ -4459,7 +4015,7 @@ async fn record_refused_fire_in_tx(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Automatic firing: fire_schedule_slot
+// 5. Automatic firing: fire_schedule_slot
 // ---------------------------------------------------------------------------
 
 /// Where a fire transaction leaves the planned fire times of its schedule.
@@ -4995,7 +4551,7 @@ async fn fire_schedule_slot_in_tx_with_codec(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Manual slot firing: fire_schedule_now (fire_slot, kind 16, answer 3)
+// 6. Manual slot firing: fire_schedule_now (fire_slot, kind 16, answer 3)
 // ---------------------------------------------------------------------------
 
 /// Manually fire a specific slot `request.fire_time` of a live schedule

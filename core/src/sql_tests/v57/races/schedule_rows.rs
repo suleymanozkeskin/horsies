@@ -18,6 +18,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
@@ -26,12 +27,13 @@ use tokio_postgres::Client;
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, pid_in};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::{CodeScheduleDeclaration, RegistrationError};
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_slot, fire_schedule_slot_in_tx, get_schedule,
-    remove_data_schedule, sync_code_schedules, CodeScheduleInput, CreateDataScheduleOutcome,
-    CreateDataScheduleRequest, FireScheduleSlotOutcome, FireSlotOutcome, RemoveDataScheduleOutcome,
-    RemoveDataScheduleRequest, ScheduleError, ScheduleOwner, ScheduleTarget,
-    SyncCodeSchedulesOutcome,
+    remove_data_schedule, CreateDataScheduleOutcome, CreateDataScheduleRequest,
+    FireScheduleSlotOutcome, FireSlotOutcome, RemoveDataScheduleOutcome, RemoveDataScheduleRequest,
+    ScheduleError, ScheduleOwner, ScheduleTarget,
 };
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::db::IsolationLevel;
@@ -57,38 +59,52 @@ fn task_target() -> ScheduleTarget {
     }
 }
 
-fn code_schedule(fx: &TaskSendFixture, name: &str, every: Duration) -> CodeScheduleInput {
-    CodeScheduleInput {
-        name: name.to_owned(),
-        pattern: SchedulePattern::Interval(IntervalSchedule { every }),
-        timezone: "UTC".to_owned(),
-        target: task_target(),
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
-    }
+fn code_schedule(name: &str, every: Duration) -> CodeScheduleDeclaration {
+    let pattern = SchedulePattern::Interval(IntervalSchedule { every });
+    CodeScheduleDeclaration::test_of_task(name, "plain_task", pattern)
+}
+
+/// The schedule name ids of a registration, by name.
+type RegisteredSchedules = HashMap<String, i32>;
+
+async fn register_all(
+    fx: &TaskSendFixture,
+    listed: Vec<CodeScheduleDeclaration>,
+) -> Result<RegisteredSchedules, RegistrationError> {
+    declare_code_schedules(fx.pool.url(), fx.ids.worker_id, listed).await
 }
 
 /// Registers the code schedules `names` (each every [`EVERY`]).
 async fn register(
     fx: &TaskSendFixture,
     names: &[&str],
-) -> Result<SyncCodeSchedulesOutcome, ScheduleError> {
-    let listed: Vec<CodeScheduleInput> = names
-        .iter()
-        .map(|name| code_schedule(fx, name, EVERY))
-        .collect();
-    sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &listed, None).await
+) -> Result<RegisteredSchedules, RegistrationError> {
+    let listed = names.iter().map(|name| code_schedule(name, EVERY));
+    register_all(fx, listed.collect()).await
 }
 
 /// The schedule id of `name` in a registration's answer.
-fn id_of(registered: &SyncCodeSchedulesOutcome, name: &str) -> i32 {
-    registered
-        .upserted
-        .iter()
-        .find(|(listed, _)| listed == name)
-        .map(|(_, id)| *id)
-        .unwrap_or_else(|| panic!("{name} is not in {registered:?}"))
+fn id_of(registered: &RegisteredSchedules, name: &str) -> i32 {
+    match registered.get(name) {
+        Some(id) => *id,
+        None => panic!("{name} is not in {registered:?}"),
+    }
+}
+
+/// The names of the code schedules that have a definition.
+async fn defined_schedules(observer: &Client) -> Vec<String> {
+    observer
+        .query_one(
+            "SELECT ARRAY( \
+                 SELECT n.name FROM horsies.horsies_schedule_definitions d \
+                 JOIN horsies.horsies_schedule_names n USING (schedule_name_id) \
+                 WHERE d.owner = 1 ORDER BY n.name \
+             )",
+            &[],
+        )
+        .await
+        .expect("read the defined schedules")
+        .get(0)
 }
 
 async fn create_request(fx: &TaskSendFixture, name: &str) -> CreateDataScheduleRequest {
@@ -334,7 +350,7 @@ async fn a_registration_that_waits_for_a_create_of_the_same_name_is_refused_as_o
     assert!(
         matches!(
             registered,
-            Err(ScheduleError::ScheduleNameOwnedByData { .. })
+            Err(RegistrationError::ScheduleNameOwnedByData { .. })
         ),
         "got {registered:?}"
     );
@@ -350,14 +366,9 @@ async fn a_registration_that_changes_a_pattern_waits_for_a_held_fire_which_fires
         "nightly",
     );
     let _now = fx.advance_clock(PAST_FIRST_FIRE).await;
-    let changed = [code_schedule(&fx, "nightly", EVERY_CHANGED)];
-    let (fired, registered) = beside_a_held_fire(
-        &fx,
-        &observer,
-        schedule,
-        sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &changed, None),
-    )
-    .await;
+    let changed = vec![code_schedule("nightly", EVERY_CHANGED)];
+    let (fired, registered) =
+        beside_a_held_fire(&fx, &observer, schedule, register_all(&fx, changed)).await;
     let (fire_time, next) = match &fired {
         FireScheduleSlotOutcome::Processed {
             slots,
@@ -407,9 +418,8 @@ async fn a_registration_that_waits_for_a_held_fire_of_a_schedule_it_no_longer_li
     let (fired, registered) =
         beside_a_held_fire(&fx, &observer, nightly, register(&fx, &["kept"])).await;
     assert!(fired_one(&fired), "got {fired:?}");
-    let mut removed = registered.expect("the registration").removed;
-    removed.sort();
-    assert_eq!(removed, vec!["daily".to_owned(), "nightly".to_owned()]);
+    let _registered = registered.expect("the registration");
+    assert_eq!(defined_schedules(&observer).await, ["kept"]);
     let _later = fx.advance_clock(EVERY).await;
     assert_eq!(
         fire(&fx, nightly).await,
@@ -435,9 +445,8 @@ async fn a_fire_that_waits_behind_a_registration_that_drops_its_schedule_makes_n
         fire(&fx, daily),
     )
     .await;
-    let mut removed = registered.expect("the registration").removed;
-    removed.sort();
-    assert_eq!(removed, vec!["daily".to_owned(), "nightly".to_owned()]);
+    let _registered = registered.expect("the registration");
+    assert_eq!(defined_schedules(&observer).await, ["kept"]);
     assert_eq!(fired, FireScheduleSlotOutcome::NotFoundOrRemoved);
     assert_eq!(runs_of(&observer, daily).await, 0);
     assert!(

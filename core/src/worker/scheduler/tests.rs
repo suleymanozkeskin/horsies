@@ -5,9 +5,11 @@ use tokio::sync::Barrier;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::{CodeScheduleDeclaration, RegistrationError};
 use crate::broker::schedules::{
-    create_data_schedule, get_schedule, list_fires, pause_schedule, CodeScheduleInput,
-    CreateDataScheduleRequest, PauseScheduleRequest, ScheduleFiresPageRequest, ScheduleTarget,
+    create_data_schedule, get_schedule, list_fires, pause_schedule, CreateDataScheduleRequest,
+    PauseScheduleRequest, ScheduleFiresPageRequest, ScheduleTarget,
 };
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::history::enqueue::DeclaredRunLimitBinding;
@@ -112,37 +114,29 @@ async fn two_concurrent_scheduler_ticks_produce_zero_duplicate_task_runs() {
 
     // Sync 3 code-owned schedules.
     let schedules = vec![
-        CodeScheduleInput {
-            name: "multi.one".to_owned(),
-            pattern: interval_pattern(10),
-            timezone: "UTC".to_owned(),
-            target: task_target("plain_task"),
-            plain_input: br#"{"s":1}"#.to_vec(),
-            retention_class_id: fx.period_14d_class,
+        CodeScheduleDeclaration {
             catch_up: 3,
+            input: br#"{"s":1}"#.to_vec(),
+            ..CodeScheduleDeclaration::test_of_task("multi.one", "plain_task", interval_pattern(10))
         },
-        CodeScheduleInput {
-            name: "multi.two".to_owned(),
-            pattern: interval_pattern(10),
-            timezone: "UTC".to_owned(),
-            target: task_target("plain_task"),
-            plain_input: br#"{"s":2}"#.to_vec(),
-            retention_class_id: fx.period_14d_class,
+        CodeScheduleDeclaration {
             catch_up: 3,
+            input: br#"{"s":2}"#.to_vec(),
+            ..CodeScheduleDeclaration::test_of_task("multi.two", "plain_task", interval_pattern(10))
         },
-        CodeScheduleInput {
-            name: "multi.three".to_owned(),
-            pattern: interval_pattern(10),
-            timezone: "UTC".to_owned(),
-            target: task_target("plain_task"),
-            plain_input: br#"{"s":3}"#.to_vec(),
-            retention_class_id: fx.period_14d_class,
+        CodeScheduleDeclaration {
             catch_up: 3,
+            input: br#"{"s":3}"#.to_vec(),
+            ..CodeScheduleDeclaration::test_of_task(
+                "multi.three",
+                "plain_task",
+                interval_pattern(10),
+            )
         },
     ];
-    svc1.sync_code_schedules("test-set", &schedules, None)
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, schedules)
         .await
-        .unwrap();
+        .expect("register the schedules");
 
     // Advance 35 seconds -> 3 due slots per schedule = 9 total expected runs.
     fx.advance_clock(Duration::from_secs(35)).await;
@@ -503,30 +497,16 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
 
     let fx = TaskSendFixture::new().await;
     register_unserved_mode_task(&fx).await;
-    let schedules: Vec<CodeScheduleInput> = [
+    let schedules: Vec<CodeScheduleDeclaration> = [
         ("refused.nightly", "unserved_mode_task"),
         ("served.hourly", "plain_task"),
     ]
     .into_iter()
-    .map(|(name, target)| CodeScheduleInput {
-        name: name.to_owned(),
-        pattern: interval_pattern(60),
-        timezone: "UTC".to_owned(),
-        target: task_target(target),
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
-    })
+    .map(|(name, target)| CodeScheduleDeclaration::test_of_task(name, target, interval_pattern(60)))
     .collect();
-    crate::broker::schedules::sync_code_schedules(
-        &fx.core,
-        StatementLog::Off,
-        "test-set",
-        &schedules,
-        None,
-    )
-    .await
-    .unwrap();
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, schedules)
+        .await
+        .expect("register the schedules");
     let (service, watched) = watched_scheduler(&fx, &["refused.nightly", "served.hourly"]);
     fx.advance_clock(Duration::from_secs(65)).await;
 
@@ -606,26 +586,10 @@ async fn a_failing_schedule_fire_is_isolated_in_failures_while_other_due_schedul
     )
     .expect("service");
     let schedules = vec![
-        CodeScheduleInput {
-            name: "iso.broken".to_owned(),
-            pattern: interval_pattern(60),
-            timezone: "UTC".to_owned(),
-            target: task_target("plain_task"),
-            plain_input: b"{}".to_vec(),
-            retention_class_id: fx.period_14d_class,
-            catch_up: 1,
-        },
-        CodeScheduleInput {
-            name: "iso.healthy".to_owned(),
-            pattern: interval_pattern(60),
-            timezone: "UTC".to_owned(),
-            target: task_target("plain_task"),
-            plain_input: b"{}".to_vec(),
-            retention_class_id: fx.period_14d_class,
-            catch_up: 1,
-        },
+        CodeScheduleDeclaration::test_of_task("iso.broken", "plain_task", interval_pattern(60)),
+        CodeScheduleDeclaration::test_of_task("iso.healthy", "plain_task", interval_pattern(60)),
     ];
-    svc.sync_code_schedules("test-set", &schedules, None)
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, schedules)
         .await
         .expect("sync");
 
@@ -665,29 +629,24 @@ async fn a_schedule_pattern_with_no_computable_next_fire_is_refused() {
         SchedulerStop::new(),
     )
     .expect("service");
-    let uncomputable = CodeScheduleInput {
-        name: "sched.never".to_owned(),
-        pattern: SchedulePattern::Interval(IntervalSchedule {
+    let uncomputable = CodeScheduleDeclaration::test_of_task(
+        "sched.never",
+        "plain_task",
+        SchedulePattern::Interval(IntervalSchedule {
             every: Duration::from_secs(u64::MAX),
         }),
-        timezone: "UTC".to_owned(),
-        target: task_target("plain_task"),
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
-    };
+    );
 
-    let err = svc
-        .sync_code_schedules("test-set", &[uncomputable], None)
+    let err = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![uncomputable])
         .await
         .expect_err("uncomputable pattern must be refused");
     assert!(
         matches!(
             err,
-            crate::broker::schedules::ScheduleError::NoComputableNextFire { ref name }
-                if name == "sched.never"
+            RegistrationError::InvalidDeclaration(ref detail)
+                if detail == "schedule `sched.never` has no computable next fire time"
         ),
-        "expected NoComputableNextFire, got {err:?}"
+        "got {err:?}"
     );
 }
 
@@ -720,21 +679,14 @@ async fn a_scheduled_run_stores_max_attempts_and_links_the_tasks_options() {
         SchedulerStop::new(),
     )
     .expect("service");
-    svc.sync_code_schedules(
-        "test-set",
-        &[CodeScheduleInput {
-            name: "sched.with_opts".to_owned(),
-            pattern: interval_pattern(60),
-            timezone: "UTC".to_owned(),
-            target: task_target("plain_task"),
-            plain_input: b"{}".to_vec(),
-            retention_class_id: fx.period_14d_class,
-            catch_up: 1,
-        }],
-        None,
-    )
-    .await
-    .expect("sync");
+    let schedule = CodeScheduleDeclaration::test_of_task(
+        "sched.with_opts",
+        "plain_task",
+        interval_pattern(60),
+    );
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![schedule])
+        .await
+        .expect("register the schedule");
 
     fx.advance_clock(Duration::from_secs(65)).await;
     let report = svc.tick().await.expect("tick");
@@ -852,16 +804,12 @@ async fn a_schedule_config_change_recomputes_next_fire_and_keeps_the_run_record(
         SchedulerStop::new(),
     )
     .expect("service");
-    let first = CodeScheduleInput {
-        name: "sched.keep_record".to_owned(),
-        pattern: interval_pattern(60),
-        timezone: "UTC".to_owned(),
-        target: task_target("plain_task"),
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
-    };
-    svc.sync_code_schedules("test-set", &[first], None)
+    let first = CodeScheduleDeclaration::test_of_task(
+        "sched.keep_record",
+        "plain_task",
+        interval_pattern(60),
+    );
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![first])
         .await
         .expect("first sync");
     fx.advance_clock(Duration::from_secs(65)).await;
@@ -876,20 +824,15 @@ async fn a_schedule_config_change_recomputes_next_fire_and_keeps_the_run_record(
     assert!(before.last_fire_subject_id.is_some());
 
     // Change the pattern; sync must recompute next_fire_at while keeping fire_count and last-fire facts.
-    let updated = CodeScheduleInput {
-        name: "sched.keep_record".to_owned(),
-        pattern: interval_pattern(300),
-        timezone: "UTC".to_owned(),
-        target: task_target("plain_task"),
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
-    };
-    let synced = svc
-        .sync_code_schedules("test-set", &[updated], None)
+    let updated = CodeScheduleDeclaration::test_of_task(
+        "sched.keep_record",
+        "plain_task",
+        interval_pattern(300),
+    );
+    let ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![updated])
         .await
-        .expect("second sync");
-    assert_eq!(synced.upserted.len(), 1);
+        .expect("register the changed schedule");
+    assert_eq!(ids.len(), 1);
 
     let after = get_schedule(&fx.core, StatementLog::Off, "sched.keep_record")
         .await

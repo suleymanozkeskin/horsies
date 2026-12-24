@@ -22,9 +22,11 @@ use super::test_kit::{
 };
 use super::types::{CommandEffect, CommandId, OperatorReason};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::CodeScheduleDeclaration;
 use crate::broker::schedules::{
-    sync_code_schedules, CodeScheduleInput, FiredRun, ScheduleError, ScheduleFiresPageRequest,
-    ScheduleFiringState, ScheduleOwner, ScheduleTarget,
+    FiredRun, ScheduleError, ScheduleFiresPageRequest, ScheduleFiringState, ScheduleOwner,
+    ScheduleTarget,
 };
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::config::{IntervalSchedule, SchedulePattern};
@@ -267,22 +269,10 @@ async fn a_schedule_that_never_existed_is_refused_as_not_registered() {
 async fn a_schedule_of_the_code_refuses_a_change_and_a_remove_but_takes_a_pause() {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
-    let input = CodeScheduleInput {
-        name: "code.owned".to_owned(),
-        pattern: interval(3_600),
-        timezone: "UTC".to_owned(),
-        target: ScheduleTarget::Task {
-            task_name: "plain_task".to_owned(),
-            priority: None,
-            deadline_after: None,
-        },
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
-    };
-    sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[input], None)
+    let input = CodeScheduleDeclaration::test_of_task("code.owned", "plain_task", interval(3_600));
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![input])
         .await
-        .expect("the code schedule syncs");
+        .expect("the code schedule registers");
     assert_eq!(
         refusal_of(run_first(&on, change(&fx, "code.owned")).await).kind,
         RefusalKind::ScheduleOwnedByCode

@@ -475,3 +475,49 @@ async fn write_schedule_state_in_tx(
     }
     Ok(())
 }
+
+#[cfg(test)]
+impl CodeScheduleDeclaration {
+    /// The schedule `name` of the task `task_name`: no priority and no deadline,
+    /// a retention of 14 days, UTC, a catch-up of 1 and the input `{}`.
+    pub(crate) fn test_of_task(
+        name: &str,
+        task_name: &str,
+        pattern: crate::core::config::schedule::SchedulePattern,
+    ) -> Self {
+        Self {
+            name: name.to_owned(),
+            target: ScheduleTargetSpec::Task {
+                task_name: task_name.to_owned(),
+                priority: None,
+                deadline_after: None,
+                retention: super::RetentionKind::Period { days: 14 },
+            },
+            pattern,
+            time_zone: "UTC".to_owned(),
+            catch_up: 1,
+            input: b"{}".to_vec(),
+        }
+    }
+}
+
+/// Writes `schedules` as the set `test-set` of the registered worker `worker_id`,
+/// as its start writes them, with a connection of its own. Gives the schedule
+/// name ids by name.
+#[cfg(test)]
+pub(crate) async fn declare_code_schedules(
+    url: &str,
+    worker_id: i32,
+    schedules: Vec<CodeScheduleDeclaration>,
+) -> Result<std::collections::HashMap<String, i32>, RegistrationError> {
+    let mut client = crate::test_support::connect(url).await;
+    let tx = client.transaction().await?;
+    super::lock_registry_in_tx(&tx).await?;
+    let code_schedules = CodeSchedules::test_set(schedules);
+    lock_code_schedules_in_tx(&tx, &code_schedules).await?;
+    let mut ids = RegisteredIds::of_worker(worker_id);
+    let writer = DeclarationWriter::StartingWorker;
+    write_code_schedules_in_tx(&tx, &code_schedules, writer, None, &mut ids).await?;
+    tx.commit().await?;
+    Ok(ids.schedule_names)
+}

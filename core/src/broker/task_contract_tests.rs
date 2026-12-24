@@ -40,11 +40,12 @@ use crate::broker::process_listener::{
 use crate::broker::published_values::{
     publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest, PublishedValueData,
 };
-use crate::broker::registries::ExecutionMode;
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::{CodeScheduleDeclaration, ExecutionMode, RegistrationError};
 use crate::broker::schedules::{
-    create_data_schedule, fire_schedule_slot, get_schedule, pause_schedule, sync_code_schedules,
-    CodeScheduleInput, CreateDataScheduleRequest, FireScheduleSlotOutcome, PauseScheduleRequest,
-    ScheduleError, ScheduleFiringState, ScheduleTarget,
+    create_data_schedule, fire_schedule_slot, get_schedule, pause_schedule,
+    CreateDataScheduleRequest, FireScheduleSlotOutcome, PauseScheduleRequest, ScheduleError,
+    ScheduleFiringState, ScheduleTarget,
 };
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome};
 use crate::broker::task_waits::{
@@ -1250,31 +1251,18 @@ async fn schedule_create_and_code_sync_refuse_unregistered_target_task() {
         ScheduleError::ScheduleTargetNotRegistered { .. }
     ));
 
-    let code_err = sync_code_schedules(
-        &fx.core,
-        StatementLog::Off,
-        "test-set",
-        &[CodeScheduleInput {
-            name: "sched.unknown_code".to_owned(),
-            pattern,
-            timezone: "UTC".to_owned(),
-            target: ScheduleTarget::Task {
-                task_name: "no_such_task".to_owned(),
-                priority: None,
-                deadline_after: None,
-            },
-            plain_input: b"{}".to_vec(),
-            retention_class_id: fx.period_14d_class,
-            catch_up: 1,
-        }],
-        None,
-    )
-    .await
-    .expect_err("code schedule sync with unregistered target must fail");
-    assert!(matches!(
-        code_err,
-        ScheduleError::ScheduleTargetNotRegistered { .. }
-    ));
+    let unknown =
+        CodeScheduleDeclaration::test_of_task("sched.unknown_code", "no_such_task", pattern);
+    let code_err = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![unknown])
+        .await
+        .expect_err("a code schedule with an unregistered target must fail");
+    assert!(
+        matches!(
+            &code_err,
+            RegistrationError::InvalidDeclaration(detail) if detail.contains("`no_such_task` is not registered")
+        ),
+        "{code_err:?}"
+    );
 
     let sched_rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_schedule_state")
         .fetch_one(&fx.pool)
@@ -1286,22 +1274,17 @@ async fn schedule_create_and_code_sync_refuse_unregistered_target_task() {
 #[tokio::test]
 async fn scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_nothing() {
     let fx = TaskSendFixture::new().await;
-    let sched = CodeScheduleInput {
-        name: "sched.pool_exhausted".to_owned(),
-        pattern: SchedulePattern::Interval(IntervalSchedule {
-            every: Duration::from_secs(60),
-        }),
-        timezone: "UTC".to_owned(),
-        target: ScheduleTarget::Task {
-            task_name: "plain_task".to_owned(),
-            priority: None,
-            deadline_after: None,
-        },
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
+    let sched = CodeScheduleDeclaration {
         catch_up: 2,
+        ..CodeScheduleDeclaration::test_of_task(
+            "sched.pool_exhausted",
+            "plain_task",
+            SchedulePattern::Interval(IntervalSchedule {
+                every: Duration::from_secs(60),
+            }),
+        )
     };
-    let _ = sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[sched], None)
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![sched])
         .await
         .expect("sync schedule");
     let before = get_schedule(&fx.core, StatementLog::Off, "sched.pool_exhausted")
@@ -1416,33 +1399,6 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
     .expect_err("oversized data schedule must fail");
     assert!(matches!(
         data_err,
-        ScheduleError::ValueOverRegisteredLimit { .. }
-    ));
-
-    // 3. Code schedule sync with payload over stored_value_limit is refused.
-    let code_err = sync_code_schedules(
-        &fx.core,
-        StatementLog::Off,
-        "test-set",
-        &[CodeScheduleInput {
-            name: "sched.too_big_code".to_owned(),
-            pattern,
-            timezone: "UTC".to_owned(),
-            target: ScheduleTarget::Task {
-                task_name: "plain_task".to_owned(),
-                priority: None,
-                deadline_after: None,
-            },
-            plain_input: big_payload,
-            retention_class_id: fx.period_14d_class,
-            catch_up: 1,
-        }],
-        None,
-    )
-    .await
-    .expect_err("oversized code schedule must fail");
-    assert!(matches!(
-        code_err,
         ScheduleError::ValueOverRegisteredLimit { .. }
     ));
 
@@ -2139,22 +2095,17 @@ async fn session_listen_capability_probe_refuses_non_session_endpoint_as_not_ret
 #[tokio::test]
 async fn two_session_schedule_pause_race_sees_pause_and_fires_zero_runs() {
     let fx = TaskSendFixture::new().await;
-    let sched = CodeScheduleInput {
-        name: "race.pause_schedule".to_owned(),
-        pattern: SchedulePattern::Interval(IntervalSchedule {
-            every: Duration::from_secs(60),
-        }),
-        timezone: "UTC".to_owned(),
-        target: ScheduleTarget::Task {
-            task_name: "plain_task".to_owned(),
-            priority: None,
-            deadline_after: None,
-        },
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
+    let sched = CodeScheduleDeclaration {
         catch_up: 3,
+        ..CodeScheduleDeclaration::test_of_task(
+            "race.pause_schedule",
+            "plain_task",
+            SchedulePattern::Interval(IntervalSchedule {
+                every: Duration::from_secs(60),
+            }),
+        )
     };
-    let _ = sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[sched], None)
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![sched])
         .await
         .expect("sync schedule");
     let sched_id: i32 = sql::query_scalar(

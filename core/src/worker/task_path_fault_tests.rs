@@ -44,7 +44,10 @@ use crate::broker::output_chunks::{
     ReadOutputChunksRequest, ReadOutputOutcome,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::ExecutionMode;
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::{
+    CodeScheduleDeclaration, ExecutionMode, RetentionKind, ScheduleTargetSpec,
+};
 use crate::broker::repeat::{
     repeat_task_send, repeat_task_send_batch, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
     RepeatOutcome,
@@ -53,9 +56,8 @@ use crate::broker::run_limits::{
     run_arrival_pass, run_grow_pass, set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest,
 };
 use crate::broker::schedules::{
-    fire_schedule_now, fire_schedule_slot, sync_code_schedules, CodeScheduleInput,
-    FireScheduleNowOutcome, FireScheduleNowRequest, FireScheduleSlotOutcome, FireSlotOutcome,
-    ScheduleTarget,
+    fire_schedule_now, fire_schedule_slot, FireScheduleNowOutcome, FireScheduleNowRequest,
+    FireScheduleSlotOutcome, FireSlotOutcome,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
@@ -2859,31 +2861,27 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
     let fx = TaskSendFixture::new().await;
     seed_all_builtin_error_codes(&fx).await;
 
-    let sched_input = CodeScheduleInput {
-        name: "fault.every_minute".to_owned(),
-        pattern: SchedulePattern::Interval(IntervalSchedule {
-            every: Duration::from_secs(60),
-        }),
-        timezone: "UTC".to_owned(),
-        target: ScheduleTarget::Task {
+    let sched_input = CodeScheduleDeclaration {
+        catch_up: 3,
+        input: br#"{"sched":1}"#.to_vec(),
+        target: ScheduleTargetSpec::Task {
             task_name: "plain_task".to_owned(),
             priority: Some(40),
             deadline_after: None,
+            retention: RetentionKind::Period { days: 14 },
         },
-        plain_input: br#"{"sched":1}"#.to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 3,
+        ..CodeScheduleDeclaration::test_of_task(
+            "fault.every_minute",
+            "plain_task",
+            SchedulePattern::Interval(IntervalSchedule {
+                every: Duration::from_secs(60),
+            }),
+        )
     };
-    let synced = sync_code_schedules(
-        &fx.core,
-        StatementLog::Off,
-        "test-set",
-        &[sched_input],
-        None,
-    )
-    .await
-    .expect("sync schedule");
-    assert_eq!(synced.upserted.len(), 1);
+    let ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![sched_input])
+        .await
+        .expect("register the schedule");
+    assert_eq!(ids.len(), 1);
 
     let (schedule_name_id, slot1_time): (i32, chrono::DateTime<chrono::Utc>) = sql::query_as(
         "SELECT s.schedule_name_id, s.next_fire_at \
