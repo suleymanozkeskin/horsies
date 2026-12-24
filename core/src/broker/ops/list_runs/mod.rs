@@ -26,8 +26,8 @@ pub(in crate::broker::ops) mod summary;
 
 pub use filter::RunListRequestError;
 pub use filter::{
-    NoStateWanted, NotCompletedEnd, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor,
-    RunListRequest, RunSubject, RunsBefore, TaskRunScope, TaskTarget, WantedStates,
+    ChildRuns, NotCompletedEnd, NothingWanted, OpenTaskState, OpenWorkflowState, RunFilter,
+    RunListCursor, RunListRequest, RunSubject, RunsBefore, TaskRunScope, TaskTarget, Wanted,
     WorkflowRunScope, WorkflowTarget,
 };
 pub use read::{list_runs, ListRunsError, RunPage, RunPageScan};

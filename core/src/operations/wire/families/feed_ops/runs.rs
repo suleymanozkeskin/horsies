@@ -18,9 +18,9 @@ use super::kit::{
     tagged_request, StoredVersion,
 };
 use crate::broker::ops::list_runs::{
-    NotCompletedEnd, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor, RunListRequest,
-    RunPageScan, RunSubject, RunsBefore, TaskRunScope, TaskTarget, WantedStates, WorkflowRunScope,
-    WorkflowTarget,
+    ChildRuns, NotCompletedEnd, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor,
+    RunListRequest, RunPageScan, RunSubject, RunsBefore, TaskRunScope, TaskTarget, Wanted,
+    WorkflowRunScope, WorkflowTarget,
 };
 use crate::catalog::{
     InvalidCallCode, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
@@ -95,24 +95,24 @@ closed_choice!(
     }
 );
 
-/// The states of an open list on the wire: a list of at least one state, each
-/// state once at most. An empty list is refused with `COUNT_OUT_OF_RANGE`.
-macro_rules! wanted_states_wire {
+/// The states or the ends that a list wants, on the wire: at least one, and not
+/// more than there are. An empty list is refused with `COUNT_OUT_OF_RANGE`.
+macro_rules! wanted_wire {
     ($state:ty, $wire:ident) => {
-        impl WireShape for WantedStates<$state> {
+        impl WireShape for Wanted<$state> {
             const SHAPE: WireType = <Items<$wire, { <$state>::ALL.len() }> as WireShape>::SHAPE;
         }
 
-        impl ReadWire for WantedStates<$state> {
+        impl ReadWire for Wanted<$state> {
             fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
                 let states = Items::<$wire, { <$state>::ALL.len() }>::read(from)?;
-                WantedStates::new(states.0.into_iter().map(|state| state.0).collect()).map_err(
-                    |error| from.refuse(InvalidCallCode::CountOutOfRange, error.to_string()),
-                )
+                Wanted::new(states.0.into_iter().map(|state| state.0).collect()).map_err(|error| {
+                    from.refuse(InvalidCallCode::CountOutOfRange, error.to_string())
+                })
             }
         }
 
-        impl WriteWire for WantedStates<$state> {
+        impl WriteWire for Wanted<$state> {
             fn write(&self, out: &mut WireOut) -> Value {
                 Value::Array(
                     self.as_slice()
@@ -124,8 +124,17 @@ macro_rules! wanted_states_wire {
         }
     };
 }
-wanted_states_wire!(OpenTaskState, OpenTaskStateWire);
-wanted_states_wire!(OpenWorkflowState, OpenWorkflowStateWire);
+wanted_wire!(OpenTaskState, OpenTaskStateWire);
+wanted_wire!(OpenWorkflowState, OpenWorkflowStateWire);
+wanted_wire!(RunEndKind, EndWire);
+
+closed_choice!(
+    /// Whether a list of ended workflow runs holds the child runs too.
+    ChildRunsWire(ChildRuns) {
+        ChildRuns::Included => "INCLUDED",
+        ChildRuns::LeftOut => "LEFT_OUT",
+    }
+);
 
 closed_choice!(
     /// An end that is not completed, as v9 `RunEndKind` names it.
@@ -188,20 +197,40 @@ const QUARANTINE_REASONS_MAXIMUM: usize = QuarantineReason::ALL.len();
 request_union!(RunFilter, CallField::Filter, {
     "open_task_runs" {
         target: TaskTarget,
-        states: Option<WantedStates<OpenTaskState>>,
+        states: Option<Wanted<OpenTaskState>>,
         before: Option<DateTime<Utc>>,
     } => RunFilter::OpenTaskRuns {
         target,
-        states: states.unwrap_or_else(WantedStates::every_open_task_state),
+        states: states.unwrap_or_else(Wanted::every_open_task_state),
+        before: before_of(before),
+    },
+    "ended_task_runs" {
+        target: TaskTarget,
+        ends: Option<Wanted<RunEndKind>>,
+        before: Option<DateTime<Utc>>,
+    } => RunFilter::EndedTaskRuns {
+        target,
+        ends: ends.unwrap_or_else(Wanted::every_end),
+        before: before_of(before),
+    },
+    "ended_workflow_runs" {
+        target: WorkflowTarget,
+        ends: Option<Wanted<RunEndKind>>,
+        children: ChildRunsWire,
+        before: Option<DateTime<Utc>>,
+    } => RunFilter::EndedWorkflowRuns {
+        target,
+        ends: ends.unwrap_or_else(Wanted::every_end),
+        children: children.0,
         before: before_of(before),
     },
     "open_workflow_runs" {
         target: WorkflowTarget,
-        states: Option<WantedStates<OpenWorkflowState>>,
+        states: Option<Wanted<OpenWorkflowState>>,
         before: Option<DateTime<Utc>>,
     } => RunFilter::OpenWorkflowRuns {
         target,
-        states: states.unwrap_or_else(WantedStates::every_open_workflow_state),
+        states: states.unwrap_or_else(Wanted::every_open_workflow_state),
         before: before_of(before),
     },
     "task_runs" {
@@ -336,6 +365,27 @@ impl WriteWire for RunFilter {
             } => {
                 let members = vec![("target", target.write(out)), ("states", states.write(out))];
                 tagged_request("open_task_runs", with_before(members, before, out))
+            }
+            RunFilter::EndedTaskRuns {
+                target,
+                ends,
+                before,
+            } => {
+                let members = vec![("target", target.write(out)), ("ends", ends.write(out))];
+                tagged_request("ended_task_runs", with_before(members, before, out))
+            }
+            RunFilter::EndedWorkflowRuns {
+                target,
+                ends,
+                children,
+                before,
+            } => {
+                let members = vec![
+                    ("target", target.write(out)),
+                    ("ends", ends.write(out)),
+                    ("children", ChildRunsWire(*children).write(out)),
+                ];
+                tagged_request("ended_workflow_runs", with_before(members, before, out))
             }
             RunFilter::OpenWorkflowRuns {
                 target,

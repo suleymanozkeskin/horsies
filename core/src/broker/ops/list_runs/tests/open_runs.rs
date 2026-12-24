@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::super::statements::{OPEN_RUNS_OF_WORKFLOWS, OPEN_TASK_RUNS};
 use super::super::{
-    NoStateWanted, OpenTaskState, OpenWorkflowState, RunFilter, RunState, RunsBefore, TaskTarget,
-    WantedStates, WorkflowTarget,
+    NothingWanted, OpenTaskState, OpenWorkflowState, RunFilter, RunState, RunsBefore, TaskTarget,
+    Wanted, WorkflowTarget,
 };
 use super::{
     claim_one, claimed_waiting_and_cancelled, few_open_runs_below_many_ended_ones, four_runs, ids,
@@ -19,7 +19,7 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 fn open_tasks(target: TaskTarget, states: Vec<OpenTaskState>, before: RunsBefore) -> RunFilter {
     RunFilter::OpenTaskRuns {
         target,
-        states: WantedStates::new(states).expect("at least one state"),
+        states: Wanted::new(states).expect("at least one state"),
         before,
     }
 }
@@ -27,7 +27,7 @@ fn open_tasks(target: TaskTarget, states: Vec<OpenTaskState>, before: RunsBefore
 fn open_workflows(states: Vec<OpenWorkflowState>, before: RunsBefore) -> RunFilter {
     RunFilter::OpenWorkflowRuns {
         target: WorkflowTarget::EveryWorkflow,
-        states: WantedStates::new(states).expect("at least one state"),
+        states: Wanted::new(states).expect("at least one state"),
         before,
     }
 }
@@ -42,10 +42,7 @@ async fn time_of(client: &tokio_postgres::Client, run: Uuid) -> chrono::DateTime
 
 #[test]
 fn a_set_of_states_names_at_least_one() {
-    assert_eq!(
-        WantedStates::<OpenTaskState>::new(Vec::new()),
-        Err(NoStateWanted)
-    );
+    assert_eq!(Wanted::<OpenTaskState>::new(Vec::new()), Err(NothingWanted));
 }
 
 /// The list of every open state holds the claimed and the waiting run and not

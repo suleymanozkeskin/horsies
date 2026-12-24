@@ -233,6 +233,100 @@ pub(super) static OPEN_TASK_RUNS: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// The ended task runs that are not the runs of steps, by end position, the
+/// last end first. `$1` name, `$2` outcomes (stored codes), `$3` the time before
+/// which a run ended, `$4` to `$6` the end position, the run and the class below
+/// which the page starts, `$7` rows. Each outcome of each task is one range by
+/// end position.
+pub(super) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
+    "ops_list_runs_ended_task_runs",
+    concat!(
+        position!(),
+        "d AS ( \
+           SELECT NULL::smallint AS phase, ended.task_run_id AS run_id, \
+                  ended.retention_class_id AS class, ended.xact_id AS key_xact, \
+                  NULL::integer AS key_seq \
+           FROM horsies.horsies_task_names n \
+           CROSS JOIN unnest($2::smallint[]) AS o(outcome) \
+           CROSS JOIN LATERAL ( \
+             SELECT e.task_run_id, e.retention_class_id, e.xact_id \
+             FROM horsies.horsies_task_run_ends e \
+             WHERE e.task_name_id = n.task_name_id AND e.outcome = o.outcome \
+               AND e.origin <> 4 \
+               AND ($3::timestamptz IS NULL OR e.ended_at < $3) \
+               AND (e.xact_id, e.task_run_id, e.retention_class_id) \
+                   < ($4::bigint, $5::uuid, $6::smallint) \
+             ORDER BY e.xact_id DESC, e.task_run_id DESC, e.retention_class_id DESC \
+             LIMIT $7::bigint \
+           ) ended \
+           WHERE ($1::text IS NULL OR n.name = $1) \
+           ORDER BY ended.xact_id DESC, ended.task_run_id DESC, ended.retention_class_id DESC \
+           LIMIT $7::bigint \
+         )",
+        task_tail!(),
+        finish!()
+    ),
+    &[
+        ParameterType::Text,
+        ParameterType::Int2Array,
+        ParameterType::Timestamptz,
+        ParameterType::Int8,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
+
+/// The ended workflow runs, by end position, the last end first. `$1` name,
+/// `$2` version, `$3` ended states (stored codes), `$4` whether the child runs
+/// are in the list, `$5` the time before which a run ended, `$6` to `$8` the end
+/// position, the run and the class below which the page starts, `$9` rows. The
+/// child runs and the other runs of a state are one range each.
+pub(super) static ENDED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+    "ops_list_runs_ended_workflow_runs",
+    concat!(
+        position!(),
+        "d AS ( \
+           SELECT NULL::smallint AS phase, ended.id AS run_id, \
+                  ended.retention_class_id AS class, ended.ended_xact_id AS key_xact, \
+                  NULL::integer AS key_seq \
+           FROM horsies.horsies_workflow_versions v \
+           JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+           CROSS JOIN unnest($3::smallint[]) AS o(state) \
+           CROSS JOIN (VALUES (false), (true)) AS c(is_child) \
+           CROSS JOIN LATERAL ( \
+             SELECT w.id, w.retention_class_id, w.ended_xact_id \
+             FROM horsies.horsies_workflow_runs w \
+             WHERE w.workflow_version_id = v.workflow_version_id AND w.state = o.state \
+               AND w.ended_xact_id IS NOT NULL AND (w.origin = 3) = c.is_child \
+               AND ($5::timestamptz IS NULL OR w.ended_at < $5) \
+               AND (w.ended_xact_id, w.id, w.retention_class_id) \
+                   < ($6::bigint, $7::uuid, $8::smallint) \
+             ORDER BY w.ended_xact_id DESC, w.id DESC, w.retention_class_id DESC \
+             LIMIT $9::bigint \
+           ) ended \
+           WHERE ($1::text IS NULL OR f.name = $1) \
+             AND ($2::smallint IS NULL OR v.version = $2) \
+             AND ($4::boolean OR NOT c.is_child) \
+           ORDER BY ended.ended_xact_id DESC, ended.id DESC, ended.retention_class_id DESC \
+           LIMIT $9::bigint \
+         )",
+        workflow_tail!(),
+        finish!()
+    ),
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Int2Array,
+        ParameterType::Bool,
+        ParameterType::Timestamptz,
+        ParameterType::Int8,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
+
 /// The live task run list: claimed, begun and stop-requested entries among
 /// the next `$5` open entries. `$1` name, `$2` before, `$3` cursor run, `$4`
 /// cursor class, `$5` scan bound, `$6` rows. Besides the page columns, every

@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+mod ended_runs;
 mod open_runs;
 
 use std::sync::Arc;

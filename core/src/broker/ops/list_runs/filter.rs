@@ -94,22 +94,22 @@ impl OpenWorkflowState {
     pub const ALL: [Self; 3] = [Self::Active, Self::Paused, Self::Ending];
 }
 
-/// The states that a list wants: at least one.
+/// The states or the ends that a list wants: at least one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WantedStates<T>(Vec<T>);
+pub struct Wanted<T>(Vec<T>);
 
-/// A list was asked for no state at all.
+/// A list was asked for an empty set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the set of states is empty: name at least one, or leave the set out for every state")]
-pub struct NoStateWanted;
+#[error("the set is empty: name at least one member, or leave the set out for every one")]
+pub struct NothingWanted;
 
-impl<T> WantedStates<T> {
+impl<T> Wanted<T> {
     /// The states `states`.
     ///
-    /// Errors: [`NoStateWanted`] for an empty list.
-    pub fn new(states: Vec<T>) -> Result<Self, NoStateWanted> {
+    /// Errors: [`NothingWanted`] for an empty list.
+    pub fn new(states: Vec<T>) -> Result<Self, NothingWanted> {
         match states.is_empty() {
-            true => Err(NoStateWanted),
+            true => Err(NothingWanted),
             false => Ok(Self(states)),
         }
     }
@@ -119,14 +119,28 @@ impl<T> WantedStates<T> {
     }
 }
 
-impl WantedStates<OpenTaskState> {
+impl Wanted<OpenTaskState> {
     /// Every open state of a task run.
     pub fn every_open_task_state() -> Self {
         Self(OpenTaskState::ALL.to_vec())
     }
 }
 
-impl WantedStates<OpenWorkflowState> {
+impl Wanted<RunEndKind> {
+    /// Every end of a run.
+    pub fn every_end() -> Self {
+        Self(RunEndKind::ALL.to_vec())
+    }
+}
+
+/// Whether a list of ended workflow runs holds the child runs too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildRuns {
+    Included,
+    LeftOut,
+}
+
+impl Wanted<OpenWorkflowState> {
     /// Every open state of a workflow run that is not quarantined.
     pub fn every_open_workflow_state() -> Self {
         Self(OpenWorkflowState::ALL.to_vec())
@@ -185,14 +199,28 @@ pub enum RunFilter {
     /// included.
     OpenTaskRuns {
         target: TaskTarget,
-        states: WantedStates<OpenTaskState>,
+        states: Wanted<OpenTaskState>,
         before: RunsBefore,
     },
     /// The workflow runs that did not end and are not quarantined, newest
     /// first, child runs included.
     OpenWorkflowRuns {
         target: WorkflowTarget,
-        states: WantedStates<OpenWorkflowState>,
+        states: Wanted<OpenWorkflowState>,
+        before: RunsBefore,
+    },
+    /// The task runs that ended, the last end first, without the runs of
+    /// steps.
+    EndedTaskRuns {
+        target: TaskTarget,
+        ends: Wanted<RunEndKind>,
+        before: RunsBefore,
+    },
+    /// The workflow runs that ended, the last end first.
+    EndedWorkflowRuns {
+        target: WorkflowTarget,
+        ends: Wanted<RunEndKind>,
+        children: ChildRuns,
         before: RunsBefore,
     },
     TaskRuns {
@@ -247,9 +275,11 @@ impl RunFilter {
     pub fn validate(&self) -> Result<(), RunFilterError> {
         match self {
             Self::OpenTaskRuns { target, .. }
+            | Self::EndedTaskRuns { target, .. }
             | Self::TaskRuns { target, .. }
             | Self::LiveTaskRuns { target, .. } => validate_task_target(target),
             Self::OpenWorkflowRuns { target, .. }
+            | Self::EndedWorkflowRuns { target, .. }
             | Self::WorkflowRuns { target, .. }
             | Self::Quarantined { target, .. }
             | Self::NotCompletedWorkflowRuns { target, .. } => validate_workflow_target(target),
