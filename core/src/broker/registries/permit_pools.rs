@@ -428,3 +428,23 @@ fn planned_stripes(cap: PermitCap, in_use: &InUse) -> Stripes {
     stripes.retain(|_, permits| permits.capacity > 0);
     stripes
 }
+
+#[cfg(test)]
+mod linear_batch_tests {
+    use super::*;
+    use crate::test_support::queue_plans::{assert_linear_in_the_batch, BatchStatement};
+
+    #[tokio::test]
+    async fn the_write_of_the_permit_stripes_is_linear() {
+        assert_linear_in_the_batch(
+            "",
+            &["horsies_queue_permit_stripes"],
+            &[BatchStatement {
+                name: "WRITE_STRIPES_SQL",
+                sql: WRITE_STRIPES_SQL,
+                members: &["s"],
+            }],
+        )
+        .await;
+    }
+}
