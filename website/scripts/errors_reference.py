@@ -87,43 +87,6 @@ BUILT_IN = {
     "VALUE_TOO_LARGE_TO_RECORD": "A durable step value is over the size limit of a stored value.",
     "VALUE_TOO_LARGE_TO_PUBLISH": "A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish.",
 }
-# The codes of 0.8 that a retry policy names for a condition that has other codes now. The engine never writes them.
-OLD_RETRY_CODES = {
-    "WORKER_CRASHED": "`ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and the codes of `PROCESS_LOSS_CODES`",
-    "TASK_EXCEPTION": "`UNHANDLED_EXCEPTION`",
-    "TASK_BLOCKED_LOOP": "`TASK_BLOCKED_EVENT_LOOP`",
-}
-# The other codes of 0.8 that the engine never writes.
-OLD_CODES = (
-    "DATABASE_ERROR",
-    "RESULT_DESERIALIZATION_ERROR",
-    "RUN_ENQUEUE_FAILED",
-    "CHILD_GRAPH_LOAD_FAILED",
-    "RUN_RECOVERY_LIMIT_REACHED",
-    "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
-    "RUN_START_INCOMPLETE",
-    "START_REFUSED",
-    "GRAPH_CONTEXT_MISSING_ID",
-    "NODE_NOT_IN_CONTEXT",
-    "NO_TYPE_AVAILABLE",
-    "WAIT_TIMEOUT",
-    "TASK_NOT_FOUND",
-    "RUN_NOT_FOUND",
-    "NODE_NOT_FOUND",
-    "RESULT_NOT_AVAILABLE",
-    "RESULT_NOT_READY",
-    "ASYNC_CONTEXT",
-    "INVALID_INPUT",
-    "WAIT_INSIDE_TASK",
-    "UNKNOWN_CUSTOM_CODE",
-    "TASK_EXPIRED",
-    "RUN_EXPIRED",
-    "RUN_FAILED",
-    "RUN_CANCELLED",
-    "CHILD_RUN_FAILED",
-    "RUN_SUCCESS_CASE_NOT_MET",
-    "RUN_OUTPUT_SKIPPED",
-)
 WORKFLOW_FAILURE = {
     "FAILED_BY_OPERATOR": "An operator ended the run with `app.fail`.",
     "FAILED_BY_RUN": "Another run ended it with `ctx.fail`.",
@@ -189,12 +152,6 @@ def table(meanings: dict[str, str], enum: type) -> str:
     return "\n".join(rows)
 
 
-def old_retry_code_table() -> str:
-    rows = ["| Code of 0.8 | Codes of 0.9.0 |", "|-------------|----------------|"]
-    rows.extend(f"| `{code}` | {successor} |" for code, successor in OLD_RETRY_CODES.items())
-    return "\n".join(rows)
-
-
 def reason_table(reasons: dict[str, dict[str, object]]) -> str:
     rows = ["| Reason | Code | `retry` | Meaning |", "|--------|------|---------|---------|"]
     for name, body in reasons.items():
@@ -216,7 +173,7 @@ def code_list(enum: type) -> str:
 
 def generate(reasons: dict[str, dict[str, object]]) -> str:
     """Return the text of the page."""
-    check_complete({**BUILT_IN, **OLD_RETRY_CODES, **dict.fromkeys(OLD_CODES, '')}, r.BuiltInCode)
+    check_complete(BUILT_IN, r.BuiltInCode)
     check_complete(WORKFLOW_FAILURE, r.WorkflowFailureCause)
     check_complete(CANCEL, r.CancelCause)
     check_complete(DEADLINE, r.DeadlineCause)
@@ -243,11 +200,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 
 {table(BUILT_IN, r.BuiltInCode)}
 
-`BuiltInCode` also holds the codes of 0.8 that 0.9.0 never writes. `horsies check` accepts them in a retry policy, but no attempt ends with one, so they never start a retry. A retry policy that names one of these three codes needs the new code:
-
-{old_retry_code_table()}
-
-- The other codes of 0.8 in `BuiltInCode`: {", ".join(f"`{code}`" for code in OLD_CODES)}.
+The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migration page](/horsies/migrations/migration-to-0-9-0/#codes-of-a-retry-policy) maps each of them to the code of 0.9.0.
 
 `PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/horsies/tasks/retry-policy/).
 
@@ -354,14 +307,6 @@ def table_codes(text: str) -> set[str]:
     return set(re.findall(r'^\| `([A-Za-z_]+)` \|', text, re.MULTILINE))
 
 
-def old_codes(text: str) -> set[str]:
-    """The codes of the list item that names the codes of 0.8 without a successor."""
-    line = next((l for l in text.split('\n') if l.startswith('- The other codes of 0.8')), None)
-    if line is None:
-        sys.exit('errors_reference: the page has no list item for the other codes of 0.8')
-    return set(re.findall(r'`([A-Z][A-Z0-9_]+)`', line.split(':', 1)[1]))
-
-
 def list_item(text: str, label: str) -> str:
     """Return the line of the list item of `label`."""
     line = next((l for l in text.split('\n') if l.startswith(f'- `{label}`')), None)
@@ -415,8 +360,6 @@ def check_structure(page: str) -> list[str]:
     for heading, enum in sections:
         text = section_text(page, heading)
         codes = table_codes(text)
-        if enum is r.BuiltInCode:
-            codes |= old_codes(text)
         compare_codes(problems, heading, codes, enum)
     coded = section_text(page, '### The Coded Reasons')
     lists: list[tuple[str, type[Enum]]] = [

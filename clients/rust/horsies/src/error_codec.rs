@@ -1631,7 +1631,6 @@ mod tests {
     fn an_end_with_a_code_of_a_task_family_reads_in_each_task_end_set() {
         for cause in [
             FailureCause::WorkerResolutionError,
-            FailureCause::TaskException,
             FailureCause::TaskCancelled,
             FailureCause::ValueTooLargeToRecord,
         ] {

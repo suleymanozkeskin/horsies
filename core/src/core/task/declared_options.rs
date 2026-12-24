@@ -494,7 +494,7 @@ mod tests {
                 max_attempts: 6,
                 jitter_percent: 15,
                 max_delay: DeclaredMaxDelay::Duration(Duration::from_secs(2 * 86_400)),
-                retry_for: vec!["WORKER_CRASHED".to_owned()],
+                retry_for: vec!["ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()],
             },
             ..declared()
         });
@@ -536,7 +536,7 @@ mod tests {
                 max_attempts: over_max,
                 jitter_percent: 25,
                 max_delay: DeclaredMaxDelay::NoCap,
-                retry_for: vec!["WORKER_CRASHED".to_owned()],
+                retry_for: vec!["ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()],
             },
             ..declared()
         });
@@ -557,7 +557,7 @@ mod tests {
                 max_attempts: crate::core::task::options::RETRY_POLICY_ATTEMPTS_MAXIMUM,
                 jitter_percent: 25,
                 max_delay: DeclaredMaxDelay::Duration(Duration::from_secs(600)),
-                retry_for: vec!["WORKER_CRASHED".to_owned()],
+                retry_for: vec!["ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()],
             },
             ..declared()
         });
@@ -575,7 +575,7 @@ mod tests {
                 intervals: vec![Duration::from_secs(60)],
                 max_attempts,
                 jitter_percent: 0,
-                retry_for: vec!["WORKER_CRASHED".to_owned()],
+                retry_for: vec!["ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()],
             },
             ..declared()
         };
@@ -616,7 +616,7 @@ mod tests {
                 max_attempts: 4,
                 jitter_percent: 25,
                 max_delay: DeclaredMaxDelay::Duration(Duration::ZERO),
-                retry_for: vec!["WORKER_CRASHED".to_owned()],
+                retry_for: vec!["ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()],
             },
             ..declared()
         });

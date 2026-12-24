@@ -141,7 +141,6 @@ STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDecline
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
   `create` also refuses `STORED_INPUT_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
-- Do not name a code of 0.8 such as `WORKER_CRASHED`, `TASK_EXCEPTION` or `TASK_BLOCKED_LOOP`: `create` accepts it, and it never starts a retry. Name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` with `*PROCESS_LOSS_CODES`, `UNHANDLED_EXCEPTION` or `TASK_BLOCKED_EVENT_LOOP`.
 - `attempt.operation_key` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencing_token` grows with every attempt. Pass it only to a store that refuses a lower token.
 

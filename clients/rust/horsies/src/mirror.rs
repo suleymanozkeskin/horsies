@@ -914,56 +914,13 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::UnhandledMaybeOutcome => {
             horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome
         }
-        BuiltInCode::TaskException => horsies_core::catalog::BuiltInCode::TaskException,
-        BuiltInCode::WorkerCrashed => horsies_core::catalog::BuiltInCode::WorkerCrashed,
-        BuiltInCode::DatabaseError => horsies_core::catalog::BuiltInCode::DatabaseError,
         BuiltInCode::WorkerResolutionError => {
             horsies_core::catalog::BuiltInCode::WorkerResolutionError
         }
         BuiltInCode::WorkerSerializationError => {
             horsies_core::catalog::BuiltInCode::WorkerSerializationError
         }
-        BuiltInCode::ResultDeserializationError => {
-            horsies_core::catalog::BuiltInCode::ResultDeserializationError
-        }
-        BuiltInCode::RunEnqueueFailed => horsies_core::catalog::BuiltInCode::RunEnqueueFailed,
-        BuiltInCode::ChildGraphLoadFailed => {
-            horsies_core::catalog::BuiltInCode::ChildGraphLoadFailed
-        }
-        BuiltInCode::RunRecoveryLimitReached => {
-            horsies_core::catalog::BuiltInCode::RunRecoveryLimitReached
-        }
-        BuiltInCode::ChildGraphDepthLimitReached => {
-            horsies_core::catalog::BuiltInCode::ChildGraphDepthLimitReached
-        }
-        BuiltInCode::TaskBlockedLoop => horsies_core::catalog::BuiltInCode::TaskBlockedLoop,
-        BuiltInCode::RunStartIncomplete => horsies_core::catalog::BuiltInCode::RunStartIncomplete,
-        BuiltInCode::StartRefused => horsies_core::catalog::BuiltInCode::StartRefused,
-        BuiltInCode::GraphContextMissingId => {
-            horsies_core::catalog::BuiltInCode::GraphContextMissingId
-        }
-        BuiltInCode::NodeNotInContext => horsies_core::catalog::BuiltInCode::NodeNotInContext,
-        BuiltInCode::NoTypeAvailable => horsies_core::catalog::BuiltInCode::NoTypeAvailable,
-        BuiltInCode::WaitTimeout => horsies_core::catalog::BuiltInCode::WaitTimeout,
-        BuiltInCode::TaskNotFound => horsies_core::catalog::BuiltInCode::TaskNotFound,
-        BuiltInCode::RunNotFound => horsies_core::catalog::BuiltInCode::RunNotFound,
-        BuiltInCode::NodeNotFound => horsies_core::catalog::BuiltInCode::NodeNotFound,
-        BuiltInCode::ResultNotAvailable => horsies_core::catalog::BuiltInCode::ResultNotAvailable,
-        BuiltInCode::ResultNotReady => horsies_core::catalog::BuiltInCode::ResultNotReady,
-        BuiltInCode::AsyncContext => horsies_core::catalog::BuiltInCode::AsyncContext,
-        BuiltInCode::InvalidInput => horsies_core::catalog::BuiltInCode::InvalidInput,
-        BuiltInCode::WaitInsideTask => horsies_core::catalog::BuiltInCode::WaitInsideTask,
-        BuiltInCode::UnknownCustomCode => horsies_core::catalog::BuiltInCode::UnknownCustomCode,
         BuiltInCode::TaskCancelled => horsies_core::catalog::BuiltInCode::TaskCancelled,
-        BuiltInCode::TaskExpired => horsies_core::catalog::BuiltInCode::TaskExpired,
-        BuiltInCode::RunExpired => horsies_core::catalog::BuiltInCode::RunExpired,
-        BuiltInCode::RunFailed => horsies_core::catalog::BuiltInCode::RunFailed,
-        BuiltInCode::RunCancelled => horsies_core::catalog::BuiltInCode::RunCancelled,
-        BuiltInCode::ChildRunFailed => horsies_core::catalog::BuiltInCode::ChildRunFailed,
-        BuiltInCode::RunSuccessCaseNotMet => {
-            horsies_core::catalog::BuiltInCode::RunSuccessCaseNotMet
-        }
-        BuiltInCode::RunOutputSkipped => horsies_core::catalog::BuiltInCode::RunOutputSkipped,
         BuiltInCode::ValueTooLargeToRecord => {
             horsies_core::catalog::BuiltInCode::ValueTooLargeToRecord
         }
@@ -1038,56 +995,13 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome => {
             BuiltInCode::UnhandledMaybeOutcome
         }
-        horsies_core::catalog::BuiltInCode::TaskException => BuiltInCode::TaskException,
-        horsies_core::catalog::BuiltInCode::WorkerCrashed => BuiltInCode::WorkerCrashed,
-        horsies_core::catalog::BuiltInCode::DatabaseError => BuiltInCode::DatabaseError,
         horsies_core::catalog::BuiltInCode::WorkerResolutionError => {
             BuiltInCode::WorkerResolutionError
         }
         horsies_core::catalog::BuiltInCode::WorkerSerializationError => {
             BuiltInCode::WorkerSerializationError
         }
-        horsies_core::catalog::BuiltInCode::ResultDeserializationError => {
-            BuiltInCode::ResultDeserializationError
-        }
-        horsies_core::catalog::BuiltInCode::RunEnqueueFailed => BuiltInCode::RunEnqueueFailed,
-        horsies_core::catalog::BuiltInCode::ChildGraphLoadFailed => {
-            BuiltInCode::ChildGraphLoadFailed
-        }
-        horsies_core::catalog::BuiltInCode::RunRecoveryLimitReached => {
-            BuiltInCode::RunRecoveryLimitReached
-        }
-        horsies_core::catalog::BuiltInCode::ChildGraphDepthLimitReached => {
-            BuiltInCode::ChildGraphDepthLimitReached
-        }
-        horsies_core::catalog::BuiltInCode::TaskBlockedLoop => BuiltInCode::TaskBlockedLoop,
-        horsies_core::catalog::BuiltInCode::RunStartIncomplete => BuiltInCode::RunStartIncomplete,
-        horsies_core::catalog::BuiltInCode::StartRefused => BuiltInCode::StartRefused,
-        horsies_core::catalog::BuiltInCode::GraphContextMissingId => {
-            BuiltInCode::GraphContextMissingId
-        }
-        horsies_core::catalog::BuiltInCode::NodeNotInContext => BuiltInCode::NodeNotInContext,
-        horsies_core::catalog::BuiltInCode::NoTypeAvailable => BuiltInCode::NoTypeAvailable,
-        horsies_core::catalog::BuiltInCode::WaitTimeout => BuiltInCode::WaitTimeout,
-        horsies_core::catalog::BuiltInCode::TaskNotFound => BuiltInCode::TaskNotFound,
-        horsies_core::catalog::BuiltInCode::RunNotFound => BuiltInCode::RunNotFound,
-        horsies_core::catalog::BuiltInCode::NodeNotFound => BuiltInCode::NodeNotFound,
-        horsies_core::catalog::BuiltInCode::ResultNotAvailable => BuiltInCode::ResultNotAvailable,
-        horsies_core::catalog::BuiltInCode::ResultNotReady => BuiltInCode::ResultNotReady,
-        horsies_core::catalog::BuiltInCode::AsyncContext => BuiltInCode::AsyncContext,
-        horsies_core::catalog::BuiltInCode::InvalidInput => BuiltInCode::InvalidInput,
-        horsies_core::catalog::BuiltInCode::WaitInsideTask => BuiltInCode::WaitInsideTask,
-        horsies_core::catalog::BuiltInCode::UnknownCustomCode => BuiltInCode::UnknownCustomCode,
         horsies_core::catalog::BuiltInCode::TaskCancelled => BuiltInCode::TaskCancelled,
-        horsies_core::catalog::BuiltInCode::TaskExpired => BuiltInCode::TaskExpired,
-        horsies_core::catalog::BuiltInCode::RunExpired => BuiltInCode::RunExpired,
-        horsies_core::catalog::BuiltInCode::RunFailed => BuiltInCode::RunFailed,
-        horsies_core::catalog::BuiltInCode::RunCancelled => BuiltInCode::RunCancelled,
-        horsies_core::catalog::BuiltInCode::ChildRunFailed => BuiltInCode::ChildRunFailed,
-        horsies_core::catalog::BuiltInCode::RunSuccessCaseNotMet => {
-            BuiltInCode::RunSuccessCaseNotMet
-        }
-        horsies_core::catalog::BuiltInCode::RunOutputSkipped => BuiltInCode::RunOutputSkipped,
         horsies_core::catalog::BuiltInCode::ValueTooLargeToRecord => {
             BuiltInCode::ValueTooLargeToRecord
         }
@@ -3092,39 +3006,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::UnhandledFailedOutcome => None,
         ReasonCode::FailedOutcomeReturned => None,
         ReasonCode::UnhandledMaybeOutcome => None,
-        ReasonCode::TaskException => None,
-        ReasonCode::WorkerCrashed => None,
-        ReasonCode::DatabaseError => None,
         ReasonCode::WorkerResolutionError => None,
         ReasonCode::WorkerSerializationError => None,
-        ReasonCode::ResultDeserializationError => None,
-        ReasonCode::RunEnqueueFailed => None,
-        ReasonCode::ChildGraphLoadFailed => None,
-        ReasonCode::RunRecoveryLimitReached => None,
-        ReasonCode::ChildGraphDepthLimitReached => None,
-        ReasonCode::TaskBlockedLoop => None,
-        ReasonCode::RunStartIncomplete => None,
-        ReasonCode::StartRefused => None,
-        ReasonCode::GraphContextMissingId => None,
-        ReasonCode::NodeNotInContext => None,
-        ReasonCode::NoTypeAvailable => None,
-        ReasonCode::WaitTimeout => None,
-        ReasonCode::TaskNotFound => None,
-        ReasonCode::NodeNotFound => None,
-        ReasonCode::ResultNotAvailable => None,
-        ReasonCode::ResultNotReady => None,
-        ReasonCode::AsyncContext => None,
-        ReasonCode::InvalidInput => None,
-        ReasonCode::WaitInsideTask => None,
-        ReasonCode::UnknownCustomCode => None,
         ReasonCode::TaskCancelled => None,
-        ReasonCode::TaskExpired => None,
-        ReasonCode::RunExpired => None,
-        ReasonCode::RunFailed => None,
-        ReasonCode::RunCancelled => None,
-        ReasonCode::ChildRunFailed => None,
-        ReasonCode::RunSuccessCaseNotMet => None,
-        ReasonCode::RunOutputSkipped => None,
         ReasonCode::ValueTooLargeToRecord => None,
         ReasonCode::ValueTooLargeToPublish => None,
         ReasonCode::FailedByOperator => None,

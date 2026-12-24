@@ -56,40 +56,9 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::UnhandledFailedOutcome
         | BuiltInCode::FailedOutcomeReturned
         | BuiltInCode::UnhandledMaybeOutcome
-        | BuiltInCode::TaskException
-        | BuiltInCode::WorkerCrashed
-        | BuiltInCode::DatabaseError
         | BuiltInCode::WorkerResolutionError
         | BuiltInCode::WorkerSerializationError
-        | BuiltInCode::ResultDeserializationError
-        | BuiltInCode::RunEnqueueFailed
-        | BuiltInCode::ChildGraphLoadFailed
-        | BuiltInCode::RunRecoveryLimitReached
-        | BuiltInCode::ChildGraphDepthLimitReached
-        | BuiltInCode::TaskBlockedLoop
-        | BuiltInCode::RunStartIncomplete
-        | BuiltInCode::StartRefused
-        | BuiltInCode::GraphContextMissingId
-        | BuiltInCode::NodeNotInContext
-        | BuiltInCode::NoTypeAvailable
-        | BuiltInCode::WaitTimeout
-        | BuiltInCode::TaskNotFound
-        | BuiltInCode::RunNotFound
-        | BuiltInCode::NodeNotFound
-        | BuiltInCode::ResultNotAvailable
-        | BuiltInCode::ResultNotReady
-        | BuiltInCode::AsyncContext
-        | BuiltInCode::InvalidInput
-        | BuiltInCode::WaitInsideTask
-        | BuiltInCode::UnknownCustomCode
         | BuiltInCode::TaskCancelled
-        | BuiltInCode::TaskExpired
-        | BuiltInCode::RunExpired
-        | BuiltInCode::RunFailed
-        | BuiltInCode::RunCancelled
-        | BuiltInCode::ChildRunFailed
-        | BuiltInCode::RunSuccessCaseNotMet
-        | BuiltInCode::RunOutputSkipped
         | BuiltInCode::ValueTooLargeToRecord
         | BuiltInCode::ValueTooLargeToPublish => RawTaskResult::Err(TaskError::built_in(
             OperationalCode::UnhandledException,

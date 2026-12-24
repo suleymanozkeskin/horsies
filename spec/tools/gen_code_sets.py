@@ -67,7 +67,7 @@ def enum_in_file(path: Path, name: str) -> tuple[str, ...] | None:
 
 def core_builtin_end_members(core: Path) -> tuple[str, ...] | None:
     """Every code that an end record can carry as a built-in failure: the BuiltInCode catalog,
-    the four built-in task code families, the durable step limit codes and TASK_CANCELLED."""
+    the three built-in task code families, the durable step limit codes and TASK_CANCELLED."""
     catalog = core / "src/catalog/closed_codes.rs"
     task = core / "src/core/task/error.rs"
     durable = core / "src/workflow_engine/durable/mod.rs"
@@ -75,7 +75,7 @@ def core_builtin_end_members(core: Path) -> tuple[str, ...] | None:
     if built_in is None:
         return None
     out: list[str] = list(built_in)
-    for family in ("OperationalCode", "ContractCode", "RetrievalCode", "OutcomeCode"):
+    for family in ("OperationalCode", "ContractCode", "OutcomeCode"):
         members = enum_in_file(task, family)
         if members is None:
             return None

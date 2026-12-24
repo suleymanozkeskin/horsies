@@ -261,8 +261,6 @@ A body on a shared seat that does not stop after its timeout ends with `TASK_STU
 - A policy that names `STORED_INPUT_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
 - A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
-`BuiltInCode` also holds codes of 0.8 that 0.9.0 never writes, for example `WORKER_CRASHED`. A policy that names one is accepted, and the name never starts a retry. The [Errors Reference](/horsies/typescript/tasks/errors/#failure-codes-builtincode) lists these codes and the codes to name now.
-
 ## A Retried Body Must Be Safe to Run Again
 
 A retry runs the body again, after a failure that may have happened in the middle of a side effect. Two facts make the repeat safe:

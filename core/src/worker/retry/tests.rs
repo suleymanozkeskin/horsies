@@ -597,18 +597,18 @@ fn no_policy_is_not_admitted() {
 }
 
 /// horsies-rust #68: the reaper and the worker use one rule, and a built-in
-/// code is compared by its value. A policy that names `WORKER_CRASHED`
+/// code is compared by its value. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`
 /// admits the reaper's crash retry.
 #[test]
 fn a_built_in_code_is_compared_by_its_value() {
     let policy = r#"{"max_retries": 2, "intervals_micros": [5000000], "backoff_strategy": "exponential",
-        "jitter_percent": 0, "retry_for": ["WORKER_CRASHED", "TASK_TIMEOUT"]}"#;
+        "jitter_percent": 0, "retry_for": ["ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "TASK_TIMEOUT"]}"#;
     let retry = retry_of(&options_with_policy(policy));
-    let crashed = crate::core::task::error::TaskErrorCode::from(
-        crate::core::task::error::OperationalCode::WorkerCrashed,
+    let crashed = crate::core::task::error::TaskErrorCode::from_built_in_code(
+        crate::catalog::BuiltInCode::AttemptCrashedItsChildProcess,
     )
     .to_string();
-    assert_eq!(crashed, "WORKER_CRASHED");
+    assert_eq!(crashed, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS");
     assert!(matches!(
         admit_retry(0, 2, &retry, Some(&crashed)),
         RetryAdmission::Admitted(_)
