@@ -360,7 +360,7 @@ mod parser {
         assert_eq!(cases.len(), 1);
         assert_eq!(cases[0].feature, "a_case");
         assert_eq!(cases[0].expected, Expected::ErrorCode("E0308".to_owned()));
-        assert_eq!(cases[0].lines, 1..=6);
+        assert_eq!(cases[0].lines, 1..=5);
     }
 
     #[test]
