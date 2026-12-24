@@ -8,7 +8,7 @@
 // definition is listed is `STEP_CALL_NOT_IN_DEFINITIONS`.
 
 import { TARGET_METHODS, type TargetMethod } from "../check/body_rules.ts";
-import type { ContextTargetCall } from "../check/body_scan.ts";
+import type { ContextTargetCall, ObservingCall } from "../check/body_scan.ts";
 import { declarationReader, NOT_KNOWN, type Declaration, type ReadSource } from "../check/declared_names.ts";
 import type { SourceSite } from "./caller_site.ts";
 
@@ -248,6 +248,65 @@ export function unresolvedTargets(sites: SeenCallSites, candidates: TargetCandid
  */
 export function unresolvedTargetReason(sites: SeenCallSites, candidates: TargetCandidates): string | undefined {
   return unresolvedTargets(sites, candidates)[0]?.reason;
+}
+
+/** The definitions that the run of the call can have; empty: the call writes none that the scan can tell. Pure. */
+function observedDefinitions(
+  call: ObservingCall,
+  candidates: TargetCandidates,
+  definitionInFile: (path: string) => WaitTargetDto | undefined,
+): readonly WaitTargetDto[] {
+  const { definition } = call;
+
+  switch (definition.kind) {
+    case "EXPRESSION":
+    case "SET_IN_BODY":
+      return [];
+    case "PATH": {
+      const written = definition.path.slice(definition.path.lastIndexOf(".") + 1);
+      const isNamed = (candidate: TargetCandidate): boolean => isHeldAs(candidate, written);
+
+      const listed = [
+        ...targetsOf("TASK", candidates.tasks.filter(isNamed)),
+        ...targetsOf("WORKFLOW", candidates.workflows.filter(isNamed)),
+      ];
+
+      const unlisted = listed.length === 0 ? definitionInFile(definition.path) : undefined;
+
+      return unlisted === undefined ? listed : [unlisted];
+    }
+  }
+}
+
+/**
+ * Why `waitsOn` does not answer for each call that observes another run, in the order of the calls. The core quarantines a
+ * run that observes a run whose definition its version does not list, also a run that it started itself. A call whose
+ * definition the scan cannot tell is a problem only when `declared` is empty: another entry may be its definition. Pure.
+ */
+export function undeclaredObservedRuns(input: {
+  readonly calls: readonly ObservingCall[];
+  readonly declared: readonly WaitTargetDto[];
+  readonly candidates: TargetCandidates;
+  /** The definition that the file of the body declares under a name, for one that `candidates` does not have. */
+  readonly definitionInFile: (path: string) => WaitTargetDto | undefined;
+}): readonly string[] {
+  const isDeclared = (target: WaitTargetDto): boolean =>
+    input.declared.some((listed) => listed.kind === target.kind && listed.name === target.name);
+
+  return input.calls.flatMap((call): string[] => {
+    const [first, ...others] = observedDefinitions(call, input.candidates, input.definitionInFile);
+
+    if (first === undefined ? input.declared.length > 0 : [first, ...others].some(isDeclared)) {
+      return [];
+    }
+
+    const which =
+      first === undefined
+        ? "the definition of the run is not written at the call"
+        : `waitsOn does not list ${JSON.stringify(first.name)}`;
+
+    return [`the body observes another run (${call.path}), and ${which}; list its definition in waitsOn`];
+  });
 }
 
 /**
