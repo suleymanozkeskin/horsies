@@ -1238,6 +1238,37 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           const healthJson: unknown = JSON.parse(new TextDecoder().decode(healthResp.body));
 
           assert.ok(healthJson !== null && healthJson instanceof Object);
+
+          const traceLink = "https://traces.example.com/t/{trace_id}";
+          const mounted = standalone.ops.webUi({ allowCommands: false, traceLink, styleSheetUrl: "/brand.css" });
+
+          const get = async (path: string): Promise<string> => {
+            const answer = await mounted.handle({
+              method: "GET",
+              path,
+              headers: new Map<string, string>(),
+              body: new Uint8Array(0),
+              basePath: "/ops",
+            });
+
+            assert.equal(answer.status, 200, path);
+
+            return new TextDecoder().decode(answer.body);
+          };
+
+          const page = await get("/ops");
+
+          assert.ok(page.includes('href="/ops/"'), page);
+          assert.ok(page.includes('href="/brand.css"'), page);
+
+          const facts = await get("/ops/api/meta");
+
+          assert.ok(facts.includes('"base_path":"/ops"'), facts);
+          assert.ok(facts.includes(JSON.stringify(traceLink)), facts);
+          assert.throws(
+            () => standalone.ops.webUi({ allowCommands: false, traceLink: "https://traces.example.com" }),
+            (thrown: unknown) => thrown instanceof HorsiesDefect && thrown.message.includes("traceLink"),
+          );
         } finally {
           await standalone.close();
         }

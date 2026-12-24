@@ -439,8 +439,16 @@ pub enum CallerStatementCause {
 code_text!(CallerStatementCause);
 
 catalog_codes!(
-    TransientCode, DeployCode, InvalidCallCode, BuiltInCode, WorkflowFailureCause, FailureCause,
-    CallerTransactionCode, CallerStatementCause, CancelCause, DeadlineCause,
+    TransientCode,
+    DeployCode,
+    InvalidCallCode,
+    BuiltInCode,
+    WorkflowFailureCause,
+    FailureCause,
+    CallerTransactionCode,
+    CallerStatementCause,
+    CancelCause,
+    DeadlineCause,
 );
 
 code_parts!(BuiltInCode => FailureCause {
@@ -8681,7 +8689,12 @@ pub enum SendReason {
     TransientError(TransientError<SendTransient>),
 }
 
-reason_set!(SendReason { InvalidCall, RunLimitFull, DeployError, TransientError });
+reason_set!(SendReason {
+    InvalidCall,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.send:NotSent`.
 #[derive(Debug, Clone)]
@@ -8693,7 +8706,13 @@ pub enum NoWaitSendReason {
     TransientError(TransientError<SendTransient>),
 }
 
-reason_set!(NoWaitSendReason { InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError });
+reason_set!(NoWaitSendReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.send_keyed:NotSent`.
 #[derive(Debug, Clone)]
@@ -8704,7 +8723,12 @@ pub enum KeyedSendReason {
     TransientError(TransientError<SendKeyedTransient>),
 }
 
-reason_set!(KeyedSendReason { InvalidCall, RunLimitFull, DeployError, TransientError });
+reason_set!(KeyedSendReason {
+    InvalidCall,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.send_keyed:NotSent`.
 #[derive(Debug, Clone)]
@@ -8716,7 +8740,13 @@ pub enum NoWaitKeyedSendReason {
     TransientError(TransientError<SendKeyedTransient>),
 }
 
-reason_set!(NoWaitKeyedSendReason { InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError });
+reason_set!(NoWaitKeyedSendReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.send_batch:NotSent`.
 #[derive(Debug, Clone)]
@@ -8728,7 +8758,13 @@ pub enum BatchSendReason {
     TransientError(TransientError<SendBatchTransient>),
 }
 
-reason_set!(BatchSendReason { BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError });
+reason_set!(BatchSendReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.send_batch:NotSent`.
 #[derive(Debug, Clone)]
@@ -8741,7 +8777,14 @@ pub enum NoWaitBatchSendReason {
     TransientError(TransientError<SendBatchTransient>),
 }
 
-reason_set!(NoWaitBatchSendReason { BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitBatchSendReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.send_batch_keyed:NotSent`.
 #[derive(Debug, Clone)]
@@ -8754,7 +8797,14 @@ pub enum KeyedBatchSendReason {
     TransientError(TransientError<SendBatchKeyedTransient>),
 }
 
-reason_set!(KeyedBatchSendReason { BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError });
+reason_set!(KeyedBatchSendReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.send_batch_keyed:NotSent`.
 #[derive(Debug, Clone)]
@@ -8768,7 +8818,15 @@ pub enum NoWaitKeyedBatchSendReason {
     TransientError(TransientError<SendBatchKeyedTransient>),
 }
 
-reason_set!(NoWaitKeyedBatchSendReason { BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitKeyedBatchSendReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.start:NotStarted`.
 #[derive(Debug, Clone)]
@@ -8779,7 +8837,12 @@ pub enum StartReason {
     TransientError(TransientError<StartTransient>),
 }
 
-reason_set!(StartReason { InvalidCall, RunLimitFull, DeployError, TransientError });
+reason_set!(StartReason {
+    InvalidCall,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.start:NotStarted`.
 #[derive(Debug, Clone)]
@@ -8791,7 +8854,13 @@ pub enum NoWaitStartReason {
     TransientError(TransientError<StartTransient>),
 }
 
-reason_set!(NoWaitStartReason { InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError });
+reason_set!(NoWaitStartReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -8802,7 +8871,12 @@ pub enum KeyedStartReason {
     TransientError(TransientError<StartKeyedTransient>),
 }
 
-reason_set!(KeyedStartReason { InvalidCall, RunLimitFull, DeployError, TransientError });
+reason_set!(KeyedStartReason {
+    InvalidCall,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -8814,7 +8888,13 @@ pub enum NoWaitKeyedStartReason {
     TransientError(TransientError<StartKeyedTransient>),
 }
 
-reason_set!(NoWaitKeyedStartReason { InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError });
+reason_set!(NoWaitKeyedStartReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.start_batch:NotStarted`.
 #[derive(Debug, Clone)]
@@ -8826,7 +8906,13 @@ pub enum BatchStartReason {
     TransientError(TransientError<StartBatchTransient>),
 }
 
-reason_set!(BatchStartReason { BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError });
+reason_set!(BatchStartReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.start_batch:NotStarted`.
 #[derive(Debug, Clone)]
@@ -8839,7 +8925,14 @@ pub enum NoWaitBatchStartReason {
     TransientError(TransientError<StartBatchTransient>),
 }
 
-reason_set!(NoWaitBatchStartReason { BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitBatchStartReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -8852,7 +8945,14 @@ pub enum KeyedBatchStartReason {
     TransientError(TransientError<StartBatchKeyedTransient>),
 }
 
-reason_set!(KeyedBatchStartReason { BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError });
+reason_set!(KeyedBatchStartReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -8866,7 +8966,15 @@ pub enum NoWaitKeyedBatchStartReason {
     TransientError(TransientError<StartBatchKeyedTransient>),
 }
 
-reason_set!(NoWaitKeyedBatchStartReason { BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitKeyedBatchStartReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.signal:NotSignaled`.
 #[derive(Debug, Clone)]
@@ -8884,7 +8992,19 @@ pub enum SignalReason {
     TransientError(TransientError<SignalTransient>),
 }
 
-reason_set!(SignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError });
+reason_set!(SignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.signal:NotSignaled`.
 #[derive(Debug, Clone)]
@@ -8903,7 +9023,20 @@ pub enum NoWaitSignalReason {
     TransientError(TransientError<SignalTransient>),
 }
 
-reason_set!(NoWaitSignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitSignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
@@ -8919,7 +9052,17 @@ pub enum SignalOrStartReason {
     TransientError(TransientError<SignalOrStartTransient>),
 }
 
-reason_set!(SignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError });
+reason_set!(SignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
@@ -8936,7 +9079,18 @@ pub enum NoWaitSignalOrStartReason {
     TransientError(TransientError<SignalOrStartTransient>),
 }
 
-reason_set!(NoWaitSignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitSignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.rerun.task:NotRerun`.
 #[derive(Debug, Clone)]
@@ -8953,7 +9107,18 @@ pub enum TaskRerunReason {
     TransientError(TransientError<RerunTaskTransient>),
 }
 
-reason_set!(TaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(TaskRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.rerun.workflow:NotRerun`.
 #[derive(Debug, Clone)]
@@ -8971,7 +9136,19 @@ pub enum WorkflowRerunReason {
     TransientError(TransientError<RerunWorkflowTransient>),
 }
 
-reason_set!(WorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(WorkflowRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.rerun_keyed.task:NotRerun`.
 #[derive(Debug, Clone)]
@@ -8988,7 +9165,18 @@ pub enum KeyedTaskRerunReason {
     TransientError(TransientError<RerunTaskKeyedTransient>),
 }
 
-reason_set!(KeyedTaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(KeyedTaskRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.rerun_keyed.workflow:NotRerun`.
 #[derive(Debug, Clone)]
@@ -9006,7 +9194,19 @@ pub enum KeyedWorkflowRerunReason {
     TransientError(TransientError<RerunWorkflowKeyedTransient>),
 }
 
-reason_set!(KeyedWorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(KeyedWorkflowRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.repeat.send:NotSent`.
 #[derive(Debug, Clone)]
@@ -9017,7 +9217,12 @@ pub enum RepeatSendReason {
     DeployError(DeployError<RepeatSendDeploy>),
 }
 
-reason_set!(RepeatSendReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError });
+reason_set!(RepeatSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
 #[derive(Debug, Clone)]
@@ -9026,7 +9231,10 @@ pub enum MaybeReason {
     OutcomeUnknowable(OutcomeUnknowable),
 }
 
-maybe_reason_set!(MaybeReason { LostReply, OutcomeUnknowable });
+maybe_reason_set!(MaybeReason {
+    LostReply,
+    OutcomeUnknowable
+});
 
 /// The reasons of `no_wait_app.repeat.send:NotSent`.
 #[derive(Debug, Clone)]
@@ -9038,7 +9246,13 @@ pub enum NoWaitRepeatSendReason {
     DeployError(DeployError<RepeatSendDeploy>),
 }
 
-reason_set!(NoWaitRepeatSendReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
+reason_set!(NoWaitRepeatSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `app.repeat.send_batch:NotSent`.
 #[derive(Debug, Clone)]
@@ -9050,7 +9264,13 @@ pub enum RepeatBatchSendReason {
     DeployError(DeployError<RepeatSendBatchDeploy>),
 }
 
-reason_set!(RepeatBatchSendReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError });
+reason_set!(RepeatBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `no_wait_app.repeat.send_batch:NotSent`.
 #[derive(Debug, Clone)]
@@ -9063,7 +9283,14 @@ pub enum NoWaitRepeatBatchSendReason {
     DeployError(DeployError<RepeatSendBatchDeploy>),
 }
 
-reason_set!(NoWaitRepeatBatchSendReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
+reason_set!(NoWaitRepeatBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `app.repeat.start:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9074,7 +9301,12 @@ pub enum RepeatStartReason {
     DeployError(DeployError<RepeatStartDeploy>),
 }
 
-reason_set!(RepeatStartReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError });
+reason_set!(RepeatStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `no_wait_app.repeat.start:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9086,7 +9318,13 @@ pub enum NoWaitRepeatStartReason {
     DeployError(DeployError<RepeatStartDeploy>),
 }
 
-reason_set!(NoWaitRepeatStartReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
+reason_set!(NoWaitRepeatStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `app.repeat.start_batch:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9098,7 +9336,13 @@ pub enum RepeatBatchStartReason {
     DeployError(DeployError<RepeatStartBatchDeploy>),
 }
 
-reason_set!(RepeatBatchStartReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError });
+reason_set!(RepeatBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `no_wait_app.repeat.start_batch:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9111,7 +9355,14 @@ pub enum NoWaitRepeatBatchStartReason {
     DeployError(DeployError<RepeatStartBatchDeploy>),
 }
 
-reason_set!(NoWaitRepeatBatchStartReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
+reason_set!(NoWaitRepeatBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `app.repeat.signal:NotSignaled`.
 #[derive(Debug, Clone)]
@@ -9129,7 +9380,19 @@ pub enum RepeatSignalReason {
     DeployError(DeployError<RepeatSignalDeploy>),
 }
 
-reason_set!(RepeatSignalReason { RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError });
+reason_set!(RepeatSignalReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `no_wait_app.repeat.signal:NotSignaled`.
 #[derive(Debug, Clone)]
@@ -9148,7 +9411,20 @@ pub enum NoWaitRepeatSignalReason {
     DeployError(DeployError<RepeatSignalDeploy>),
 }
 
-reason_set!(NoWaitRepeatSignalReason { RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError });
+reason_set!(NoWaitRepeatSignalReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `app.repeat.rerun_task:NotRerun`.
 #[derive(Debug, Clone)]
@@ -9164,7 +9440,17 @@ pub enum RepeatTaskRerunReason {
     DeployError(DeployError<RepeatRerunTaskDeploy>),
 }
 
-reason_set!(RepeatTaskRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError });
+reason_set!(RepeatTaskRerunReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    DeployError
+});
 
 /// The reasons of `app.repeat.rerun_workflow:NotRerun`.
 #[derive(Debug, Clone)]
@@ -9181,7 +9467,18 @@ pub enum RepeatWorkflowRerunReason {
     DeployError(DeployError<RepeatRerunWorkflowDeploy>),
 }
 
-reason_set!(RepeatWorkflowRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError });
+reason_set!(RepeatWorkflowRerunReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    DeployError
+});
 
 /// The reasons of `app.run_for_key:NotRead`.
 #[derive(Debug, Clone)]
@@ -9191,7 +9488,11 @@ pub enum RunForKeyReason {
     TransientError(TransientError<RunForKeyTransient>),
 }
 
-reason_set!(RunForKeyReason { InvalidCall, DeployError, TransientError });
+reason_set!(RunForKeyReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `caller_transaction.send:NotSent`.
 #[derive(Debug, Clone)]
@@ -9201,7 +9502,11 @@ pub enum TransactionSendReason {
     DeployError(DeployError<TxSendDeploy>),
 }
 
-reason_set!(TransactionSendReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionSendReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.send_keyed:NotSent`.
 #[derive(Debug, Clone)]
@@ -9211,7 +9516,11 @@ pub enum TransactionKeyedSendReason {
     DeployError(DeployError<TxSendKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedSendReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionKeyedSendReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.send_batch:NotSent`.
 #[derive(Debug, Clone)]
@@ -9222,7 +9531,12 @@ pub enum TransactionBatchSendReason {
     DeployError(DeployError<TxSendBatchDeploy>),
 }
 
-reason_set!(TransactionBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionBatchSendReason {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.send_batch_keyed:NotSent`.
 #[derive(Debug, Clone)]
@@ -9233,7 +9547,12 @@ pub enum TransactionKeyedBatchSendReason {
     DeployError(DeployError<TxSendBatchKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionKeyedBatchSendReason {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.start:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9243,7 +9562,11 @@ pub enum TransactionStartReason {
     DeployError(DeployError<TxStartDeploy>),
 }
 
-reason_set!(TransactionStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionStartReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9253,7 +9576,11 @@ pub enum TransactionKeyedStartReason {
     DeployError(DeployError<TxStartKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionKeyedStartReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.start_batch:NotStarted`, `caller_transaction.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9264,7 +9591,12 @@ pub enum TransactionBatchStartReason {
     DeployError(DeployError<TxStartBatchDeploy>),
 }
 
-reason_set!(TransactionBatchStartReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionBatchStartReason {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.signal:NotSignaled`.
 #[derive(Debug, Clone)]
@@ -9274,7 +9606,11 @@ pub enum TransactionSignalReason {
     DeployError(DeployError<TxSignalDeploy>),
 }
 
-reason_set!(TransactionSignalReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionSignalReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
@@ -9284,7 +9620,11 @@ pub enum TransactionSignalOrStartReason {
     DeployError(DeployError<TxSignalOrStartDeploy>),
 }
 
-reason_set!(TransactionSignalOrStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionSignalOrStartReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.rerun.task:NotRerun`.
 #[derive(Debug, Clone)]
@@ -9300,7 +9640,17 @@ pub enum TransactionTaskRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionTaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionTaskRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.rerun.workflow:NotRerun`.
 #[derive(Debug, Clone)]
@@ -9317,7 +9667,18 @@ pub enum TransactionWorkflowRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionWorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionWorkflowRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `caller_transaction.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
@@ -9334,7 +9695,18 @@ pub enum TransactionKeyedRerunReason {
     DeployError(DeployError<TxRerunKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionKeyedRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `outbox_transaction.send:NotSent`, `outbox_transaction.send_keyed:NotSent`, `outbox_transaction.start:NotStarted`, `outbox_transaction.start_keyed:NotStarted`, `outbox_transaction.signal:NotSignaled`, `outbox_transaction.signal_or_start:NotSignaledOrStarted`, `outbox_transaction.rerun:NotRerun`, `outbox_transaction.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
@@ -9344,7 +9716,11 @@ pub enum OutboxCallReason {
     DeployError(DeployError<OutboxCallDeploy>),
 }
 
-reason_set!(OutboxCallReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(OutboxCallReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `outbox_transaction.send_batch:NotSent`, `outbox_transaction.send_batch_keyed:NotSent`, `outbox_transaction.start_batch:NotStarted`, `outbox_transaction.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9355,7 +9731,12 @@ pub enum OutboxBatchReason {
     DeployError(DeployError<OutboxCallDeploy>),
 }
 
-reason_set!(OutboxBatchReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(OutboxBatchReason {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 /// The reasons of `app.call_answer:NotRead`.
 #[derive(Debug, Clone)]
@@ -9365,7 +9746,11 @@ pub enum CallAnswerReadReason {
     TransientError(TransientError<CallAnswerTransient>),
 }
 
-reason_set!(CallAnswerReadReason { InvalidCall, DeployError, TransientError });
+reason_set!(CallAnswerReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.state.task:NotRead`, `app.state.workflow:NotRead`, `app.attempts:NotRead`, `app.end_hooks.run:NotRead`.
 #[derive(Debug, Clone)]
@@ -9379,7 +9764,15 @@ pub enum ReadReason {
     TransientError(TransientError<ReadStateTransient>),
 }
 
-reason_set!(ReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(ReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.workflow_run:NotRead`.
 #[derive(Debug, Clone)]
@@ -9391,7 +9784,13 @@ pub enum WorkflowRunReadReason {
     TransientError(TransientError<ReadByIdTransient>),
 }
 
-reason_set!(WorkflowRunReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, DeployError, TransientError });
+reason_set!(WorkflowRunReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.input:NotRead`.
 #[derive(Debug, Clone)]
@@ -9406,7 +9805,16 @@ pub enum ValueReadReason {
     TransientError(TransientError<ReadValueTransient>),
 }
 
-reason_set!(ValueReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(ValueReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.published:NotRead`.
 #[derive(Debug, Clone)]
@@ -9421,7 +9829,16 @@ pub enum PublishedReadReason {
     TransientError(TransientError<ReadPublishedTransient>),
 }
 
-reason_set!(PublishedReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(PublishedReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.steps.durable:NotRead`, `app.history:NotRead`.
 #[derive(Debug, Clone)]
@@ -9435,7 +9852,15 @@ pub enum PageReadReason {
     TransientError(TransientError<ReadPagesTransient>),
 }
 
-reason_set!(PageReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(PageReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.steps.graph:NotRead`.
 #[derive(Debug, Clone)]
@@ -9450,7 +9875,16 @@ pub enum GraphStepsReadReason {
     TransientError(TransientError<ReadPagesTransient>),
 }
 
-reason_set!(GraphStepsReadReason { GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(GraphStepsReadReason {
+    GraphNotBuiltYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.step.durable:NotRead`.
 #[derive(Debug, Clone)]
@@ -9466,7 +9900,17 @@ pub enum DurableStepReadReason {
     TransientError(TransientError<ReadStepTransient>),
 }
 
-reason_set!(DurableStepReadReason { StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(DurableStepReadReason {
+    StepNotRecordedYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.step.graph:NotRead`.
 #[derive(Debug, Clone)]
@@ -9483,7 +9927,18 @@ pub enum GraphStepReadReason {
     TransientError(TransientError<ReadStepTransient>),
 }
 
-reason_set!(GraphStepReadReason { StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(GraphStepReadReason {
+    StepNotInGraph,
+    GraphNotBuiltYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.end_hooks.durable_step:NotRead`.
 #[derive(Debug, Clone)]
@@ -9498,7 +9953,16 @@ pub enum DurableStepEndHooksReadReason {
     TransientError(TransientError<ReadEndHooksTransient>),
 }
 
-reason_set!(DurableStepEndHooksReadReason { StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(DurableStepEndHooksReadReason {
+    StepNotRecordedYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.end_hooks.graph_node:NotRead`.
 #[derive(Debug, Clone)]
@@ -9514,7 +9978,17 @@ pub enum GraphStepEndHooksReadReason {
     TransientError(TransientError<ReadEndHooksTransient>),
 }
 
-reason_set!(GraphStepEndHooksReadReason { StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(GraphStepEndHooksReadReason {
+    StepNotInGraph,
+    GraphNotBuiltYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `ops.list_runs:NotRead`.
 #[derive(Debug, Clone)]
@@ -9524,7 +9998,11 @@ pub enum ListRunsReason {
     TransientError(TransientError<ListRunsTransient>),
 }
 
-reason_set!(ListRunsReason { InvalidCall, DeployError, TransientError });
+reason_set!(ListRunsReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.wait.task:NotCompleted`, `change_of.end.task:NotCompleted`.
 #[derive(Debug, Clone)]
@@ -9535,7 +10013,12 @@ pub enum TaskRunEndReason {
     DeadlinePassed(DeadlinePassed<TaskRunEndDeadline>),
 }
 
-reason_set!(TaskRunEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed });
+reason_set!(TaskRunEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed
+});
 
 /// The reasons of `app.wait.task:NotRead`, `app.wait.durable:NotRead`, `app.wait.graph:NotRead`.
 #[derive(Debug, Clone)]
@@ -9550,7 +10033,16 @@ pub enum WaitReadReason {
     TransientError(TransientError<WaitRunTransient>),
 }
 
-reason_set!(WaitReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(WaitReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.wait.durable:NotCompleted`, `change_of.end.durable:NotCompleted`.
 #[derive(Debug, Clone)]
@@ -9561,7 +10053,12 @@ pub enum DurableRunEndReason {
     DeadlinePassed(DeadlinePassed<WorkflowRunEndDeadline>),
 }
 
-reason_set!(DurableRunEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed });
+reason_set!(DurableRunEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed
+});
 
 /// The reasons of `app.wait.graph:NotCompleted`, `change_of.end.graph:NotCompleted`.
 #[derive(Debug, Clone)]
@@ -9573,7 +10070,13 @@ pub enum GraphRunEndReason {
     EndJoinNotMet(EndJoinNotMet),
 }
 
-reason_set!(GraphRunEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet });
+reason_set!(GraphRunEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed,
+    EndJoinNotMet
+});
 
 /// The reasons of `app.wait_change:NotRead`.
 #[derive(Debug, Clone)]
@@ -9587,7 +10090,15 @@ pub enum StateWaitReason {
     TransientError(TransientError<WaitChangeTransient>),
 }
 
-reason_set!(StateWaitReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(StateWaitReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.wait_change.after_token:NotRead`.
 #[derive(Debug, Clone)]
@@ -9602,7 +10113,16 @@ pub enum StateWaitAfterReason {
     TransientError(TransientError<WaitChangeAfterTransient>),
 }
 
-reason_set!(StateWaitAfterReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(StateWaitAfterReason {
+    TokenOfAnotherRun,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.wait_reply:NotRead`.
 #[derive(Debug, Clone)]
@@ -9614,7 +10134,13 @@ pub enum ReplyWaitReason {
     TransientError(TransientError<WaitReplyTransient>),
 }
 
-reason_set!(ReplyWaitReason { RunDroppedByRetention, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(ReplyWaitReason {
+    RunDroppedByRetention,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.wait_published:NotRead`.
 #[derive(Debug, Clone)]
@@ -9629,7 +10155,16 @@ pub enum PublishedWaitReason {
     TransientError(TransientError<WaitPublishedTransient>),
 }
 
-reason_set!(PublishedWaitReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(PublishedWaitReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.wait_published.after_token:NotRead`.
 #[derive(Debug, Clone)]
@@ -9645,7 +10180,17 @@ pub enum PublishedWaitAfterReason {
     TransientError(TransientError<WaitPublishedAfterTransient>),
 }
 
-reason_set!(PublishedWaitAfterReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(PublishedWaitAfterReason {
+    TokenOfAnotherRun,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.wait_output:NotRead`.
 #[derive(Debug, Clone)]
@@ -9660,7 +10205,16 @@ pub enum OutputWaitReason {
     TransientError(TransientError<WaitOutputTransient>),
 }
 
-reason_set!(OutputWaitReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(OutputWaitReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `app.cancel.task:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9678,7 +10232,19 @@ pub enum TaskCancelReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(TaskCancelReason { CommandIdReused, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(TaskCancelReason {
+    CommandIdReused,
+    CancelRefusedTaskRunning,
+    TaskRunIsStepOfWorkflowRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.cancel.task:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9698,7 +10264,21 @@ pub enum NoWaitTaskCancelReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(NoWaitTaskCancelReason { CommandIdReused, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitTaskCancelReason {
+    CommandIdReused,
+    CancelRefusedTaskRunning,
+    TaskRunIsStepOfWorkflowRun,
+    CommandOnOwnRun,
+    AttemptLostClaim,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `workflow_context.cancel.task:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9714,7 +10294,17 @@ pub enum RecordedTaskCancelReason {
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
 }
 
-reason_set!(RecordedTaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedTaskCancelReason {
+    CancelRefusedTaskRunning,
+    TaskRunIsStepOfWorkflowRun,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `app.cancel.workflow:NotApplied`, `app.pause:NotApplied`, `app.resume:NotApplied`, `app.fail:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9731,7 +10321,18 @@ pub enum WorkflowCommandReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(WorkflowCommandReason { CommandIdReused, CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(WorkflowCommandReason {
+    CommandIdReused,
+    CommandNotAllowedInState,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.cancel.workflow:NotApplied`, `no_wait_app.pause:NotApplied`, `no_wait_app.resume:NotApplied`, `no_wait_app.fail:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9750,7 +10351,20 @@ pub enum NoWaitWorkflowCommandReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(NoWaitWorkflowCommandReason { CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitWorkflowCommandReason {
+    CommandIdReused,
+    CommandNotAllowedInState,
+    CommandOnOwnRun,
+    AttemptLostClaim,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `workflow_context.cancel.workflow:NotApplied`, `workflow_context.pause:NotApplied`, `workflow_context.resume:NotApplied`, `workflow_context.fail:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9765,7 +10379,16 @@ pub enum RecordedWorkflowCommandReason {
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
 }
 
-reason_set!(RecordedWorkflowCommandReason { CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedWorkflowCommandReason {
+    CommandNotAllowedInState,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `app.unblock:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9784,7 +10407,20 @@ pub enum UnblockReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(UnblockReason { CommandIdReused, CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(UnblockReason {
+    CommandIdReused,
+    CommandNotAllowedInState,
+    NotQuarantined,
+    QuarantineNotCurrent,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.unblock:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9805,7 +10441,22 @@ pub enum NoWaitUnblockReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(NoWaitUnblockReason { CommandIdReused, CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitUnblockReason {
+    CommandIdReused,
+    CommandNotAllowedInState,
+    NotQuarantined,
+    QuarantineNotCurrent,
+    CommandOnOwnRun,
+    AttemptLostClaim,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `workflow_context.unblock:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9822,7 +10473,18 @@ pub enum RecordedUnblockReason {
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
 }
 
-reason_set!(RecordedUnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedUnblockReason {
+    CommandNotAllowedInState,
+    NotQuarantined,
+    QuarantineNotCurrent,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `app.request_end:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9839,7 +10501,18 @@ pub enum RequestEndReason {
     TransientError(TransientError<CommandRequestEndTransient>),
 }
 
-reason_set!(RequestEndReason { CommandIdReused, CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(RequestEndReason {
+    CommandIdReused,
+    CommandNotAllowedInState,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.request_end:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9858,7 +10531,20 @@ pub enum NoWaitRequestEndReason {
     TransientError(TransientError<CommandRequestEndTransient>),
 }
 
-reason_set!(NoWaitRequestEndReason { CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitRequestEndReason {
+    CommandIdReused,
+    CommandNotAllowedInState,
+    CommandOnOwnRun,
+    AttemptLostClaim,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `workflow_context.request_end:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9873,7 +10559,16 @@ pub enum RecordedRequestEndReason {
     InvalidCall(InvalidCall<RecordedRequestEndInvalid>),
 }
 
-reason_set!(RecordedRequestEndReason { CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedRequestEndReason {
+    CommandNotAllowedInState,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `app.move_to_version:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9892,7 +10587,20 @@ pub enum VersionMoveReason {
     TransientError(TransientError<CommandMoveVersionTransient>),
 }
 
-reason_set!(VersionMoveReason { CommandIdReused, CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(VersionMoveReason {
+    CommandIdReused,
+    CommandNotAllowedInState,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `no_wait_app.move_to_version:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9913,7 +10621,22 @@ pub enum NoWaitVersionMoveReason {
     TransientError(TransientError<CommandMoveVersionTransient>),
 }
 
-reason_set!(NoWaitVersionMoveReason { CommandIdReused, CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitVersionMoveReason {
+    CommandIdReused,
+    CommandNotAllowedInState,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal,
+    CommandOnOwnRun,
+    AttemptLostClaim,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `workflow_context.move_to_version:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9930,7 +10653,18 @@ pub enum RecordedVersionMoveReason {
     InvalidCall(InvalidCall<RecordedMoveVersionInvalid>),
 }
 
-reason_set!(RecordedVersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedVersionMoveReason {
+    CommandNotAllowedInState,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `schedules.create:ScheduleNotCreated`.
 #[derive(Debug, Clone)]
@@ -9941,7 +10675,12 @@ pub enum ScheduleCreateReason {
     TransientError(TransientError<ScheduleCreateTransient>),
 }
 
-reason_set!(ScheduleCreateReason { CommandIdReused, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleCreateReason {
+    CommandIdReused,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `schedules.change:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9954,7 +10693,14 @@ pub enum ScheduleChangeReason {
     TransientError(TransientError<ScheduleChangeTransient>),
 }
 
-reason_set!(ScheduleChangeReason { CommandIdReused, ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleChangeReason {
+    CommandIdReused,
+    ScheduleOwnedByCode,
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `schedules.remove:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9967,7 +10713,14 @@ pub enum ScheduleRemoveReason {
     TransientError(TransientError<ScheduleCommandTransient>),
 }
 
-reason_set!(ScheduleRemoveReason { CommandIdReused, ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleRemoveReason {
+    CommandIdReused,
+    ScheduleOwnedByCode,
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `schedules.pause:NotApplied`, `schedules.resume:NotApplied`.
 #[derive(Debug, Clone)]
@@ -9979,7 +10732,13 @@ pub enum SchedulePauseReason {
     TransientError(TransientError<ScheduleCommandTransient>),
 }
 
-reason_set!(SchedulePauseReason { CommandIdReused, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(SchedulePauseReason {
+    CommandIdReused,
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `schedules.fire:NotFired`.
 #[derive(Debug, Clone)]
@@ -9994,7 +10753,16 @@ pub enum ScheduleFireReason {
     TransientError(TransientError<ScheduleFireTransient>),
 }
 
-reason_set!(ScheduleFireReason { CommandIdReused, FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleFireReason {
+    CommandIdReused,
+    FireTimeTakenByAnotherRun,
+    RunLimitFull,
+    IdRangeClosed,
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `schedules.state:NotRead`.
 #[derive(Debug, Clone)]
@@ -10005,7 +10773,12 @@ pub enum ScheduleReadReason {
     TransientError(TransientError<ScheduleReadTransient>),
 }
 
-reason_set!(ScheduleReadReason { ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleReadReason {
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `schedules.fires:NotRead`.
 #[derive(Debug, Clone)]
@@ -10016,7 +10789,12 @@ pub enum ScheduleFiresReadReason {
     TransientError(TransientError<ScheduleFiresTransient>),
 }
 
-reason_set!(ScheduleFiresReadReason { ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleFiresReadReason {
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `queues.state:NotRead`.
 #[derive(Debug, Clone)]
@@ -10026,7 +10804,11 @@ pub enum QueueReadReason {
     TransientError(TransientError<QueueReadTransient>),
 }
 
-reason_set!(QueueReadReason { InvalidCall, DeployError, TransientError });
+reason_set!(QueueReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `queues.pause:NotApplied`, `queues.resume:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10037,7 +10819,12 @@ pub enum QueueCommandReason {
     TransientError(TransientError<QueueCommandTransient>),
 }
 
-reason_set!(QueueCommandReason { CommandIdReused, InvalidCall, DeployError, TransientError });
+reason_set!(QueueCommandReason {
+    CommandIdReused,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `limits.set_max_open:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10048,7 +10835,12 @@ pub enum LimitCommandReason {
     TransientError(TransientError<LimitCommandTransient>),
 }
 
-reason_set!(LimitCommandReason { CommandIdReused, InvalidCall, DeployError, TransientError });
+reason_set!(LimitCommandReason {
+    CommandIdReused,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `limits.state:NotRead`.
 #[derive(Debug, Clone)]
@@ -10058,7 +10850,11 @@ pub enum LimitReadReason {
     TransientError(TransientError<LimitReadTransient>),
 }
 
-reason_set!(LimitReadReason { InvalidCall, DeployError, TransientError });
+reason_set!(LimitReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `limits.list_runs:NotRead`.
 #[derive(Debug, Clone)]
@@ -10068,7 +10864,11 @@ pub enum LimitRunsReadReason {
     TransientError(TransientError<LimitListTransient>),
 }
 
-reason_set!(LimitRunsReadReason { InvalidCall, DeployError, TransientError });
+reason_set!(LimitRunsReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `feed.register:ReaderNotRegistered`.
 #[derive(Debug, Clone)]
@@ -10078,7 +10878,11 @@ pub enum FeedRegisterReason {
     TransientError(TransientError<FeedRegisterTransient>),
 }
 
-reason_set!(FeedRegisterReason { InvalidCall, DeployError, TransientError });
+reason_set!(FeedRegisterReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `feed.unregister:ReaderNotRemoved`.
 #[derive(Debug, Clone)]
@@ -10088,7 +10892,11 @@ pub enum FeedUnregisterReason {
     TransientError(TransientError<FeedUnregisterTransient>),
 }
 
-reason_set!(FeedUnregisterReason { InvalidCall, DeployError, TransientError });
+reason_set!(FeedUnregisterReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `feed.read:NotRead`.
 #[derive(Debug, Clone)]
@@ -10101,7 +10909,14 @@ pub enum FeedReadReason {
     TransientError(TransientError<FeedReadTransient>),
 }
 
-reason_set!(FeedReadReason { FeedGap, FeedReaderNotRegistered, FeedPositionAheadOfReader, InvalidCall, DeployError, TransientError });
+reason_set!(FeedReadReason {
+    FeedGap,
+    FeedReaderNotRegistered,
+    FeedPositionAheadOfReader,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `feed.current_position:NotRead`, `ops.health:NotRead`, `ops.database_time:NotRead`, `ops.check_live:NotChecked`.
 #[derive(Debug, Clone)]
@@ -10110,7 +10925,10 @@ pub enum OpsReadReason {
     TransientError(TransientError<OpsReadTransient>),
 }
 
-reason_set!(OpsReadReason { DeployError, TransientError });
+reason_set!(OpsReadReason {
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `ops.drain_worker:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10123,7 +10941,14 @@ pub enum DrainReason {
     TransientError(TransientError<OpsDrainTransient>),
 }
 
-reason_set!(DrainReason { CommandIdReused, WorkerNotFound, WorkerAlreadyDeclaredDead, InvalidCall, DeployError, TransientError });
+reason_set!(DrainReason {
+    CommandIdReused,
+    WorkerNotFound,
+    WorkerAlreadyDeclaredDead,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `ops.registered_workflow:NotRead`.
 #[derive(Debug, Clone)]
@@ -10133,7 +10958,11 @@ pub enum RegisteredWorkflowReason {
     TransientError(TransientError<OpsRegisteredWorkflowTransient>),
 }
 
-reason_set!(RegisteredWorkflowReason { InvalidCall, DeployError, TransientError });
+reason_set!(RegisteredWorkflowReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `ops.install_outbox:OutboxNotInstalled`.
 #[derive(Debug, Clone)]
@@ -10143,7 +10972,11 @@ pub enum OutboxInstallReason {
     TransientError(TransientError<OutboxInstallTransient>),
 }
 
-reason_set!(OutboxInstallReason { InvalidCall, DeployError, TransientError });
+reason_set!(OutboxInstallReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `ops.replay_test:NotTested`.
 #[derive(Debug, Clone)]
@@ -10153,7 +10986,11 @@ pub enum ReplayTestReason {
     TransientError(TransientError<ReplayTestTransient>),
 }
 
-reason_set!(ReplayTestReason { InvalidCall, DeployError, TransientError });
+reason_set!(ReplayTestReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `attempt.read_published:NotRead`.
 #[derive(Debug, Clone)]
@@ -10164,7 +11001,12 @@ pub enum AttemptReadReason {
     TransientError(TransientError<ReadPublishedTransient>),
 }
 
-reason_set!(AttemptReadReason { ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(AttemptReadReason {
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `workflow_context.run_step:NotCompleted`, `workflow_context.run_inline_step:NotCompleted`, `workflow_context.run_database_step:NotCompleted`.
 #[derive(Debug, Clone)]
@@ -10175,7 +11017,12 @@ pub enum StepEndReason {
     DeadlinePassed(DeadlinePassed<StepEndDeadline>),
 }
 
-reason_set!(StepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed });
+reason_set!(StepEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed
+});
 
 /// The reasons of `workflow_context.run_child.durable:NotCompleted`.
 #[derive(Debug, Clone)]
@@ -10186,7 +11033,12 @@ pub enum DurableChildEndReason {
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
 }
 
-reason_set!(DurableChildEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed });
+reason_set!(DurableChildEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed
+});
 
 /// The reasons of `workflow_context.run_child.graph:NotCompleted`.
 #[derive(Debug, Clone)]
@@ -10198,7 +11050,13 @@ pub enum GraphChildEndReason {
     EndJoinNotMet(EndJoinNotMet),
 }
 
-reason_set!(GraphChildEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet });
+reason_set!(GraphChildEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed,
+    EndJoinNotMet
+});
 
 /// The reasons of `workflow_context.send:NotSent`, `workflow_context.start:NotStarted`.
 #[derive(Debug, Clone)]
@@ -10207,7 +11065,10 @@ pub enum RecordedNewRunReason {
     RunLimitFull(RunLimitFull),
 }
 
-reason_set!(RecordedNewRunReason { InvalidCall, RunLimitFull });
+reason_set!(RecordedNewRunReason {
+    InvalidCall,
+    RunLimitFull
+});
 
 /// The reasons of `workflow_context.send_keyed:NotSent`, `workflow_context.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -10216,7 +11077,10 @@ pub enum RecordedKeyedNewRunReason {
     RunLimitFull(RunLimitFull),
 }
 
-reason_set!(RecordedKeyedNewRunReason { InvalidCall, RunLimitFull });
+reason_set!(RecordedKeyedNewRunReason {
+    InvalidCall,
+    RunLimitFull
+});
 
 /// The reasons of `workflow_context.signal:NotSignaled`.
 #[derive(Debug, Clone)]
@@ -10232,7 +11096,17 @@ pub enum RecordedSignalReason {
     InvalidCall(InvalidCall<RecordedSignalInvalid>),
 }
 
-reason_set!(RecordedSignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall });
+reason_set!(RecordedSignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall
+});
 
 /// The reasons of `workflow_context.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
@@ -10246,7 +11120,15 @@ pub enum RecordedSignalOrStartReason {
     InvalidCall(InvalidCall<RecordedSignalOrStartInvalid>),
 }
 
-reason_set!(RecordedSignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall });
+reason_set!(RecordedSignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall
+});
 
 /// The reasons of `workflow_context.state.task:NotRead`, `workflow_context.state.workflow:NotRead`, `change_of.state:NotRead`.
 #[derive(Debug, Clone)]
@@ -10258,7 +11140,13 @@ pub enum RecordedReadReason {
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
-reason_set!(RecordedReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `workflow_context.published:NotRead`.
 #[derive(Debug, Clone)]
@@ -10271,7 +11159,14 @@ pub enum RecordedValueReadReason {
     InvalidCall(InvalidCall<RecordedPublishedInvalid>),
 }
 
-reason_set!(RecordedValueReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall });
+reason_set!(RecordedValueReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall
+});
 
 /// The reasons of `change_of.end.task:NotRead`.
 #[derive(Debug, Clone)]
@@ -10285,7 +11180,15 @@ pub enum ChangeOfTaskEndReason {
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
-reason_set!(ChangeOfTaskEndReason { WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfTaskEndReason {
+    WaitTargetRunsInsideWakeUp,
+    ValueErased,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `change_of.end.durable:NotRead`, `change_of.end.graph:NotRead`.
 #[derive(Debug, Clone)]
@@ -10298,7 +11201,14 @@ pub enum ChangeOfWorkflowEndReason {
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
-reason_set!(ChangeOfWorkflowEndReason { ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfWorkflowEndReason {
+    ValueErased,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `change_of.state:NotRead`.
 #[derive(Debug, Clone)]
@@ -10311,7 +11221,14 @@ pub enum ChangeOfStateAfterReason {
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
-reason_set!(ChangeOfStateAfterReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfStateAfterReason {
+    TokenOfAnotherRun,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `change_of.published:NotRead`.
 #[derive(Debug, Clone)]
@@ -10326,7 +11243,16 @@ pub enum ChangeOfPublishedAfterReason {
     InvalidCall(InvalidCall<RecordedPublishedInvalid>),
 }
 
-reason_set!(ChangeOfPublishedAfterReason { TokenOfAnotherRun, WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfPublishedAfterReason {
+    TokenOfAnotherRun,
+    WaitTargetRunsInsideWakeUp,
+    ValueErased,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `change_of.published:NotRead`.
 #[derive(Debug, Clone)]
@@ -10340,7 +11266,15 @@ pub enum ChangeOfPublishedReason {
     InvalidCall(InvalidCall<RecordedPublishedInvalid>),
 }
 
-reason_set!(ChangeOfPublishedReason { WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfPublishedReason {
+    WaitTargetRunsInsideWakeUp,
+    ValueErased,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 /// The reasons of `change_of.reply:NotRead`.
 #[derive(Debug, Clone)]
@@ -10349,7 +11283,10 @@ pub enum ChangeOfReplyReason {
     ValueErased(ValueErased),
 }
 
-reason_set!(ChangeOfReplyReason { RunDroppedByRetention, ValueErased });
+reason_set!(ChangeOfReplyReason {
+    RunDroppedByRetention,
+    ValueErased
+});
 
 /// The reasons of `work_node.outcome:NotCompleted`, `value.step_task`.
 #[derive(Debug, Clone)]
@@ -10361,7 +11298,13 @@ pub enum NodeEndReason {
     NodeSkipped(NodeSkipped),
 }
 
-reason_set!(NodeEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped });
+reason_set!(NodeEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed,
+    NodeSkipped
+});
 
 /// The reasons of `graph_child_node.outcome:NotCompleted`.
 #[derive(Debug, Clone)]
@@ -10374,7 +11317,14 @@ pub enum GraphNodeEndReason {
     EndJoinNotMet(EndJoinNotMet),
 }
 
-reason_set!(GraphNodeEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet });
+reason_set!(GraphNodeEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed,
+    NodeSkipped,
+    EndJoinNotMet
+});
 
 /// The reasons of `app.serve:Err`.
 #[derive(Debug, Clone)]
@@ -10384,7 +11334,11 @@ pub enum ServeReason {
     TransientError(TransientError<ServeTransient>),
 }
 
-reason_set!(ServeReason { InvalidCall, DeployError, TransientError });
+reason_set!(ServeReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `test_runtime.create:Err`.
 #[derive(Debug, Clone)]
@@ -10395,7 +11349,12 @@ pub enum TestRuntimeReason {
     TransientError(TransientError<TestCreateTransient>),
 }
 
-reason_set!(TestRuntimeReason { InvalidConfig, InvalidCall, DeployError, TransientError });
+reason_set!(TestRuntimeReason {
+    InvalidConfig,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `test_clock.advance:Err`.
 #[derive(Debug, Clone)]
@@ -10405,7 +11364,11 @@ pub enum ClockAdvanceReason {
     TransientError(TransientError<TestClockAdvanceTransient>),
 }
 
-reason_set!(ClockAdvanceReason { InvalidCall, DeployError, TransientError });
+reason_set!(ClockAdvanceReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `test_clock.now:Err`.
 #[derive(Debug, Clone)]
@@ -10414,7 +11377,10 @@ pub enum ClockNowReason {
     TransientError(TransientError<TestClockNowTransient>),
 }
 
-reason_set!(ClockNowReason { DeployError, TransientError });
+reason_set!(ClockNowReason {
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `test_runtime.run_until_idle:Err`.
 #[derive(Debug, Clone)]
@@ -10425,7 +11391,12 @@ pub enum RunUntilIdleReason {
     TransientError(TransientError<TestRunUntilIdleTransient>),
 }
 
-reason_set!(RunUntilIdleReason { StepLimitReached, InvalidCall, DeployError, TransientError });
+reason_set!(RunUntilIdleReason {
+    StepLimitReached,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `test_runtime.step:Err`, `test_runtime.lose_worker:Err`.
 #[derive(Debug, Clone)]
@@ -10434,7 +11405,10 @@ pub enum TestServiceReason {
     TransientError(TransientError<TestRunTransient>),
 }
 
-reason_set!(TestServiceReason { DeployError, TransientError });
+reason_set!(TestServiceReason {
+    DeployError,
+    TransientError
+});
 
 /// The reasons of `held.send:NotSent`, `held.send_keyed:NotSent`, `held.start:NotStarted`, `held.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -10445,7 +11419,12 @@ pub enum HeldNewRunReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldNewRunReason { RunLimitFull, IdRangeClosed, ValueErased, ApplyRefused });
+reason_set!(HeldNewRunReason {
+    RunLimitFull,
+    IdRangeClosed,
+    ValueErased,
+    ApplyRefused
+});
 
 /// The reasons of `held.send_batch:NotSent`, `held.start_batch:NotStarted`.
 #[derive(Debug, Clone)]
@@ -10456,7 +11435,12 @@ pub enum HeldBatchReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldBatchReason { BatchItemRunLimitFull, IdRangeClosed, ValueErased, ApplyRefused });
+reason_set!(HeldBatchReason {
+    BatchItemRunLimitFull,
+    IdRangeClosed,
+    ValueErased,
+    ApplyRefused
+});
 
 /// The reasons of `held.send_batch_keyed:NotSent`, `held.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
@@ -10468,7 +11452,13 @@ pub enum HeldKeyedBatchReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldKeyedBatchReason { BatchItemKeyConflict, BatchItemRunLimitFull, IdRangeClosed, ValueErased, ApplyRefused });
+reason_set!(HeldKeyedBatchReason {
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    IdRangeClosed,
+    ValueErased,
+    ApplyRefused
+});
 
 /// The reasons of `held.signal:NotSignaled`.
 #[derive(Debug, Clone)]
@@ -10485,7 +11475,18 @@ pub enum HeldSignalReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldSignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, ValueErased, ApplyRefused });
+reason_set!(HeldSignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    ValueErased,
+    ApplyRefused
+});
 
 /// The reasons of `held.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
@@ -10501,7 +11502,17 @@ pub enum HeldSignalOrStartReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldSignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, IdRangeClosed, ValueErased, ApplyRefused });
+reason_set!(HeldSignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    IdRangeClosed,
+    ValueErased,
+    ApplyRefused
+});
 
 /// The reasons of `held.rerun:NotRerun`.
 #[derive(Debug, Clone)]
@@ -10517,7 +11528,17 @@ pub enum HeldRerunReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ApplyRefused });
+reason_set!(HeldRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunOfAnotherDefinition,
+    IdRangeClosed,
+    ApplyRefused
+});
 
 /// The reasons of `held.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
@@ -10534,7 +11555,18 @@ pub enum HeldKeyedRerunReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldKeyedRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ValueErased, ApplyRefused });
+reason_set!(HeldKeyedRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunOfAnotherDefinition,
+    IdRangeClosed,
+    ValueErased,
+    ApplyRefused
+});
 
 /// The reasons of `value.step_durable_function`.
 #[derive(Debug, Clone)]
@@ -10547,7 +11579,14 @@ pub enum ChildStepEndReason {
     ChildStepReleased(ChildStepReleased),
 }
 
-reason_set!(ChildStepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased });
+reason_set!(ChildStepEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed,
+    NodeSkipped,
+    ChildStepReleased
+});
 
 /// The reasons of `value.step_graph`.
 #[derive(Debug, Clone)]
@@ -10561,7 +11600,15 @@ pub enum GraphChildStepEndReason {
     ChildStepReleased(ChildStepReleased),
 }
 
-reason_set!(GraphChildStepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased });
+reason_set!(GraphChildStepEndReason {
+    SystemFailure,
+    FailedOutcomeReturned,
+    Cancelled,
+    DeadlinePassed,
+    EndJoinNotMet,
+    NodeSkipped,
+    ChildStepReleased
+});
 
 /// The reasons of `value.step_signal`.
 #[derive(Debug, Clone)]
@@ -10571,4 +11618,8 @@ pub enum SignalWaitEndReason {
     NodeSkipped(NodeSkipped),
 }
 
-reason_set!(SignalWaitEndReason { SystemFailure, Cancelled, NodeSkipped });
+reason_set!(SignalWaitEndReason {
+    SystemFailure,
+    Cancelled,
+    NodeSkipped
+});

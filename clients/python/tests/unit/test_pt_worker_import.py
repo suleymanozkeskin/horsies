@@ -1,4 +1,4 @@
-"""An app module that raises while a worker imports it stops the start with the text of its error."""
+"""The import of the app by a worker: an import error stops the start with its text."""
 
 from __future__ import annotations
 

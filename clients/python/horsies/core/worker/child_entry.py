@@ -33,8 +33,12 @@ if TYPE_CHECKING:
     from horsies._blocking_calls import Horsies
 
 CHILD_LAUNCH_MODULE = 'horsies.core.worker.child_launch'
+PRELOAD_MODULE = 'horsies.core.worker.preload_main'
 SCRIPT_KIND = 'script'
 MODULE_KIND = 'module'
+LOCATOR_KIND = 'locator'
+"""The entry of a child of `horsies worker <app>` in the command line of the preload process: the next word is the
+locator of the app."""
 
 
 @dataclass(frozen=True)
@@ -67,15 +71,25 @@ def current_child_start() -> ChildStart | None:
     return _child_start
 
 
-def child_launch_arguments(entry: WorkerEntry) -> list[str] | None:
-    """The arguments (after the interpreter) of a child for `entry`; `None` when the entry cannot be run again."""
+def _child_start_arguments(entry: WorkerEntry, module_of_horsies: str) -> list[str] | None:
     match entry:
         case ScriptEntry(interpreter_options=options, path=path, arguments=arguments):
-            return [*options, '-m', CHILD_LAUNCH_MODULE, SCRIPT_KIND, path, *arguments]
+            return [*options, '-m', module_of_horsies, SCRIPT_KIND, path, *arguments]
         case ModuleEntry(interpreter_options=options, module=module, arguments=arguments):
-            return [*options, '-m', CHILD_LAUNCH_MODULE, MODULE_KIND, module, *arguments]
+            return [*options, '-m', module_of_horsies, MODULE_KIND, module, *arguments]
         case NotRerunnableEntry():
             return None
+
+
+def child_launch_arguments(entry: WorkerEntry) -> list[str] | None:
+    """The arguments (after the interpreter) of a child for `entry`; `None` when the entry cannot be run again."""
+    return _child_start_arguments(entry, CHILD_LAUNCH_MODULE)
+
+
+def preload_launch_arguments(entry: WorkerEntry) -> list[str] | None:
+    """The arguments (after the interpreter) of the preload process whose children run `entry`; `None` when the entry
+    cannot be run again."""
+    return _child_start_arguments(entry, PRELOAD_MODULE)
 
 
 _serve_runs = threading.Lock()

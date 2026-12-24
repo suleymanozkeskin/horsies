@@ -14,6 +14,7 @@ from typing import Final
 
 import psycopg
 import psutil
+from horsies.core.worker.preload_main import PRELOAD_PROCESS_NAME
 from tests import environment
 
 PROCESS_SCHEMA: Final = """
@@ -89,9 +90,14 @@ def process_facts(url: str, body: str | None = None) -> list[ProcessFact]:
 
 
 def direct_child_pids(worker_pid: int) -> set[int]:
-    """The pids of the direct child processes of `worker_pid` now."""
+    """The pids of the child processes of `worker_pid` that take work now: its direct children without the preload process,
+    which a worker on Linux has."""
     try:
-        return {child.pid for child in psutil.Process(worker_pid).children(recursive=False)}
+        return {
+            child.pid
+            for child in psutil.Process(worker_pid).children(recursive=False)
+            if child.name() != PRELOAD_PROCESS_NAME
+        }
     except psutil.NoSuchProcess:
         return set()
 

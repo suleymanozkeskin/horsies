@@ -1120,7 +1120,13 @@ self._notice_handlers.append((name, _wrapped))'''
 APP_BODIES[(_O, 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 
-return AsgiWebUi(self._core, allow_commands=allow_commands, segment_limits=self._segment_limits)'''
+return AsgiWebUi(
+    self._core,
+    allow_commands=allow_commands,
+    trace_link=trace_link,
+    style_sheet_url=style_sheet_url,
+    segment_limits=self._segment_limits,
+)'''
 
 # ---------------------------------------------------------------------------------------------- extras (constructors)
 
@@ -1488,7 +1494,13 @@ BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 
-return AsgiWebUi(self._core.client, allow_commands=allow_commands, segment_limits=self._segment_limits)'''
+return AsgiWebUi(
+    self._core.client,
+    allow_commands=allow_commands,
+    trace_link=trace_link,
+    style_sheet_url=style_sheet_url,
+    segment_limits=self._segment_limits,
+)'''
 
 BLOCKING_EXTRAS: dict[str, str] = {
     'CallerTransaction': '''\

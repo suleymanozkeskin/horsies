@@ -70,8 +70,9 @@ async fn a_web_workflow_detail_carries_the_declared_segment_fill_warning() {
             assert!(steps >= 1, "the test runtime ran no step");
             let web = runtime.app().ops().web_ui(false);
             let path = format!("/api/workflows/{}", uuid_of(started.run.id()));
-            let (status, body) = web.handle("GET", &path).await;
-            assert_eq!(status, 200, "{path}: {body}");
+            let answer = web.handle(horsies::WebUiRequest::get(path.as_str())).await;
+            let body = String::from_utf8_lossy(&answer.body);
+            assert_eq!(answer.status, 200, "{path}: {body}");
             let detail: serde_json::Value = serde_json::from_str(&body)
                 .unwrap_or_else(|error| panic!("{path}: {error}: {body}"));
             assert_eq!(

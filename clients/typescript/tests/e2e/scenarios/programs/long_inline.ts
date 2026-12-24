@@ -5,6 +5,9 @@
 // in one wake-up. The first nap (1 s) ends. The second nap (5 s, own timeout 2.5 s) is still running when the wake-up
 // reaches 3 s. The wake-up ends by its time limit; the next wake-up records the second nap as ended with
 // `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, and the body goes on with that fact.
+//
+// The body of the nap wakes after the limit, reads its stop request and applies no effect. A body that does not read the
+// request goes on and applies it: `tests/e2e/body_ends_live.test.ts` runs that body.
 
 import {
   Duration,
@@ -119,6 +122,14 @@ export function program(mode: Mode): Program {
 
     await ledger.recordStart("nap", key, facts);
     await sleepMs(value.seconds * 1000);
+
+    // JavaScript cannot stop this body at the limit: it reads the stop request before its effect.
+    const stop = attempt.stopRequest();
+
+    if (stop.kind === "STOP_REQUESTED") {
+      return stop;
+    }
+
     await ledger.applyEffect("nap", key, facts);
 
     return ok({ key: value.key, label: value.label });

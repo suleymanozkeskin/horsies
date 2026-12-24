@@ -242,7 +242,7 @@ async function repairIfQuarantined(app: Horsies, run: DurableRunRef<unknown, unk
 
 ## Web UI
 
-`app.ops.webUi({ allowCommands: false })` gives a handler: `await webUi.handle({ method, path, headers, body })` gives `{ status, headers, body }`. The page reads an event stream, and one request of it waits up to 20 s: set the idle limit of your server above that (`Bun.serve({ idleTimeout: 30, ... })`; the default of Bun is 10 s).
+`app.ops.webUi({ allowCommands: false })` gives a handler: `await webUi.handle({ method, path, headers, body, basePath: "/ops" })` gives `{ status, headers, body }`; leave out `basePath` at the root of an origin. Options of `webUi`: `traceLink` (a URL with one `{trace_id}`; another text is a defect) and `styleSheetUrl`. The page reads an event stream, and one request of it waits up to 20 s: set the idle limit of your server above that (`Bun.serve({ idleTimeout: 30, ... })`; the default of Bun is 10 s).
 Call it from the request handler of your HTTP server. `allowCommands: false` is read only.
 It needs an app from `Horsies.create`: the app of a test runtime has no web UI (a call is a defect).
 

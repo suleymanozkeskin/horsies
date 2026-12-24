@@ -81,6 +81,7 @@ import type {
   NativeNoticeAnswer,
   NativeNoticeInvocation,
   NativeSegmentLimit,
+  NativeWebPage,
   NativeWebVerdict,
 } from "./bridge.ts";
 import type {
@@ -1778,10 +1779,10 @@ export function webVerdictsOf(access: string, allowCommands: boolean): { readonl
 
 export function createWebUi(
   client: NativeCoreClient,
-  options: { readonly allowCommands: boolean; readonly definitions: Definitions },
+  options: { readonly allowCommands: boolean; readonly page: NativeWebPage; readonly definitions: Definitions },
 ): WebUi {
   const handler = unwrapSync("createWebHandler", () =>
-    getAddon().createWebHandler(client, options.allowCommands, segmentLimitsOf(options.definitions)),
+    getAddon().createWebHandler(client, options.allowCommands, options.page, segmentLimitsOf(options.definitions)),
   );
 
   const maxBodyBytes = unwrapSync("CoreWebHandler.maxRequestBodyBytes", () =>
@@ -1799,11 +1800,14 @@ export function createWebUi(
       }
 
       const queryIdx = request.path.indexOf("?");
-      const pathOnly = queryIdx >= 0 ? request.path.slice(0, queryIdx) : request.path;
+      const fullPath = queryIdx >= 0 ? request.path.slice(0, queryIdx) : request.path;
       const rawQuery = queryIdx >= 0 ? request.path.slice(queryIdx + 1) : null;
 
+      const basePath = request.basePath ?? "";
+      const path = unwrapSync("CoreWebHandler.pathBelowMount", () => handler.pathBelowMount(fullPath, basePath));
+
       const access = unwrapSync("CoreWebHandler.routeAccess", () =>
-        handler.routeAccess(request.method, pathOnly),
+        handler.routeAccess(request.method, path),
       );
 
       const verdicts = webVerdictsOf(access.kind, options.allowCommands);
@@ -1814,12 +1818,12 @@ export function createWebUi(
       const resp = await unwrapAsync("CoreWebHandler.handle", () =>
         handler.handle({
           method: request.method,
-          path: pathOnly,
+          path,
           ...(rawQuery !== null ? { rawQuery } : {}),
           ...(intentHeader !== null ? { intentHeader } : {}),
           ...(contentType !== null ? { contentType } : {}),
           body: request.body,
-          basePath: "",
+          basePath,
           viewVerdict: verdicts.view,
           actVerdict: verdicts.act,
         }),
@@ -2278,6 +2282,10 @@ export function createOps(
     webUi(webOptions) {
       return createWebUi(client, {
         allowCommands: webOptions.allowCommands,
+        page: {
+          ...(webOptions.traceLink !== undefined ? { traceLink: webOptions.traceLink } : {}),
+          ...(webOptions.styleSheetUrl !== undefined ? { styleSheetUrl: webOptions.styleSheetUrl } : {}),
+        },
         definitions: _definitions,
       });
     },
