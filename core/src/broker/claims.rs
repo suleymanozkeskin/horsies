@@ -49,6 +49,7 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, RetentionFamily};
 use crate::broker::retention_class_cache::CachedClass;
+use crate::broker::terminalization::RunKey;
 use crate::catalog::SeatEndCode;
 pub use crate::core::config::bounded::ClaimLimit;
 use crate::core::defaults::MONITORING_LIST_CAP;
@@ -745,6 +746,8 @@ pub struct TaskRunInputRow {
     /// ([`crate::core::value_codec::value_tree_root`]): the root workflow run
     /// of its owning workflow run, or its rerun chain root, or itself.
     pub tree_root: CodecRoot,
+    /// The idempotency key of the task run, for its end.
+    pub key: RunKey,
     /// The name of the schedule that fired the task run (origin 2): its
     /// stored input is under the schedule's synthetic codec root.
     pub schedule_name: Option<String>,
@@ -1466,6 +1469,7 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
              t.trace_carrier, \
              t.rerun_root_task_run_id, \
              t.step_seq, \
+             t.key_digest, \
              t.invocation, \
              t.workflow_run_id, \
              {origin_columns}, \
@@ -1677,6 +1681,7 @@ fn decode_task_run_input_row(
         invocation: decode_unnamed_col(row, "invocation")?,
         workflow_run_id,
         tree_root: value_tree_root(owner_root, rerun_root_task_run_id, task_run_id),
+        key: RunKey::of_stored(decode_unnamed_col(row, "key_digest")?),
         schedule_name,
     };
     Ok((decoded, read.pending))

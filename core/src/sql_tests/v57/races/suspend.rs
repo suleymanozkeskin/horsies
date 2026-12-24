@@ -335,8 +335,7 @@ fn step_end(h: &GraphTestHarness, running: &RunningTestAttempt) -> EndTaskRunIte
         }),
         seat_end: Some(SeatEndCode::BodyEnded),
         exit_facts: None,
-        key_digest: None,
-        key_digest_known: true,
+        key: crate::broker::terminalization::RunKey::NoKey,
         codec_root: Some(running.ctx.tree_root),
         kind: EndTaskRunKind::Completed {
             result: Some(b"1".to_vec()),
