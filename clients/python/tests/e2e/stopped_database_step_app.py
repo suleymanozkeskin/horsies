@@ -14,7 +14,7 @@ LONG_STATEMENT: Final = 'SELECT pg_sleep(50)'
 
 
 @horsies.database_step_task('stopped_step', timeout=timedelta(seconds=55))
-async def long_step(tx: horsies.AsyncCallerTransaction, number: int) -> horsies.TaskResult[int]:
+async def long_step(tx: horsies.AsyncCallerTransaction, number: int) -> horsies.DatabaseStepResult[int]:
     await tx.connection.execute('INSERT INTO stopped_step_writes (number) VALUES ($1)', (number,))
     await tx.connection.execute(LONG_STATEMENT, ())
     return horsies.Ok(number)

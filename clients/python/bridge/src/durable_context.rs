@@ -11,6 +11,7 @@
 )]
 
 use chrono::{DateTime, Utc};
+use horsies_core::db::CommandCount;
 use horsies_core::host::{
     DurableContextHandle, HookSubject, StepParam, StepRow, StepStatement, StepStatementFailure,
     StepStatementOutcome, StepStatementRefusal, StepValue, WorkflowRunOrigin,
@@ -422,9 +423,13 @@ fn step_outcome_to_py<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     match outcome {
-        // `execute` of the client answers the rows only.
-        StepStatementOutcome::Rows { rows, count: _ } => {
+        StepStatementOutcome::Rows { rows, count } => {
             d.set_item("kind", "ROWS")?;
+            let row_count = match count {
+                CommandCount::Rows(rows) => Some(rows),
+                CommandCount::NoCount => None,
+            };
+            d.set_item("row_count", row_count)?;
             d.set_item("rows", step_rows_to_py(py, rows)?)?;
         }
         StepStatementOutcome::Failed(failure) => {
@@ -451,6 +456,7 @@ fn step_outcome_to_py<'py>(
             let code = match refusal {
                 StepStatementRefusal::NoOpenStep => "NO_OPEN_STEP",
                 StepStatementRefusal::TransactionControl { .. } => "TRANSACTION_CONTROL",
+                StepStatementRefusal::TransactionAborted { .. } => "TRANSACTION_ABORTED",
                 StepStatementRefusal::AnswerTooLarge { .. } => "ANSWER_TOO_LARGE",
                 StepStatementRefusal::ColumnTypeNotSupported { .. } => "COLUMN_TYPE_NOT_SUPPORTED",
             };

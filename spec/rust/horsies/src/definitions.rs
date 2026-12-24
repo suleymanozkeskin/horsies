@@ -19,8 +19,8 @@ use crate::blocking_forms;
 use crate::client::CallerTransaction;
 use crate::code_sets::*;
 use crate::context::{
-    Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
-    SignalArrival, SignalReceived, WorkflowContext,
+    Attempt, AttemptStop, DatabaseStepStop, EndRequested, GraphRunEndHookInput, RunEndHookInput,
+    RunStop, SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
 use crate::outcomes::{MaybeSent, MaybeStarted};
@@ -838,7 +838,7 @@ pub trait DatabaseStepTask: Sized + Send + Sync + 'static {
     fn run(
         tx: &mut CallerTransaction<'_>,
         input: Self::Input,
-    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Self::Output, DatabaseStepStop<Self::Error>>> + Send;
     fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
@@ -857,7 +857,7 @@ pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
     fn run(
         tx: &mut blocking_forms::CallerTransaction<'_>,
         input: Self::Input,
-    ) -> Result<Self::Output, Self::Error>;
+    ) -> Result<Self::Output, DatabaseStepStop<Self::Error>>;
     fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }

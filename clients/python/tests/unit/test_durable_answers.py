@@ -190,7 +190,7 @@ async def step(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[
 
 
 @horsies.database_step_task('answers_database_step', timeout=timedelta(seconds=10))
-async def database_step(tx: horsies.AsyncCallerTransaction, value: int) -> horsies.TaskResult[int]:
+async def database_step(tx: horsies.AsyncCallerTransaction, value: int) -> horsies.DatabaseStepResult[int]:
     _ = tx
     return horsies.Ok(value)
 

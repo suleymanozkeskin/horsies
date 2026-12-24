@@ -307,12 +307,12 @@ impl DurableFunction for ParallelSizes {
 A database step task writes your tables and the record of the step in one transaction. The tables are in the horsies database. `tx.connection()` runs a statement in that transaction. Set the timeout below the wake-up time limit (`check` does not compare them):
 
 ```rust
-use horsies::{CallerConnection, CallerTransaction, DatabaseStepSpec, DatabaseStepTask};
+use horsies::{CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask};
 
 #[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
 pub enum LedgerError {
-    #[horsies(code = "STATEMENT_REFUSED")]
-    StatementRefused { sqlstate: String },
+    #[horsies(code = "STATEMENT_FAILED")]
+    StatementFailed { detail: String },
 }
 
 pub struct CountSku;
@@ -327,17 +327,21 @@ impl DatabaseStepTask for CountSku {
         DatabaseStepSpec::new(Duration::from_secs(5))
     }
 
-    async fn run(tx: &mut CallerTransaction<'_>, input: Item) -> Result<u64, LedgerError> {
-        match tx.connection().execute("SELECT $1::text", &[input.sku.as_str()]).await {
-            Ok(rows) => Ok(rows),
-            Err(refused) => Err(LedgerError::StatementRefused { sqlstate: refused.sqlstate }),
-        }
+    async fn run(tx: &mut CallerTransaction<'_>, input: Item) -> Result<u64, DatabaseStepStop<LedgerError>> {
+        let answer = tx
+            .connection()
+            .execute("SELECT $1", &[input.sku.into()])
+            .await
+            .map_err(|failed| LedgerError::StatementFailed { detail: failed.to_string() })?;
+        Ok(answer.row_count.unwrap_or(0))
     }
 }
 ```
 
 - List it with `.database_step_task::<CountSku>()`. A durable body runs it with `ctx.run_database_step(CountSku::call(item)).await`.
-- `execute(sql, params)` gives the number of changed rows. `query(sql, params)` gives the rows, each column as `Option<String>`. Every parameter goes as text: cast it in the SQL (`$1::bigint`).
+- `execute(sql, params)` gives a `StatementAnswer`: `rows` (the values of each row) and `row_count` (`None` for a command with no count). A parameter and a value are an `SqlValue`: `input.cents.into()` makes one, and `None` makes `Null`. Cast a value of another type, and an array, in the SQL (`$1::numeric`, `ids::text`).
+- `?` gives back a declared error or the refusal of a call of `tx` (`tx.send(call).await?` ends the step with `FAILED_OUTCOME_RETURNED`).
+- A failed statement gives `DatabaseStatementFailed`. Its `cause` is `RefusedByDatabase { sqlstate }`, `ConnectionLost` (the next wake-up runs the body again) or `RefusedByHorsies { code }`.
 - A returned error, a panic or the timeout rolls the writes back. After a failed statement, return an error, never `Ok`: nothing of the transaction can commit. A deadlock is a failed statement too: list the code of the returned error in `.retry(..)` when the body can meet one.
 - The body can run again after a lost connection, so it does nothing but SQL and calls of `tx` (`tx.send`, `tx.start`, `tx.signal`).
 
