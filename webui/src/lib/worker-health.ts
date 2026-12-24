@@ -1,6 +1,7 @@
 // What is wrong with a worker that is up, in marks for its card and its line.
 // Pure.
 
+import type { ReadClock } from '@/lib/read-clock';
 import { settingTime } from '@/lib/started-with';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
@@ -51,10 +52,18 @@ function childMark(child: ChildFacts, nowMs: number): HealthMark | null {
  * mark is only for the eye, and the death span alone decides over the worker. */
 const LATE_AFTER_BEATS = 2;
 
-/** Whether `worker` is up and its last beat is late. */
-export function isLate({ liveness, last_beat_at, start: { profile } }: Worker, nowMs: number): boolean {
+/** The age of the last beat when the workers were read. Between two reads the
+ * page does not see the new beats, so a later age says nothing. */
+export const beatAgeMs = ({ last_beat_at }: Worker, { readMs }: ReadClock): number => readMs - instantMs(last_beat_at);
+
+/** Whether `worker` is up and its last beat was late when the workers were read. */
+export function isLate(worker: Worker, clock: ReadClock): boolean {
+  const {
+    liveness,
+    start: { profile },
+  } = worker;
   const isUp = liveness.kind === 'live' || liveness.kind === 'draining';
-  return isUp && profile !== null && nowMs - instantMs(last_beat_at) > LATE_AFTER_BEATS * profile.beat_interval_ms;
+  return isUp && profile !== null && beatAgeMs(worker, clock) > LATE_AFTER_BEATS * profile.beat_interval_ms;
 }
 
 function lateMark(worker: Worker, nowMs: number): HealthMark {
@@ -65,7 +74,7 @@ function lateMark(worker: Worker, nowMs: number): HealthMark {
     tone: 'error',
     words: `declared dead in ${wholeSeconds(left)}`,
     short: `dead in ${wholeSeconds(left)}`,
-    hint: 'Its beat is late. When no beat comes, another worker declares it dead at about this time, and its work runs again elsewhere.',
+    hint: 'Its beat is late. When no beat comes, another worker declares it dead at about this time. Its work runs again elsewhere after that.',
   };
 }
 
@@ -77,9 +86,10 @@ function drainWords(requestedMs: number, { profile }: WorkerStart, nowMs: number
 
 /** The marks of `worker`: its late beat, its drain, its child processes in trouble, and its
  * seats out of service. */
-export function healthMarks(worker: Worker, nowMs: number): HealthMark[] {
+export function healthMarks(worker: Worker, clock: ReadClock): HealthMark[] {
+  const { nowMs } = clock;
   const { liveness, snapshot, start } = worker;
-  const marks: HealthMark[] = isLate(worker, nowMs) ? [lateMark(worker, nowMs)] : [];
+  const marks: HealthMark[] = isLate(worker, clock) ? [lateMark(worker, nowMs)] : [];
   if (liveness.kind === 'draining') {
     const requestedMs = instantMs(liveness.requested_at);
     marks.push({
@@ -101,8 +111,8 @@ export function healthMarks(worker: Worker, nowMs: number): HealthMark[] {
 }
 
 /** The marks of a group of workers in short: `1 draining`, `2 with a child in trouble`. */
-export function groupMarks(workers: readonly Worker[], nowMs: number): HealthMark[] {
-  const all = workers.map(worker => healthMarks(worker, nowMs));
+export function groupMarks(workers: readonly Worker[], clock: ReadClock): HealthMark[] {
+  const all = workers.map(worker => healthMarks(worker, clock));
   const words: Record<HealthKind, string> = { late: 'late', draining: 'draining', child: 'with a child in trouble', seats_down: 'with seats down' };
   return (['late', 'draining', 'child', 'seats_down'] as const).flatMap(kind => {
     const own = all.flatMap(marks => marks.find(mark => mark.kind === kind) ?? []);

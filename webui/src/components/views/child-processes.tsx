@@ -8,8 +8,9 @@ import { useNow } from '@/hooks/use-now';
 import { formatRelative } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
+import { childrenOfMode } from '@/lib/worker-groups';
 import { MODE_WORDS } from '@/lib/worker-health';
-import type { ChildFacts, ChildState, WorkerSnapshot } from '@/types/api';
+import type { ChildFacts, ChildState, WorkerSnapshot, WorkerStart } from '@/types/api';
 
 const BUSY: KeyItem = { label: 'seat, busy', color: 'var(--info)', hint: 'The seat holds a running attempt or a running turn.' };
 const FREE: KeyItem = { label: 'seat, free', color: 'var(--muted-foreground)', style: 'outline', hint: 'The seat can take work.' };
@@ -24,20 +25,10 @@ const CHILD_STATES: Record<ChildState, { hint: string; ring: string }> = {
   KILLED: { hint: 'The worker killed the process; its exit is not seen yet.', ring: 'var(--error)' },
 };
 
-/** The seats of `child`. The snapshot counts the seats of a mode for all of its
- * processes together, so they are known for one process only when they divide
- * evenly. `null`: they do not. */
-export function seatsOfChild({ seats, children }: WorkerSnapshot, { mode }: ChildFacts): number | null {
-  switch (mode) {
-    case 'ISOLATED':
-      return 1;
-    case 'SHARED_ASYNC':
-    case 'SHARED_THREAD': {
-      const all = mode === 'SHARED_ASYNC' ? seats.shared_async : seats.shared_thread;
-      const processes = children.filter(child => child.mode === mode).length;
-      return all % processes === 0 ? all / processes : null;
-    }
-  }
+/** `22 of 40 seats busy, 18 free.` The stuck ones are named when there are any. */
+export function seatWords({ busy, seats, stuck }: { busy: number; seats: number; stuck: number }): string {
+  const words = `${busy.toLocaleString('en-US')} of ${seats.toLocaleString('en-US')} seats busy`;
+  return stuck > 0 ? `${words}, ${stuck.toLocaleString('en-US')} of them stuck.` : `${words}, ${Math.max(seats - busy, 0).toLocaleString('en-US')} free.`;
 }
 
 /** `busy` of `seats` cells. The last `stuck` busy ones are stuck: that number is
@@ -45,11 +36,11 @@ export function seatsOfChild({ seats, children }: WorkerSnapshot, { mode }: Chil
 export function SeatCells({ busy, seats, stuck }: { busy: number; seats: number; stuck: number }): ReactNode {
   const healthy = Math.max(busy - stuck, 0);
   return (
-    <span className="flex flex-wrap gap-0.5" aria-hidden>
+    <Hint text={seatWords({ busy, seats, stuck })} className="flex flex-wrap gap-0.5">
       {Array.from({ length: Math.max(seats, busy) }, (_, place) => (
-        <span key={place} className="block size-3 rounded-xs" style={markStyle(place < healthy ? BUSY : place < busy ? STUCK : FREE)} />
+        <span key={place} className="block size-3 rounded-xs" style={markStyle(place < healthy ? BUSY : place < busy ? STUCK : FREE)} aria-hidden />
       ))}
-    </span>
+    </Hint>
   );
 }
 
@@ -83,13 +74,13 @@ function ChildBox({ child, seats }: { child: ChildFacts; seats: number | null })
   );
 }
 
-export function ChildProcesses({ snapshot }: { snapshot: WorkerSnapshot }): ReactNode {
+export function ChildProcesses({ snapshot, start }: { snapshot: WorkerSnapshot; start: WorkerStart }): ReactNode {
   return snapshot.children.length === 0 ? (
     <p className="text-xs text-muted-foreground">no child process</p>
   ) : (
     <ul className="flex flex-wrap gap-2" aria-label="Child processes">
       {snapshot.children.map(child => (
-        <ChildBox key={child.pid} child={child} seats={seatsOfChild(snapshot, child)} />
+        <ChildBox key={child.pid} child={child} seats={childrenOfMode(start, child.mode)?.seats_per_child ?? null} />
       ))}
     </ul>
   );

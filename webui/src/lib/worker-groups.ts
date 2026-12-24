@@ -1,7 +1,7 @@
 // The workers of the fleet by their profile, and the ended ones. Pure.
 
 import { instantMs } from '@/lib/time-text';
-import type { ExecutionMode, Fleet, Worker } from '@/types/api';
+import type { ChildrenConfiguration, ExecutionMode, Fleet, Worker, WorkerStart } from '@/types/api';
 
 export interface Profile {
   name: string;
@@ -25,7 +25,7 @@ export function profilesOf(workers: Worker[]): Profile[] {
 export interface ModeSeats {
   execution: ExecutionMode;
   seats: number;
-  /** Its child processes, when each has the same number of seats. */
+  /** The child processes that it started with, and the seats of each. `null`: it started with no profile. */
   split: { processes: number; each: number } | null;
   /** `null`: the reading of the running work failed or is not here. */
   busy: number | null;
@@ -34,22 +34,37 @@ export interface ModeSeats {
 /** The execution modes in the order of every list of the page. */
 export const EXECUTIONS = ['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD'] as const;
 
+/** The child processes of `execution` that a worker started with. The snapshot
+ * lacks a process that is being replaced, so it does not say the split. */
+export function childrenOfMode({ profile }: WorkerStart, execution: ExecutionMode): ChildrenConfiguration | null {
+  if (profile === null) {
+    return null;
+  }
+  switch (execution) {
+    case 'ISOLATED':
+      return profile.isolated;
+    case 'SHARED_ASYNC':
+      return profile.shared_async;
+    case 'SHARED_THREAD':
+      return profile.shared_thread;
+  }
+}
+
 /** The modes with a seat of `worker`. The number of the seats is of its start,
  * and the busy ones are of the moment of the queues. */
-export function modeSeats({ worker_id, snapshot }: Worker, fleet: Fleet | undefined): ModeSeats[] {
+export function modeSeats({ worker_id, snapshot, start }: Worker, fleet: Fleet | undefined): ModeSeats[] {
   if (snapshot === null) {
     return [];
   }
-  const { seats, children } = snapshot;
+  const { seats } = snapshot;
   const all: Record<ExecutionMode, number> = { ISOLATED: seats.isolated, SHARED_ASYNC: seats.shared_async, SHARED_THREAD: seats.shared_thread };
   const running = fleet?.busy_seats;
   return EXECUTIONS.filter(execution => all[execution] > 0).map(execution => {
-    const processes = children.filter(child => child.mode === execution).length;
-    const each = all[execution] / processes;
+    const children = childrenOfMode(start, execution);
     return {
       execution,
       seats: all[execution],
-      split: processes > 0 && Number.isInteger(each) ? { processes, each } : null,
+      split: children === null ? null : { processes: children.children, each: children.seats_per_child },
       busy: running?.kind === 'READ' ? (running.value.find(work => work.worker_id === worker_id && work.execution === execution)?.busy ?? 0) : null,
     };
   });
