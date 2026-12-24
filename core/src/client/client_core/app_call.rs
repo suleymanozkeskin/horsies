@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::ClientCore;
-use crate::client::connect_stage::{connected_for, ConnectWait, NotConnected};
+use crate::client::connect_stage::{connected_stage_for, ConnectWait, NotConnected};
 use crate::client::{CallForm, CallGiveUp, Connected, GiveUpAfter};
 use crate::operations::operation::EarlierCall;
 use crate::operations::repair::{dispatch_within_bound, BeforeFirstTry, CallBound};
@@ -173,14 +173,15 @@ impl ClientCore {
     /// installed: `Some` only for an operation that states one
     /// ([`CoreOperation::ANSWER_ON_NEVER_INSTALLED`]) and a connect that met
     /// no schema `horsies`. Every other state of the connect is for the call
-    /// itself to meet. The check connects as the call does and keeps no
-    /// state.
+    /// itself to meet, the schema check of a connected client too: a wait for
+    /// a connection here would come before the one of the call. The check
+    /// connects as the call does and keeps no state.
     async fn answer_on_never_installed<O: CoreOperation>(
         &self,
         wait: ConnectWait,
     ) -> Option<O::Answer> {
         let answer = O::ANSWER_ON_NEVER_INSTALLED?;
-        match connected_for(&self.shared, O::CALL, wait).await {
+        match connected_stage_for(&self.shared, O::CALL, wait).await {
             Err(NotConnected::NeverInstalled(_)) => Some(answer()),
             Ok(_)
             | Err(
@@ -189,7 +190,7 @@ impl ClientCore {
                 | NotConnected::Closed
                 | NotConnected::Defect(_)
                 | NotConnected::AttemptLost
-                | NotConnected::SchemaStopped(_),
+                | NotConnected::SchemaCheck(_),
             ) => None,
         }
     }
