@@ -124,6 +124,8 @@ pub struct ClaimedTask {
     /// ([`crate::core::value_codec::value_tree_root`]): the root of every
     /// value that the attempt's end writes.
     pub tree_root: CodecRoot,
+    /// The idempotency key of the task run, for its end.
+    pub key: crate::broker::terminalization::RunKey,
     /// The first task run of the operation chain of the run
     /// ([`crate::core::task::fencing::operation_chain_root`]): the run frame
     /// carries it to the body, which gives it as its operation key.

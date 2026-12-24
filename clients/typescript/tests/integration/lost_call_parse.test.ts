@@ -22,6 +22,8 @@ import {
   parseLostCall,
 } from "../../horsies/src/index.ts";
 import type { Horsies as HorsiesApp, Repeatable } from "../../horsies/src/index.ts";
+import { DEFAULT_GIVE_UP_SETTINGS, LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
+import type { GiveUpSettings } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertDone } from "../support/outcomes.ts";
 
@@ -95,9 +97,13 @@ const DEFINITIONS = Definitions({
   workflows: [flowBody, otherFlowBody],
 });
 
-async function withApp(label: string, body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>): Promise<void> {
+async function withApp(
+  label: string,
+  body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>,
+  settings: GiveUpSettings = { giveUpAfter: LOST_REPLY_GIVE_UP },
+): Promise<void> {
   await withTempDatabase(label, async (url) => {
-    const created = await TestRuntime.create(DEFINITIONS, { url });
+    const created = await TestRuntime.create(DEFINITIONS, { url, ...settings });
 
     assert.equal(created.kind, "OK");
 
@@ -369,10 +375,11 @@ describe("a lost call read back from its text", () => {
       }),
       /HorsiesDefect.*crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply/u,
     );
+    // The repair of a reply that is lost once needs time inside the bound, so this runtime has the default bound.
     await withApp("fault_met", async (app, rt) => {
       rt.loseNextReply("SEND");
       assert.equal((await app.send(echo, { text: "a" })).kind, "SENT");
-    });
+    }, DEFAULT_GIVE_UP_SETTINGS);
   });
 
   test("a text of an older format version is malformed, of a newer one is from a newer format", async () => {

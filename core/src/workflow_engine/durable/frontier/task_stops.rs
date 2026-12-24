@@ -288,7 +288,7 @@ impl TaskStop<'_> {
             .iter()
             .map(|found| {
                 EndTaskRunItem::cancelled(found.step.task_run_id, class_id, ended_by, code)
-                    .with_known_key_digest(None)
+                    .with_key(crate::broker::terminalization::RunKey::NoKey)
             })
             .collect();
         let options = EndBatchOptions::of_run_locked_at(self.at);
