@@ -6,7 +6,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, GraphRunEndReason, NodeEndReason, Origin,
     PageRequest, RunEndKind, RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind,
-    TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError, WorkflowRunStateCode,
+    TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
@@ -37,7 +37,7 @@ fn email_keys() -> Vec<String> {
         .collect()
 }
 
-async fn list_runs(app: &Client, filter: RunFilter) -> Vec<RunSummary> {
+async fn list_runs(app: &Client, filter: impl Into<RunFilter>) -> Vec<RunSummary> {
     match app
         .ops()
         .list_runs(filter, PageRequest::first(PAGE_SIZE))

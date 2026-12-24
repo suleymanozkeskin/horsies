@@ -5571,7 +5571,7 @@ def test_l22_l23_constants_pinned_to_core() -> None:
     )
     assert cfg.MIGRATION_EXHAUSTED_MIN_BACKOFF_S == 0.2
     assert cfg.MIGRATION_EXHAUSTED_MAX_BACKOFF_S == 3.2
-    assert '"migration_1_baseline_compact"' in migrations_rs
+    assert '"migration_1_baseline_row_rules"' in migrations_rs
 
     # The fault app keeps the profile outage tolerance without an obsolete env override.
     fast_cfg = cfg.build_app_config(profile_name='fast')

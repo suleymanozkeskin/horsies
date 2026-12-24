@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, ChildProcessExitKind, Client, EndedBy, HistoryRow,
-    HorsiesError, Origin, PageRequest, Reason, RunEndKind, RunFilter, RunId, RunSummary,
-    StartOutcome, StepError, StepKind, TaskRunId, TaskRunQueue, TaskRunState, TaskRunStatus,
-    Timestamp, WakeUpEndCode, WorkerId, WorkflowRunEvent,
+    HorsiesError, Origin, Reason, RunEndKind, RunId, RunSummary, StartOutcome, StepError, StepKind,
+    TaskRunId, TaskRunQueue, TaskRunState, TaskRunStatus, Timestamp, WakeUpEndCode, WorkerId,
+    WorkflowRunEvent,
 };
 use horsies_core::text_forms::TaskRunIdText;
 use horsies_e2e::harness::{
@@ -16,7 +16,7 @@ use horsies_e2e::harness::{
 };
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
 use horsies_e2e::invariants::{
-    self, BodyKey, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, task_id,
+    self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND, WAKE_UP_CRASH_LIMIT};
