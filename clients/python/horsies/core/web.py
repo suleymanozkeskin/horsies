@@ -59,11 +59,18 @@ class AsgiWebUi:
         core_client: _core.CoreClient,
         *,
         allow_commands: bool,
+        trace_link: str | None = None,
+        style_sheet_url: str | None = None,
         segment_limits: Sequence[tuple[str, int, int]] = (),
     ) -> None:
+        refused = None if trace_link is None else _core.trace_link_refusal(trace_link)
+        if refused is not None:
+            raise HorsiesDefect('ops.web_ui', f'trace_link: {refused}')
         self._handler = _core.WebHandler(
             core_client,
             allow_commands=allow_commands,
+            trace_link=trace_link,
+            style_sheet_url=style_sheet_url,
             segment_limits=list(segment_limits),
         )
         self._allow_commands = allow_commands

@@ -2363,11 +2363,19 @@ class Ops:
         self._core.register_notice_handler(name, _wrapped)
         self._notice_handlers.append((name, _wrapped))
 
-    def web_ui(self, *, allow_commands: bool) -> AsgiApp:
-        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only)."""
+    def web_ui(self, *, allow_commands: bool, trace_link: str | None=None, style_sheet_url: str | None=None) -> AsgiApp:
+        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
+                task detail: an `http` or `https` URL with one `{trace_id}`; another text is a `HorsiesDefect`. The page adds the
+                style sheet at `style_sheet_url` after its own."""
         from horsies.core.web import AsgiWebUi
 
-        return AsgiWebUi(self._core.client, allow_commands=allow_commands, segment_limits=self._segment_limits)
+        return AsgiWebUi(
+            self._core.client,
+            allow_commands=allow_commands,
+            trace_link=trace_link,
+            style_sheet_url=style_sheet_url,
+            segment_limits=self._segment_limits,
+        )
 
 
 

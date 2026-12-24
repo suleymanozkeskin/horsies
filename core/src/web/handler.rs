@@ -179,6 +179,19 @@ pub struct WebHandlerConfig {
     pub client_version: String,
 }
 
+/// The path of a request below the mount `base_path`: `/ops/api/meta` under
+/// `/ops` is `/api/meta`, and the mount itself is `/`. A path that is not under
+/// the mount stays whole: `/ops2` is not under `/ops`, and a host that removes
+/// the mount before the call gives the path below it already. Pure.
+pub fn path_below_mount<'a>(path: &'a str, base_path: &str) -> &'a str {
+    let mount = base_path.trim_end_matches('/');
+    match path.strip_prefix(mount) {
+        Some("") => "/",
+        Some(below) if below.starts_with('/') => below,
+        Some(_) | None => path,
+    }
+}
+
 /// The web app of one client as a framework-neutral handler.
 pub struct WebHandler {
     router: Router,
@@ -199,14 +212,21 @@ impl WebHandler {
     /// A client that was closed is a defect when a request reaches it, as for
     /// any call of a closed client.
     pub fn from_client(client: Arc<ClientCore>, allow_commands: bool) -> Self {
-        Self::from_client_with_segment_limits(client, allow_commands, BTreeMap::new())
+        Self::from_client_with_options(
+            client,
+            allow_commands,
+            WebUiConfig::default(),
+            BTreeMap::new(),
+        )
     }
 
-    /// The web UI of `client` with the declared step limit of each durable
-    /// function version. A version without a limit uses the API default.
-    pub fn from_client_with_segment_limits(
+    /// The web UI of `client` with the options `ui` of its page and the declared
+    /// step limit of each durable function version. A version without a limit
+    /// uses the API default.
+    pub fn from_client_with_options(
         client: Arc<ClientCore>,
         allow_commands: bool,
+        ui: WebUiConfig,
         segment_limits: BTreeMap<(String, i16), u32>,
     ) -> Self {
         let actions = match allow_commands {
@@ -217,7 +237,7 @@ impl WebHandler {
             client,
             WebHandlerConfig {
                 actions,
-                ui: WebUiConfig::default(),
+                ui,
                 client_version: CORE_VERSION.to_owned(),
             },
             StreamLimits::DESIGN,
