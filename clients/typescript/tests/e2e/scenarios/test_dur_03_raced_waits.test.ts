@@ -297,6 +297,7 @@ describe("DUR-03 the other members of a first wait", () => {
           const thirdId = await harness.liveWorkerId(app, third.pid);
 
           await ledger.openGate(url, gateName(FOLLOW, LABEL));
+
           const follow = await checkEnd(app, prog, run, url, {
             answer: ANSWERS.SIGNAL,
             journal: STOPPED_JOURNAL,
