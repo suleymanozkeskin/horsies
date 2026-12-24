@@ -320,11 +320,22 @@ fn let_value_at(tokens: &[TokenTree], after_name: usize) -> Option<usize> {
 /// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`. Options of the call can follow
 /// (`X::call(..).deadline(..)`): the call keeps its definition.
 fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
+    type_path_of(tokens, &["call", "inline_call"])
+}
+
+/// The type path `X` of the run `X::ref_of(..)` or `&X::ref_of(..)` at the start of `tokens`.
+fn run_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
+    let borrowed = usize::from(is_punct(tokens.first(), '&'));
+    type_path_of(&tokens[borrowed..], &["ref_of"])
+}
+
+/// The type path `X` of `X::f(..)` at the start of `tokens`, for a function `f` of `functions`.
+fn type_path_of(tokens: &[TokenTree], functions: &[&str]) -> Option<TokenStream> {
     let (segments, end) = read_path(tokens, 0)?;
     let is_call = matches!(tokens.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
     let names_a_call = segments
         .last()
-        .is_some_and(|last| last == "call" || last == "inline_call");
+        .is_some_and(|last| functions.contains(&last.as_str()));
     if !is_call
         || !names_a_call
         || segments.len() < 2
@@ -429,8 +440,11 @@ pub(crate) struct BodyScan {
     /// The places where the context is used other than as `ctx.method(..)`: the body may pass it to a function whose
     /// calls the scan cannot see.
     pub(crate) context_passed_on: usize,
-    /// The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf::..`).
-    pub(crate) observing_sites: usize,
+    /// The type `X` of each call that reads another run (`ctx.state`, `ctx.published`) or waits for its change
+    /// (`ChangeOf::..`) and names it as `X::ref_of(..)`.
+    pub(crate) observed_definitions: Vec<TokenStream>,
+    /// The calls of this kind that take any other expression.
+    pub(crate) unnamed_observing_sites: usize,
     pub(crate) segment_targets: Vec<SegmentTarget>,
     /// Whether the walk read the whole body. Every fact above holds what the walk read before it stopped.
     pub(crate) end: ScanEnd,
@@ -687,8 +701,13 @@ impl Scanner<'_> {
             self.read_record_compute_use(&segments, span);
         }
         let waits_for_a_change = segments.len() > 1 && segments[segments.len() - 2] == "ChangeOf";
-        if waits_for_a_change && is_call && region == Region::Body {
-            self.scan.observing_sites += 1;
+        if waits_for_a_change
+            && region == Region::Body
+            && let Some(TokenTree::Group(arguments)) = after
+            && arguments.delimiter() == Delimiter::Parenthesis
+        {
+            let arguments: Vec<TokenTree> = arguments.stream().into_iter().collect();
+            self.read_observed_run(&arguments);
         }
         for entry in FLOOR {
             let written_as_wanted = match entry.written {
@@ -834,7 +853,7 @@ impl Scanner<'_> {
         let first_argument_token =
             self.read_call_facts(tokens, at, &name, &argument_tokens, is_context_call);
         if is_context_call && region == Region::Body && OBSERVING_METHODS.contains(&name.as_str()) {
-            self.scan.observing_sites += 1;
+            self.read_observed_run(&argument_tokens);
         }
         let inner_region = if is_context_call && name == "record" {
             Region::RecordCompute
@@ -1031,6 +1050,14 @@ impl Scanner<'_> {
             (StepTarget::Task | StepTarget::InlineTask, None) => {
                 self.scan.unresolved_task_sites += 1;
             }
+        }
+    }
+
+    /// The first argument of a call that observes another run: `X::ref_of(..)` gives the fact `X`.
+    fn read_observed_run(&mut self, argument: &[TokenTree]) {
+        match run_type_path(argument) {
+            Some(type_path) => self.scan.observed_definitions.push(type_path),
+            None => self.scan.unnamed_observing_sites += 1,
         }
     }
 
@@ -1284,7 +1311,8 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
             let unresolved_task_sites = scan.unresolved_task_sites;
             let unresolved_child_sites = scan.unresolved_child_sites;
             let context_passed_on = scan.context_passed_on;
-            let observing_sites = scan.observing_sites;
+            let observed_definitions = &scan.observed_definitions;
+            let unnamed_observing_sites = scan.unnamed_observing_sites;
             quote::quote!(
                 #[doc(hidden)]
                 const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
@@ -1300,7 +1328,10 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
                     &[ #(#sent_tasks::NAME),* ],
                     &[ #(#started_workflows::NAME),* ],
                 )
-                .with_observing_sites(#observing_sites);
+                .with_observed_runs(
+                    &[ #(|| #observed_definitions::definition().with_plain_ids()),* ],
+                    #unnamed_observing_sites,
+                );
             )
         }
         ScanEnd::NestingBoundReached => quote::quote!(
@@ -1686,7 +1717,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_of_another_run_and_a_wait_for_its_change_are_observing_sites() {
+    fn a_run_that_a_call_observes_is_named_by_its_definition_or_is_an_unnamed_site() {
         for (body, sites) in [
             (
                 "{ let end = ctx.wait_first((ChangeOf::end(&run),), DAY).await; }",
@@ -1706,8 +1737,21 @@ mod tests {
             ),
         ] {
             let found = scan(ImplKind::DurableFunction, body);
-            assert_eq!(found.observing_sites, sites, "{body}");
+            assert_eq!(found.unnamed_observing_sites, sites, "{body}");
+            assert!(found.observed_definitions.is_empty(), "{body}");
         }
+        let named = scan(
+            ImplKind::DurableFunction,
+            "{ let state = ctx.state(&Charge::ref_of(id)).await?; ctx.published(&jobs::Quote::ref_of(id), PRICE).await?; \
+             let end = ctx.wait_first((horsies::ChangeOf::end(&Billing::ref_of(id)),), DAY).await; }",
+        );
+        let types: Vec<String> = named
+            .observed_definitions
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(types, ["Charge", "jobs :: Quote", "Billing"]);
+        assert_eq!(named.unnamed_observing_sites, 0);
     }
 
     /// The task targets, the child targets and the count of the unresolved sites of a durable body.

@@ -1448,7 +1448,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 66 + ROW_RULE_FUNCTIONS);
+    assert_eq!(functions.len(), 67 + ROW_RULE_FUNCTIONS);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1481,7 +1481,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
                     horsies.horsies_crash_limit_event_data(1::smallint, 3::smallint), \
                     horsies.horsies_feed_event(1::smallint, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL), \
                     horsies.horsies_feed_workflow_event_data(NULL, NULL, NULL), \
-                    horsies.horsies_id_range_admit(ARRAY[1]), \
+                    horsies.horsies_id_range_admit(ARRAY[1]), horsies.horsies_id_range_admit_one(1), \
                     horsies.horsies_hold_leaf('horsies_task_runs'); \
              ROLLBACK;",
         )

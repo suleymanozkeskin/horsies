@@ -48,6 +48,7 @@ use crate::catalog::{
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM};
 use crate::core::history::identity::keys::task_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::reads::detail::place_drain_releases;
 use crate::core::history::reads::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
@@ -100,16 +101,16 @@ static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 
 static PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "history_reads_probe_covering_ranges",
-    "SELECT p.retention_class_id, p.state, p.purged_at \
-     FROM horsies.horsies_partition_ranges p \
-     JOIN horsies.horsies_retention_classes rc \
-       ON rc.retention_class_id = p.retention_class_id \
+    concat!(
+        "SELECT p.retention_class_id, p.state, p.purged_at \
+     FROM horsies.horsies_retention_classes rc JOIN ",
+        range_of_id!("rc.retention_class_id", "$3"),
+        " \
      WHERE rc.family = $1 \
        AND rc.kind = 1 \
-       AND ($2::smallint IS NULL OR p.retention_class_id = $2) \
-       AND p.lower_id <= $3 \
-       AND p.upper_id > $3 \
-     ORDER BY p.retention_class_id ASC",
+       AND ($2::smallint IS NULL OR rc.retention_class_id = $2) \
+     ORDER BY p.retention_class_id ASC"
+    ),
     &[
         ParameterType::Int2,
         ParameterType::Int2,

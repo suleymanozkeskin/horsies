@@ -126,6 +126,79 @@ pub(super) fn schedule() -> Schedule {
     )
 }
 
+pub(super) struct SampleDatabaseStep;
+
+impl DatabaseStepTask for SampleDatabaseStep {
+    const NAME: &'static str = "sample_database_step";
+    type Input = i64;
+    type Output = i64;
+    type Error = SampleFailure;
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
+    }
+    async fn run(_tx: &mut CallerTransaction<'_>, input: i64) -> Result<i64, SampleFailure> {
+        Ok(input)
+    }
+}
+
+const LIMIT: RunLimit = RunLimit::new("sample_limit", 1, WhenFull::Refuse);
+
+pub(super) struct SampleLimitedTask;
+
+#[horsies::task]
+impl Task for SampleLimitedTask {
+    const NAME: &'static str = "sample_limited_task";
+    type Input = i64;
+    type Output = i64;
+    type Error = SampleFailure;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(10))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
+            .run_limit(LIMIT)
+    }
+    async fn run(_attempt: Attempt, input: i64) -> Result<i64, AttemptStop<SampleFailure>> {
+        Ok(input)
+    }
+}
+
+pub(super) struct SampleLimitedFlow;
+
+#[horsies::workflow]
+impl DurableFunction for SampleLimitedFlow {
+    const NAME: &'static str = "sample_limited_flow";
+    const VERSION: u16 = 1;
+    type Input = i64;
+    type Output = i64;
+    type Error = SampleFailure;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, DAY)
+            .retention(Retention::days(7))
+            .signal(SIGNAL)
+            .run_limit(LIMIT)
+    }
+    async fn run(_ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<SampleFailure>> {
+        Ok(input)
+    }
+}
+
+/// The value codec of the record: the encoded bytes start with a prefix, and `erased` stands for an erased value.
+pub(super) struct SampleCodec;
+
+impl horsies_core::values::ValueCodec for SampleCodec {
+    fn encode(&self, data: &[u8], _context: &horsies_core::values::CodecContext) -> Vec<u8> {
+        [b"encoded ", data].concat()
+    }
+
+    fn decode(
+        &self,
+        data: &[u8],
+        _context: &horsies_core::values::CodecContext,
+    ) -> Option<Vec<u8>> {
+        (data != b"erased").then(|| data.strip_prefix(b"encoded ").unwrap_or(data).to_vec())
+    }
+}
+
 /// A connection of the caller that runs every statement and gives no row.
 pub(super) struct EmptyConnection;
 
@@ -151,7 +224,10 @@ impl CallerConnection for EmptyConnection {
 pub(super) fn sample_client() -> Client {
     let definitions = Definitions::new()
         .task::<SampleTask>()
+        .task::<SampleLimitedTask>()
+        .database_step_task::<SampleDatabaseStep>()
         .durable_function::<SampleFlow>()
+        .durable_function::<SampleLimitedFlow>()
         .graph::<SampleGraph>();
     let config = Config::new(Database::new("postgresql://sample.invalid/sample")).app_database(
         AppDatabase::new(
