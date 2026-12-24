@@ -26,6 +26,7 @@ import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import {
   durableStepTargets,
   identifierForm,
+  undeclaredObservedRuns,
   unresolvedTargetReason,
   type SeenCallSites,
   type TargetCandidate,
@@ -235,6 +236,55 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     assert.deepEqual(checked.error.problems.map((problem) => problem.code), ["WAIT_TARGETS_NOT_DECLARED"]);
     assert.match(checked.error.problems[0]?.detail ?? "", /ctx\.state/u);
     assert.equal(observing(declaredFlow).kind, "OK");
+  });
+
+  it("refuses a run whose definition the call writes and waitsOn does not list", () => {
+    const observing = (path: string, definition: CallTarget, declared: readonly WaitTargetDto[]) =>
+      undeclaredObservedRuns({
+        calls: [{ path, definition }],
+        declared,
+        candidates: CANDIDATES,
+        definitionInFile: (name) => (name === "notInDefinitions" ? { kind: "TASK", name: "not_in_definitions" } : undefined),
+      });
+
+    const sendEmail: CallTarget = { kind: "PATH", path: "sendEmail" };
+    const otherTask: WaitTargetDto = { kind: "TASK", name: "charge_card" };
+
+    assert.deepEqual(observing("ctx.state", sendEmail, [otherTask]), [
+      'the body observes another run (ctx.state), and waitsOn does not list "send_email"; list its definition in waitsOn',
+    ]);
+    assert.deepEqual(observing("ctx.state", sendEmail, [otherTask, { kind: "TASK", name: "send_email" }]), []);
+    assert.match(observing("ChangeOf.end", { kind: "PATH", path: "flows.refundFlow" }, [otherTask])[0] ?? "", /"refund_flow"/u);
+    assert.match(observing("ctx.state", { kind: "PATH", path: "notInDefinitions" }, [otherTask])[0] ?? "", /"not_in_definitions"/u);
+  });
+
+  it("refuses a run whose definition the call does not write only when waitsOn is empty", () => {
+    for (const definition of [{ kind: "EXPRESSION" }, { kind: "SET_IN_BODY", path: "own" }, { kind: "PATH", path: "elsewhere" }] as const) {
+      const calls = [{ path: "ChangeOf.end", definition }];
+      const rest = { calls, candidates: CANDIDATES, definitionInFile: () => undefined };
+
+      assert.equal(undeclaredObservedRuns({ ...rest, declared: [] }).length, 1);
+      assert.deepEqual(undeclaredObservedRuns({ ...rest, declared: [{ kind: "TASK", name: "charge_card" }] }), []);
+    }
+  });
+
+  it("check refuses a body that observes a run of a definition outside a waitsOn that is not empty", () => {
+    const checked = check(
+      Definitions({
+        tasks: [implement(targetTask, async (_attempt, x) => ok(x)), implement(unrelatedTask, async (_attempt, x) => ok(x))],
+        workflows: [
+          implement(declaredFlow, async (ctx, x) => {
+            ignore(await ctx.state(unrelatedTask.ref(makeTaskRunIdFromUuid("018f0000-0000-7000-8000-000000000001"))));
+
+            return ok(x);
+          }),
+        ],
+      }),
+    );
+
+    assert.equal(checked.kind, "ERR");
+    assert.deepEqual(checked.error.problems.map((problem) => problem.code), ["WAIT_TARGETS_NOT_DECLARED"]);
+    assert.match(checked.error.problems[0]?.detail ?? "", /waitsOn does not list/u);
   });
 
   it("accepts an unnameable call with waitsOn and keeps its edges stable when an unrelated task is added", () => {
