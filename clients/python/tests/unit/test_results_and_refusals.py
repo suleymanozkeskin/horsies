@@ -21,7 +21,6 @@ from horsies import (
     CallerTransactionFailed,
     CancelRefusedTaskRunning,
     ChangeToken,
-    CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     DeferredCall,
@@ -166,7 +165,6 @@ def test_refusal_base_fields_and_retry_conditions() -> None:
         pytest.param('TokenOfAnotherRun', TokenOfAnotherRun, id='TokenOfAnotherRun'),
         pytest.param('WaitTargetRunsInsideWakeUp', WaitTargetRunsInsideWakeUp, id='WaitTargetRunsInsideWakeUp'),
         pytest.param('CommandOnOwnRun', CommandOnOwnRun, id='CommandOnOwnRun'),
-        pytest.param('CommandIdReused', CommandIdReused, id='CommandIdReused'),
         pytest.param('VersionMoveChangesRunLimit', VersionMoveChangesRunLimit, id='VersionMoveChangesRunLimit'),
         pytest.param('FeedPositionAheadOfReader', FeedPositionAheadOfReader, id='FeedPositionAheadOfReader'),
         pytest.param('ScheduleOwnedByCode', ScheduleOwnedByCode, id='ScheduleOwnedByCode'),
@@ -195,6 +193,18 @@ def test_decode_refusal_every_no_payload_class(cls_name: str, expected_cls: type
     decoded = decode_refusal(json.dumps(rec).encode('utf-8'))
     assert isinstance(decoded, expected_cls)
     assert decoded.detail == f'detail for {cls_name}'
+
+
+def test_a_reused_command_id_is_a_defect_because_the_client_makes_each_id() -> None:
+    rec = {
+        'class': 'CommandIdReused',
+        'code': 'COMMAND_ID_REUSED',
+        'retry': 'AFTER_CALL_CHANGE',
+        'subject': {'call': 'CANCEL_RUN', 'target': None},
+        'detail': 'another command',
+    }
+    with pytest.raises(HorsiesDefect, match='was used for another command'):
+        decode_refusal(json.dumps(rec).encode('utf-8'))
 
 
 @pytest.mark.parametrize(

@@ -37,6 +37,8 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     r'(run_\w+|wait_\w+) .*(outcome|answer) = released': 'the body of a run that ended does not run again',
     r'start_steps? answer(\[\])?.(child_workflow_run_id = present|task_run_id = absent)': 'a started step is a task run',
     r'start_child answer.(child_workflow_run_id = absent|task_run_id = present)': 'a started child is a workflow run',
+    r'start_child answer.refused\?.(ended_at|error_message) = absent': 'the core ends a refused child at once, with a message',
+    r'read_other_run .*cause = stopped_at_stop_request': 'the read names the cancel cause of the stop',
     r'set \d+ ENDED': 'the state of an ended task run has its end, not a code',
     r'signal_or_start .*refusal<signal>.refusal(<run_ended>.end| = run_(ended|ending|of_another_definition))': (
         'the run of the key is open and of the workflow of the call: an ending or ended run gives a refusal of the key'
