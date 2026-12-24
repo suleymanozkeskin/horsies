@@ -362,6 +362,12 @@ async fn a_wait_whose_time_passes_cancels_its_child_run() {
         "got {:?}",
         stopping.outcome
     );
+    // The cancel waits in the inbox of the child, and the child ends at its own wake-up.
+    let _child_turn = h
+        .durable_turn_of(CHILD, |_ctx| {
+            Box::pin(async { Ok(DurableBodyResult::Completed(b"null".to_vec())) })
+        })
+        .await;
     let child_run = child.lock().expect("child").expect("a child run");
     let ended = h.read_run(child_run, None).await.run.state;
     assert_eq!(ended, WorkflowRunState::Cancelled);

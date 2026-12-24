@@ -472,8 +472,8 @@ mod tests {
             another_input(&DurableReplayOp::WaitFirst {
                 input_digest: Uuid::nil()
             }),
-            "a wait for the first of its members has another member, another match key or another \
-             time limit than in the record."
+            "a wait for the first of its members has another member, another match key, another \
+             time limit or another choice for its other members than in the record."
         );
     }
 

@@ -71,9 +71,8 @@ mod tests {
 
     const LIMIT: Duration = Duration::from_secs(60);
 
-    /// What a start logs on a database whose sessions have `timeout`.
-    async fn logged_with(timeout: &str) -> IdleTimeoutAtStart {
-        let fx = TaskSendFixture::new().await;
+    /// What a start logs on the database of `fx` when its sessions have `timeout`.
+    async fn logged_with(fx: &TaskSendFixture, timeout: &str) -> IdleTimeoutAtStart {
         let client = crate::test_support::connect(fx.pool.url()).await;
         client
             .batch_execute(&format!(
@@ -90,8 +89,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_start_warns_of_a_timeout_that_is_off_or_not_below_the_wake_up_time_limit() {
+        let fx = TaskSendFixture::new().await;
         assert_eq!(
-            logged_with("0").await,
+            logged_with(&fx, "0").await,
             IdleTimeoutAtStart::Warned(
                 "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): \
                  idle_in_transaction_session_timeout is 0: a frozen client holds its locks. \
@@ -101,7 +101,7 @@ mod tests {
             )
         );
         assert_eq!(
-            logged_with("60s").await,
+            logged_with(&fx, "60s").await,
             IdleTimeoutAtStart::Warned(
                 "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT (server): \
                  idle_in_transaction_session_timeout is 60s; the wake-up time limit is 60s. \
@@ -114,6 +114,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_start_logs_nothing_for_a_timeout_below_the_wake_up_time_limit() {
-        assert_eq!(logged_with("30s").await, IdleTimeoutAtStart::NothingToSay);
+        let fx = TaskSendFixture::new().await;
+        assert_eq!(
+            logged_with(&fx, "30s").await,
+            IdleTimeoutAtStart::NothingToSay
+        );
     }
 }

@@ -28,7 +28,7 @@ This page lists the 68 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 40 worker metrics whose labels are all closed sets hold at most 279 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 40 worker metrics whose labels are all closed sets hold at most 280 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -582,11 +582,11 @@ Feed events that the sequencer of this worker moved into the feed, by kind. Only
 | Prometheus name | `horsies_feed_events_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 9 |
+| Series | At most 10 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `kind` / `horsies.feed.kind` | `TASK_RUN_SENT`, `TASK_RUN_ENDED`, `ATTEMPT_SUPERSEDED`, `WORKFLOW_RUN_STARTED`, `SIGNAL_RECEIVED`, `WAKE_UP_ENDED`, `WORKFLOW_RUN_EVENT`, `CHILD_PROCESS_INCIDENT`, `SCHEDULE_FIRE_REFUSED` |
+| `kind` / `horsies.feed.kind` | `TASK_RUN_SENT`, `TASK_RUN_ENDED`, `ATTEMPT_SUPERSEDED`, `WORKFLOW_RUN_STARTED`, `SIGNAL_RECEIVED`, `WAKE_UP_ENDED`, `WORKFLOW_RUN_EVENT`, `CHILD_PROCESS_INCIDENT`, `SCHEDULE_FIRE_REFUSED`, `HELD_CALL_REFUSED` |
 
 ### horsies.feed.sequencer.groups
 
