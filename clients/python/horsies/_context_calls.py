@@ -254,6 +254,7 @@ if TYPE_CHECKING:
         Pending,
         SignalArrival,
         SignalReceived,
+        StepItem,
         TimeReached,
         WaitAllMember,
         WaitMember,
@@ -534,6 +535,30 @@ class AsyncWorkflowContext:
 
         return await self._eng._call_async(meta, values, decode, call=CallName.SEND)
 
+    async def start_steps[In, T, E](self, task: Task[In, T, E], items: Sequence[StepItem[In]]) -> tuple[Pending[StepOutcome[T, E]], ...]:
+        """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
+                order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+                failed; the other items start."""
+        from horsies._context import Pending
+
+        def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
+            return tuple(
+                Pending(
+                    step_seq=ans.step_seq,
+                    kind=ans.kind,
+                    task_run_id=ans.task_run_id,
+                    child_workflow_run_id=ans.child_workflow_run_id,
+                    ok_type=task._ok_type,
+                    error_map=task._error_map,
+                )
+                for ans in wc.decode_ctx_start_steps_answer(m, v)
+            )
+
+        pending: list[Pending[StepOutcome[T, E]]] = []
+        for meta, values in self._eng.encode_start_steps(task, items):
+            pending.extend(await self._eng._call_async(meta, values, decode, call=CallName.SEND))
+        return tuple(pending)
+
     async def run_inline_step[In, T, E](self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
         """Runs a short task in the seat of the wake-up, with no queue (so no deadline and no priority)."""
         meta, values = self._eng.encode_run_inline_step(task, input, end_hooks)
@@ -551,7 +576,7 @@ class AsyncWorkflowContext:
         )
 
     async def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
+        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
         meta, values = self._eng.encode_run_database_step(task, input, end_hooks)
         return await self._eng._call_async(
             meta,
@@ -1419,6 +1444,30 @@ class WorkflowContext:
 
         return self._eng._call_blocking(meta, values, decode, call=CallName.SEND)
 
+    def start_steps[In, T, E](self, task: Task[In, T, E], items: Sequence[StepItem[In]]) -> tuple[Pending[StepOutcome[T, E]], ...]:
+        """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
+                order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+                failed; the other items start."""
+        from horsies._context import Pending
+
+        def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
+            return tuple(
+                Pending(
+                    step_seq=ans.step_seq,
+                    kind=ans.kind,
+                    task_run_id=ans.task_run_id,
+                    child_workflow_run_id=ans.child_workflow_run_id,
+                    ok_type=task._ok_type,
+                    error_map=task._error_map,
+                )
+                for ans in wc.decode_ctx_start_steps_answer(m, v)
+            )
+
+        pending: list[Pending[StepOutcome[T, E]]] = []
+        for meta, values in self._eng.encode_start_steps(task, items):
+            pending.extend(self._eng._call_blocking(meta, values, decode, call=CallName.SEND))
+        return tuple(pending)
+
     def run_inline_step[In, T, E](self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
         """Runs a short task in the seat of the wake-up, with no queue (so no deadline and no priority)."""
         meta, values = self._eng.encode_run_inline_step(task, input, end_hooks)
@@ -1436,7 +1485,7 @@ class WorkflowContext:
         )
 
     def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
+        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
         meta, values = self._eng.encode_run_database_step(task, input, end_hooks)
         return self._eng._call_blocking(
             meta,

@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use horsies_core::web::{
-    AccessGrant, AccessNeed, Method, RequestParts, ResponseParts, RouteAccess, Verdict,
-    WebHandler as CoreHandler, MAX_REQUEST_BODY_BYTES,
+    path_below_mount, AccessGrant, AccessNeed, Method, RequestParts, ResponseParts, RouteAccess,
+    TraceLink, TraceLinkTemplate, Verdict, WebHandler as CoreHandler, WebUiConfig,
+    MAX_REQUEST_BODY_BYTES,
 };
 use napi::bindgen_prelude::{Object, Uint8Array};
 use napi::Env;
@@ -83,6 +84,13 @@ fn parse_method(text: &str) -> Result<Method, String> {
     Method::from_bytes(text.as_bytes()).map_err(|_| format!("invalid HTTP method {text:?}"))
 }
 
+/// The options of the page.
+#[napi(object)]
+pub struct NativeWebPage {
+    pub trace_link: Option<String>,
+    pub style_sheet_url: Option<String>,
+}
+
 /// The declared step limit of one durable function version of the app.
 #[napi(object)]
 pub struct NativeSegmentLimit {
@@ -141,6 +149,14 @@ impl CoreWebHandler {
     pub fn max_request_body_bytes(&self) -> Envelope<u32> {
         sync_call("CoreWebHandler.max_request_body_bytes", || {
             Envelope::Value(u32::try_from(MAX_REQUEST_BODY_BYTES).unwrap_or(u32::MAX))
+        })
+    }
+
+    /// The path of a request below its mount.
+    #[napi(ts_return_type = "NativeEnvelope<string>")]
+    pub fn path_below_mount(&self, path: String, base_path: String) -> Envelope<String> {
+        sync_call("CoreWebHandler.path_below_mount", || {
+            Envelope::Value(path_below_mount(&path, &base_path).to_owned())
         })
     }
 
@@ -213,6 +229,7 @@ impl CoreWebHandler {
 pub fn create_web_handler(
     client: &CoreClient,
     allow_commands: bool,
+    page: NativeWebPage,
     segment_limits: Vec<NativeSegmentLimit>,
 ) -> Envelope<CoreWebHandler> {
     sync_call("create_web_handler", || {
@@ -232,10 +249,25 @@ pub fn create_web_handler(
                 });
             }
         };
+        let trace_link = match page.trace_link.as_deref().map(TraceLinkTemplate::parse) {
+            None => TraceLink::Text,
+            Some(Ok(template)) => TraceLink::Template(template),
+            Some(Err(refused)) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "ops.webUi".to_owned(),
+                    rule: format!("traceLink: {refused}"),
+                });
+            }
+        };
+        let page = WebUiConfig {
+            custom_css_url: page.style_sheet_url,
+            trace_link,
+        };
         Envelope::Value(CoreWebHandler {
-            inner: Arc::new(CoreHandler::from_client_with_segment_limits(
+            inner: Arc::new(CoreHandler::from_client_with_options(
                 arc,
                 allow_commands,
+                page,
                 limits,
             )),
         })

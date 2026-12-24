@@ -24,7 +24,7 @@ from horsies.core.client_checks.names import dotted_name, is_of_type, names_boun
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 
 if TYPE_CHECKING:
-    from horsies._definitions import DurableFunction
+    from horsies._definitions import AnyTask, AnyWorkflow, DurableFunction
 
 
 _FILE_METHODS: Final[frozenset[str]] = frozenset({'read_text', 'read_bytes', 'write_text', 'write_bytes', 'open'})
@@ -63,11 +63,22 @@ class DurableBodyScan(TypedDict):
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class _ObservedCall:
+    """A call of the body that waits on another run or reads it. `target`: the definition of that run, or `None` when the
+    call does not write it (a ref out of the input, a run of a step)."""
+
+    text: str
+    target: AnyTask | AnyWorkflow | None
+    site: SourceSite | None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class _CallPlaces:
     """The place of each entry of the lists of a scan, in the order of the list."""
 
     step_calls: list[SourceSite | None] = dataclasses.field(default_factory=list[SourceSite | None])
     sent_calls: list[SourceSite | None] = dataclasses.field(default_factory=list[SourceSite | None])
+    observed_calls: list[_ObservedCall] = dataclasses.field(default_factory=lambda: [])
     inline_steps: list[SourceSite | None] = dataclasses.field(default_factory=list[SourceSite | None])
     unresolved_calls: list[SourceSite | None] = dataclasses.field(default_factory=list[SourceSite | None])
 
@@ -101,6 +112,7 @@ def scan_durable_body(
             places=places,
             function_tree=fn_ast,
         ).scan(fn_ast)
+    problems.extend(_undeclared_observed_runs(wf, subject, places.observed_calls))
     if unresolved_calls and not wf._waits_on:
         kinds = ', '.join(sorted(set(unresolved_calls)))
         problems.append(
@@ -129,6 +141,28 @@ def scan_durable_body(
     return scan_dict, problems
 
 
+def _undeclared_observed_runs(
+    wf: DurableFunction[Any, Any, Any], subject: HostSubject, calls: list[_ObservedCall]
+) -> list[HostProblem]:
+    """`WAIT_TARGETS_NOT_DECLARED` for each call that observes a run whose definition `waits_on` cannot list: the core
+    quarantines a run that observes such a run, also one that the body started itself. A call whose target the scan cannot
+    name is a problem only when `waits_on` is empty: another entry may be its definition."""
+    from horsies._definitions import AnyTask
+
+    listed = {(is_of_type(target, AnyTask), target.name) for target in wf._waits_on}
+    found: list[HostProblem] = []
+    for call in calls:
+        target = call.target
+        if target is None and listed:
+            continue
+        if target is not None and (is_of_type(target, AnyTask), target.name) in listed:
+            continue
+        which = 'the definition of the run is not written at the call' if target is None else f'waits_on does not list {target.name!r}'
+        detail = f'the body observes another run ({call.text}), and {which}; list its definition in waits_on'
+        found.append(host_problem(CheckProblemCode.WAIT_TARGETS_NOT_DECLARED, subject, detail, call.site or source_site_of(wf)))
+    return found
+
+
 UNRESOLVED_STEP: Final[str] = 'TASK'
 """An entry of `unresolved_calls`: a step call whose task the scan cannot name."""
 
@@ -139,10 +173,14 @@ UNREADABLE_BODY: Final[str] = 'ALL'
 """An entry of `unresolved_calls`: a body that the scan cannot read, or a context that goes to code that the scan cannot
 follow."""
 
-_STEP_METHODS: Final[frozenset[str]] = frozenset({'run_step', 'start_step', 'run_inline_step', 'run_database_step'})
+_STEP_METHODS: Final[frozenset[str]] = frozenset({'run_step', 'start_step', 'start_steps', 'run_inline_step', 'run_database_step'})
 _CHILD_METHODS: Final[frozenset[str]] = frozenset({'run_child', 'start_child'})
 
+_OBSERVING_METHODS: Final[frozenset[str]] = frozenset({'state', 'published'})
+"""The context methods that read another run. The members of `ChangeOf` wait on one."""
+
 _FIRST_PARAMETER: Final[Mapping[str, str]] = {
+    **dict.fromkeys(_OBSERVING_METHODS, 'run'),
     **dict.fromkeys((*_STEP_METHODS, 'send', 'send_keyed'), 'task'),
     **dict.fromkeys((*_CHILD_METHODS, 'start', 'start_keyed', 'signal_or_start', 'new_segment'), 'workflow'),
     'patch_applies': 'patch',
@@ -158,6 +196,11 @@ def _first_argument(call: ast.Call, method: str) -> ast.expr | None:
         return call.args[0]
     name = _FIRST_PARAMETER.get(method)
     return next((keyword.value for keyword in call.keywords if name is not None and keyword.arg == name), None)
+
+
+def _keyword(call: ast.Call, name: str) -> ast.expr | None:
+    """The argument that the call gives by the name `name`."""
+    return next((keyword.value for keyword in call.keywords if keyword.arg == name), None)
 
 
 type _Pending = tuple[ast.AST, bool]
@@ -319,6 +362,21 @@ class _DurableBodyScanner:
         self._unresolved_calls.append(kind)
         self._places.unresolved_calls.append(self._site_of(node))
 
+    def _is_change_of(self, node: ast.expr) -> bool:
+        """Whether the written path `node` is `horsies.ChangeOf`, whose members wait for a change of another run."""
+        from horsies._context import ChangeOf
+
+        return self._object_named(dotted_name(node)) is ChangeOf
+
+    def _add_observed(self, node: ast.Call, text: str, run: ast.expr | None) -> None:
+        """Adds a call that observes the run `run`. `task.ref(run_id)` writes the definition of the run."""
+        from horsies._definitions import AnyTask, AnyWorkflow
+
+        named = run.func.value if isinstance(run, ast.Call) and isinstance(run.func, ast.Attribute) and run.func.attr == 'ref' else None
+        target = None if named is None else self._object_named(dotted_name(named))
+        written = target if is_of_type(target, AnyTask) or is_of_type(target, AnyWorkflow) else None
+        self._places.observed_calls.append(_ObservedCall(text, written, self._site_of(node)))
+
     def _visit_call(self, node: ast.Call, in_record: bool) -> list[_Pending]:
         self._called_members.add(id(node.func))
         dotted = dotted_name(node.func)
@@ -340,12 +398,16 @@ class _DurableBodyScanner:
                     )
                 else:
                     self._inspect_ctx_call(node, node.func.attr)
+                    if node.func.attr in _OBSERVING_METHODS:
+                        self._add_observed(node, f'{self._ctx_param}.{node.func.attr}', _first_argument(node, node.func.attr))
                     if node.func.attr == 'record':
                         compute = _first_argument(node, 'record')
                         arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
                         return [(argument, argument is compute) for argument in arguments]
         elif not in_record:
             self._follow_helper(node, dotted)
+        if not in_record and isinstance(node.func, ast.Attribute) and self._is_change_of(node.func.value):
+            self._add_observed(node, f'ChangeOf.{node.func.attr}', node.args[0] if node.args else _keyword(node, 'run'))
         return [(child, in_record) for child in ast.iter_child_nodes(node)]
 
     def _object_named(self, dotted: str | None) -> object | None:

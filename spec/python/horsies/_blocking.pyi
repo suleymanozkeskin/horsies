@@ -16,8 +16,8 @@ from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
 )
 from ._context import (
-    ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalArrival, SignalReceived, TimeReached, WaitAllMember,
-    WaitMember,
+    ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalArrival, SignalReceived, StepItem, TimeReached,
+    WaitAllMember, WaitMember,
 )
 from ._definitions import (
     DatabaseStepTask, Deadline, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue,
@@ -407,8 +407,12 @@ class Ops:
     def on_notice(self, handler: Callable[[FeedEvent], None]) -> None:
         """A best-effort local callback for the events of this worker process (use `feed` for durable delivery). At
         most 32 handlers; a call with no `Worker`, after `serve()`, or past the 32nd handler is a `HorsiesDefect`."""
-    def web_ui(self, *, allow_commands: bool) -> AsgiApp:
-        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only)."""
+    def web_ui(
+        self, *, allow_commands: bool, trace_link: str | None = None, style_sheet_url: str | None = None,
+    ) -> AsgiApp:
+        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
+        task detail: an `http` or `https` URL with one `{trace_id}`; another text is a `HorsiesDefect`. The page adds the
+        style sheet at `style_sheet_url` after its own."""
 
 class NoWaitApp:
     """The calls that do not wait for another run: `attempt.app` is this app (a body must not hold a seat to wait).
@@ -1012,6 +1016,12 @@ class WorkflowContext:
         end_hooks: Sequence[EndHook] = (),
     ) -> Pending[StepOutcome[T, E]]:
         """Starts a queued task step with no wait (`end_hooks` 0 to 8)."""
+    def start_steps[In, T, E](
+        self, task: Task[In, T, E], items: Sequence[StepItem[In]]
+    ) -> tuple[Pending[StepOutcome[T, E]], ...]:
+        """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
+        order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+        failed; the other items start."""
     def run_inline_step[In, T, E](
         self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
     ) -> StepOutcome[T, E]:
@@ -1019,7 +1029,7 @@ class WorkflowContext:
     def run_database_step[In, T, E](
         self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
     ) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
+        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
     @overload
     def run_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,

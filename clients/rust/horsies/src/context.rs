@@ -2036,6 +2036,10 @@ pub enum ChildAtParentEnd {
     KeepRunning,
 }
 
+/// A call of `start_steps_with_end_hooks`: the call, with 0 to 8 hooks that start when its step ends.
+pub type CallWithEndHooks<In, T, E> =
+    (TaskCall<In, T, E>, Vec<EndHook<StepEndHookInput<In, T, E>>>);
+
 /// The input of a step end hook of a child step of `S`.
 pub type ChildStepEndHookInput<S> = StepEndHookInput<
     <<S as StartCall>::Run as RunRef>::Input,
@@ -2082,6 +2086,23 @@ impl WorkflowContext {
     ) -> Pending<StepOutcome<T, E>> {
         durable_calls::start_step(&self.inner, call, hooks).await
     }
+    /// Starts one queued step for each of `calls` (1 to 10,000 calls of one task) and does not wait. Gives their
+    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses
+    /// is a step that failed; the other calls start.
+    pub async fn start_steps<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Vec<Pending<StepOutcome<T, E>>> {
+        let calls = calls.into_iter().map(|call| (call, Vec::new())).collect();
+        durable_calls::start_steps(&self.inner, calls).await
+    }
+    /// As `start_steps`, with 0 to 8 end hooks for each call.
+    pub async fn start_steps_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        calls: Vec<CallWithEndHooks<In, T, E>>,
+    ) -> Vec<Pending<StepOutcome<T, E>>> {
+        durable_calls::start_steps(&self.inner, calls).await
+    }
     /// Runs a short task in the wake-up's own seat, with no queue round trip (an isolated or limited task is a check
     /// problem). Its call (`Task::inline_call`) has no deadline and no priority.
     pub async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
@@ -2098,7 +2119,7 @@ impl WorkflowContext {
     ) -> StepOutcome<T, E> {
         durable_calls::run_inline_step(&self.inner, call, hooks).await
     }
-    /// Reads and writes tables in the horsies database and records the step in one transaction, exactly once.
+    /// Reads and writes tables of the horsies database in the step's transaction: once, with the record of the step.
     pub async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,

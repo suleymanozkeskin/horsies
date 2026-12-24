@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import dataclass_transform
+from dataclasses import dataclass, fields
+from typing import Any, ClassVar, cast, dataclass_transform
 
 from horsies._class_markers import error_code_of, mark_error_code
 from horsies._outcome_support import HiddenSubclassKeywords, LookedAtKind
@@ -27,7 +27,12 @@ class Error(metaclass=_DeclaredErrorKind):
     `class CardDeclined(horsies.Error, code="CARD_DECLINED"): decline_code: str` declares an error: its code
     (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes; not a built-in code, `WORKFLOW_STOPPED`, an `OutcomeKind`, a reason name or a `ReasonCode`: `ERROR_CODE_RESERVED`,
     refused at the definition) and its data, as a frozen dataclass. Never `@final`: horsies
-    gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`)."""
+    gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`).
+
+    `code` tells the code of an error (`error.code`), so a program needs no match over its error classes to name it. No
+    field of the data has this name (`ERROR_DATA_MEMBER_RESERVED`)."""
+
+    code: ClassVar[str]
 
     def __init_subclass__(cls, *, code: str) -> None:
         super().__init_subclass__()
@@ -35,3 +40,6 @@ class Error(metaclass=_DeclaredErrorKind):
             return  # the hidden subclass that instances are made of: it keeps the code and the fields of its class
         mark_error_code(cls, code)
         _ = dataclass(frozen=True)(cls)
+        # SAFETY: the line above made `cls` a dataclass, which its type does not say.
+        if all(field.name != 'code' for field in fields(cast('Any', cls))):
+            cls.code = code

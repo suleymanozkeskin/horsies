@@ -3530,7 +3530,8 @@ export declare namespace Queue {
   const DEFAULT: Queue;
 }
 
-/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. */
+/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. A call can name only a retention
+ * that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for those only. */
 export interface Retention {
   readonly [brand]: "Retention";
 }
@@ -3637,7 +3638,8 @@ export declare const Deadline: {
   everyAttempt(options: { readonly startBy: Duration | Date }): Deadline;
 };
 
-/** The key of a keyed call. While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
+/** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
+ * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
  * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export interface Once {
@@ -4267,7 +4269,8 @@ export interface SendOptions {
   readonly delay?: Duration | Date | undefined;
   /** 1 to 100. Absent: the priority of the queue. */
   readonly priority?: number | undefined;
-  /** Absent: the retention of the task. */
+  /** Absent: the retention of the task. A registered definition must use the value, or the send is refused
+   * (`RETENTION_CLASS_NOT_REGISTERED`). */
   readonly retention?: Retention | undefined;
   /** Absent: the queue of the task. */
   readonly queue?: Queue | undefined;
@@ -4282,6 +4285,8 @@ export interface StartOptions {
   readonly deadline?: Duration | undefined;
   readonly delay?: Duration | Date | undefined;
   readonly priority?: number | undefined;
+  /** Absent: the retention of the version. A registered definition must use the value, or the start is refused
+   * (`RETENTION_CLASS_NOT_REGISTERED`). */
   readonly retention?: Retention | undefined;
   readonly key?: never;
 }
@@ -4485,6 +4490,10 @@ interface StepOptions<I, O, E> {
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
 }
+/** One item of `ctx.startSteps`: an input with the options of `ctx.startStep`. */
+export interface StepItem<I, O, E> extends StepOptions<I, O, E> {
+  readonly input: NoInfer<I>;
+}
 /** The options of a child step. */
 interface ChildOptions<I, O, E, N extends RunEndReason> {
   readonly deadline?: Duration | undefined;
@@ -4515,6 +4524,13 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E>,
   ): Promise<Pending<StepOutcome<O, E>>>;
+  /** Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item order:
+   * pass them to `waitAllList`. An item that a full run limit or a passed deadline refuses is a step that failed; the
+   * other items start. */
+  startSteps<I, O, E>(
+    task: TaskDefinition<I, O, E>,
+    items: readonly StepItem<I, O, E>[],
+  ): Promise<readonly Pending<StepOutcome<O, E>>[]>;
   /** Runs a short task in the seat of the wake-up, with no queue round trip. It takes no deadline and no priority. */
   runInlineStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -5600,9 +5616,12 @@ export interface Feed {
 export interface WebUi {
   handle(request: {
     readonly method: string;
+    /** The path and the query as the client sent them, percent-encoded. It has the mount path or not: both are served. */
     readonly path: string;
     readonly headers: ReadonlyMap<string, string>;
     readonly body: Uint8Array;
+    /** The path under which the server mounts the web UI, such as `/ops`. Not given: the root. */
+    readonly basePath?: string;
   }): Promise<{ readonly status: number; readonly headers: ReadonlyMap<string, string>; readonly body: Uint8Array }>;
 }
 
@@ -5633,8 +5652,9 @@ export interface Ops {
   /** Registers a best-effort local callback for each event that this worker process writes (not durable: use `feed`).
    * At most 32 handlers. A call with no `Worker`, after `serve()` starts, or past the 32nd handler is a defect. */
   onNotice(handler: (event: FeedEvent) => void): void;
-  /** `allowCommands` false: view only. */
-  webUi(options: { readonly allowCommands: boolean }): WebUi;
+  /** `allowCommands` false: view only. `traceLink` links the trace id in a task detail: an `http` or `https` URL with one
+   * `{trace_id}`; another text is a defect. The page adds the style sheet at `styleSheetUrl` after its own. */
+  webUi(options: { readonly allowCommands: boolean; readonly traceLink?: string; readonly styleSheetUrl?: string }): WebUi;
 }
 
 export type WorkerStopCause = "STOP_SIGNAL" | "DRAIN_REQUEST";
@@ -5904,6 +5924,8 @@ export interface TestClock {
   advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>>;
   now(): Promise<Ok<Date> | Err<TestClockNowFaults>>;
 }
+/** The test runtime in the process, on a real PostgreSQL test database.
+ * It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker. */
 export interface TestRuntime {
   readonly app: Horsies;
   readonly clock: TestClock;

@@ -29,6 +29,7 @@ pub enum RefusalOfCall {
 pub enum ContextCallName {
     RunStep,
     StartStep,
+    StartSteps,
     AwaitStep,
     RunInlineStep,
     RunDatabaseStep,
@@ -59,9 +60,10 @@ pub enum ContextCallName {
 
 impl ContextCallName {
     /// Every call.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::RunStep,
         Self::StartStep,
+        Self::StartSteps,
         Self::AwaitStep,
         Self::RunInlineStep,
         Self::RunDatabaseStep,
@@ -95,6 +97,7 @@ impl ContextCallName {
         match self {
             Self::RunStep => "run_step",
             Self::StartStep => "start_step",
+            Self::StartSteps => "start_steps",
             Self::AwaitStep => "await_step",
             Self::RunInlineStep => "run_inline_step",
             Self::RunDatabaseStep => "run_database_step",
@@ -147,6 +150,7 @@ impl ContextCallName {
             | Self::ReadOtherRun => RefusalOfCall::AnswerOfTheCall,
             Self::RunStep
             | Self::StartStep
+            | Self::StartSteps
             | Self::AwaitStep
             | Self::RunInlineStep
             | Self::RunDatabaseStep
@@ -185,6 +189,7 @@ mod tests {
         match call {
             ContextCallName::RunStep => &["run_step"],
             ContextCallName::StartStep => &["start_step"],
+            ContextCallName::StartSteps => &["start_steps"],
             ContextCallName::RunInlineStep => &["run_inline_step"],
             ContextCallName::RunDatabaseStep => &["run_database_step"],
             ContextCallName::RunChild => &["run_child.durable", "run_child.graph"],

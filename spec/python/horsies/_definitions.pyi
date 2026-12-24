@@ -7,7 +7,7 @@
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Final, Literal, Never, Self, dataclass_transform, final, overload
+from typing import ClassVar, Final, Literal, Never, Self, dataclass_transform, final, overload
 from zoneinfo import ZoneInfo
 
 from ._app import AsyncCallerTransaction
@@ -67,7 +67,9 @@ class Queue:
 
 @final
 class Retention:
-    """How long the record of an ended run is kept: whole days, or forever."""
+    """How long the record of an ended run is kept: whole days, or forever. A call can name only a
+    retention that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for
+    those only."""
     @staticmethod
     def days(count: int) -> Retention:
         """1 to 18,250 days."""
@@ -110,7 +112,8 @@ class Deadline:
 
 @final
 class Once:
-    """The key of one keyed call (1 to 255 bytes). While the run is open and for `keep` after its end (`keep` >= 0;
+    """The key of one keyed call (1 to 255 bytes). A key belongs to one definition name: the same text on two tasks or
+    workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
     0 frees the key at the end), the same request gives the existing run (`already_sent`, `already_started`) and
     another request gives `KeyConflict`."""
     def __init__(self, key: str, *, keep: timedelta) -> None: ...
@@ -162,7 +165,11 @@ class Error:
     (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes; not a built-in code, `WORKFLOW_STOPPED`, an `OutcomeKind`, a
     reason name or a `ReasonCode`: `ERROR_CODE_RESERVED`,
     refused at the definition) and its data, as a frozen dataclass. Never `@final`: horsies
-    gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`)."""
+    gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`).
+
+    `code` tells the code of an error (`error.code`), so a program needs no match over its error classes to name it. No
+    field of the data has this name (`ERROR_DATA_MEMBER_RESERVED`)."""
+    code: ClassVar[str]
     # The code is the class keyword `code=` (explicit, so renaming the class never changes a stored code).
     def __init_subclass__(cls, *, code: str) -> None: ...
 

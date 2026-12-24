@@ -118,7 +118,7 @@ const _: () = assert!(
 const HELD_WINDOW: Duration = CLAIM_POLL_INTERVAL;
 
 /// The definitions of [`definitions`] with its one task named `task_name`.
-fn definitions_of_task(task_name: &str) -> AppDefinitions {
+pub(super) fn definitions_of_task(task_name: &str) -> AppDefinitions {
     let mut definitions = definitions();
     assert_eq!(definitions.tasks.len(), 1, "the test app has one task");
     for task in &mut definitions.tasks {

@@ -771,6 +771,7 @@ impl Ops {
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         self.inner.on_notice(handler);
     }
+    /// The monitoring web UI (`allow_commands` false: read only). Its options are builders of [`WebUi`].
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
         self.inner.web_ui(allow_commands)
     }
@@ -1489,6 +1490,28 @@ impl WorkflowContext {
             self.inner.start_step_with_end_hooks(call, hooks),
         )
     }
+    /// Starts one queued step for each of `calls` (1 to 10,000 calls of one task) and does not wait. Gives their
+    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses
+    /// is a step that failed; the other calls start.
+    pub fn start_steps<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Vec<Pending<StepOutcome<T, E>>> {
+        self.runtime.run(
+            "WorkflowContext::start_steps",
+            self.inner.start_steps(calls),
+        )
+    }
+    /// As `start_steps`, with 0 to 8 end hooks for each call.
+    pub fn start_steps_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        calls: Vec<CallWithEndHooks<In, T, E>>,
+    ) -> Vec<Pending<StepOutcome<T, E>>> {
+        self.runtime.run(
+            "WorkflowContext::start_steps_with_end_hooks",
+            self.inner.start_steps_with_end_hooks(calls),
+        )
+    }
     /// Runs a short task in the wake-up's own seat, with no queue round trip (an isolated or limited task is a check
     /// problem). Its call (`Task::inline_call`) has no deadline and no priority.
     pub fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
@@ -1511,7 +1534,7 @@ impl WorkflowContext {
             self.inner.run_inline_step_with_end_hooks(call, hooks),
         )
     }
-    /// Reads and writes tables in the horsies database and records the step in one transaction, exactly once.
+    /// Reads and writes tables of the horsies database in the step's transaction: once, with the record of the step.
     pub fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,

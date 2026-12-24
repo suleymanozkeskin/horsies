@@ -406,6 +406,7 @@ class CheckProblemCode(StrEnum):
     NAME_TEXT_INVALID = "NAME_TEXT_INVALID"
     """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
     ON_STOP_REQUEST_ON_SHARED_TASK = "ON_STOP_REQUEST_ON_SHARED_TASK"
+    ERROR_DATA_MEMBER_RESERVED = "ERROR_DATA_MEMBER_RESERVED"
     """A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice."""
 
 @final
@@ -1020,8 +1021,12 @@ class AsyncOps:
     def on_notice(self, handler: Callable[[FeedEvent], None]) -> None:
         """A best-effort local callback for the events of this worker process (use `feed` for durable delivery). At
         most 32 handlers; a call with no `Worker`, after `serve()`, or past the 32nd handler is a `HorsiesDefect`."""
-    def web_ui(self, *, allow_commands: bool) -> AsgiApp:
-        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only)."""
+    def web_ui(
+        self, *, allow_commands: bool, trace_link: str | None = None, style_sheet_url: str | None = None,
+    ) -> AsgiApp:
+        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
+        task detail: an `http` or `https` URL with one `{trace_id}`; another text is a `HorsiesDefect`. The page adds the
+        style sheet at `style_sheet_url` after its own."""
 
 # --- The apps
 

@@ -6,7 +6,9 @@ use serde_json::{json, Value};
 use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
 use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
 use super::request_members::{StepDatumWire, TraceWire};
-use super::requests::{ChildCall, PublishCall, SendCall, SignalOrStartCall, TaskStepCall};
+use super::requests::{
+    ChildCall, PublishCall, SendCall, SignalOrStartCall, StartStepsCall, TaskStepCall,
+};
 use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
@@ -15,6 +17,7 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, V
 use crate::operations::wire::shape::{WireType, WireVariant};
 use crate::operations::wire::write::WireOut;
 use crate::refusal::CallField;
+use crate::workflow_engine::durable::DurableTaskBatch;
 
 /// The bound of the metadata of a context call, as the schema derives it
 /// today. A changed bound of any call member changes it: this test then shows
@@ -49,6 +52,7 @@ fn every_call_of_the_closed_set_has_one_schema_with_a_unique_name() {
         vec![
             "run_step",
             "start_step",
+            "start_steps",
             "await_step",
             "run_inline_step",
             "run_database_step",
@@ -1032,4 +1036,29 @@ fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
         SignalOrStartCall::read_arguments(&Reader::root(&sos_members, ValueArea::new(&values)))
             .expect("a signal_or_start with null retention");
     assert!(sos.start.retention.is_none());
+}
+
+#[test]
+fn a_start_of_many_steps_reads_into_one_batch_with_an_item_for_each() {
+    let mut out = WireOut::new();
+    let (first, second) = (out.slot(b"1"), out.slot(b"2"));
+    let members = json!({
+        "task_name": "t",
+        "items": [
+            {"plain_input": first, "end_hooks": []},
+            {"plain_input": second, "priority_override": 7, "end_hooks": []},
+        ],
+        "items_after": 9,
+    });
+    let call: StartStepsCall =
+        read_record(&members, &out.into_values()).expect("the members are the call");
+    let batch = DurableTaskBatch::from(call);
+    assert_eq!((batch.task_name.as_str(), batch.items_after), ("t", 9));
+    let items: Vec<(&[u8], Option<i16>)> = batch
+        .items
+        .iter()
+        .map(|item| (item.plain_input.as_slice(), item.priority_override))
+        .collect();
+    let expected: [(&[u8], Option<i16>); 2] = [(b"1", None), (b"2", Some(7))];
+    assert_eq!(items, expected);
 }

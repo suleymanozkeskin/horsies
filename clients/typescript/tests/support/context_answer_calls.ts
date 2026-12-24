@@ -177,6 +177,7 @@ function waitsFor(
 export const CONTEXT_CALLS: Readonly<Record<string, Readonly<Record<string, ContextCall>>>> = {
   run_step: { "ctx.run_step": { body: (ctx) => ctx.runStep(SampleTask, 1) } },
   start_step: { "ctx.start_step": { body: taskStep } },
+  start_steps: { "ctx.start_steps": { body: (ctx) => ctx.startSteps(SampleTask, [{ input: 1 }, { input: 2 }]) } },
   run_inline_step: { "ctx.run_inline_step": { body: (ctx) => ctx.runInlineStep(SampleTask, 1) } },
   run_database_step: { "ctx.run_database_step": { body: (ctx) => ctx.runDatabaseStep(SampleDatabaseStep, 1) } },
   run_child: {

@@ -247,6 +247,9 @@ enum SentTarget {
     Workflow,
 }
 
+/// The context methods that read another run.
+const OBSERVING_METHODS: [&str; 2] = ["state", "published"];
+
 /// The methods of the context that take the call of a task or a workflow as their first argument and start a run that
 /// is no step and no child. Their names are common words, so only a call on the context counts.
 const SEND_METHODS: &[(&str, SentTarget)] = &[
@@ -256,6 +259,63 @@ const SEND_METHODS: &[(&str, SentTarget)] = &[
     ("start_keyed", SentTarget::Workflow),
     ("signal_or_start", SentTarget::Workflow),
 ];
+
+/// The methods of the context that take a list of calls of one task as their first argument.
+const STEP_LIST_METHODS: [&str; 2] = ["start_steps", "start_steps_with_end_hooks"];
+
+/// The methods that add calls to a list.
+const LIST_ADD_METHODS: [&str; 3] = ["push", "extend", "insert"];
+
+/// The tasks of the calls that a list holds, as far as the text of the body names them.
+#[derive(Clone)]
+enum ListTasks {
+    /// The type path of each named task, once. A new list (`Vec::new()`) has none yet.
+    Named(Vec<TokenStream>),
+    /// The body adds a call that names no task.
+    Unknown,
+}
+
+/// Adds `type_path` to `paths`, if it does not stand there.
+fn add_path(paths: &mut Vec<TokenStream>, type_path: TokenStream) {
+    let text = type_path.to_string();
+    if paths.iter().all(|known| known.to_string() != text) {
+        paths.push(type_path);
+    }
+}
+
+/// Whether a value is a new list with no call: `Vec::new()`, `Vec::with_capacity(..)` or `vec![]`.
+fn is_new_list(value: &[TokenTree]) -> bool {
+    if let [name, bang, TokenTree::Group(items)] = value {
+        return ident_text(Some(name)).is_some_and(|word| word == "vec")
+            && is_punct(Some(bang), '!')
+            && items.stream().is_empty();
+    }
+    read_path(value, 0).is_some_and(|(segments, end)| {
+        end + 1 == value.len()
+            && matches!(segments.as_slice(), [.., list, make] if list == "Vec" && (make == "new" || make == "with_capacity"))
+    })
+}
+
+/// The index of the `=` of `let name = ..` or `let name: Type = ..`; `after_name` stands behind the name.
+fn let_value_at(tokens: &[TokenTree], after_name: usize) -> Option<usize> {
+    if is_assignment(tokens, after_name) {
+        return Some(after_name);
+    }
+    if !is_punct(tokens.get(after_name), ':') {
+        return None;
+    }
+    let mut at = after_name + 1;
+    while at < tokens.len() && !is_punct(tokens.get(at), ';') {
+        if is_punct(tokens.get(at), '<') {
+            at = skip_angle_arguments(tokens, at);
+        } else if is_assignment(tokens, at) {
+            return Some(at);
+        } else {
+            at += 1;
+        }
+    }
+    None
+}
 
 /// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`. Options of the call can follow
 /// (`X::call(..).deadline(..)`): the call keeps its definition.
@@ -369,6 +429,8 @@ pub(crate) struct BodyScan {
     /// The places where the context is used other than as `ctx.method(..)`: the body may pass it to a function whose
     /// calls the scan cannot see.
     pub(crate) context_passed_on: usize,
+    /// The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf::..`).
+    pub(crate) observing_sites: usize,
     pub(crate) segment_targets: Vec<SegmentTarget>,
     /// Whether the walk read the whole body. Every fact above holds what the walk read before it stopped.
     pub(crate) end: ScanEnd,
@@ -403,6 +465,11 @@ struct Scanner<'a> {
     /// The names that hold a call at the token that the walk reads, with the tokens of its type path: `let name =
     /// X::call(..)` gives `name` the call of `X`.
     held_calls: HashMap<String, TokenStream>,
+    /// The names that hold a list of calls at the token that the walk reads, with the tasks that their `let` names.
+    held_lists: HashMap<String, Vec<TokenStream>>,
+    /// The tasks of the calls that the body adds to a list after its `let`. A loop adds them in its own block, so the end
+    /// of a block does not take them back.
+    added_calls: HashMap<String, ListTasks>,
     /// The names that the body assigns: the scan names no target by one of them.
     assigned_names: HashSet<String>,
 }
@@ -416,6 +483,8 @@ pub(crate) fn scan_body(body: TokenStream, kind: ImplKind, context_name: Option<
         context_name,
         scan: BodyScan::default(),
         held_calls: HashMap::new(),
+        held_lists: HashMap::new(),
+        added_calls: HashMap::new(),
         assigned_names: assigned_names(&body),
     };
     match scanner.walk(body, Region::Body, 0) {
@@ -554,10 +623,11 @@ impl Scanner<'_> {
             return Err(ScanFailure::NestedTooDeep);
         }
         let is_block = group.delimiter() == Delimiter::Brace && !ends_a_pattern(tokens.get(at + 1));
-        let held_around = is_block.then(|| self.held_calls.clone());
+        let held_around = is_block.then(|| (self.held_calls.clone(), self.held_lists.clone()));
         self.walk(group.stream(), region, depth + 1)?;
-        if let Some(held) = held_around {
-            self.held_calls = held;
+        if let Some((held_calls, held_lists)) = held_around {
+            self.held_calls = held_calls;
+            self.held_lists = held_lists;
         }
         Ok(at + 1)
     }
@@ -611,9 +681,14 @@ impl Scanner<'_> {
         // closure): it holds its call no more.
         if segments.len() == 1 && !is_punct(after, '.') && !is_assignment(tokens, end) {
             self.held_calls.remove(&segments[0]);
+            self.held_lists.remove(&segments[0]);
         }
         if region == Region::RecordCompute {
             self.read_record_compute_use(&segments, span);
+        }
+        let waits_for_a_change = segments.len() > 1 && segments[segments.len() - 2] == "ChangeOf";
+        if waits_for_a_change && is_call && region == Region::Body {
+            self.scan.observing_sites += 1;
         }
         for entry in FLOOR {
             let written_as_wanted = match entry.written {
@@ -676,6 +751,51 @@ impl Scanner<'_> {
         }
     }
 
+    /// The facts of the method call `name` at `at`: a patch, the target of a step, a child, a list or a send, and the calls
+    /// that it adds to a list. Answers the index of the first argument token that the walk still reads.
+    fn read_call_facts(
+        &mut self,
+        tokens: &[TokenTree],
+        at: usize,
+        name: &str,
+        argument_tokens: &[TokenTree],
+        is_context_call: bool,
+    ) -> usize {
+        if name == "patch_applies" {
+            self.read_patch_argument(argument_tokens);
+        }
+        let mut first_argument_token = 0;
+        if let Some((_method, target)) = STEP_METHODS.iter().find(|(method, _)| *method == name) {
+            self.read_step_target(*target, argument_tokens);
+            // The step takes the call that a name holds. The name keeps it: another arm can give it to its own step.
+            first_argument_token = usize::from(
+                name_of_value(argument_tokens)
+                    .is_some_and(|name| self.held_calls.contains_key(&name)),
+            );
+        }
+        if STEP_LIST_METHODS.contains(&name) {
+            self.read_step_list(argument_tokens);
+            // As for a step: the name keeps its list for another arm.
+            first_argument_token = usize::from(
+                name_of_value(argument_tokens)
+                    .is_some_and(|name| self.held_lists.contains_key(&name)),
+            );
+        }
+        if LIST_ADD_METHODS.contains(&name)
+            && let Some(list) = at
+                .checked_sub(2)
+                .and_then(|index| ident_text(tokens.get(index)))
+        {
+            self.read_added_calls(list, argument_tokens);
+        }
+        if is_context_call
+            && let Some((_method, target)) = SEND_METHODS.iter().find(|(method, _)| *method == name)
+        {
+            self.read_sent_target(*target, argument_tokens);
+        }
+        first_argument_token
+    }
+
     /// A method call `.name(..)` or `.name::<T>(..)`.
     fn read_method(
         &mut self,
@@ -711,22 +831,10 @@ impl Scanner<'_> {
             });
         }
         let argument_tokens: Vec<TokenTree> = arguments.stream().into_iter().collect();
-        if name == "patch_applies" {
-            self.read_patch_argument(&argument_tokens);
-        }
-        let mut first_argument_token = 0;
-        if let Some((_method, target)) = STEP_METHODS.iter().find(|(method, _)| *method == name) {
-            self.read_step_target(*target, &argument_tokens);
-            // The step takes the call that a name holds. The name keeps it: another arm can give it to its own step.
-            first_argument_token = usize::from(
-                name_of_value(&argument_tokens)
-                    .is_some_and(|name| self.held_calls.contains_key(&name)),
-            );
-        }
-        if is_context_call
-            && let Some((_method, target)) = SEND_METHODS.iter().find(|(method, _)| *method == name)
-        {
-            self.read_sent_target(*target, &argument_tokens);
+        let first_argument_token =
+            self.read_call_facts(tokens, at, &name, &argument_tokens, is_context_call);
+        if is_context_call && region == Region::Body && OBSERVING_METHODS.contains(&name.as_str()) {
+            self.scan.observing_sites += 1;
         }
         let inner_region = if is_context_call && name == "record" {
             Region::RecordCompute
@@ -782,14 +890,120 @@ impl Scanner<'_> {
         let Some(name) = ident_text(tokens.get(name_at)) else {
             return at + 1;
         };
-        if !is_assignment(tokens, name_at + 1) {
+        let Some(equals_at) = let_value_at(tokens, name_at + 1) else {
             return at + 1;
-        }
-        match self.call_type_path_of(&tokens[name_at + 2..]) {
+        };
+        let value = &tokens[equals_at + 1..];
+        self.read_let_list(&name, value);
+        match self.call_type_path_of(value) {
             Some(type_path) => self.held_calls.insert(name, type_path),
             None => self.held_calls.remove(&name),
         };
-        name_at + 1
+        equals_at
+    }
+
+    /// `let name = <a value with X::call>;` or `let name = Vec::new();` gives `name` a list of calls. Any other value
+    /// takes the list from the name.
+    fn read_let_list(&mut self, name: &str, value: &[TokenTree]) {
+        let end = value
+            .iter()
+            .position(|token| is_punct(Some(token), ';'))
+            .unwrap_or(value.len());
+        let paths = self.call_type_paths_in(&value[..end]);
+        let _calls_of_the_list_before = self.added_calls.remove(name);
+        if paths.is_empty() && !is_new_list(&value[..end]) {
+            self.held_lists.remove(name);
+        } else {
+            self.held_lists.insert(name.to_owned(), paths);
+        }
+    }
+
+    /// `list.push(..)`, `list.extend(..)` or `list.insert(..)`: the tasks of the added calls, for a name that holds a list.
+    fn read_added_calls(&mut self, list: String, added: &[TokenTree]) {
+        if !self.held_lists.contains_key(&list) {
+            return;
+        }
+        let paths = self.call_type_paths_in(added);
+        let tasks = self
+            .added_calls
+            .entry(list)
+            .or_insert(ListTasks::Named(Vec::new()));
+        match tasks {
+            ListTasks::Named(_) if paths.is_empty() => *tasks = ListTasks::Unknown,
+            ListTasks::Named(known) => {
+                for path in paths {
+                    add_path(known, path);
+                }
+            }
+            ListTasks::Unknown => {}
+        }
+    }
+
+    /// The tasks of the list that a name holds, or none when the text does not name each of them.
+    fn tasks_of_list(&self, name: &str) -> Vec<TokenStream> {
+        let Some(held) = self.held_lists.get(name) else {
+            return Vec::new();
+        };
+        if self.assigned_names.contains(name) {
+            return Vec::new();
+        }
+        let mut paths = held.clone();
+        match self.added_calls.get(name) {
+            Some(ListTasks::Unknown) => return Vec::new(),
+            Some(ListTasks::Named(added)) => {
+                for path in added {
+                    add_path(&mut paths, path.clone());
+                }
+            }
+            None => {}
+        }
+        paths
+    }
+
+    /// The type path `X` of each `X::call` in `tokens`, at any depth, and of each name that holds a call or a list of
+    /// calls. A list writes a call as an element (`vec![X::call(1)]`) or as the function of an iterator (`.map(X::call)`).
+    fn call_type_paths_in(&self, tokens: &[TokenTree]) -> Vec<TokenStream> {
+        let mut paths = Vec::new();
+        let mut pending = vec![tokens.to_vec()];
+        while let Some(level) = pending.pop() {
+            let mut at = 0;
+            while at < level.len() {
+                if let TokenTree::Group(group) = &level[at] {
+                    pending.push(group.stream().into_iter().collect());
+                }
+                let Some((segments, end)) = read_path(&level, at) else {
+                    at += 1;
+                    continue;
+                };
+                let is_member =
+                    is_punct(at.checked_sub(1).and_then(|before| level.get(before)), '.');
+                if let [.., owner, function] = segments.as_slice() {
+                    if function == "call" && starts_uppercase(owner) {
+                        add_path(&mut paths, level[at..end - 3].iter().cloned().collect());
+                    }
+                } else if !is_member {
+                    let held_call = self.call_type_path_of(&level[at..=at]);
+                    for path in held_call
+                        .into_iter()
+                        .chain(self.tasks_of_list(&segments[0]))
+                    {
+                        add_path(&mut paths, path);
+                    }
+                }
+                at = end;
+            }
+        }
+        paths
+    }
+
+    /// The first argument of `start_steps`: each task that the list names is a task target. A list that names none is an
+    /// unresolved site.
+    fn read_step_list(&mut self, argument: &[TokenTree]) {
+        let paths = self.call_type_paths_in(argument);
+        if paths.is_empty() {
+            self.scan.unresolved_task_sites += 1;
+        }
+        self.scan.task_targets.extend(paths);
     }
 
     /// The type path of the call that a value is: `X::call(..)`, or a name that holds one.
@@ -1070,6 +1284,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
             let unresolved_task_sites = scan.unresolved_task_sites;
             let unresolved_child_sites = scan.unresolved_child_sites;
             let context_passed_on = scan.context_passed_on;
+            let observing_sites = scan.observing_sites;
             quote::quote!(
                 #[doc(hidden)]
                 const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
@@ -1084,7 +1299,8 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
                 .with_sent_targets(
                     &[ #(#sent_tasks::NAME),* ],
                     &[ #(#started_workflows::NAME),* ],
-                );
+                )
+                .with_observing_sites(#observing_sites);
             )
         }
         ScanEnd::NestingBoundReached => quote::quote!(
@@ -1390,6 +1606,108 @@ mod tests {
         assert_eq!(children, ["Settle"]);
         assert_eq!(found.unresolved_task_sites, 1);
         assert_eq!(found.unresolved_child_sites, 0);
+    }
+
+    #[test]
+    fn a_list_of_calls_names_the_task_of_its_calls() {
+        for (body, tasks, unresolved) in [
+            (
+                "{ let p = ctx.start_steps(vec![Charge::call(1), Charge::call(2)]).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            (
+                "{ let p = ctx.start_steps(ids.into_iter().map(Charge::call).collect()).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            (
+                "{ let p = ctx.start_steps(ids.iter().map(|id| steps::Charge::call(*id).priority(3)).collect()).await; }",
+                vec!["steps :: Charge"],
+                0,
+            ),
+            (
+                "{ let p = ctx.start_steps_with_end_hooks(vec![(Charge::call(1), vec![hook])]).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            ("{ let p = ctx.start_steps(calls).await; }", vec![], 1),
+            (
+                "{ let calls = vec![Charge::call(1)]; let p = ctx.start_steps(calls).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            (
+                "{ let calls: Vec<TaskCall<i64, i64, Never>> = ids.iter().map(Charge::call).collect(); ctx.start_steps(calls).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            (
+                "{ let mut calls = Vec::new(); for id in ids { calls.push(Charge::call(id)); } ctx.start_steps(calls).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            (
+                "{ let late = Charge::call(9); let mut calls = vec![]; calls.push(late); ctx.start_steps(calls).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            (
+                "{ let calls = if b { vec![Charge::call(1)] } else { vec![Refund::call(1)] }; ctx.start_steps(calls).await; }",
+                vec!["Refund", "Charge"],
+                0,
+            ),
+            (
+                "{ let calls = vec![Charge::call(1)]; match k { K::A => ctx.start_steps(calls).await, K::B => ctx.start_steps(calls).await } }",
+                vec!["Charge", "Charge"],
+                0,
+            ),
+        ] {
+            let (found, children, sites) = targets(body);
+            assert_eq!(found, tasks, "{body}");
+            assert_eq!((children.len(), sites), (0, unresolved), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_can_hold_a_list_of_another_task_is_an_unresolved_site() {
+        for body in [
+            "{ let calls = Vec::new(); ctx.start_steps(calls).await; }",
+            "{ let calls = pick(i); ctx.start_steps(calls).await; }",
+            "{ let calls = vec![Charge::call(1)]; let calls = pick(i); ctx.start_steps(calls).await; }",
+            "{ let mut calls = vec![Charge::call(1)]; calls = pick(i); ctx.start_steps(calls).await; }",
+            "{ let mut calls = vec![Charge::call(1)]; calls.push(pick(i)); ctx.start_steps(calls).await; }",
+            "{ let calls = vec![Charge::call(1)]; for calls in batches { ctx.start_steps(calls).await; } }",
+        ] {
+            let (tasks, children, unresolved) = targets(body);
+            assert!(tasks.is_empty() && children.is_empty(), "{body}: {tasks:?}");
+            assert_eq!(unresolved, 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_read_of_another_run_and_a_wait_for_its_change_are_observing_sites() {
+        for (body, sites) in [
+            (
+                "{ let end = ctx.wait_first((ChangeOf::end(&run),), DAY).await; }",
+                1,
+            ),
+            (
+                "{ let seen = ctx.wait_first((horsies::ChangeOf::published(&run, PRICE, None),), DAY).await; }",
+                1,
+            ),
+            (
+                "{ let state = ctx.state(&run).await?; let price = ctx.published(&run, PRICE).await?; }",
+                2,
+            ),
+            (
+                "{ let ran = ctx.run_step(Charge::call(i)).await?; ctx.publish(PRICE, 1).await?; other.state(); }",
+                0,
+            ),
+        ] {
+            let found = scan(ImplKind::DurableFunction, body);
+            assert_eq!(found.observing_sites, sites, "{body}");
+        }
     }
 
     /// The task targets, the child targets and the count of the unresolved sites of a durable body.

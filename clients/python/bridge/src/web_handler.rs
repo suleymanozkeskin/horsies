@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use horsies_core::web::{
     AccessGrant as CoreGrant, AccessNeed, Bytes, Method, RequestParts, ResponseParts,
-    RouteAccess as CoreRouteAccess, Verdict, WebHandler as CoreWebHandler, MAX_REQUEST_BODY_BYTES,
+    RouteAccess as CoreRouteAccess, TraceLink, TraceLinkTemplate, Verdict,
+    WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -202,6 +203,22 @@ fn parse_segment_limits(value: &Bound<'_, PyAny>) -> PyResult<BTreeMap<(String, 
     Ok(limits)
 }
 
+/// The trace link of the page. `None`: the page shows the trace id as text.
+fn parse_trace_link(template: Option<&str>) -> Result<TraceLink, String> {
+    match template {
+        None => Ok(TraceLink::Text),
+        Some(text) => TraceLinkTemplate::parse(text)
+            .map(TraceLink::Template)
+            .map_err(|refused| refused.to_string()),
+    }
+}
+
+/// Why `template` is no trace link template; `None` when it is one.
+#[pyfunction]
+pub fn trace_link_refusal(template: &str) -> Option<String> {
+    parse_trace_link(Some(template)).err()
+}
+
 /// Framework-neutral web UI handler backed by one `CoreClient`.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct WebHandler {
@@ -211,20 +228,29 @@ pub struct WebHandler {
 #[pymethods]
 impl WebHandler {
     #[new]
-    #[pyo3(signature = (client, *, allow_commands, segment_limits=None))]
+    #[pyo3(signature = (
+        client, *, allow_commands, trace_link=None, style_sheet_url=None, segment_limits=None
+    ))]
     fn new(
         client: &Bound<'_, CoreClient>,
         allow_commands: bool,
+        trace_link: Option<&str>,
+        style_sheet_url: Option<String>,
         segment_limits: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let limits = match segment_limits {
             None => BTreeMap::new(),
             Some(value) => parse_segment_limits(value)?,
         };
+        let page = WebUiConfig {
+            custom_css_url: style_sheet_url,
+            trace_link: parse_trace_link(trace_link).map_err(PyValueError::new_err)?,
+        };
         Ok(Self {
-            inner: Arc::new(CoreWebHandler::from_client_with_segment_limits(
+            inner: Arc::new(CoreWebHandler::from_client_with_options(
                 client.get().client(),
                 allow_commands,
+                page,
                 limits,
             )),
         })

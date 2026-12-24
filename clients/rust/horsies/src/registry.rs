@@ -209,6 +209,8 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
     /// Whether the body can call a child workflow that its call sites do not name.
     pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
+    /// Whether the body reads another run or waits for its change.
+    pub(crate) body_observed_runs: crate::definitions::UnnamedTargets,
     /// How far the scan of the body read it.
     pub(crate) body_read: crate::definitions::BodyRead,
 }
@@ -226,6 +228,7 @@ impl DurableFunctionSpecData {
         self.body_sent_targets = facts.sent_targets();
         self.body_unnamed_tasks = facts.unnamed_tasks();
         self.body_unnamed_children = facts.unnamed_children();
+        self.body_observed_runs = facts.observed_runs();
         self.body_read = facts.read();
     }
 }
@@ -403,6 +406,14 @@ impl WorkflowEntry {
                 (spec.body_unnamed_tasks, spec.body_unnamed_children)
             }
             WorkflowKindEntry::Graph { .. } => (UnnamedTargets::None, UnnamedTargets::None),
+        }
+    }
+
+    /// Whether the body of a durable function reads another run or waits for its change; never for a graph.
+    pub(crate) fn body_observed_runs(&self) -> crate::definitions::UnnamedTargets {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.body_observed_runs,
+            WorkflowKindEntry::Graph { .. } => crate::definitions::UnnamedTargets::None,
         }
     }
 
