@@ -11,10 +11,12 @@ import { CommandButton, Effect } from '@/components/views/command-button';
 import { NoRows, ReadPart } from '@/components/views/read-states';
 import { Chip, Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { useFleet } from '@/hooks/use-fleet';
+import { useNow } from '@/hooks/use-now';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { queueLoads, WAITS, type Count, type CoverageGap, type QueueLoad, type Wait } from '@/lib/queue-load';
 import { statusLabel } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
+import { wholeSeconds } from '@/lib/worker-health';
 import { commandQueue } from '@/services/api';
 
 const HELD: KeyItem = { label: 'held', color: 'var(--info)', hint: 'Tasks and turns that a worker claimed or runs.' };
@@ -45,6 +47,9 @@ export const WAIT_MARKS: Record<Wait, KeyItem> = {
   },
 };
 
+/** A yellow dot means the same here and at a worker that drains: no new work is taken. */
+const PAUSED: KeyItem = { label: 'paused', color: 'var(--warning)', shape: 'dot', hint: 'No worker claims from the queue. Its running work finishes.' };
+
 /** The words of a count: `22 wait for the cap`. */
 const WAIT_WORDS: Record<Wait, string> = { seat: 'wait for a seat', cap: 'wait for the cap', limit: 'wait for a limit place', later: 'not claimable yet' };
 
@@ -70,24 +75,29 @@ function HeldPart({ queue, most }: { queue: QueueLoad; most: number }): ReactNod
   const frame = frameSize(queue);
   const filled = cap.kind === 'CAPPED' ? cap.in_use : sizeOf(held);
   return frame === 0 ? null : (
-    <span
+    <Hint
+      text={cap.kind === 'CAPPED' ? `${filled.toLocaleString('en-US')} of ${cap.limit.toLocaleString('en-US')} held. ${HELD.hint} ${CAP.hint}` : `${countText(held)} held. ${HELD.hint}`}
       className={cn('block h-full min-w-1 shrink-0 overflow-hidden rounded-xs', cap.kind === 'CAPPED' && 'border-[1.5px] border-info')}
       style={{ width: `${(frame / most) * 100}%` }}
-      data-part="held"
     >
-      <span className="block h-full bg-info" style={{ width: `${(filled / frame) * 100}%` }} />
-    </span>
+      <span className="block h-full bg-info" style={{ width: `${(filled / frame) * 100}%` }} aria-hidden />
+    </Hint>
   );
 }
 
 function QueueBar({ queue, most }: { queue: QueueLoad; most: number }): ReactNode {
   return (
-    <span className="flex h-3.5 gap-0.5" aria-hidden>
+    <span className="flex h-3.5 gap-0.5">
       <HeldPart queue={queue} most={most} />
       {WAITS.map(wait => {
         const count = sizeOf(queue.waits[wait]);
         return count === 0 ? null : (
-          <span key={wait} data-part={wait} className="block h-full min-w-0.5 rounded-xs" style={{ width: `${(count / most) * 100}%`, ...markStyle(WAIT_MARKS[wait]) }} />
+          <Hint
+            key={wait}
+            text={`${countText(queue.waits[wait])} ${WAIT_WORDS[wait]}. ${WAIT_MARKS[wait].hint}`}
+            className="block h-full min-w-0.5 rounded-xs"
+            style={{ width: `${(count / most) * 100}%`, ...markStyle(WAIT_MARKS[wait]) }}
+          />
         );
       })}
     </span>
@@ -167,7 +177,7 @@ function QueueRow({ queue, most, canAct, choice, servedBy }: { queue: QueueLoad;
         {served !== null && <ServedWords served={served} />}
         {isPaused && (
           <span className="flex">
-            <Chip label="paused" color="var(--warning)" hint={`Paused since ${formatTime(pausedAt)}. No worker claims from it.`} />
+            <Chip label={PAUSED.label} color={PAUSED.color} hint={`Paused since ${formatTime(pausedAt)}. No worker claims from it.`} />
           </span>
         )}
       </span>
@@ -219,10 +229,12 @@ function QueueRows({ queues, ...row }: { queues: QueueLoad[] } & RowProps): Reac
   const most = Math.max(1, ...queues.map(barSize));
   return (
     <>
-      <div className={cn(COLUMNS, 'h-5 text-xs text-muted-foreground')} aria-hidden>
+      <div className={cn(COLUMNS, 'h-5 text-xs text-muted-foreground')}>
         <span />
         <span />
-        <span className="text-right">oldest</span>
+        <Hint text="How long the oldest due work of the queue has waited for its claim." className="text-right">
+          oldest
+        </Hint>
         <span />
       </div>
       <ul aria-label="Queues">
@@ -234,20 +246,35 @@ function QueueRows({ queues, ...row }: { queues: QueueLoad[] } & RowProps): Reac
   );
 }
 
+const AGE_TICK_MS = 1_000;
+
+/** How old the counts of the queues and the busy seats are. */
+function CountsAge({ ageMs, receivedMs }: { ageMs: number; receivedMs: number }): ReactNode {
+  const nowMs = useNow(AGE_TICK_MS);
+  return (
+    <Hint text="The counts of the queues, the free seats and the busy seats are of this moment. The server counts them at most every 15s." className="text-xs text-muted-foreground tabular-nums">
+      counted {wholeSeconds(ageMs + Math.max(nowMs - receivedMs, 0))} ago
+    </Hint>
+  );
+}
+
 export function QueuesPanel(row: RowProps): ReactNode {
   const { selected, select } = row.choice;
   const query = useFleet();
   return (
     <section className="flex flex-col gap-2" aria-label="Queues">
       <div className="flex min-h-8 items-center justify-between gap-2">
-        <h1 className="text-lg font-semibold">Queues</h1>
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-lg font-semibold">Queues</h1>
+          {query.data !== undefined && <CountsAge ageMs={query.data.age_ms} receivedMs={query.dataUpdatedAt} />}
+        </div>
         {selected !== null && (
           <Button variant="outline" size="sm" onClick={() => select(null)} aria-label={`Show all workers, not only those of ${selected}`}>
             <span className="font-mono">{selected}</span> <X aria-hidden />
           </Button>
         )}
       </div>
-      <Key items={[HELD, CAP, ...WAITS.map(wait => WAIT_MARKS[wait])]} />
+      <Key items={[HELD, CAP, ...WAITS.map(wait => WAIT_MARKS[wait]), PAUSED]} />
       <ReadPart query={query}>{fleet => <QueueRows queues={queueLoads(fleet)} {...row} />}</ReadPart>
     </section>
   );
