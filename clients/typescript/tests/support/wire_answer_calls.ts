@@ -368,6 +368,7 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
   read_step: {
     "app.step.durable": (app) => app.step(FLOW_RUN, 1, SampleTask),
     "app.step.graph": (app) => app.step(GRAPH_RUN, "node", SampleFlow),
+    "app.step.graph (graph)": (app) => app.step(GRAPH_RUN, "node", SampleGraph),
   },
   read_run_end_hooks: { "app.end_hooks.run": (app) => app.endHooks(FLOW_RUN) },
   read_step_end_hooks: {

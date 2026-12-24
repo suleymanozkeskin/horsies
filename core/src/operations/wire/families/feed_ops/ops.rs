@@ -15,8 +15,12 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::kit::{bounded_text, closed_choice, count, cut_text, StoredVersion, UnsignedCount};
+use super::kit::{
+    bounded_text, closed_choice, count, cut_text, StoredVersion, UnsignedCount,
+    UNSIGNED_COUNT_MAXIMUM,
+};
 use super::runs::QUARANTINE_TEXT_WIRE_MAXIMUM;
+use crate::broker::installation::{InstallationId, RecordedInstallation};
 use crate::broker::ops::check_live::ShortSample;
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
@@ -24,8 +28,9 @@ use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::broker::repeat::WorkerIdText;
 use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode};
 use crate::check::{
-    CheckProblem, CheckProblemCode, CheckSeverity, NoSourceCause, ProblemLocation,
-    CHECK_PROBLEM_LIST_MAXIMUM, CHECK_REMEDY_MAXIMUM_BYTES, CHECK_TEXT_MAXIMUM_BYTES,
+    CheckPassed, CheckProblem, CheckProblemCode, CheckSeverity, CheckText, LiveCheckProblems,
+    NoSourceCause, ProblemList, ProblemLocation, SourceLocation, CHECK_PROBLEM_LIST_MAXIMUM,
+    CHECK_REMEDY_MAXIMUM_BYTES, CHECK_TEXT_MAXIMUM_BYTES,
 };
 use crate::client::IdClock;
 use crate::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
@@ -37,20 +42,21 @@ use crate::operations::commands::support::{invalid_call, read_site};
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason, VersionNumber,
 };
-use crate::operations::ops::check_live::LiveCheck;
+use crate::operations::ops::check_live::{LiveCheck, LiveCheckReach};
 use crate::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport, REPLAY_GROUP_SAMPLE, REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM,
 };
 use crate::operations::ops::ReadDatabaseTime;
+use crate::operations::wire::families::sends::answers::{raise_unreadable, u32_of};
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Int, Items, Text};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CallName;
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, RegisteredName};
-use crate::{wire_answer, wire_request, wire_union};
+use crate::{wire_answer_rw, wire_request, wire_union_rw};
 
 wire_request!(ReadDatabaseTime {});
 
@@ -221,20 +227,20 @@ closed_choice!(
     }
 );
 
-wire_answer!(RegisteredVersion {
+wire_answer_rw!(RegisteredVersion {
     version: StoredVersion = |version| StoredVersion(version.version),
     queue: Text<QUEUE_NAME_MAX_BYTES> = |version| bounded_text(&version.queue),
     execution: ExecutionWire = |version| ExecutionWire(version.execution),
     registered_at: DateTime<Utc> = |version| version.registered_at,
-});
+} reads RegisteredVersion { version: version.0, queue: queue.0, execution: execution.0, registered_at });
 
-wire_answer!(RegisteredWorkflow {
+wire_answer_rw!(RegisteredWorkflow {
     name: Text<DEFINITION_NAME_MAX_BYTES> = |workflow| bounded_text(&workflow.name),
     form: FormWire = |workflow| FormWire(workflow.form),
     versions: Items<RegisteredVersion, VERSIONS_MAXIMUM> = |workflow| {
         Items(workflow.versions.clone())
     },
-});
+} reads RegisteredWorkflow { name: name.0, form: form.0, versions: versions.0 });
 
 /// The fewest runs of a replay test on the wire.
 const REPLAY_RUNS_WIRE_MINIMUM: i64 = REPLAY_RUNS_MINIMUM as i64;
@@ -285,12 +291,12 @@ closed_choice!(
     }
 );
 
-wire_union!(ReplayReachedStep, "kind", {
-    ReplayReachedStep::NoStepReached => "no_step_reached" {},
-    ReplayReachedStep::Step(number) => "step" { number: UnsignedCount = count(*number) },
+wire_union_rw!(ReplayReachedStep, "kind", {
+    ReplayReachedStep::NoStepReached => "no_step_reached" {} => ReplayReachedStep::NoStepReached,
+    ReplayReachedStep::Step(number) => "step" { number: UnsignedCount = count(*number) } => ReplayReachedStep::Step(u32_of(number)),
 });
 
-wire_answer!(ReplayQuarantineGroup {
+wire_answer_rw!(ReplayQuarantineGroup {
     workflow_name: Text<DEFINITION_NAME_MAX_BYTES> = |group| bounded_text(&group.workflow_name),
     workflow_version: StoredVersion = |group| StoredVersion(group.workflow_version),
     first_difference: Text<QUARANTINE_TEXT_WIRE_MAXIMUM> = |group| {
@@ -298,18 +304,18 @@ wire_answer!(ReplayQuarantineGroup {
     },
     runs: Items<Uuid, REPLAY_GROUP_SAMPLE> = |group| Items(group.runs.clone()),
     total: UnsignedCount = |group| count(group.total),
-});
+} reads ReplayQuarantineGroup { workflow_name: workflow_name.0, workflow_version: workflow_version.0, first_difference: first_difference.0, runs: runs.0, total: u32_of(total) });
 
-wire_answer!(ReplayCouldNotTestGroup {
+wire_answer_rw!(ReplayCouldNotTestGroup {
     workflow_name: Text<DEFINITION_NAME_MAX_BYTES> = |group| bounded_text(&group.workflow_name),
     workflow_version: StoredVersion = |group| StoredVersion(group.workflow_version),
     step: ReplayReachedStep = |group| group.step,
     reason: CouldNotTestWire = |group| CouldNotTestWire(group.reason),
     runs: Items<Uuid, REPLAY_GROUP_SAMPLE> = |group| Items(group.runs.clone()),
     total: UnsignedCount = |group| count(group.total),
-});
+} reads ReplayCouldNotTestGroup { workflow_name: workflow_name.0, workflow_version: workflow_version.0, step, reason: reason.0, runs: runs.0, total: u32_of(total) });
 
-wire_answer!(ReplayReport {
+wire_answer_rw!(ReplayReport {
     tested: UnsignedCount = |report| count(report.tested),
     not_tested: UnsignedCount = |report| count(report.not_tested),
     groups: Items<ReplayQuarantineGroup, REPLAY_GROUPS_MAXIMUM> = |report| {
@@ -318,7 +324,7 @@ wire_answer!(ReplayReport {
     could_not_test: Items<ReplayCouldNotTestGroup, REPLAY_GROUPS_MAXIMUM> = |report| {
         Items(report.could_not_test.clone())
     },
-});
+} reads ReplayReport { tested: u32_of(tested), not_tested: u32_of(not_tested), groups: groups.0, could_not_test: could_not_test.0 });
 
 closed_choice!(
     /// Whether a problem blocks a check.
@@ -351,6 +357,17 @@ impl WireShape for CheckCodeWire {
     const SHAPE: WireType = WireType::Choice(&CHECK_CODE_TEXTS);
 }
 
+impl ReadWire for CheckCodeWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = from.text()?;
+        <CheckProblemCode as CodeEnum>::VARIANTS
+            .iter()
+            .find(|code| code.wire_value() == text)
+            .map(|code| Self(*code))
+            .ok_or_else(|| from.shape(ShapeCause::VariantUnknown))
+    }
+}
+
 impl WriteWire for CheckCodeWire {
     fn write(&self, _out: &mut WireOut) -> Value {
         Value::String(self.0.wire_value().to_owned())
@@ -365,6 +382,18 @@ const NO_SOURCE_CAUSE_TEXTS: [&str; 5] = [
     "BUILD_SETTING",
     "NOT_CAPTURED",
 ];
+
+/// The causes of [`NO_SOURCE_CAUSE_TEXTS`], in the same order.
+const NO_SOURCE_CAUSES: [NoSourceCause; 5] = [
+    NoSourceCause::ServerSetting,
+    NoSourceCause::RuntimeState,
+    NoSourceCause::RemovedFromThisBuild,
+    NoSourceCause::BuildSetting,
+    NoSourceCause::NotCaptured,
+];
+
+/// A line or a column of a source file, from 1.
+type SourcePlace = Int<1, UNSIGNED_COUNT_MAXIMUM>;
 
 const AT_SOURCE_FIELDS: &[WireField] = &[
     WireField {
@@ -441,6 +470,34 @@ impl WriteWire for ProblemLocation {
     }
 }
 
+impl ReadWire for ProblemLocation {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let kind = from.member("kind")?;
+        match kind.text()? {
+            "AT_SOURCE" => {
+                from.only_members(&["kind", "file", "line", "column"])?;
+                let file = Text::<CHECK_TEXT_MAXIMUM_BYTES>::read(&from.member("file")?)?;
+                let line = SourcePlace::read(&from.member("line")?)?;
+                let column = SourcePlace::read(&from.member("column")?)?;
+                SourceLocation::new(file.as_str(), u32_of(line), u32_of(column))
+                    .map(Self::AtSource)
+                    .map_err(|_empty_file| from.shape(ShapeCause::TextNotOfItsType))
+            }
+            "NO_SOURCE" => {
+                from.only_members(&["kind", "cause"])?;
+                let cause = from.member("cause")?;
+                let text = cause.text()?;
+                NO_SOURCE_CAUSES
+                    .into_iter()
+                    .find(|one| cause_text(*one) == text)
+                    .map(Self::NoSource)
+                    .ok_or_else(|| cause.shape(ShapeCause::VariantUnknown))
+            }
+            _ => Err(kind.shape(ShapeCause::VariantUnknown)),
+        }
+    }
+}
+
 /// The wire text of a no-source cause. Pure.
 const fn cause_text(cause: NoSourceCause) -> &'static str {
     match cause {
@@ -452,59 +509,121 @@ const fn cause_text(cause: NoSourceCause) -> &'static str {
     }
 }
 
-wire_answer!(CheckProblem {
+wire_answer_rw!(CheckProblem {
     code: CheckCodeWire = |problem| CheckCodeWire(problem.code),
     severity: SeverityWire = |problem| SeverityWire(problem.severity),
     subject: Text<CHECK_TEXT_MAXIMUM_BYTES> = |problem| bounded_text(problem.subject.as_str()),
     detail: Text<CHECK_TEXT_MAXIMUM_BYTES> = |problem| bounded_text(problem.detail.as_str()),
     location: ProblemLocation = |problem| problem.location.clone(),
     remedy: Text<CHECK_REMEDY_MAXIMUM_BYTES> = |problem| bounded_text(problem.remedy()),
-});
+} reads { let _text_of_the_code = remedy; CheckProblem { code: code.0, severity: severity.0, subject: CheckText::new(&subject.0), detail: CheckText::new(&detail.0), location } });
 
-wire_answer!(ShortSample {
+wire_answer_rw!(ShortSample {
     values_of: Text<CHECK_TEXT_MAXIMUM_BYTES> = |sample| cut_text(&sample.values_of),
     judged: UnsignedCount = |sample| size_count(sample.judged),
     wanted: UnsignedCount = |sample| size_count(sample.wanted),
     rows_read: UnsignedCount = |sample| {
         count(u32::try_from(sample.rows_read).unwrap_or(u32::MAX))
     },
-});
+} reads ShortSample { values_of: values_of.0, judged: size_of_count(judged), wanted: size_of_count(wanted), rows_read: u64::from(u32_of(rows_read)) });
+
+/// The problems of a check that found one: 1 to [`CHECK_PROBLEM_LIST_MAXIMUM`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProblemsWire(pub ProblemList);
+
+type ProblemItems = Items<CheckProblem, CHECK_PROBLEM_LIST_MAXIMUM>;
+
+impl WireShape for ProblemsWire {
+    const SHAPE: WireType = <ProblemItems as WireShape>::SHAPE;
+}
+
+impl WriteWire for ProblemsWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let problems: ProblemItems = Items(self.0.problems().to_vec());
+        problems.write(out)
+    }
+}
+
+impl ReadWire for ProblemsWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        ProblemList::new(ProblemItems::read(from)?.0)
+            .map(Self)
+            .map_err(|_no_problem| from.shape(ShapeCause::CountBelowShape))
+    }
+}
+
+/// What a database records about its installation, as the text of the line
+/// `installation id:` of `check --live`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstallationWire(pub RecordedInstallation);
+
+impl WireShape for InstallationWire {
+    const SHAPE: WireType = <Text<CHECK_TEXT_MAXIMUM_BYTES> as WireShape>::SHAPE;
+}
+
+impl WriteWire for InstallationWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        bounded_text::<CHECK_TEXT_MAXIMUM_BYTES>(&self.0.to_string()).write(out)
+    }
+}
+
+impl ReadWire for InstallationWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = from.text()?;
+        [
+            RecordedInstallation::NotRecorded,
+            RecordedInstallation::NoInstallationTable,
+        ]
+        .into_iter()
+        .find(|absent| absent.to_string() == text)
+        .map_or_else(
+            || {
+                Uuid::read(from)
+                    .map(|id| RecordedInstallation::Recorded(InstallationId::from_uuid(id)))
+            },
+            Ok,
+        )
+        .map(Self)
+    }
+}
+
+/// The number of values that a count of the wire holds.
+fn size_of_count(values: UnsignedCount) -> usize {
+    match usize::try_from(u32_of(values)) {
+        Ok(size) => size,
+        Err(_) => raise_unreadable(),
+    }
+}
 
 /// A number of values of a sample, which its size bounds far below `u32`.
 fn size_count(values: usize) -> UnsignedCount {
     count(u32::try_from(values).unwrap_or(u32::MAX))
 }
 
-wire_union!(LiveCheck, "kind", {
+wire_union_rw!(LiveCheck, "kind", {
     LiveCheck::Passed(passed, reach) => "passed" {
         definitions: UnsignedCount = count(passed.definitions),
         builders_run: UnsignedCount = count(passed.builders_run),
-        installation: Text<CHECK_TEXT_MAXIMUM_BYTES> = {
-            bounded_text(&reach.installation.to_string())
-        },
+        installation: InstallationWire = InstallationWire(reach.installation),
         short_samples: Items<ShortSample, CHECK_PROBLEM_LIST_MAXIMUM> = {
             Items(reach.short_samples.clone())
         },
-    },
+    } => LiveCheck::Passed(CheckPassed { definitions: u32_of(definitions), builders_run: u32_of(builders_run), findings: Vec::new(), defaults: Vec::new() }, LiveCheckReach { installation: installation.0, short_samples: short_samples.0 }),
     LiveCheck::Problems(found, reach) => "problems" {
-        problems: Items<CheckProblem, CHECK_PROBLEM_LIST_MAXIMUM> = {
-            Items(found.problems.problems().to_vec())
-        },
-        installation: Text<CHECK_TEXT_MAXIMUM_BYTES> = {
-            bounded_text(&reach.installation.to_string())
-        },
+        problems: ProblemsWire = ProblemsWire(found.problems.clone()),
+        installation: InstallationWire = InstallationWire(reach.installation),
         short_samples: Items<ShortSample, CHECK_PROBLEM_LIST_MAXIMUM> = {
             Items(reach.short_samples.clone())
         },
-    },
+    } => LiveCheck::Problems(LiveCheckProblems { problems: problems.0 }, LiveCheckReach { installation: installation.0, short_samples: short_samples.0 }),
 });
 
-wire_union!(
+wire_union_rw!(
     crate::operations::ops::OutboxInstallAnswer,
     "kind",
     {
-        crate::operations::ops::OutboxInstallAnswer::Installed => "installed" {},
-        crate::operations::ops::OutboxInstallAnswer::AlreadyCurrent => "already_current" {},
+        crate::operations::ops::OutboxInstallAnswer::Installed => "installed" {} => crate::operations::ops::OutboxInstallAnswer::Installed,
+        crate::operations::ops::OutboxInstallAnswer::AlreadyCurrent => "already_current" {} => crate::operations::ops::OutboxInstallAnswer::AlreadyCurrent,
     }
 );
 
