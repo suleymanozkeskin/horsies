@@ -70,6 +70,7 @@ from horsies._runs import (
     SignalSent,
     TaskRunId,
     TaskRunRef,
+    TraceLink,
     WorkerId,
     WorkflowRunId,
     CreatedByNoRun,
@@ -1511,10 +1512,9 @@ class AsyncOps:
         self._core.register_notice_handler(name, _wrapped)
         self._notice_handlers.append((name, _wrapped))
 
-    def web_ui(self, *, allow_commands: bool, trace_link: str | None=None, style_sheet_url: str | None=None) -> AsgiApp:
+    def web_ui(self, *, allow_commands: bool, trace_link: TraceLink | None=None, style_sheet_url: str | None=None) -> AsgiApp:
         """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
-                task detail: an `http` or `https` URL with one `{trace_id}`; another text is a `HorsiesDefect`. The page adds the
-                style sheet at `style_sheet_url` after its own."""
+                task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
         from horsies.core.web import AsgiWebUi
 
         return AsgiWebUi(

@@ -179,7 +179,7 @@ async def repair_if_quarantined(app: AsyncHorsies, run: DurableRunRef[object, ob
 
 ## Web UI
 
-`app.ops.web_ui(allow_commands=False)` gives an ASGI 3.0 app. Serve it with any ASGI server, or mount it in an ASGI framework. `allow_commands=False` is read only. Options: `trace_link='https://traces.example.com/{trace_id}'` links the trace id of a task (one `{trace_id}`; another text raises `HorsiesDefect`), and `style_sheet_url=` adds your style sheet to the page.
+`app.ops.web_ui(allow_commands=False)` gives an ASGI 3.0 app. Serve it with any ASGI server, or mount it in an ASGI framework. `allow_commands=False` is read only. Options: `trace_link=` takes the `TraceLink` of `TraceLink.parse('https://traces.example.com/{trace_id}')` (`Ok`, or `Err` with `TEXT_FORM_MALFORMED`) and links the trace id of a task, and `style_sheet_url=` adds your style sheet to the page.
 
 <!-- check: skip partial -- uvicorn is not installed in the test environment -->
 ```python
