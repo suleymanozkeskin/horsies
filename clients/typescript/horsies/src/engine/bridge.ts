@@ -684,6 +684,7 @@ export interface BridgeAddon {
     publishCount: number,
   ): NativeEnvelope<NativeTextOutcome>;
   parsePageCursor(text: string): NativeEnvelope<NativeTextOutcome>;
+  parseTraceLink(text: string): NativeEnvelope<NativeTextOutcome>;
   parseDeferredCall(text: string): NativeEnvelope<NativeDeferredCallOutcome>;
   lostCallSubtag(text: string): NativeEnvelope<NativeTextOutcome>;
   lostCallRuns(text: string): NativeEnvelope<NativeLostCallRunsOutcome>;

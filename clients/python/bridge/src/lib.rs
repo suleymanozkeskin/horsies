@@ -126,7 +126,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<web_handler::WebRequest>()?;
     module.add_class::<web_handler::WebResponse>()?;
     module.add_class::<web_handler::WebHandler>()?;
-    module.add_function(wrap_pyfunction!(web_handler::trace_link_refusal, module)?)?;
+    module.add_function(wrap_pyfunction!(web_handler::parse_trace_link, module)?)?;
 
     module.add_function(wrap_pyfunction!(core_state, module)?)?;
     module.add_function(wrap_pyfunction!(set_panic_rule, module)?)?;

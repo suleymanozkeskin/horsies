@@ -412,7 +412,7 @@ class WebResponse:
 
 
 @final
-def trace_link_refusal(template: str) -> str | None: ...
+def parse_trace_link(text: str) -> str: ...
 
 class WebHandler:
     def __init__(
