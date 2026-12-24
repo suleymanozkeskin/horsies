@@ -489,7 +489,7 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         | ScheduleError::InvalidCommandId { .. } => ApiError::invalid(detail),
         ScheduleError::Page(page) => page_error(page),
         ScheduleError::ScheduleNotRegistered { .. } => {
-            ApiError::not_found(ApiCode::ObjectNotFound, detail)
+            ApiError::not_found(ApiCode::ScheduleNotRegistered, detail)
         }
         ScheduleError::ScheduleWasRemoved { .. } => {
             ApiError::conflict(ApiCode::ScheduleWasRemoved, detail)
@@ -498,9 +498,9 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
             ApiError::conflict(ApiCode::CommandIdReused, detail)
         }
         ScheduleError::RequestRecordLostToRetention { .. } => {
-            ApiError::conflict(ApiCode::RequestRecordLostToRetention, detail)
+            ApiError::conflict(ApiCode::OutcomeUnknowable, detail)
         }
-        ScheduleError::OutcomeUnknown { .. } => ApiError::outcome_unknown(what),
+        ScheduleError::OutcomeUnknown { .. } => ApiError::lost_reply(what),
         ScheduleError::Codec(_) => ApiError::stored_row(what, error),
         ScheduleError::Broker(broker) => ApiError::from_broker(what, broker),
         ScheduleError::DuplicateScheduleName { .. }
@@ -610,15 +610,15 @@ pub(crate) fn queue_error(error: &QueuePauseError) -> ApiError {
         | QueuePauseError::InvalidOperatorReason { .. }
         | QueuePauseError::InvalidCommandId { .. } => ApiError::invalid(error.to_string()),
         QueuePauseError::QueueNotRegistered { .. } => {
-            ApiError::not_found(ApiCode::ObjectNotFound, error.to_string())
+            ApiError::not_found(ApiCode::QueueNotRegistered, error.to_string())
         }
         QueuePauseError::CommandIdReused { .. } => {
             ApiError::conflict(ApiCode::CommandIdReused, error.to_string())
         }
         QueuePauseError::RequestRecordLostToRetention { .. } => {
-            ApiError::conflict(ApiCode::RequestRecordLostToRetention, error.to_string())
+            ApiError::conflict(ApiCode::OutcomeUnknowable, error.to_string())
         }
-        QueuePauseError::OutcomeUnknown { .. } => ApiError::outcome_unknown("queue command"),
+        QueuePauseError::OutcomeUnknown { .. } => ApiError::lost_reply("queue command"),
         QueuePauseError::Broker(broker) => ApiError::from_broker("queue command", broker),
     }
 }

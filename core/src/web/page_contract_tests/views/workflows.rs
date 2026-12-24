@@ -7,14 +7,15 @@ use super::parts::{
 use super::{at, at_second, run_id, Example};
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
-    ChildProcessExitKind, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason,
-    QuarantineReason, RunEndKind, WakeUpEndCode, WakeUpQueueState, WorkflowCommand, WorkflowOrigin,
-    WorkflowRunState, WorkflowRunStateCode,
+    ChildProcessExitKind, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason, RunEndKind,
+    WakeUpEndCode, WakeUpQueueState, WorkflowCommand, WorkflowOrigin, WorkflowRunState,
+    WorkflowRunStateCode,
 };
 use crate::events::{
     FeedEventNotice, FeedNotice, OptionalCount, OptionalExitKind, WorkflowRunNotice,
 };
 use crate::operations::reads::answers::HistoryEventRead;
+use crate::web::commands::RunningSteps;
 use crate::web::run_history::HistoryEventView;
 use crate::web::started_by::StartedByView;
 use crate::web::step_timing::{AttemptEndView, AttemptTimesView, StepTimesView, StepTimingView};
@@ -64,7 +65,7 @@ fn active_durable_run() -> WorkflowRunView {
         limit_place_warning: None,
         segment_fill_warning: None,
         intended_end: None,
-        ending_task_policy: None,
+        running_steps: None,
         pending_version_id: None,
         run_limit_id: None,
         trace_id: None,
@@ -366,7 +367,7 @@ fn failed_run() -> WorkflowRunView {
         pause_reason: Some(PauseReason::Operator),
         segment: Some(3),
         intended_end: Some(WorkflowRunState::Failed),
-        ending_task_policy: Some(EndingTaskPolicy::WaitingOrClaimedOnly),
+        running_steps: Some(RunningSteps::LetRunningStepsFinish),
         pending_version_id: Some(9),
         ended_at: Some(at_second(300)),
         end_window_ends_at: Some(at_second(400)),
