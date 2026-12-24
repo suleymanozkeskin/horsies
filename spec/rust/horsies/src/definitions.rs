@@ -80,7 +80,8 @@ impl Queue {
     }
 }
 
-/// How long the record of an ended run is kept: whole days (1 to 18,250), or forever.
+/// How long the record of an ended run is kept: whole days (1 to 18,250), or forever. A call can name only a retention
+/// that a registered definition uses (`RetentionClassNotRegistered`): horsies keeps storage for those only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
     kept: RetentionLength,
@@ -339,7 +340,8 @@ impl Deadline {
     }
 }
 
-/// An idempotency key: while the key's run is open, and for `keep` after its end (or forever), the same request
+/// An idempotency key. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
+/// While the key's run is open, and for `keep` after its end (or forever), the same request
 /// gives that run (`already_sent`) and another request gives `KeyConflict`.
 #[derive(Debug, Clone)]
 pub struct Once {
@@ -1029,7 +1031,8 @@ macro_rules! workflow_call_options {
             pub fn priority(self, priority: u8) -> $name<$($param),*> {
                 unimplemented!("API design crate")
             }
-            /// The retention of the run (no call: the version's retention). Standalone starts only.
+            /// The retention of the run (no call: the version's retention). Standalone starts only; a class that no
+            /// registered definition declares gives `DeployError` `RetentionClassNotRegistered`.
             pub fn retention(self, retention: Retention) -> $name<$($param),*> {
                 unimplemented!("API design crate")
             }

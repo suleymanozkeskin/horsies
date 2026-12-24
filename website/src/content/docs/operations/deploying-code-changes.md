@@ -124,6 +124,10 @@ A run holds the name of its task. A worker that does not know the name gives the
 
 A task that a workflow version with open runs uses must stay too: `horsies check --live` reports `REFERENCED_TASK_REMOVED`.
 
+## Rename a Signal or an Error Code
+
+The database stores these names too: a waiting run holds the name of its signal, and a run that ended with a declared error holds its code. horsies has no alias for an old name. Treat a new name as a new definition: declare a new `version` of the workflow, or a task with a new name, and keep the old one in `Definitions` until its runs have ended. `horsies check --live` reports a removed signal that open runs wait for (`AWAITED_SIGNAL_REMOVED`). It does not report a renamed error code: `STORED_OUTCOME_TYPE_CHANGED` judges stored outputs only. A read of a run that ended with the old code gives `NotRead` with `RUN_ERROR_CODE_UNKNOWN`, and a durable function that meets it is quarantined with `RECORD_UNREADABLE`.
+
 ## Workflow Versions
 
 A durable function or a graph names its `version` (1 to 32,767). A start runs the version that it names, a rerun runs the version of its source, and a schedule fire runs the version that the schedule names. A run keeps the version that it started on. To change the code of a workflow that has open runs:

@@ -673,6 +673,27 @@ fn wait_targets_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientChec
     ).with_location(entry.site.location()))
 }
 
+/// `WAIT_TARGETS_NOT_DECLARED` for a durable function whose body observes another run and whose `waits_on` is empty: the
+/// core quarantines each run that observes a run whose definition its version does not list.
+fn observed_runs_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
+    use crate::definitions::UnnamedTargets;
+    if entry.body_observed_runs() == UnnamedTargets::None || !entry.waits_on().is_empty() {
+        return None;
+    }
+    Some(
+        ClientCheckProblem::new(
+            ClientCheckCode::WaitTargetsNotDeclared,
+            CheckSubject::WorkflowVersion {
+                name: entry.name.to_owned(),
+                version: declared_version(entry.version),
+            },
+            "the body observes another run (state or published of the context, or a member of ChangeOf) and declares no \
+             waits_on; list the definition of that run in waits_on",
+        )
+        .with_location(entry.site.location()),
+    )
+}
+
 /// `PATCH_NOT_DECLARED` for each patch that the body of a durable function reads and its spec does not list
 /// (`.patch(..)`). A patch that the body reads more than once gives one problem.
 fn patch_not_declared_problems(
@@ -1083,6 +1104,8 @@ fn version_body(
             };
             out.client_problems
                 .extend(wait_targets_not_declared_problem(entry));
+            out.client_problems
+                .extend(observed_runs_not_declared_problem(entry));
             out.client_problems
                 .extend(patch_not_declared_problems(entry, spec));
             out.body_scans.push(body_scan_of(entry, spec, body_kind));

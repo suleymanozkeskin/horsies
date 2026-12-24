@@ -1452,7 +1452,7 @@ class CheckProblemCode(Enum):
     """A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object)."""
 
     WAIT_TARGETS_NOT_DECLARED = 'WAIT_TARGETS_NOT_DECLARED'
-    """A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`."""
+    """A durable body has an unnameable step or child call, an unreadable body, or passes its context on, or it observes another run, without declaring the possible targets in `waits_on`."""
 
     NAME_TEXT_INVALID = 'NAME_TEXT_INVALID'
     """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
@@ -1461,7 +1461,7 @@ class CheckProblemCode(Enum):
     """A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice."""
 
     ERROR_DATA_MEMBER_RESERVED = 'ERROR_DATA_MEMBER_RESERVED'
-    """The data of a declared error has a member `kind`. A declared error of the TypeScript client is one flat object whose `kind` is the code of the error, so the member would replace the code."""
+    """The data of a declared error has a member with the name of the fact that holds its code: `kind` in the TypeScript client, `code` in the Python client. The member would replace the code."""
 
 
 class ClientFamily(Enum):

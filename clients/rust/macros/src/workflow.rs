@@ -247,6 +247,9 @@ enum SentTarget {
     Workflow,
 }
 
+/// The context methods that read another run.
+const OBSERVING_METHODS: [&str; 2] = ["state", "published"];
+
 /// The methods of the context that take the call of a task or a workflow as their first argument and start a run that
 /// is no step and no child. Their names are common words, so only a call on the context counts.
 const SEND_METHODS: &[(&str, SentTarget)] = &[
@@ -369,6 +372,8 @@ pub(crate) struct BodyScan {
     /// The places where the context is used other than as `ctx.method(..)`: the body may pass it to a function whose
     /// calls the scan cannot see.
     pub(crate) context_passed_on: usize,
+    /// The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf::..`).
+    pub(crate) observing_sites: usize,
     pub(crate) segment_targets: Vec<SegmentTarget>,
     /// Whether the walk read the whole body. Every fact above holds what the walk read before it stopped.
     pub(crate) end: ScanEnd,
@@ -615,6 +620,10 @@ impl Scanner<'_> {
         if region == Region::RecordCompute {
             self.read_record_compute_use(&segments, span);
         }
+        let waits_for_a_change = segments.len() > 1 && segments[segments.len() - 2] == "ChangeOf";
+        if waits_for_a_change && is_call && region == Region::Body {
+            self.scan.observing_sites += 1;
+        }
         for entry in FLOOR {
             let written_as_wanted = match entry.written {
                 Written::Call => is_call,
@@ -727,6 +736,9 @@ impl Scanner<'_> {
             && let Some((_method, target)) = SEND_METHODS.iter().find(|(method, _)| *method == name)
         {
             self.read_sent_target(*target, &argument_tokens);
+        }
+        if is_context_call && region == Region::Body && OBSERVING_METHODS.contains(&name.as_str()) {
+            self.scan.observing_sites += 1;
         }
         let inner_region = if is_context_call && name == "record" {
             Region::RecordCompute
@@ -1070,6 +1082,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
             let unresolved_task_sites = scan.unresolved_task_sites;
             let unresolved_child_sites = scan.unresolved_child_sites;
             let context_passed_on = scan.context_passed_on;
+            let observing_sites = scan.observing_sites;
             quote::quote!(
                 #[doc(hidden)]
                 const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
@@ -1084,7 +1097,8 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
                 .with_sent_targets(
                     &[ #(#sent_tasks::NAME),* ],
                     &[ #(#started_workflows::NAME),* ],
-                );
+                )
+                .with_observing_sites(#observing_sites);
             )
         }
         ScanEnd::NestingBoundReached => quote::quote!(
@@ -1390,6 +1404,31 @@ mod tests {
         assert_eq!(children, ["Settle"]);
         assert_eq!(found.unresolved_task_sites, 1);
         assert_eq!(found.unresolved_child_sites, 0);
+    }
+
+    #[test]
+    fn a_read_of_another_run_and_a_wait_for_its_change_are_observing_sites() {
+        for (body, sites) in [
+            (
+                "{ let end = ctx.wait_first((ChangeOf::end(&run),), DAY).await; }",
+                1,
+            ),
+            (
+                "{ let seen = ctx.wait_first((horsies::ChangeOf::published(&run, PRICE, None),), DAY).await; }",
+                1,
+            ),
+            (
+                "{ let state = ctx.state(&run).await?; let price = ctx.published(&run, PRICE).await?; }",
+                2,
+            ),
+            (
+                "{ let ran = ctx.run_step(Charge::call(i)).await?; ctx.publish(PRICE, 1).await?; other.state(); }",
+                0,
+            ),
+        ] {
+            let found = scan(ImplKind::DurableFunction, body);
+            assert_eq!(found.observing_sites, sites, "{body}");
+        }
     }
 
     /// The task targets, the child targets and the count of the unresolved sites of a durable body.
