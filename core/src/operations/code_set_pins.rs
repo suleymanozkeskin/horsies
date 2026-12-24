@@ -343,6 +343,12 @@ const REASON_OF_A_CONNECT_BEFORE_ITS_LIFT: &str = "TRANSIENT_ERROR";
 /// the command itself, and no call of the model is such a route.
 const REASON_OF_A_REPEAT: &str = "OUTCOME_UNKNOWABLE";
 
+/// Only a caller that gives the id of its command causes this reason: the web
+/// action routes take a `command_id`. A client makes a new id for each command,
+/// so no call of the model lists the reason, and a client that receives it
+/// raises a defect.
+const REASON_OF_A_COMMAND_ID_FROM_THE_CALLER: &str = "COMMAND_ID_REUSED";
+
 /// Codes that the core gives only to a request that no client writes, by
 /// operation. A client reads a text form (a change token, a feed position, a
 /// quarantine id, a deferred call) before the call, and refuses a wrong text
@@ -539,7 +545,7 @@ fn missing_in_the_model(operation: &str, kind: &RefusalKind) -> Option<String> {
         return None;
     }
     let reason = answer_name(kind.code());
-    if reason == REASON_OF_A_REPEAT {
+    if [REASON_OF_A_REPEAT, REASON_OF_A_COMMAND_ID_FROM_THE_CALLER].contains(&reason) {
         return None;
     }
     if !listed(operation, &ANSWERS).contains(reason) {
@@ -643,6 +649,12 @@ fn the_refusal_list_of_every_operation_names_the_reasons_of_its_calls() {
         }
         let mut core = answer_names(schema.refusals);
         let mut model = refusals_among(listed(schema.name, &ANSWERS));
+        assert!(
+            !model.contains(REASON_OF_A_COMMAND_ID_FROM_THE_CALLER),
+            "{}",
+            schema.name
+        );
+        let _ = core.remove(REASON_OF_A_COMMAND_ID_FROM_THE_CALLER);
         if COMMANDS_ON_A_RUN.contains(&schema.name) {
             for reason in REASONS_OF_THE_ATTEMPT_FORM_OF_A_COMMAND {
                 assert!(model.remove(reason), "{}: {reason}", schema.name);

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, assert_never
 
+from faults.runner.cargo_names import cargo_entry_problem
 from faults.runner.model import Err, ManifestEntry, Ok, Outcome, Requirement, RunnerKind
 from faults.runner.safety import (
     FORBIDDEN_ENV_VARS,
@@ -26,10 +27,6 @@ from faults.runner.safety import (
 # ever opening a database connection.
 RESOLVE_ONLY_SENTINEL_URL: Final = 'postgresql://resolve-only:unused@127.0.0.1:1/resolve_only'
 PYTEST_COLLECT_TIMEOUT_S: Final = 120
-CARGO_LIST_TIMEOUT_S: Final = 1800
-"""The bound of one `cargo test -- --list`, which compiles the crate first. The compile of the core with its tests took
-440 s on a GitHub runner (4 cores, 16 GB with swap) and 527 s on a machine with 16 cores and other work. The bound is
-about four times the first value: it only ends a build that hangs."""
 
 # A TypeScript test is `test(`, `it(` or `seatTest(` at the start of a statement, with a title that is a string or a
 # template literal. A template literal may hold `${...}` (a test made once per mode): its title is the static text up to
@@ -137,14 +134,6 @@ def _unescape_js_literal(raw: str) -> str:
         .replace('\\t', '\t')
         .replace('\\\\', '\\')
     )
-
-
-def parse_cargo_entry_id(entry_id: str) -> tuple[str, str]:
-    """Parse ``"<crate> --exact <test_path>"`` into ``(crate, test_path)``. Pure."""
-    parts = entry_id.split()
-    if len(parts) != 3 or parts[1] != '--exact':
-        raise ValueError(f'invalid cargo entry id: {entry_id!r}')
-    return parts[0], parts[2]
 
 
 def cargo_package_selector(crate: str, manifest: str | None) -> list[str]:
@@ -433,101 +422,23 @@ def _resolve_pytest_entries(
     return failures
 
 
-def _cargo_list_tests(
-    repo_root: Path,
-    *,
-    crate: str,
-    features: tuple[str, ...],
-    target: str | None,
-    manifest: str | None = None,
-) -> Outcome[set[str], str]:
-    cmd: list[str] = ['cargo', 'test', *cargo_package_selector(crate, manifest)]
-    if os.environ.get('HORSIES_CARGO_OFFLINE') == '1':
-        cmd.append('--offline')
-    if features:
-        cmd.extend(['--features', ','.join(features)])
-    if target == 'lib':
-        cmd.append('--lib')
-    elif target is not None:
-        cmd.extend(['--test', target])
-    cmd.extend(['--', '--list'])
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo_root),
-            env={k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV_VARS},
-            capture_output=True,
-            text=True,
-            timeout=CARGO_LIST_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return Err(f'cargo test --list failed to launch ({cmd}): {exc}')
-
-    if proc.returncode != 0:
-        tail = (proc.stdout + '\n' + proc.stderr).strip()
-        if len(tail) > 1200:
-            tail = tail[-1200:]
-        return Err(f'{" ".join(cmd)} exited {proc.returncode}:\n{tail}')
-
-    discovered: set[str] = set()
-    for line in proc.stdout.splitlines():
-        if line.endswith(': test'):
-            discovered.add(line[:-6].strip())
-    return Ok(discovered)
-
-
 def _resolve_cargo_entries(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
 ) -> list[UnresolvedEntry]:
-    if not entries:
-        return []
-    groups: dict[tuple[str, tuple[str, ...], str | None, str | None], list[tuple[ManifestEntry, str]]] = defaultdict(list)
-    for entry in entries:
-        crate, test_path = parse_cargo_entry_id(entry.id)
-        key = (crate, tuple(sorted(entry.cargo_features)), entry.cargo_target, entry.cargo_manifest)
-        groups[key].append((entry, test_path))
-
     failures: list[UnresolvedEntry] = []
-    for (crate, features, target, manifest), group in sorted(
-        groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or '', kv[0][3] or '')
-    ):
-        discovered_res = _cargo_list_tests(
-            repo_root,
-            crate=crate,
-            features=features,
-            target=target,
-            manifest=manifest,
-        )
-        if isinstance(discovered_res, Err):
-            for entry, _ in group:
-                failures.append(
-                    UnresolvedEntry(
-                        cell=entry.cell,
-                        client=entry.client.value,
-                        runner=entry.runner.value,
-                        id=entry.id,
-                        reason=discovered_res.error,
-                    ),
-                )
-            continue
-        discovered = discovered_res.value
-        for entry, test_path in group:
-            if test_path not in discovered:
-                failures.append(
-                    UnresolvedEntry(
-                        cell=entry.cell,
-                        client=entry.client.value,
-                        runner=entry.runner.value,
-                        id=entry.id,
-                        reason=(
-                            f'cargo test {test_path!r} not found in crate={crate!r} '
-                            f'target={target!r} features={list(features)} manifest={manifest!r}'
-                        ),
-                    ),
-                )
+    for entry in entries:
+        reason = cargo_entry_problem(repo_root, entry)
+        if reason is not None:
+            failures.append(
+                UnresolvedEntry(
+                    cell=entry.cell,
+                    client=entry.client.value,
+                    runner=entry.runner.value,
+                    id=entry.id,
+                    reason=reason,
+                ),
+            )
     return failures
 
 

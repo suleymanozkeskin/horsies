@@ -47,7 +47,6 @@ import type {
   Cap,
   ChangeToken,
   CommandNotAllowedInState,
-  CommandIdReused,
   CommandOnOwnRun,
   ConfigProblem,
   Database,
@@ -267,7 +266,6 @@ export type Refusal =
   | TokenOfAnotherRun
   | WaitTargetRunsInsideWakeUp
   | CommandOnOwnRun
-  | CommandIdReused
   | NewSegmentWithOpenSteps
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal

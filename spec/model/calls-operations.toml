@@ -24,7 +24,7 @@ family = "write"
 targets = ["task", "durable", "graph"]
 blocking = true
 inputs = ["@schedule_body"]
-outcomes = ["ScheduleCreated", "ScheduleAlreadyCreated", "ScheduleNameTaken", { name = "ScheduleNotCreated", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeScheduleCreated", reasons = ["LostReply"] }]
+outcomes = ["ScheduleCreated", "ScheduleAlreadyCreated", "ScheduleNameTaken", { name = "ScheduleNotCreated", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeScheduleCreated", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first create: ScheduleAlreadyCreated; ScheduleNameTaken when the definition of the schedule changed since. After a first create that wrote nothing: ScheduleCreated."
 codes = ["schedule_create"]
@@ -38,7 +38,7 @@ family = "command"
 targets = ["task", "durable", "graph"]
 blocking = true
 inputs = ["@schedule_body"]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first change: Applied (the call writes the same values again). After a first change that wrote nothing: Applied. Either way the schedule holds the values of the call after it."
 codes = ["schedule_change"]
@@ -51,7 +51,7 @@ name = "remove"
 family = "command"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first remove: NotApplied(ScheduleWasRemoved). After a first remove that wrote nothing: Applied."
 codes = ["schedule_command"]
@@ -64,7 +64,7 @@ name = "pause"
 family = "command"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
 codes = ["schedule_command"]
@@ -77,7 +77,7 @@ name = "resume"
 family = "command"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first resume: AlreadyInTargetState. After a first resume that wrote nothing: Applied."
 codes = ["schedule_command"]
@@ -92,7 +92,7 @@ name = "fire"
 family = "write"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "fire_time", type = "time", bound = "a fire time of the pattern" }, { name = "reason", type = "text" }]
-outcomes = ["Fired", "AlreadyFired", { name = "NotFired", reasons = ["CommandIdReused", "FireTimeTakenByAnotherRun", "RunLimitFull", "IdRangeClosed", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeFired", reasons = ["LostReply"] }]
+outcomes = ["Fired", "AlreadyFired", { name = "NotFired", reasons = ["FireTimeTakenByAnotherRun", "RunLimitFull", "IdRangeClosed", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeFired", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first fire: AlreadyFired with the run of the first fire (the schedule name and the fire time fix its id); NotFired(FireTimeTakenByAnotherRun) naming that run when the input or the target of the schedule changed since. After a first fire that wrote nothing: Fired. This holds while retention keeps the run of the first fire."
 codes = ["schedule_fire"]
@@ -148,7 +148,7 @@ name = "pause"
 family = "command"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
 codes = ["queue_command"]
@@ -161,7 +161,7 @@ name = "resume"
 family = "command"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first resume: AlreadyInTargetState. After a first resume that wrote nothing: Applied."
 codes = ["queue_command"]
@@ -174,7 +174,7 @@ name = "set_max_open"
 family = "command"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "max_open", type = "count", bound = "1..10,000" }, { name = "reason", type = "text" }]
-outcomes = ["MaxOpenChanged", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["MaxOpenChanged", { name = "NotApplied", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first call: MaxOpenChanged with the same max_open (holders_above is read again). After a first call that wrote nothing: MaxOpenChanged. Either way the live bound is max_open after the call."
 codes = ["limit_command"]
@@ -267,7 +267,7 @@ name = "drain_worker"
 family = "command"
 blocking = true
 inputs = [{ name = "worker", type = "WorkerId" }, { name = "reason", type = "text" }]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "WorkerNotFound", "WorkerAlreadyDeclaredDead", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["WorkerNotFound", "WorkerAlreadyDeclaredDead", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first drain: AlreadyInTargetState; NotApplied(WorkerAlreadyDeclaredDead) once the worker is declared dead. After a first drain that wrote nothing: Applied."
 codes = ["ops_drain"]

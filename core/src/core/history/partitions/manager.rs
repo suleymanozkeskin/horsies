@@ -715,8 +715,12 @@ async fn create_class_partition_in(
 
 /// Ensures one aligned period leaf is created as a plain table with its
 /// storage profile and pre-validated range CHECK constraint, then attached
-/// via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE`). The creation holds the
-/// DDL lock of the leaf ([`acquire_ddl_lock_in`]).
+/// via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE`). The range CHECK lets
+/// the attach skip its scan of the leaf; the same transaction drops it after
+/// the attach, because the partition bound then holds the range and a
+/// statement that writes the leaf reads the stored text of each of its
+/// CHECKs. The creation holds the DDL lock of the leaf
+/// ([`acquire_ddl_lock_in`]).
 async fn ensure_period_leaf(
     pool: &CorePool,
     log: StatementLog,
@@ -773,6 +777,13 @@ async fn ensure_period_leaf(
                 return Ok(false);
             }
             Ok(LeafAttachState::Detached) => {
+                // A leaf has no range CHECK after its creation, so this
+                // adds it again: its validation scans the leaf under the
+                // lock of the leaf alone, and the attach then does not scan
+                // the leaf while it holds the lock of the class partition.
+                // The retirement attaches the leaves of its own detach
+                // again by itself; this arm serves a leaf that was detached
+                // in another way.
                 let exists = has_constraint_in(
                     &mut tx,
                     log,
@@ -785,6 +796,9 @@ async fn ensure_period_leaf(
                     run_ddl_in(&mut tx, log, &plan.add_check, deadline).await?;
                 }
                 run_ddl_in(&mut tx, log, &plan.attach, deadline).await?;
+                // No lock step more: this transaction holds the lock of the
+                // leaf since the attach.
+                run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
                 return Ok(true);
             }
             Ok(LeafAttachState::Absent) | Ok(LeafAttachState::Attached { .. }) => {}
@@ -804,6 +818,9 @@ async fn ensure_period_leaf(
             run_ddl_in(&mut tx, log, &plan.add_check, deadline).await?;
         }
         run_ddl_in(&mut tx, log, &plan.attach, deadline).await?;
+        // No lock step more: this transaction made the leaf and holds its
+        // lock.
+        run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
         Ok(true)
     }
     .await;

@@ -129,6 +129,7 @@ These codes of 0.8.2 are not in `BuiltInCode`. A retry policy cannot name them. 
 | 0.8.2 | 0.9.0 |
 |-------|-------|
 | `WAIT_TIMEOUT`, `RESULT_NOT_READY` | The outcome `StillOpen` of a wait |
+| `WORKFLOW_PAUSED` | The outcome `StillOpen` of a wait, with the state `PAUSED`. In 0.8.2 the read of a paused workflow returned at once. In 0.9.0 the wait goes on until `max_wait`, because a resume can continue the run. `app.state(run)` reads the state at once: `WorkflowRunPaused`, with its `pause_reason`. |
 | `TASK_NOT_FOUND`, `WORKFLOW_NOT_FOUND` | The reason `RunNotFound`, `RunNotFoundMayStillCommit` or `RunDroppedByRetention` |
 | `NODE_NOT_FOUND` | The reason `StepNotInGraph` |
 | `DATABASE_ERROR` | The reason `TransientError` or `DeployError` of the call, with its own code |
@@ -140,6 +141,7 @@ These codes of 0.8.2 are not in `BuiltInCode`. A retry policy cannot name them. 
 | `WORKFLOW_FAILED`, `SUB_WORKFLOW_FAILED` | The outcome `NotCompleted`, with the reason of the failed run |
 | `WORKFLOW_SUCCESS_CASE_NOT_MET` | The run end `EndJoinNotMet` of a graph |
 | `SUBWORKFLOW_DEPTH_LIMIT_REACHED` | `CHILD_DEPTH_LIMIT_REACHED` |
+| `UPSTREAM_SKIPPED` | The outcome `NotCompleted` of the skipped node, with the reason `NodeSkipped`. A node that takes `node.outcome()` of a skipped node gets it. |
 | `WORKFLOW_OUTPUT_SKIPPED` | No 0.9.0 form. `create` refuses a graph whose end does not require its output node (`OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`). |
 | `WORKFLOW_ENQUEUE_FAILED`, `SUBWORKFLOW_LOAD_FAILED`, `WORKFLOW_RECOVERY_LIMIT_REACHED`, `WORKFLOW_START_INCOMPLETE`, `WORKFLOW_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`, `NO_TYPE_AVAILABLE`, `RESULT_NOT_AVAILABLE`, `ASYNC_CONTEXT`, `WAIT_INSIDE_TASK` | No 0.9.0 form |
 

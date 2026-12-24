@@ -21,7 +21,6 @@ from horsies._reasons import (
     CallerTransactionFailed,
     CallName,
     CancelRefusedTaskRunning,
-    CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     DeployCode,
@@ -173,7 +172,6 @@ _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
     'WaitTargetRunsInsideWakeUp': lambda s, d: WaitTargetRunsInsideWakeUp(subject=s, detail=d),
     'CommandOnOwnRun': lambda s, d: CommandOnOwnRun(subject=s, detail=d),
     'AttemptLostClaim': lambda s, d: AttemptLostClaim(subject=s, detail=d),
-    'CommandIdReused': lambda s, d: CommandIdReused(subject=s, detail=d),
     'VersionMoveChangesRunLimit': lambda s, d: VersionMoveChangesRunLimit(subject=s, detail=d),
     'FeedPositionAheadOfReader': lambda s, d: FeedPositionAheadOfReader(subject=s, detail=d),
     'ScheduleOwnedByCode': lambda s, d: ScheduleOwnedByCode(subject=s, detail=d),
@@ -250,6 +248,9 @@ def decode_refusal_from_record(
             return ReadsTheStateWire(subject=subject, detail=detail)
         case _ if cls_name in _UNMAPPED_REASON_CLASSES:
             return UnmappedReasonWire(refusal_class=cls_name, subject=subject, detail=detail)
+        case 'CommandIdReused':
+            # The client makes a new command id for each call, so no program can cause this refusal.
+            raise HorsiesDefect('wire.refusal', f'the command id of the call was used for another command: {detail}')
         case _:
             simple = _NO_PAYLOAD_CLASSES.get(cls_name)
             if simple is not None:
