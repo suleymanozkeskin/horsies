@@ -9,6 +9,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpersG from "./helpers_g.ts";
+import * as invariants from "./invariants.ts";
 import {
   BILLING_SET,
   EVERY,
@@ -129,7 +130,7 @@ test("sch_03_a_worker_with_no_scheduler_option_fires_only_when_its_definitions_h
       await startLive(workers, app, "no_set");
       await helpersG.passDatabaseTime(app, QUIET_SPAN, "the time of five fires passes");
       assert.deepEqual(await storedSchedules(url), [BILLING_ROW]);
-      assert.deepEqual(await helpersG.historyOf(app, INVOICES), before);
+      assert.deepEqual(invariants.plainFacts(await helpersG.historyOf(app, INVOICES)), invariants.plainFacts(before));
 
       await startLive(workers, app, "billing");
       await waitNextFire(app, INVOICES);

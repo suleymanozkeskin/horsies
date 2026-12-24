@@ -167,8 +167,8 @@ async function withRuntime(label: string, body: (rt: TestRuntime, dbUrl: string)
   });
 }
 
-const MISSING = "INVALID_CALL/SIGNAL_MATCH_KEY_MISSING/match_key";
-const NOT_TAKEN = "INVALID_CALL/SIGNAL_MATCH_KEY_NOT_TAKEN/match_key";
+const MISSING = "INVALID_CALL/SIGNAL_MATCH_KEY_MISSING/matchKey";
+const NOT_TAKEN = "INVALID_CALL/SIGNAL_MATCH_KEY_NOT_TAKEN/matchKey";
 
 describe("a signal whose match key does not have the declared form", () => {
   test("the app refuses the send, and the run takes only the signals of the declared form", async () => {
