@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::{DurableStepKind, DurableStepState};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{first_row, query_unnamed_in, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{first_row, query_leaf_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
 use crate::workflow_engine::step_events::{
@@ -44,7 +44,7 @@ pub(super) struct StepEnd {
 /// the primary key for each end (a `LATERAL` subquery with `OFFSET 0`, which the
 /// planner cannot flatten into a join with the whole leaf), then the update of
 /// each started row by its row id. It answers the count of the updated rows.
-fn end_step_rows_sql(steps_leaf: &str) -> String {
+pub(super) fn end_step_rows_sql(steps_leaf: &str) -> String {
     format!(
         "WITH ended AS ( \
              UPDATE horsies.{steps_leaf} AS s \
@@ -98,7 +98,7 @@ pub(super) async fn write_step_ends_in(
     let step_seqs: Vec<i32> = ends.iter().map(|end| end.step_seq).collect();
     let states: Vec<i16> = ends.iter().map(|end| end.state.to_db_code()).collect();
     let ranks: Vec<i32> = ends.iter().map(|end| end.ended_rank).collect();
-    let rows = query_unnamed_in(
+    let rows = query_leaf_in(
         tx,
         log,
         END_STEP_ROWS,

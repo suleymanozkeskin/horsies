@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, one_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    column, first_row, one_row, query_in, query_leaf_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -127,7 +127,7 @@ async fn read_run_facts_in(
          WHERE id = $1 AND retention_class_id = $2",
         leaves.run
     );
-    let rows = query_unnamed_in(
+    let rows = query_leaf_in(
         tx,
         log,
         RUN_FACTS_STATEMENT,
