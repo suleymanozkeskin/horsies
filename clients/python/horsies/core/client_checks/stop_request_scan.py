@@ -36,9 +36,9 @@ def unread_stop_request_problems(task: Task[Any, Any, Any]) -> list[HostProblem]
     choice on a shared task."""
     from horsies._definitions import ExecutionKind, OnStopRequest
 
-    body = task._body  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
-    execution = task._execution  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
-    on_stop_request = execution._on_stop_request  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
+    body = task._body  # pyright: ignore[reportPrivateUsage]  # SAFETY: a scan of this package reads its own definition class; the API has no public reader for this member
+    execution = task._execution  # pyright: ignore[reportPrivateUsage]  # SAFETY: a scan of this package reads its own definition class; the API has no public reader for this member
+    on_stop_request = execution._on_stop_request  # pyright: ignore[reportPrivateUsage]  # SAFETY: a scan of this package reads its own definition class; the API has no public reader for this member
     if execution.kind is not ExecutionKind.ISOLATED or on_stop_request is not OnStopRequest.LEAVE_TO_BODY:
         return []
     subject = HostSubject('TASK', name=task.name)

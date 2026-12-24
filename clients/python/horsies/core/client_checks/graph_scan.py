@@ -48,8 +48,8 @@ class GraphBuilderScan:
 
 def scan_graph_builder(wf: Graph[Any, Any]) -> tuple[GraphBuilderScan, list[HostProblem]]:
     """The scan of the builder of `wf`, and the problems of the targets that it cannot name."""
-    builder = wf._builder  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
-    waits_on = wf._waits_on  # pyright: ignore[reportPrivateUsage]  # the check of the package reads the definition; the API has no public reader for it
+    builder = wf._builder  # pyright: ignore[reportPrivateUsage]  # SAFETY: a scan of this package reads its own definition class; the API has no public reader for this member
+    waits_on = wf._waits_on  # pyright: ignore[reportPrivateUsage]  # SAFETY: a scan of this package reads its own definition class; the API has no public reader for this member
     found = GraphBuilderScan()
     site = source_site_of(wf)
     tree = parse_function_tree(builder)
