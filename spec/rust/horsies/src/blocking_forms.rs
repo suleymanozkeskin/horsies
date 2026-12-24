@@ -15,11 +15,7 @@ pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
     /// Runs a query and answers rows of column text values (`None` for SQL NULL).
-    fn query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
+    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
 /// The connection of a blocking database step body: its statements and its caller-transaction calls run in the
@@ -33,11 +29,7 @@ impl CallerConnection for StepConnection {
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
         unimplemented!("API design crate")
     }
-    fn query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
         unimplemented!("API design crate")
     }
 }
@@ -291,7 +283,10 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     > {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
+    pub fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartHeld<S::Run>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -354,7 +349,11 @@ impl Schedules {
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // `change` takes the same `Schedule` value as `create` (not one argument per field).
-    pub fn change(&self, schedule: Schedule, reason: &str) -> CommandOutcome<ScheduleChangeReason> {
+    pub fn change(
+        &self,
+        schedule: Schedule,
+        reason: &str,
+    ) -> CommandOutcome<ScheduleChangeReason> {
         unimplemented!("API design crate")
     }
     pub fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
@@ -424,7 +423,12 @@ impl Limits {
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
-    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
+    pub fn register(
+        &self,
+        name: &str,
+        start: FeedStart,
+        max_lag: Duration,
+    ) -> RegisterOutcome {
         unimplemented!("API design crate")
     }
     pub fn unregister(&self, name: &str) -> UnregisterOutcome {
@@ -434,7 +438,12 @@ impl Feed {
     /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
     /// as `after` and goes on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
-    pub fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> FeedReadOutcome {
+    pub fn read(
+        &self,
+        name: &str,
+        after: &FeedPosition,
+        max_wait: Duration,
+    ) -> FeedReadOutcome {
         unimplemented!("API design crate")
     }
     pub fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
@@ -455,7 +464,11 @@ impl Ops {
         unimplemented!("API design crate")
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
+    pub fn drain_worker(
+        &self,
+        worker: &WorkerId,
+        reason: &str,
+    ) -> CommandOutcome<DrainReason> {
         unimplemented!("API design crate")
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
@@ -605,7 +618,11 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
-    pub fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> RerunOutcome<R, R::RerunReason> {
+    pub fn rerun<R: RunRef>(
+        &self,
+        source: &R,
+        reason: &str,
+    ) -> RerunOutcome<R, R::RerunReason> {
         unimplemented!("API design crate")
     }
     pub fn rerun_keyed<R: RunRef>(
@@ -1192,7 +1209,10 @@ impl WorkflowContext {
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedNewRunReason> {
+    pub fn start<S: StartCall>(
+        &self,
+        call: S,
+    ) -> Result<Started<S::Run>, RecordedNewRunReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -1239,9 +1259,21 @@ impl WorkflowContext {
     pub fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         unimplemented!("API design crate")
     }
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
+    pub fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        unimplemented!("API design crate")
+    }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
     /// on: `wait_first_and_stop_others` stops them.
-    pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
+    pub fn wait_first<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> M::Answer {
         unimplemented!("API design crate")
     }
     /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
@@ -1277,21 +1309,21 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
-    pub fn wait_all_until<M: WaitFirstMembers>(
+    pub fn wait_all_until<M: BoundedWaitMembers>(
         &self,
         members: M,
         until: impl TimeBound,
-    ) -> FirstOf1<M::AllAnswers> {
+    ) -> BoundedWaitAnswer<M::Answers> {
         unimplemented!("API design crate")
     }
-    /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
-    /// passes.
-    pub fn wait_all_or_signal<M: WaitFirstMembers, S>(
+    /// Waits for every member (1 to 8), or stops early when a signal of `early` (such as `EndRequest::arrival()`) comes
+    /// or `until` passes. `early` is one arrival, or a tuple of 2 to 7.
+    pub fn wait_all_or_signal<M: BoundedWaitMembers, E: EarlySignals>(
         &self,
         members: M,
-        early: WaitMember<S>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<M::AllAnswers, S> {
+    ) -> E::Answer<M::Answers> {
         unimplemented!("API design crate")
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
@@ -1299,21 +1331,21 @@ impl WorkflowContext {
     pub fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         unimplemented!("API design crate")
     }
-    /// As `wait_all_list`, bounded by `until`.
-    pub fn wait_all_list_until<P: WaitAllMember>(
+    /// Waits for every member of a list of one type (1 to 10,000), or stops at `until`.
+    pub fn wait_all_list_until<M: BoundedWaitMember>(
         &self,
-        pending: Vec<P>,
+        members: Vec<M>,
         until: impl TimeBound,
-    ) -> FirstOf1<Vec<P::Answer>> {
+    ) -> BoundedWaitAnswer<Vec<M::Answer>> {
         unimplemented!("API design crate")
     }
-    /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub fn wait_all_list_or_signal<P: WaitAllMember, S>(
+    /// As `wait_all_list_until`, stopping early when a signal of `early` comes: one arrival, or a tuple of 2 to 7.
+    pub fn wait_all_list_or_signal<M: BoundedWaitMember, E: EarlySignals>(
         &self,
-        pending: Vec<P>,
-        early: WaitMember<S>,
+        members: Vec<M>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<P::Answer>, S> {
+    ) -> E::Answer<Vec<M::Answer>> {
         unimplemented!("API design crate")
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended

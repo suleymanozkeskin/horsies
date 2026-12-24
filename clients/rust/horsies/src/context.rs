@@ -8,10 +8,9 @@ use horsies_core::host::{
     DurableHandle, DurableStepOutcome, OtherMembers, ReceivedSignal, WaitAllAnswer,
     WaitAllMemberAnswer, WaitFirstAnswer,
 };
-use horsies_core::operations::wire::context::request_members::WaitMemberWire;
+use horsies_core::operations::wire::context::request_members::{SignalArrivalWire, WaitMemberWire};
 use horsies_core::values::ValueCodec as CoreValueCodec;
 use std::marker::PhantomData;
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::code_sets::*;
@@ -794,133 +793,101 @@ pub enum StopRequestAnswer {
 // Wait members and the answers of the waits
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A member of a wait (`wait_first`, a graph signal wait). `A` is what the wait answers when this member comes first.
+/// The arrival of a signal or of the end request of the run, as a member of a wait ([`Signal::arrival`],
+/// [`EndRequest::arrival`]). `A` is what the wait answers when it comes.
+///
+/// [`Signal::arrival`]: crate::Signal::arrival
+/// [`EndRequest::arrival`]: crate::EndRequest::arrival
 #[derive(Debug)]
-pub struct WaitMember<A> {
-    pub(crate) kind: WaitMemberKind,
-    decoder: WaitMemberDecoder,
-    answer: PhantomData<fn() -> A>,
+pub struct SignalArrival<A> {
+    pub(crate) kind: SignalKind,
+    decoder: SignalDecoder<A>,
 }
 
-pub(crate) use crate::change_waits::WaitMemberKind;
-
-/// An answer that a decoder gave, with its type erased. The member that made the decoder reads it back as its `A`.
-type ErasedAnswer = Box<dyn std::any::Any>;
-
-/// A decoder of one input into an [`ErasedAnswer`].
-type ErasedDecode<I> = Arc<dyn Fn(I) -> ErasedAnswer + Send + Sync>;
-
-/// How a [`WaitMember`] reads its answer of the core. It holds no type parameter: the member reads the answer back as
-/// its own `A`.
-enum WaitMemberDecoder {
-    Signal(ErasedDecode<ReceivedSignal>),
-    EndRequest(ErasedDecode<horsies_core::host::EndRequested>),
-    /// A wait on the change of another run: it reads the answer through the kind of its member.
-    Change(
-        Arc<
-            dyn Fn(
-                    &WaitMemberKind,
-                    horsies_core::host::ChangeAnswer,
-                    &dyn CoreValueCodec,
-                ) -> ErasedAnswer
-                + Send
-                + Sync,
-        >,
-    ),
+/// The change of another run, as a member of a wait ([`ChangeOf`]). `A` is what the wait answers when it comes.
+#[derive(Debug)]
+pub struct ChangeMember<A> {
+    pub(crate) kind: ChangeKind,
+    decode: fn(&ChangeKind, horsies_core::host::ChangeAnswer, &dyn CoreValueCodec) -> A,
 }
 
-impl fmt::Debug for WaitMemberDecoder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            WaitMemberDecoder::Signal(_) => f.write_str("Signal"),
-            WaitMemberDecoder::EndRequest(_) => f.write_str("EndRequest"),
-            WaitMemberDecoder::Change(_) => f.write_str("Change"),
-        }
-    }
+pub(crate) use crate::change_waits::ChangeKind;
+
+/// What a [`SignalArrival`] waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SignalKind {
+    /// The signal `name`, with `match_key` or with none.
+    Signal {
+        name: &'static str,
+        match_key: Option<String>,
+    },
+    EndRequest,
 }
 
-impl<P: Value, R: 'static> WaitMember<SignalReceived<P, R>> {
-    /// A member that waits for the signal `name` (with `match_key`, or with none).
+/// How a [`SignalArrival`] reads its answer of the core.
+#[derive(Debug)]
+enum SignalDecoder<A> {
+    Signal(fn(ReceivedSignal) -> A),
+    EndRequest(fn(horsies_core::host::EndRequested) -> A),
+}
+
+/// A signal or an end request that a wait took.
+#[derive(Debug)]
+enum Arrived {
+    Signal(ReceivedSignal),
+    EndRequest(horsies_core::host::EndRequested),
+}
+
+impl<P: Value, R> SignalArrival<SignalReceived<P, R>> {
+    /// The arrival of the signal `name` (with `match_key`, or with none).
     pub(crate) fn of_signal(
         name: &'static str,
         match_key: Option<String>,
-    ) -> WaitMember<SignalReceived<P, R>> {
-        WaitMember {
-            kind: WaitMemberKind::Signal { name, match_key },
-            decoder: WaitMemberDecoder::Signal(Arc::new(|signal| {
-                Box::new(decode_signal::<P, R>(signal))
-            })),
-            answer: PhantomData,
+    ) -> SignalArrival<SignalReceived<P, R>> {
+        SignalArrival {
+            kind: SignalKind::Signal { name, match_key },
+            decoder: SignalDecoder::Signal(decode_signal::<P, R>),
         }
     }
 }
 
-impl<A: 'static> WaitMember<A> {
+impl SignalArrival<EndRequested> {
+    /// The arrival of the end request of the run.
+    pub(crate) fn of_end_request() -> SignalArrival<EndRequested> {
+        SignalArrival {
+            kind: SignalKind::EndRequest,
+            decoder: SignalDecoder::EndRequest(EndRequested::of_core),
+        }
+    }
+}
+
+impl<A> SignalArrival<A> {
+    /// The answer of this member for what `wait` took.
+    fn read(&self, wait: &str, arrived: Arrived) -> A {
+        match (&self.decoder, arrived) {
+            (SignalDecoder::Signal(decode), Arrived::Signal(signal)) => decode(signal),
+            (SignalDecoder::EndRequest(decode), Arrived::EndRequest(requested)) => {
+                decode(requested)
+            }
+            (SignalDecoder::Signal(_), other @ Arrived::EndRequest(_))
+            | (SignalDecoder::EndRequest(_), other @ Arrived::Signal(_)) => crate::link::defect(
+                wait.to_owned(),
+                format!(
+                    "the answer {other:?} does not fit the member {:?}",
+                    self.kind
+                ),
+            ),
+        }
+    }
+}
+
+impl<A> ChangeMember<A> {
     /// A member that waits for a change of another run.
     pub(crate) fn of_change(
-        kind: WaitMemberKind,
-        decode: fn(&WaitMemberKind, horsies_core::host::ChangeAnswer, &dyn CoreValueCodec) -> A,
-    ) -> WaitMember<A> {
-        let erased = Arc::new(
-            move |kind: &WaitMemberKind, answer, codec: &dyn CoreValueCodec| -> ErasedAnswer {
-                Box::new(decode(kind, answer, codec))
-            },
-        );
-        WaitMember {
-            kind,
-            decoder: WaitMemberDecoder::Change(erased),
-            answer: PhantomData,
-        }
-    }
-
-    /// The answer that the decoder of this member gave, as the `A` that this member was made for.
-    fn unerased(&self, answer: ErasedAnswer) -> A {
-        match answer.downcast::<A>() {
-            Ok(answer) => *answer,
-            Err(_) => crate::link::defect(
-                "wait member".to_owned(),
-                "the decoder of a wait member gave an answer of another type than the member"
-                    .to_owned(),
-            ),
-        }
-    }
-
-    /// The answer of a `wait_all_or_signal` whose early member came first, or the time bound that came first.
-    fn decode_early(&self, answer: WaitAllAnswer) -> Result<A, TimeReached> {
-        match (&self.decoder, answer) {
-            (WaitMemberDecoder::Signal(decode), WaitAllAnswer::EarlySignal { signal, .. }) => {
-                Ok(self.unerased(decode(signal)))
-            }
-            (
-                WaitMemberDecoder::EndRequest(decode),
-                WaitAllAnswer::EarlyEndRequest { requested, .. },
-            ) => Ok(self.unerased(decode(requested))),
-            (_, WaitAllAnswer::TimeReached { reached_at }) => Err(TimeReached { reached_at }),
-            (
-                WaitMemberDecoder::Signal(_)
-                | WaitMemberDecoder::EndRequest(_)
-                | WaitMemberDecoder::Change(_),
-                other @ (WaitAllAnswer::AllEnded { .. }
-                | WaitAllAnswer::EarlySignal { .. }
-                | WaitAllAnswer::EarlyEndRequest { .. }),
-            ) => crate::link::defect(
-                "wait_all_or_signal".to_owned(),
-                format!("the answer {other:?} does not fit the early member"),
-            ),
-        }
-    }
-}
-
-impl WaitMember<EndRequested> {
-    /// A member that waits for the end request of the run.
-    pub(crate) fn of_end_request() -> WaitMember<EndRequested> {
-        WaitMember {
-            kind: WaitMemberKind::EndRequest,
-            decoder: WaitMemberDecoder::EndRequest(Arc::new(|requested| {
-                Box::new(EndRequested::of_core(requested))
-            })),
-            answer: PhantomData,
-        }
+        kind: ChangeKind,
+        decode: fn(&ChangeKind, horsies_core::host::ChangeAnswer, &dyn CoreValueCodec) -> A,
+    ) -> ChangeMember<A> {
+        ChangeMember { kind, decode }
     }
 }
 
@@ -935,25 +902,53 @@ fn decode_signal<P: Value, R>(signal: ReceivedSignal) -> SignalReceived<P, R> {
     }
 }
 
-fn decode_pending_list<P: WaitAllMember>(
-    pending: &[P],
-    members: Vec<WaitAllMemberAnswer>,
-) -> Vec<P::Answer> {
-    if members.len() != pending.len() {
+/// The answers of a wait for all members of a list, each read by `read` with its member.
+fn answers_of_list<M, A>(
+    wait: &str,
+    members: &[M],
+    answers: Vec<WaitAllMemberAnswer>,
+    read: impl Fn(&M, WaitAllMemberAnswer) -> A,
+) -> Vec<A> {
+    if answers.len() != members.len() {
         crate::link::defect(
-            "wait_all_list".to_owned(),
+            wait.to_owned(),
             format!(
                 "the core answered {} members, and the wait has {}",
-                members.len(),
-                pending.len()
+                answers.len(),
+                members.len()
             ),
         );
     }
-    pending
+    members
         .iter()
-        .zip(members)
-        .map(|(item, answer)| ops::WaitAllPendingOps::decode_pending_item(item, answer))
+        .zip(answers)
+        .map(|(member, answer)| read(member, answer))
         .collect()
+}
+
+/// The wire forms of the members of a list. A member that the core cannot take is a defect.
+fn member_wires<M: AnyWaitMember>(members: &[M]) -> Vec<WaitMemberWire> {
+    members
+        .iter()
+        .map(|member| member.to_wait_member_wire(CallName::Wait))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid))
+}
+
+/// The answer of a bounded wait for all members with no early signal; `all` reads the answers of the members.
+fn bounded_answer<A>(
+    wait: &str,
+    answer: WaitAllAnswer,
+    all: impl FnOnce(Vec<WaitAllMemberAnswer>) -> A,
+) -> BoundedWaitAnswer<A> {
+    match EndOfWaitAll::of(answer) {
+        EndOfWaitAll::AllEnded(members) => BoundedWaitAnswer::Member(all(members)),
+        EndOfWaitAll::TimeReached(reached) => BoundedWaitAnswer::TimeReached(reached),
+        EndOfWaitAll::Early { arrived, .. } => crate::link::defect(
+            wait.to_owned(),
+            format!("a wait with no early signal got {arrived:?}"),
+        ),
+    }
 }
 
 fn decode_wait_first_list<M: AnyWaitMember>(
@@ -1068,22 +1063,30 @@ pub(crate) mod ops {
             answer: WaitFirstAnswer,
             codec: &dyn CoreValueCodec,
         ) -> Self::MemberAnswer;
+    }
+
+    pub trait BoundedWaitMemberOps {
+        type AllAnswer;
         fn decode_all_item(
             &self,
             answer: WaitAllMemberAnswer,
             codec: &dyn CoreValueCodec,
-        ) -> Self::MemberAnswer;
+        ) -> Self::AllAnswer;
     }
 
     pub trait WaitFirstMembersOps {
         type FirstAnswer;
-        type AllTupleAnswers;
         fn to_wait_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall>;
         fn decode_wait_first(
             &self,
             answer: WaitFirstAnswer,
             codec: &dyn CoreValueCodec,
         ) -> Self::FirstAnswer;
+    }
+
+    pub trait BoundedWaitMembersOps {
+        type AllTupleAnswers;
+        fn to_bounded_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall>;
         fn decode_wait_all_tuple(
             &self,
             answers: Vec<WaitAllMemberAnswer>,
@@ -1104,71 +1107,100 @@ pub(crate) mod ops {
         fn pending_wire(&self) -> WaitMemberWire;
         fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> Self::PendingAnswer;
     }
+
+    pub trait EarlySignalsOps {
+        /// The answer of a wait whose members answer `M` together: `First` holds `M`, then one variant for each signal in
+        /// order, or the `until` bound.
+        type Answer<M>;
+        fn early_wires(&self, call: CallName) -> Result<Vec<SignalArrivalWire>, InvalidCall>;
+        fn decode_early<M>(
+            &self,
+            answer: WaitAllAnswer,
+            all: impl FnOnce(Vec<WaitAllMemberAnswer>) -> M,
+        ) -> Self::Answer<M>;
+    }
 }
 
-/// A member of `wait_first`: a [`WaitMember`] or a [`Pending`]. Sealed: a program cannot add a member kind.
+/// A member of `wait` and `wait_first`: a [`SignalArrival`], a [`ChangeMember`], a [`Pending`] step or a
+/// [`ChildPending`] child. Sealed: a program cannot add a member kind.
 pub trait AnyWaitMember: Sealed + ops::AnyWaitMemberOps<MemberAnswer = Self::Answer> {
     type Answer;
 }
 
-impl<A> Sealed for WaitMember<A> {}
-impl<A: 'static> ops::AnyWaitMemberOps for WaitMember<A> {
+/// A member of a wait for all members that ends early (`wait_all_until`, `wait_all_or_signal`): a [`Pending`] step, a
+/// [`ChildPending`] child or a [`ChangeMember`]. A signal ends such a wait as `early`. Sealed: a program cannot add a
+/// member kind.
+pub trait BoundedWaitMember:
+    AnyWaitMember + ops::BoundedWaitMemberOps<AllAnswer = Self::Answer>
+{
+}
+
+impl<A> Sealed for SignalArrival<A> {}
+impl<A> ops::AnyWaitMemberOps for SignalArrival<A> {
     type MemberAnswer = A;
 
     fn to_wait_member_wire(&self, call: CallName) -> Result<WaitMemberWire, InvalidCall> {
-        durable_calls::wait_member_wire_of(call, &self.kind)
+        Ok(WaitMemberWire::Signal {
+            arrival: durable_calls::signal_arrival_wire_of(call, &self.kind)?,
+        })
+    }
+
+    fn decode_first(&self, answer: WaitFirstAnswer, _codec: &dyn CoreValueCodec) -> A {
+        let arrived = match answer {
+            WaitFirstAnswer::SignalReceived { signal, .. } => Arrived::Signal(signal),
+            WaitFirstAnswer::EndRequested { requested, .. } => Arrived::EndRequest(requested),
+            other @ (WaitFirstAnswer::StepEnded { .. }
+            | WaitFirstAnswer::Changed { .. }
+            | WaitFirstAnswer::TimeReached { .. }) => crate::link::defect(
+                "wait_first".to_owned(),
+                format!("a signal member got the answer {other:?}, which is no arrival"),
+            ),
+        };
+        self.read("wait_first", arrived)
+    }
+}
+impl<A> AnyWaitMember for SignalArrival<A> {
+    type Answer = A;
+}
+
+impl<A> Sealed for ChangeMember<A> {}
+impl<A> ops::AnyWaitMemberOps for ChangeMember<A> {
+    type MemberAnswer = A;
+
+    fn to_wait_member_wire(&self, call: CallName) -> Result<WaitMemberWire, InvalidCall> {
+        crate::change_waits::change_member_wire_of(call, &self.kind)
     }
 
     fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> A {
-        match (&self.decoder, answer) {
-            (WaitMemberDecoder::Signal(decode), WaitFirstAnswer::SignalReceived { signal, .. }) => {
-                self.unerased(decode(signal))
-            }
-            (
-                WaitMemberDecoder::EndRequest(decode),
-                WaitFirstAnswer::EndRequested { requested, .. },
-            ) => self.unerased(decode(requested)),
-            (WaitMemberDecoder::Change(decode), WaitFirstAnswer::Changed { answer, .. }) => {
-                self.unerased(decode(&self.kind, answer, codec))
-            }
-            (
-                WaitMemberDecoder::Signal(_)
-                | WaitMemberDecoder::EndRequest(_)
-                | WaitMemberDecoder::Change(_),
-                other @ (WaitFirstAnswer::StepEnded { .. }
-                | WaitFirstAnswer::SignalReceived { .. }
-                | WaitFirstAnswer::EndRequested { .. }
-                | WaitFirstAnswer::Changed { .. }
-                | WaitFirstAnswer::TimeReached { .. }),
-            ) => crate::link::defect(
+        match answer {
+            WaitFirstAnswer::Changed { answer, .. } => (self.decode)(&self.kind, answer, codec),
+            other @ (WaitFirstAnswer::StepEnded { .. }
+            | WaitFirstAnswer::SignalReceived { .. }
+            | WaitFirstAnswer::EndRequested { .. }
+            | WaitFirstAnswer::TimeReached { .. }) => crate::link::defect(
                 "wait_first".to_owned(),
-                format!("the answer {other:?} does not fit the kind of the member that came first"),
-            ),
-        }
-    }
-
-    fn decode_all_item(&self, answer: WaitAllMemberAnswer, codec: &dyn CoreValueCodec) -> A {
-        match (&self.decoder, answer) {
-            (WaitMemberDecoder::Change(decode), WaitAllMemberAnswer::Change(answer)) => {
-                self.unerased(decode(&self.kind, answer, codec))
-            }
-            (
-                WaitMemberDecoder::Signal(_)
-                | WaitMemberDecoder::EndRequest(_)
-                | WaitMemberDecoder::Change(_),
-                other @ (WaitAllMemberAnswer::Step(_) | WaitAllMemberAnswer::Change(_)),
-            ) => crate::link::defect(
-                "wait_all".to_owned(),
-                format!(
-                    "a signal or end request member has no answer in a wait for all members: {other:?}"
-                ),
+                format!("a change member got the answer {other:?}, which is no change"),
             ),
         }
     }
 }
-impl<A: 'static> AnyWaitMember for WaitMember<A> {
+impl<A> AnyWaitMember for ChangeMember<A> {
     type Answer = A;
 }
+impl<A> ops::BoundedWaitMemberOps for ChangeMember<A> {
+    type AllAnswer = A;
+
+    fn decode_all_item(&self, answer: WaitAllMemberAnswer, codec: &dyn CoreValueCodec) -> A {
+        match answer {
+            WaitAllMemberAnswer::Change(answer) => (self.decode)(&self.kind, answer, codec),
+            other @ WaitAllMemberAnswer::Step(_) => crate::link::defect(
+                "wait_all".to_owned(),
+                format!("a change member got the answer {other:?}, which is no change"),
+            ),
+        }
+    }
+}
+impl<A> BoundedWaitMember for ChangeMember<A> {}
 
 impl<A> Sealed for Pending<A> {}
 impl<A> ops::AnyWaitMemberOps for Pending<A> {
@@ -1190,20 +1222,18 @@ impl<A> ops::AnyWaitMemberOps for Pending<A> {
             ),
         }
     }
-
-    fn decode_all_item(&self, answer: WaitAllMemberAnswer, _codec: &dyn CoreValueCodec) -> A {
-        match answer {
-            WaitAllMemberAnswer::Step(outcome) => self.decode_outcome(outcome),
-            other @ WaitAllMemberAnswer::Change(_) => crate::link::defect(
-                "wait_all".to_owned(),
-                format!("a pending member got the answer {other:?}, which is no step end"),
-            ),
-        }
-    }
 }
 impl<A> AnyWaitMember for Pending<A> {
     type Answer = A;
 }
+impl<A> ops::BoundedWaitMemberOps for Pending<A> {
+    type AllAnswer = A;
+
+    fn decode_all_item(&self, answer: WaitAllMemberAnswer, _codec: &dyn CoreValueCodec) -> A {
+        ops::WaitAllPendingOps::decode_pending_item(self, answer)
+    }
+}
+impl<A> BoundedWaitMember for Pending<A> {}
 
 impl<A, R> Sealed for ChildPending<A, R> {}
 impl<A, R> ops::AnyWaitMemberOps for ChildPending<A, R> {
@@ -1216,14 +1246,18 @@ impl<A, R> ops::AnyWaitMemberOps for ChildPending<A, R> {
     fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> A {
         ops::AnyWaitMemberOps::decode_first(&self.pending, answer, codec)
     }
-
-    fn decode_all_item(&self, answer: WaitAllMemberAnswer, codec: &dyn CoreValueCodec) -> A {
-        ops::AnyWaitMemberOps::decode_all_item(&self.pending, answer, codec)
-    }
 }
 impl<A, R> AnyWaitMember for ChildPending<A, R> {
     type Answer = A;
 }
+impl<A, R> ops::BoundedWaitMemberOps for ChildPending<A, R> {
+    type AllAnswer = A;
+
+    fn decode_all_item(&self, answer: WaitAllMemberAnswer, _codec: &dyn CoreValueCodec) -> A {
+        ops::WaitAllPendingOps::decode_pending_item(&self.pending, answer)
+    }
+}
+impl<A, R> BoundedWaitMember for ChildPending<A, R> {}
 
 impl<A> ops::WaitAllPendingOps for Pending<A> {
     type PendingAnswer = A;
@@ -1395,9 +1429,9 @@ pub struct ChangeOf;
 
 impl ChangeOf {
     /// Waits for `run` to end.
-    pub fn end<R: RunRef>(run: &R) -> WaitMember<Result<RunEndAnswer<R>, R::ChangeOfEndReason>> {
-        WaitMember::of_change(
-            WaitMemberKind::ChangeEnd {
+    pub fn end<R: RunRef>(run: &R) -> ChangeMember<Result<RunEndAnswer<R>, R::ChangeOfEndReason>> {
+        ChangeMember::of_change(
+            ChangeKind::End {
                 run: crate::recorded_calls::OtherRun::of(run),
             },
             decode_change_end::<R>,
@@ -1407,9 +1441,9 @@ impl ChangeOf {
     /// or a published value.
     pub fn state<W: WorkflowRef>(
         run: &W,
-    ) -> WaitMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
-        WaitMember::of_change(
-            WaitMemberKind::ChangeState {
+    ) -> ChangeMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
+        ChangeMember::of_change(
+            ChangeKind::State {
                 run: crate::recorded_calls::OtherRun::of(run),
                 after: crate::change_waits::ChangeAfter::NotGiven,
             },
@@ -1420,9 +1454,9 @@ impl ChangeOf {
     pub fn state_after<W: WorkflowRef>(
         run: &W,
         after: ChangeToken,
-    ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateAfterReason>> {
-        WaitMember::of_change(
-            WaitMemberKind::ChangeState {
+    ) -> ChangeMember<Result<Seen<WorkflowRunState>, ChangeOfStateAfterReason>> {
+        ChangeMember::of_change(
+            ChangeKind::State {
                 run: crate::recorded_calls::OtherRun::of(run),
                 after: crate::change_waits::ChangeAfter::of(&after),
             },
@@ -1433,9 +1467,9 @@ impl ChangeOf {
     pub fn published<R: RunRef, V: Value>(
         run: &R,
         value: PublishedValue<V>,
-    ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedReason>> {
-        WaitMember::of_change(
-            WaitMemberKind::ChangePublished {
+    ) -> ChangeMember<Result<Seen<V>, ChangeOfPublishedReason>> {
+        ChangeMember::of_change(
+            ChangeKind::Published {
                 run: crate::recorded_calls::OtherRun::of(run),
                 value_name: value.name(),
                 after: crate::change_waits::ChangeAfter::NotGiven,
@@ -1448,11 +1482,11 @@ impl ChangeOf {
         run: &R,
         value: PublishedValue<V>,
         after: ChangeToken,
-    ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedAfterReason>> {
+    ) -> ChangeMember<Result<Seen<V>, ChangeOfPublishedAfterReason>> {
         let target = crate::recorded_calls::OtherRun::of(run);
         let after = crate::change_waits::ChangeAfter::of(&after);
-        WaitMember::of_change(
-            WaitMemberKind::ChangePublished {
+        ChangeMember::of_change(
+            ChangeKind::Published {
                 run: target,
                 value_name: value.name(),
                 after,
@@ -1463,9 +1497,9 @@ impl ChangeOf {
     /// Waits for the reply to a signal whose reply type crosses the wire.
     pub fn reply<R: Value>(
         signaled: &Signaled<R>,
-    ) -> WaitMember<Result<ReplyAnswer<R>, ChangeOfReplyReason>> {
-        WaitMember::of_change(
-            WaitMemberKind::ChangeReply {
+    ) -> ChangeMember<Result<ReplyAnswer<R>, ChangeOfReplyReason>> {
+        ChangeMember::of_change(
+            ChangeKind::Reply {
                 receiver: crate::recorded_calls::OtherRun::workflow_of_id(
                     signaled.sent.receiver.workflow_run_id,
                 ),
@@ -1479,7 +1513,7 @@ impl ChangeOf {
 
 /// The answer of `ChangeOf::end` for a run of kind `R`.
 fn decode_change_end<R: RunRef>(
-    kind: &WaitMemberKind,
+    kind: &ChangeKind,
     answer: horsies_core::host::ChangeAnswer,
     codec: &dyn CoreValueCodec,
 ) -> Result<RunEndAnswer<R>, R::ChangeOfEndReason> {
@@ -1491,13 +1525,22 @@ fn decode_change_end<R: RunRef>(
     R::change_end_decode(kind, answer, codec).map(RunEndAnswer::Ended)
 }
 
-/// The members of a `wait_first`, `wait_all_until` or `wait_all_or_signal`: a tuple of 1 to 8 members.
-pub trait WaitFirstMembers:
-    Sealed + ops::WaitFirstMembersOps<FirstAnswer = Self::Answer, AllTupleAnswers = Self::AllAnswers>
-{
+/// The members of a `wait_first`: a tuple of 1 to 8 members of any kind.
+pub trait WaitFirstMembers: Sealed + ops::WaitFirstMembersOps<FirstAnswer = Self::Answer> {
     type Answer;
-    type AllAnswers;
 }
+
+/// The members of a `wait_all_until` or `wait_all_or_signal`: a tuple of 1 to 8 [`BoundedWaitMember`]s.
+pub trait BoundedWaitMembers:
+    Sealed + ops::BoundedWaitMembersOps<AllTupleAnswers = Self::Answers>
+{
+    type Answers;
+}
+
+/// The signals that end a `wait_all_or_signal` or `wait_all_list_or_signal` early: one [`SignalArrival`], or a tuple of
+/// 2 to 7. `Answer<M>` is the answer of the wait: `First` holds the answers `M` of all members, then one variant for
+/// each signal in order ([`FirstOf2`] to [`FirstOf8`]).
+pub trait EarlySignals: Sealed + ops::EarlySignalsOps {}
 
 /// One pending member of `wait_all` and `stop_steps`: a [`Pending`] step or a [`ChildPending`] child. Sealed: a
 /// program cannot add a pending kind.
@@ -1510,6 +1553,15 @@ pub trait WaitAllMember:
 /// `wait_all` answers their ends in order.
 pub trait WaitAllMembers: Sealed + ops::WaitAllMembersOps<TupleAnswers = Self::Answers> {
     type Answers;
+}
+
+/// The answer of a wait for one thing: the answer of the member (`wait`) or of all members (`wait_all_until`,
+/// `wait_all_list_until`), or the `until` bound.
+#[derive(Debug, PartialEq)]
+#[must_use = "a wait answers its member or the time bound"]
+pub enum BoundedWaitAnswer<A> {
+    Member(A),
+    TimeReached(TimeReached),
 }
 
 /// The answer of a `wait_first` of 1 member: the member that came first, in member order, or the `until`
@@ -1628,7 +1680,6 @@ macro_rules! first_of {
         impl<$($param: AnyWaitMember),+> Sealed for ($($param,)+) {}
         impl<$($param: AnyWaitMember),+> ops::WaitFirstMembersOps for ($($param,)+) {
             type FirstAnswer = $name<$($param::Answer),+>;
-            type AllTupleAnswers = ($($param::Answer,)+);
 
             fn to_wait_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall> {
                 Ok(vec![$(self.$idx.to_wait_member_wire(call)?,)+])
@@ -1652,6 +1703,13 @@ macro_rules! first_of {
                     ),
                 }
             }
+        }
+        impl<$($param: BoundedWaitMember),+> ops::BoundedWaitMembersOps for ($($param,)+) {
+            type AllTupleAnswers = ($($param::Answer,)+);
+
+            fn to_bounded_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall> {
+                ops::WaitFirstMembersOps::to_wait_wires(self, call)
+            }
 
             fn decode_wait_all_tuple(&self, answers: Vec<WaitAllMemberAnswer>, codec: &dyn CoreValueCodec) -> Self::AllTupleAnswers {
                 let mut answers = answers.into_iter();
@@ -1668,7 +1726,9 @@ macro_rules! first_of {
         }
         impl<$($param: AnyWaitMember),+> WaitFirstMembers for ($($param,)+) {
             type Answer = $name<$($param::Answer),+>;
-            type AllAnswers = ($($param::Answer,)+);
+        }
+        impl<$($param: BoundedWaitMember),+> BoundedWaitMembers for ($($param,)+) {
+            type Answers = ($($param::Answer,)+);
         }
         impl<$($param: WaitAllMember),+> ops::WaitAllMembersOps for ($($param,)+) {
             type TupleAnswers = ($($param::Answer,)+);
@@ -1709,6 +1769,108 @@ first_of!(FirstOf6 { 0 => First: A, 1 => Second: B, 2 => Third: C, 3 => Fourth: 
 first_of!(FirstOf7 { 0 => First: A, 1 => Second: B, 2 => Third: C, 3 => Fourth: D, 4 => Fifth: E, 5 => Sixth: F, 6 => Seventh: G });
 first_of!(FirstOf8 {
     0 => First: A, 1 => Second: B, 2 => Third: C, 3 => Fourth: D, 4 => Fifth: E, 5 => Sixth: F, 6 => Seventh: G, 7 => Eighth: H
+});
+
+/// What ended a wait for all members with early signals.
+enum EndOfWaitAll {
+    AllEnded(Vec<WaitAllMemberAnswer>),
+    /// The early signal at `member` came first.
+    Early {
+        member: usize,
+        arrived: Arrived,
+    },
+    TimeReached(TimeReached),
+}
+
+impl EndOfWaitAll {
+    fn of(answer: WaitAllAnswer) -> EndOfWaitAll {
+        match answer {
+            WaitAllAnswer::AllEnded { members } => EndOfWaitAll::AllEnded(members),
+            WaitAllAnswer::EarlySignal { member, signal } => EndOfWaitAll::Early {
+                member,
+                arrived: Arrived::Signal(signal),
+            },
+            WaitAllAnswer::EarlyEndRequest { member, requested } => EndOfWaitAll::Early {
+                member,
+                arrived: Arrived::EndRequest(requested),
+            },
+            WaitAllAnswer::TimeReached { reached_at } => {
+                EndOfWaitAll::TimeReached(TimeReached { reached_at })
+            }
+        }
+    }
+}
+
+const WAIT_WITH_EARLY_SIGNALS: &str = "wait_all_or_signal";
+
+fn early_signal_outside_the_wait(member: usize) -> ! {
+    crate::link::defect(
+        WAIT_WITH_EARLY_SIGNALS.to_owned(),
+        format!("the early signal {member} that came first is outside the signals of the wait"),
+    )
+}
+
+impl<S> ops::EarlySignalsOps for SignalArrival<S> {
+    type Answer<M> = FirstOf2<M, S>;
+
+    fn early_wires(&self, call: CallName) -> Result<Vec<SignalArrivalWire>, InvalidCall> {
+        Ok(vec![durable_calls::signal_arrival_wire_of(
+            call, &self.kind,
+        )?])
+    }
+
+    fn decode_early<M>(
+        &self,
+        answer: WaitAllAnswer,
+        all: impl FnOnce(Vec<WaitAllMemberAnswer>) -> M,
+    ) -> FirstOf2<M, S> {
+        match EndOfWaitAll::of(answer) {
+            EndOfWaitAll::AllEnded(members) => FirstOf2::First(all(members)),
+            EndOfWaitAll::TimeReached(reached) => FirstOf2::TimeReached(reached),
+            EndOfWaitAll::Early { member: 0, arrived } => {
+                FirstOf2::Second(self.read(WAIT_WITH_EARLY_SIGNALS, arrived))
+            }
+            EndOfWaitAll::Early { member, .. } => early_signal_outside_the_wait(member),
+        }
+    }
+}
+impl<S> EarlySignals for SignalArrival<S> {}
+
+macro_rules! early_signals {
+    ($name:ident { $($idx:tt => $variant:ident: $param:ident),+ }) => {
+        impl<$($param),+> ops::EarlySignalsOps for ($(SignalArrival<$param>,)+) {
+            type Answer<M> = $name<M, $($param),+>;
+
+            fn early_wires(&self, call: CallName) -> Result<Vec<SignalArrivalWire>, InvalidCall> {
+                Ok(vec![$(durable_calls::signal_arrival_wire_of(call, &self.$idx.kind)?,)+])
+            }
+
+            fn decode_early<M>(
+                &self,
+                answer: WaitAllAnswer,
+                all: impl FnOnce(Vec<WaitAllMemberAnswer>) -> M,
+            ) -> Self::Answer<M> {
+                match EndOfWaitAll::of(answer) {
+                    EndOfWaitAll::AllEnded(members) => $name::First(all(members)),
+                    EndOfWaitAll::TimeReached(reached) => $name::TimeReached(reached),
+                    $(EndOfWaitAll::Early { member: $idx, arrived } => {
+                        $name::$variant(self.$idx.read(WAIT_WITH_EARLY_SIGNALS, arrived))
+                    })+
+                    EndOfWaitAll::Early { member, .. } => early_signal_outside_the_wait(member),
+                }
+            }
+        }
+        impl<$($param),+> EarlySignals for ($(SignalArrival<$param>,)+) {}
+    };
+}
+
+early_signals!(FirstOf3 { 0 => Second: A, 1 => Third: B });
+early_signals!(FirstOf4 { 0 => Second: A, 1 => Third: B, 2 => Fourth: C });
+early_signals!(FirstOf5 { 0 => Second: A, 1 => Third: B, 2 => Fourth: C, 3 => Fifth: D });
+early_signals!(FirstOf6 { 0 => Second: A, 1 => Third: B, 2 => Fourth: C, 3 => Fifth: D, 4 => Sixth: E });
+early_signals!(FirstOf7 { 0 => Second: A, 1 => Third: B, 2 => Fourth: C, 3 => Fifth: D, 4 => Sixth: E, 5 => Seventh: F });
+early_signals!(FirstOf8 {
+    0 => Second: A, 1 => Third: B, 2 => Fourth: C, 3 => Fifth: D, 4 => Sixth: E, 5 => Seventh: F, 6 => Eighth: G
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2245,6 +2407,35 @@ impl WorkflowContext {
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         crate::recorded_calls::reply(&self.inner, received, value).await;
     }
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
+    pub async fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        let wire = member
+            .to_wait_member_wire(CallName::Wait)
+            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+        let answer = durable_calls::run_wait_first(
+            &self.inner,
+            vec![wire],
+            crate::sealed::BoundSource::to_bound(&until),
+            OtherMembers::LetRun,
+        )
+        .await;
+        let codec = self.inner.codec.as_ref();
+        self.inner.reading(|| match answer {
+            WaitFirstAnswer::TimeReached { reached_at } => {
+                BoundedWaitAnswer::TimeReached(TimeReached { reached_at })
+            }
+            came @ (WaitFirstAnswer::StepEnded { .. }
+            | WaitFirstAnswer::SignalReceived { .. }
+            | WaitFirstAnswer::EndRequested { .. }
+            | WaitFirstAnswer::Changed { .. }) => {
+                BoundedWaitAnswer::Member(member.decode_first(came, codec))
+            }
+        })
+    }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
     /// on: `wait_first_and_stop_others` stops them.
     pub async fn wait_first<M: WaitFirstMembers>(
@@ -2302,59 +2493,45 @@ impl WorkflowContext {
         })
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
-    pub async fn wait_all_until<M: WaitFirstMembers>(
+    pub async fn wait_all_until<M: BoundedWaitMembers>(
         &self,
         members: M,
         until: impl TimeBound,
-    ) -> FirstOf1<M::AllAnswers> {
+    ) -> BoundedWaitAnswer<M::Answers> {
         let wires = members
-            .to_wait_wires(CallName::Wait)
+            .to_bounded_wires(CallName::Wait)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
         let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await;
         let codec = self.inner.codec.as_ref();
-        self.inner.reading(|| match answer {
-            WaitAllAnswer::AllEnded { members: answers } => {
-                FirstOf1::First(members.decode_wait_all_tuple(answers, codec))
-            }
-            WaitAllAnswer::TimeReached { reached_at } => {
-                FirstOf1::TimeReached(TimeReached { reached_at })
-            }
-            other @ (WaitAllAnswer::EarlySignal { .. } | WaitAllAnswer::EarlyEndRequest { .. }) => {
-                crate::link::defect(
-                    "wait_all_until".to_owned(),
-                    format!("wait_all_until got the answer {other:?}"),
-                )
-            }
+        self.inner.reading(|| {
+            bounded_answer("wait_all_until", answer, |answers| {
+                members.decode_wait_all_tuple(answers, codec)
+            })
         })
     }
-    /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
-    /// passes.
-    pub async fn wait_all_or_signal<M: WaitFirstMembers, S: 'static>(
+    /// Waits for every member (1 to 8), or stops early when a signal of `early` (such as `EndRequest::arrival()`) comes
+    /// or `until` passes. `early` is one arrival, or a tuple of 2 to 7.
+    pub async fn wait_all_or_signal<M: BoundedWaitMembers, E: EarlySignals>(
         &self,
         members: M,
-        early: WaitMember<S>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<M::AllAnswers, S> {
+    ) -> E::Answer<M::Answers> {
         let wires = members
-            .to_wait_wires(CallName::Wait)
+            .to_bounded_wires(CallName::Wait)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
-        let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
+        let early_wires = early
+            .early_wires(CallName::Wait)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
         let answer =
-            durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await;
+            durable_calls::run_wait_all(&self.inner, wires, early_wires, Some(bound)).await;
         let codec = self.inner.codec.as_ref();
-        self.inner.reading(|| match answer {
-            WaitAllAnswer::AllEnded { members: answers } => {
-                FirstOf2::First(members.decode_wait_all_tuple(answers, codec))
-            }
-            other @ (WaitAllAnswer::EarlySignal { .. }
-            | WaitAllAnswer::EarlyEndRequest { .. }
-            | WaitAllAnswer::TimeReached { .. }) => match early.decode_early(other) {
-                Ok(early_answer) => FirstOf2::Second(early_answer),
-                Err(reached) => FirstOf2::TimeReached(reached),
-            },
+        self.inner.reading(|| {
+            early.decode_early(answer, |answers| {
+                members.decode_wait_all_tuple(answers, codec)
+            })
         })
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
@@ -2366,7 +2543,12 @@ impl WorkflowContext {
             .collect();
         let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await;
         self.inner.reading(|| match answer {
-            WaitAllAnswer::AllEnded { members } => decode_pending_list(&pending, members),
+            WaitAllAnswer::AllEnded { members } => answers_of_list(
+                "wait_all_list",
+                &pending,
+                members,
+                ops::WaitAllPendingOps::decode_pending_item,
+            ),
             other @ (WaitAllAnswer::EarlySignal { .. }
             | WaitAllAnswer::EarlyEndRequest { .. }
             | WaitAllAnswer::TimeReached { .. }) => crate::link::defect(
@@ -2375,59 +2557,49 @@ impl WorkflowContext {
             ),
         })
     }
-    /// As `wait_all_list`, bounded by `until`.
-    pub async fn wait_all_list_until<P: WaitAllMember>(
+    /// Waits for every member of a list of one type (1 to 10,000), or stops at `until`.
+    pub async fn wait_all_list_until<M: BoundedWaitMember>(
         &self,
-        pending: Vec<P>,
+        members: Vec<M>,
         until: impl TimeBound,
-    ) -> FirstOf1<Vec<P::Answer>> {
-        let wires = pending
-            .iter()
-            .map(ops::WaitAllPendingOps::pending_wire)
-            .collect();
+    ) -> BoundedWaitAnswer<Vec<M::Answer>> {
+        let wires = member_wires(&members);
         let bound = crate::sealed::BoundSource::to_bound(&until);
         let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await;
-        self.inner.reading(|| match answer {
-            WaitAllAnswer::AllEnded { members } => {
-                FirstOf1::First(decode_pending_list(&pending, members))
-            }
-            WaitAllAnswer::TimeReached { reached_at } => {
-                FirstOf1::TimeReached(TimeReached { reached_at })
-            }
-            other @ (WaitAllAnswer::EarlySignal { .. } | WaitAllAnswer::EarlyEndRequest { .. }) => {
-                crate::link::defect(
-                    "wait_all_list_until".to_owned(),
-                    format!("wait_all_list_until got the answer {other:?}"),
-                )
-            }
+        let codec = self.inner.codec.as_ref();
+        self.inner.reading(|| {
+            let wait = "wait_all_list_until";
+            bounded_answer(wait, answer, |answers| {
+                answers_of_list(wait, &members, answers, |member, answer| {
+                    member.decode_all_item(answer, codec)
+                })
+            })
         })
     }
-    /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub async fn wait_all_list_or_signal<P: WaitAllMember, S: 'static>(
+    /// As `wait_all_list_until`, stopping early when a signal of `early` comes: one arrival, or a tuple of 2 to 7.
+    pub async fn wait_all_list_or_signal<M: BoundedWaitMember, E: EarlySignals>(
         &self,
-        pending: Vec<P>,
-        early: WaitMember<S>,
+        members: Vec<M>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<P::Answer>, S> {
-        let wires = pending
-            .iter()
-            .map(ops::WaitAllPendingOps::pending_wire)
-            .collect();
-        let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
+    ) -> E::Answer<Vec<M::Answer>> {
+        let wires = member_wires(&members);
+        let early_wires = early
+            .early_wires(CallName::Wait)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
         let answer =
-            durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await;
-        self.inner.reading(|| match answer {
-            WaitAllAnswer::AllEnded { members } => {
-                FirstOf2::First(decode_pending_list(&pending, members))
-            }
-            other @ (WaitAllAnswer::EarlySignal { .. }
-            | WaitAllAnswer::EarlyEndRequest { .. }
-            | WaitAllAnswer::TimeReached { .. }) => match early.decode_early(other) {
-                Ok(early_answer) => FirstOf2::Second(early_answer),
-                Err(reached) => FirstOf2::TimeReached(reached),
-            },
+            durable_calls::run_wait_all(&self.inner, wires, early_wires, Some(bound)).await;
+        let codec = self.inner.codec.as_ref();
+        self.inner.reading(|| {
+            early.decode_early(answer, |answers| {
+                answers_of_list(
+                    "wait_all_list_or_signal",
+                    &members,
+                    answers,
+                    |member, answer| member.decode_all_item(answer, codec),
+                )
+            })
         })
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
@@ -2607,11 +2779,7 @@ impl WorkflowContext {
         until: Bound,
         others: OtherMembers,
     ) -> FirstOfList<M::Answer> {
-        let wires = members
-            .iter()
-            .map(|member| member.to_wait_member_wire(CallName::Wait))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+        let wires = member_wires(&members);
         let answer = durable_calls::run_wait_first(&self.inner, wires, until, others).await;
         let codec = self.inner.codec.as_ref();
         self.inner
@@ -3029,12 +3197,12 @@ mod first_of_tests {
     }
 
     fn members() -> (
-        WaitMember<SignalReceived<u32, ()>>,
-        WaitMember<SignalReceived<String, ()>>,
+        SignalArrival<SignalReceived<u32, ()>>,
+        SignalArrival<SignalReceived<String, ()>>,
     ) {
         (
-            WaitMember::of_signal("count", None),
-            WaitMember::of_signal("text", None),
+            SignalArrival::of_signal("count", None),
+            SignalArrival::of_signal("text", None),
         )
     }
 
@@ -3089,8 +3257,8 @@ mod first_of_tests {
     #[test]
     fn a_list_wait_names_the_member_by_its_index() {
         let members = vec![
-            WaitMember::<SignalReceived<u32, ()>>::of_signal("first", None),
-            WaitMember::<SignalReceived<u32, ()>>::of_signal("second", None),
+            SignalArrival::<SignalReceived<u32, ()>>::of_signal("first", None),
+            SignalArrival::<SignalReceived<u32, ()>>::of_signal("second", None),
         ];
         match decode_wait_first_list(
             &members,

@@ -1800,6 +1800,15 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::reply", self.inner.reply(received, value));
     }
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
+    pub fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        self.runtime
+            .run("WorkflowContext::wait", self.inner.wait(member, until))
+    }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
     /// on: `wait_first_and_stop_others` stops them.
     pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
@@ -1851,24 +1860,24 @@ impl WorkflowContext {
             .run("WorkflowContext::wait_all", self.inner.wait_all(pending))
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
-    pub fn wait_all_until<M: WaitFirstMembers>(
+    pub fn wait_all_until<M: BoundedWaitMembers>(
         &self,
         members: M,
         until: impl TimeBound,
-    ) -> FirstOf1<M::AllAnswers> {
+    ) -> BoundedWaitAnswer<M::Answers> {
         self.runtime.run(
             "WorkflowContext::wait_all_until",
             self.inner.wait_all_until(members, until),
         )
     }
-    /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
-    /// passes.
-    pub fn wait_all_or_signal<M: WaitFirstMembers, S: 'static>(
+    /// Waits for every member (1 to 8), or stops early when a signal of `early` (such as `EndRequest::arrival()`) comes
+    /// or `until` passes. `early` is one arrival, or a tuple of 2 to 7.
+    pub fn wait_all_or_signal<M: BoundedWaitMembers, E: EarlySignals>(
         &self,
         members: M,
-        early: WaitMember<S>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<M::AllAnswers, S> {
+    ) -> E::Answer<M::Answers> {
         self.runtime.run(
             "WorkflowContext::wait_all_or_signal",
             self.inner.wait_all_or_signal(members, early, until),
@@ -1882,27 +1891,27 @@ impl WorkflowContext {
             self.inner.wait_all_list(pending),
         )
     }
-    /// As `wait_all_list`, bounded by `until`.
-    pub fn wait_all_list_until<P: WaitAllMember>(
+    /// Waits for every member of a list of one type (1 to 10,000), or stops at `until`.
+    pub fn wait_all_list_until<M: BoundedWaitMember>(
         &self,
-        pending: Vec<P>,
+        members: Vec<M>,
         until: impl TimeBound,
-    ) -> FirstOf1<Vec<P::Answer>> {
+    ) -> BoundedWaitAnswer<Vec<M::Answer>> {
         self.runtime.run(
             "WorkflowContext::wait_all_list_until",
-            self.inner.wait_all_list_until(pending, until),
+            self.inner.wait_all_list_until(members, until),
         )
     }
-    /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub fn wait_all_list_or_signal<P: WaitAllMember, S: 'static>(
+    /// As `wait_all_list_until`, stopping early when a signal of `early` comes: one arrival, or a tuple of 2 to 7.
+    pub fn wait_all_list_or_signal<M: BoundedWaitMember, E: EarlySignals>(
         &self,
-        pending: Vec<P>,
-        early: WaitMember<S>,
+        members: Vec<M>,
+        early: E,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<P::Answer>, S> {
+    ) -> E::Answer<Vec<M::Answer>> {
         self.runtime.run(
             "WorkflowContext::wait_all_list_or_signal",
-            self.inner.wait_all_list_or_signal(pending, early, until),
+            self.inner.wait_all_list_or_signal(members, early, until),
         )
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended

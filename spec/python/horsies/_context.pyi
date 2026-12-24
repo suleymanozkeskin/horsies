@@ -301,6 +301,9 @@ class AsyncWorkflowContext:
         over the registered limit it quarantines the run."""
     async def reply[R](self, received: SignalReceived[Signal[R]], value: R) -> None:
         """Replies to a received signal. A second reply to one signal is a defect (`HorsiesDefect`)."""
+    async def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime) -> A | TimeReached:
+        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. It stops no
+        work. For more than one member: `wait_first` or `wait_all`."""
     # Variadic waits take 1 to 8 members (one overload per arity). A wait_first answer names its member by position.
     @overload
     async def wait_first[A](
@@ -429,11 +432,9 @@ class AsyncWorkflowContext:
         on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
     @overload
-    async def wait_all_list[A, S = Never](
-        self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: None = None,
-    ) -> tuple[A, ...] | S:
-        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
+    async def wait_all_list[A](self, pending: Sequence[Pending[A]], *, until: None = None) -> tuple[A, ...]:
+        """Waits for every member of one list (1 to 10,000). `on_signal`, which wakes the wait early, and a `ChangeOf`
+        member need `until`."""
     @overload
     async def wait_all_list[A, S = Never](
         self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None = None,

@@ -30,7 +30,6 @@ from horsies import (
     Definitions,
     Err,
     Execution,
-    First,
     NotCompleted,
     Ok,
     PublishedValue,
@@ -115,8 +114,8 @@ async def checkout(ctx: AsyncWorkflowContext, input: CheckoutInput) -> WorkflowR
         return Err(OutOfStock(sku=input.sku))
 
     await ctx.publish(STAGE, "waiting for approval")
-    match await ctx.wait_first(Approved.arrival(match_key=input.order_id), until=timedelta(minutes=10)):
-        case First(SignalReceived(payload=Approved(by=approver))):
+    match await ctx.wait(Approved.arrival(match_key=input.order_id), until=timedelta(minutes=10)):
+        case SignalReceived(payload=Approved(by=approver)):
             pass
         case TimeReached():
             return Err(NotApproved(order_id=input.order_id))
@@ -345,6 +344,7 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `state(run)`, `published(run, value)` | Reads, recorded. List the definition of the other run in `waits_on`. |
 | `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect: it writes nothing and quarantines the run. |
+| `wait(member, until=)` | Waits for one member (a signal, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TimeReached`. |
 | `wait_first(m1, ..., until=, others=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `waits_on`. |
 | `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. `until` is needed with `on_signal` and with a `ChangeOf` member. Without `until` every member is a `Pending`, and the answer is the tuple of their ends: no `TimeReached` can come. |
 | `stop_steps(*pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |

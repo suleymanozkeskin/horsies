@@ -164,7 +164,9 @@ The scan reads the written call paths. It does not follow an alias or a helper f
 ```rust
 use std::time::Duration;
 
-use horsies::{DurableFunction, DurableFunctionSpec, FirstOf1, RunStop, Signal, WorkflowContext};
+use horsies::{
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, RunStop, Signal, WorkflowContext,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Approval {
@@ -197,11 +199,11 @@ impl DurableFunction for OrderFlow {
 
     async fn run(ctx: WorkflowContext, input: Basket) -> Result<i64, RunStop<Rejected>> {
         let total = ctx.run_child(BasketTotals::call(input)).await?;
-        match ctx.wait_first((APPROVAL.arrival(),), Duration::from_secs(4 * 3_600)).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(APPROVAL.arrival(), Duration::from_secs(4 * 3_600)).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, format!("approved by {}", received.payload.by)).await;
             }
-            FirstOf1::TimeReached(_) => return Err(Rejected::NoApproval { hours: 4 }.into()),
+            BoundedWaitAnswer::TimeReached(_) => return Err(Rejected::NoApproval { hours: 4 }.into()),
         }
         ctx.sleep(Duration::from_secs(600)).await;
         Ok(total)
@@ -236,6 +238,7 @@ Rules of a durable function:
 | `ctx.run_database_step(DbTask::call(input)).await` | Run a `DatabaseStepTask` inside the step transaction (see the example below). Its writes commit once, together with the record of the step. A shared group with `database_step_connections(0)` runs none; with no setting the group has the connections that it needs. |
 | `ctx.run_child(call).await` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`. |
+| `ctx.wait(member, until).await` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`. |
 | `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `ctx.wait_first_and_stop_others((m1, ..), until).await`, `wait_first_list_and_stop_others(vec, until)` | As `wait_first`, and the open steps and children that did not come first are stopped. The answer comes when they have ended. |
 | `ctx.wait_first_list(vec, until).await` | The first of a vector of members of one type, or `until`. The answer is `FirstOfList`. |
@@ -296,8 +299,8 @@ impl DurableFunction for ParallelSizes {
         let first = ctx.start_step(Double::call(Item { sku: input.left })).await;
         let second = ctx.start_step(Double::call(Item { sku: input.right })).await;
         match ctx.wait_all_until((first, second), Duration::from_secs(300)).await {
-            FirstOf1::TimeReached(_) => Err(Rejected::TooSlow { minutes: 5 }.into()),
-            FirstOf1::First((left, right)) => Ok(left? + right?),
+            BoundedWaitAnswer::TimeReached(_) => Err(Rejected::TooSlow { minutes: 5 }.into()),
+            BoundedWaitAnswer::Member((left, right)) => Ok(left? + right?),
         }
     }
 }

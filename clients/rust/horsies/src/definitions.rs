@@ -21,7 +21,7 @@ use crate::client::{CallerTransaction, Cluster};
 use crate::code_sets::*;
 use crate::context::{
     Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
-    SignalReceived, WaitMember, WorkflowContext,
+    SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
 use crate::outcomes::{MaybeSent, MaybeStarted};
@@ -920,15 +920,15 @@ impl<P, R> Signal<P, R, MatchKeyRequired> {
 
 impl<P: Value, R: 'static> Signal<P, R> {
     /// A wait member: the next signal of this name.
-    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
-        WaitMember::of_signal(self.name, None)
+    pub fn arrival(&self) -> SignalArrival<SignalReceived<P, R>> {
+        SignalArrival::of_signal(self.name, None)
     }
 }
 
 impl<P: Value, R: 'static> Signal<P, R, MatchKeyRequired> {
     /// A wait member: the next signal of this name with this match key.
-    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
-        WaitMember::of_signal(self.name, Some(match_key.to_owned()))
+    pub fn arrival_matching(&self, match_key: &str) -> SignalArrival<SignalReceived<P, R>> {
+        SignalArrival::of_signal(self.name, Some(match_key.to_owned()))
     }
 }
 
@@ -989,8 +989,8 @@ impl<P, R> SignalCall<P, R, RepairByRepeat> {
 pub struct EndRequest;
 
 impl EndRequest {
-    pub fn arrival() -> WaitMember<EndRequested> {
-        WaitMember::of_end_request()
+    pub fn arrival() -> SignalArrival<EndRequested> {
+        SignalArrival::of_end_request()
     }
 }
 
@@ -3862,18 +3862,18 @@ mod tests {
         let any = PAID.arrival();
         assert!(matches!(
             any.kind,
-            crate::context::WaitMemberKind::Signal {
+            crate::context::SignalKind::Signal {
                 name: "paid",
                 match_key: None
             }
         ));
         let keyed = PAID_OF_ORDER.arrival_matching("order-7");
         assert!(
-            matches!(keyed.kind, crate::context::WaitMemberKind::Signal { name: "paid", match_key: Some(ref key) } if key == "order-7")
+            matches!(keyed.kind, crate::context::SignalKind::Signal { name: "paid", match_key: Some(ref key) } if key == "order-7")
         );
         assert!(matches!(
             EndRequest::arrival().kind,
-            crate::context::WaitMemberKind::EndRequest
+            crate::context::SignalKind::EndRequest
         ));
     }
 
