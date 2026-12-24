@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use super::debug_tree::Tree;
 
 /// Variants of an enum whose name does not repeat the name of the enum, with the kind of the record.
-const SHORT_NAMES: [(&str, &str); 9] = [
+const SHORT_NAMES: [(&str, &str); 12] = [
     ("ATTEMPT_CANCELLED", "CANCELLED"),
     ("ATTEMPT_COMPLETED", "COMPLETED"),
     ("ATTEMPT_ENDED", "ENDED"),
@@ -20,7 +20,11 @@ const SHORT_NAMES: [(&str, &str); 9] = [
     ("ATTEMPT_FAILED", "FAILED"),
     ("ATTEMPT_OPEN", "OPEN"),
     ("FIRED_RUN", "FIRED"),
+    // The payload of a signal has a type of its own in Python.
+    ("SAMPLE_QUESTION", "NUMBERED"),
+    ("SAMPLE_SIGNAL", "NUMBERED"),
     ("SIGNAL_AWAITING_REPLY", "SIGNALED"),
+    ("SIGNAL_SENT", "SIGNALED"),
     ("WORKER_WITHOUT_SNAPSHOT", "WITHOUT_SNAPSHOT"),
 ];
 
@@ -37,12 +41,27 @@ const OWN_DETAILS: [&str; 8] = [
 ];
 
 /// The kinds whose other members are not public in this client, with the members that it has.
-const PUBLIC_MEMBERS: [(&str, &[&str]); 3] = [
+const PUBLIC_MEMBERS: [(&str, &[&str]); 5] = [
     // The target of a subject is a method in Python.
     ("REASON_SUBJECT", &["call"]),
+    ("PENDING", &[]),
     ("SIGNAL_AWAITING_REPLY", &["run", "delivery", "buffered"]),
+    ("SIGNAL_RECEIVED", &["payload", "match_key", "sent_at"]),
     ("SIGNAL_SENT", &["run", "delivery", "buffered"]),
 ];
+
+/// The outcomes of Python that hold a reason. A call with one other outcome answers a `Result` here, so its error is the
+/// reason itself.
+const HOLDERS_OF_A_REASON: [&str; 5] = [
+    "NOT_APPLIED",
+    "NOT_SENT",
+    "NOT_SIGNALED",
+    "NOT_SIGNALED_OR_STARTED",
+    "NOT_STARTED",
+];
+
+/// The places of a wait member, with their variants.
+const PLACES: [(&str, &str); 3] = [("FIRST", "First"), ("SECOND", "Second"), ("THIRD", "Third")];
 
 /// Members that only name the variant of the object in Python. Here the variant itself says it.
 const MEMBERS_OF_THE_VARIANT: [(&str, &str, &str); 3] = [
@@ -81,8 +100,11 @@ fn inner(tree: &Tree) -> Option<&Tree> {
     }
 }
 
-/// `None`, a run with no key, or the mark of a type, which holds no fact.
+/// `None`, `()`, a run with no key, or the mark of a type, which holds no fact.
 fn is_absent(tree: &Tree) -> bool {
+    if matches!(tree, Tree::Tuple(name, parts) if name.is_empty() && parts.is_empty()) {
+        return true;
+    }
     matches!(tree, Tree::Token(name) if ["None", "PhantomData", "NotKeyed"].contains(&name.as_str()))
 }
 
@@ -263,7 +285,13 @@ fn in_another_form(
             None => vec![format!("{at}: the {kind} is {found:?}")],
         })
     };
+    if let Some((_, place)) = PLACES.iter().find(|(of, _)| *of == kind) {
+        return member("value", inside(found, &[*place]));
+    }
     match kind {
+        _ if HOLDERS_OF_A_REASON.contains(&kind) && !part_of_kind(kind, found).1 => {
+            member("reason", inside(found, &["Err"]))
+        }
         // A read answers a `Result`.
         "FOUND" => member("value", inside(found, &["Ok"])),
         "NOT_READ" => member(
@@ -271,7 +299,9 @@ fn in_another_form(
             inside(found, &["Err", "NotRead"]).or_else(|| inside(found, &["Err"])),
         ),
         "NOT_COMPLETED" => {
-            let ended = inside(found, &["Some"]).unwrap_or(found);
+            let ended = inside(found, &["Some"])
+                .or_else(|| inside(found, &["Ok", "Ended"]))
+                .unwrap_or(found);
             let reason = match inside(ended, &["Err", "NotCompleted"]) {
                 Some(Tree::Record(_, members)) => members.iter().find(|(name, _)| name == "reason"),
                 _ => None,
@@ -281,6 +311,28 @@ fn in_another_form(
         // The outcome of a step in its state is an `Option` of a `Result`.
         "COMPLETED" if name_of(found) == Some("Some") => {
             member("value", inside(found, &["Some", "Ok"]))
+        }
+        // A step answers a `Result`. The end of a watched run stands inside the `Result` of the watch.
+        "COMPLETED" | "OK" if name_of(found) == Some("Ok") => member(
+            "value",
+            inside(found, &["Ok", "Ended", "Ok"]).or_else(|| inside(found, &["Ok"])),
+        ),
+        // The `Debug` text of a started child has no run: the test gives the run itself.
+        "CHILD_PENDING" => member("run", Some(found)),
+        // The kind of a name is a member here.
+        "TASK" | "WORKFLOW" if name_of(found) == Some("NamedTarget") => {
+            let Tree::Record(_, members) = found else {
+                return None;
+            };
+            let part = |name: &str| {
+                members
+                    .iter()
+                    .find(|(of, _)| of == name)
+                    .map(|(_, part)| part)
+            };
+            let mut differences = member("name", part("name"))?;
+            differences.extend(member("kind", part("kind"))?);
+            Some(differences)
         }
         "SUBJECT_NOT_ENDED" if is_absent(found) => Some(Vec::new()),
         "VALUE_ERASED" if name_of(found) == Some("Erased") => Some(Vec::new()),
@@ -332,6 +384,38 @@ fn differences_of_object(recorded: &Map<String, Value>, found: &Tree, at: &str) 
     differences
 }
 
+/// `recorded` with no `detail`: the core gives a durable body no text, and each client writes its own.
+pub(super) fn without_details(recorded: &Value) -> Value {
+    match recorded {
+        Value::Object(members) => members
+            .iter()
+            .filter(|(name, _)| *name != "detail")
+            .map(|(name, member)| (name.clone(), without_details(member)))
+            .collect::<Map<_, _>>()
+            .into(),
+        Value::Array(items) => items.iter().map(without_details).collect(),
+        leaf => leaf.clone(),
+    }
+}
+
+/// `found` with no `detail`, as [`without_details`].
+pub(super) fn tree_without_details(found: Tree) -> Tree {
+    let each = |parts: Vec<Tree>| parts.into_iter().map(tree_without_details).collect();
+    match found {
+        Tree::Record(name, members) => Tree::Record(
+            name,
+            members
+                .into_iter()
+                .filter(|(name, _)| name != "detail")
+                .map(|(name, member)| (name, tree_without_details(member)))
+                .collect(),
+        ),
+        Tree::Tuple(name, parts) => Tree::Tuple(name, each(parts)),
+        Tree::List(parts) => Tree::List(each(parts)),
+        leaf @ (Tree::Map(_) | Tree::Text(_) | Tree::Token(_)) => leaf,
+    }
+}
+
 /// The differences between the recorded outcome and `found`, each with the path of its member. Empty: the same outcome.
 pub(super) fn differences_between(recorded: &Value, found: &Tree, at: &str) -> Vec<String> {
     match recorded {
@@ -347,7 +431,8 @@ pub(super) fn differences_between(recorded: &Value, found: &Tree, at: &str) -> V
                 return differences;
             }
             let mut list = found;
-            while let Some(part) = inner(list) {
+            // A tuple with one part is a list with one item, and no wrapper.
+            while let Some(part) = inner(list).filter(|_| name_of(list) != Some("")) {
                 list = part;
             }
             match list {
@@ -385,6 +470,60 @@ mod tests {
         let recorded = json!({"kind": "SENT", "already_sent": false, "run": {"kind": "TASK_RUN_REF", "id": "x"}, "end": null});
         let found = r#"Ok(Sent(Sent { already_sent: false, run: TaskRunRef(x), end: None }))"#;
         assert_eq!(differences(&recorded, found), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_answer_of_a_durable_body_is_the_recorded_object_in_its_own_form() {
+        let same = [
+            (
+                json!({"kind": "NOT_SENT", "reason": {"kind": "RUN_LIMIT_FULL", "limit": "x"}}),
+                r#"Err(RunLimitFull(RunLimitFull { limit: "x" }))"#,
+            ),
+            (
+                json!({"kind": "SECOND", "value": {"kind": "COMPLETED", "value": 1}}),
+                "Second(Ok(Ended(Ok(1))))",
+            ),
+            (
+                json!([{"kind": "COMPLETED", "value": 1}]),
+                "First((Ok(1),))",
+            ),
+            (
+                json!({"kind": "WORKFLOW", "name": "x"}),
+                r#"NamedTarget { kind: Workflow, name: "x" }"#,
+            ),
+            (json!(null), "()"),
+        ];
+        for (recorded, found) in same {
+            assert_eq!(
+                differences(&recorded, found),
+                Vec::<String>::new(),
+                "{found}"
+            );
+        }
+        assert_eq!(
+            differences(
+                &json!({"kind": "WORKFLOW", "name": "x"}),
+                r#"NamedTarget { kind: Task, name: "x" }"#
+            ),
+            [r#"outcome.kind: "WORKFLOW" is Token("Task")"#]
+        );
+        assert_eq!(
+            differences(&json!({"kind": "FIRST", "value": 1}), "Second(1)"),
+            [r#"outcome.value: the FIRST is Tuple("Second", [Token("1")])"#]
+        );
+    }
+
+    #[test]
+    fn a_detail_goes_away_at_every_depth() {
+        let recorded = json!({"kind": "A", "detail": "x", "parts": [{"detail": "y", "n": 1}]});
+        assert_eq!(
+            without_details(&recorded),
+            json!({"kind": "A", "parts": [{"n": 1}]})
+        );
+        let found = tree_without_details(tree_of(
+            r#"Err(A { detail: "z", parts: [B { detail: "z", n: 1 }] })"#,
+        ));
+        assert_eq!(found, tree_of("Err(A { parts: [B { n: 1 }] })"));
     }
 
     #[test]
