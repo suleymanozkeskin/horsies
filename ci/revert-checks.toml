@@ -16,6 +16,28 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-new-leaf-keeps-no-range-check"
+file = "core/src/core/history/partitions/manager.rs"
+find = '''        run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
+        Ok(true)
+'''
+replace = '''        Ok(true)
+'''
+command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::a_new_leaf_takes_four_ddl_statements_and_keeps_no_check --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-feed-leaf-keeps-no-range-check"
+file = "core/baseline/0001_schema.sql"
+find = '''    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', v_name, v_name || '_range');
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::a_new_feed_leaf_keeps_no_check_and_refuses_a_position_outside_its_range --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "contract-protocol-holds-the-gap-notice"
 file = "tools/contract-check/src/lib.rs"
 find = '''        .chain(gap_notice)

@@ -3322,8 +3322,10 @@ END $$;
 
 -- the partition manager's feed pass makes one leaf per call (the caller commits each leaf in its own transaction)
 -- until FEED_LEAVES_AHEAD whole empty leaves lie above the counter. Each leaf is a plain table with its range CHECK,
--- then attached (SHARE UPDATE EXCLUSIVE on the parent: the sequencer's ROW EXCLUSIVE does not wait). Returns the
--- lower position of the leaf it made, or NULL when enough leaves exist.
+-- then attached (SHARE UPDATE EXCLUSIVE on the parent: the sequencer's ROW EXCLUSIVE does not wait). The CHECK lets
+-- the attach skip its scan; it is dropped after the attach, because the partition bound then holds the range, and a
+-- statement that writes the leaf reads the stored text of each of its CHECKs. Returns the lower position of the leaf
+-- it made, or NULL when enough leaves exist.
 CREATE FUNCTION horsies_feed_make_leaf(p_leaf_positions bigint, p_leaves_ahead integer) RETURNS bigint
     LANGUAGE plpgsql VOLATILE STRICT
     SET search_path = horsies, pg_temp
@@ -3346,6 +3348,7 @@ BEGIN
                    v_name, v_name || '_range', v_top, v_top + p_leaf_positions);
     EXECUTE format('ALTER TABLE horsies_feed_events ATTACH PARTITION %I FOR VALUES FROM (%s) TO (%s)',
                    v_name, v_top, v_top + p_leaf_positions);
+    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', v_name, v_name || '_range');
     INSERT INTO horsies_feed_leaves (lower_position, upper_position, dropped_at, state)
     VALUES (v_top, v_top + p_leaf_positions, NULL, 1);
     RETURN v_top;
