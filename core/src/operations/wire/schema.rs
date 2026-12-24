@@ -103,19 +103,19 @@ impl OperationSchema {
     }
 }
 
-/// Reads a request from its wire form and writes it again: the pair of a
-/// reader and a writer that are inverse give the same members and the same
-/// value bytes back.
-pub type RequestRewrite = fn(&Value, &[u8]) -> Result<(Value, Vec<u8>), ReadFailure>;
+/// Reads a request or an answer from its wire form and writes it again: the
+/// pair of a reader and a writer that are inverse give the same members and the
+/// same value bytes back.
+pub type Rewrite = fn(&Value, &[u8]) -> Result<(Value, Vec<u8>), ReadFailure>;
 
-/// The rewrite of the request type `R`.
+/// The rewrite of the type `R`, a request or an answer.
 ///
-/// Errors: the failure of the read of `args` with the value bytes `values`.
-pub fn rewrite_request<R: ReadWire + WriteWire>(
-    args: &Value,
+/// Errors: the failure of the read of `wire` with the value bytes `values`.
+pub fn rewrite<R: ReadWire + WriteWire>(
+    wire: &Value,
     values: &[u8],
 ) -> Result<(Value, Vec<u8>), ReadFailure> {
-    let value = R::read(&Reader::root(args, ValueArea::new(values)))?;
+    let value = R::read(&Reader::root(wire, ValueArea::new(values)))?;
     let mut out = WireOut::new();
     let written = value.write(&mut out);
     Ok((written, out.into_values()))

@@ -62,7 +62,7 @@ use crate::worker::scheduler::calculator::{
     canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
     STORED_PATTERN_MAX_BYTES,
 };
-use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request, wire_union_rw};
+use crate::{wire_answer_rw, wire_choice, wire_request, wire_union_rw};
 
 /// The largest count of missed fire times that a fire skipped.
 const SKIPPED_MAXIMUM: i64 = u32::MAX as i64;
@@ -424,12 +424,12 @@ wire_answer_rw!(ScheduleFired {
     effect,
 });
 
-wire_answer!(ScheduleStateRead {
+wire_answer_rw!(ScheduleStateRead {
     state: ScheduleFiringState = |answer| answer.firing,
     owner: ScheduleOwner = |answer| answer.owner,
     target: Text<DEFINITION_NAME_MAX_BYTES> = |answer| Text(answer.target.clone()),
     next_fire_at: Option<DateTime<Utc>> = |answer| answer.next_fire_at,
-});
+} reads ScheduleStateRead { firing: state, owner, target: target.0, next_fire_at });
 
 static RETENTION_CLASS_OF: TypedStatement = TypedStatement::new(
     "wire_schedule_retention_class",
