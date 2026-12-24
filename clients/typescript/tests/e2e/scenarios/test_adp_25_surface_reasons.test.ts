@@ -1363,7 +1363,7 @@ async function workflowState(app: H.Horsies, run: invariants.AnyWorkflowRunRef):
   return read.value;
 }
 
-/** The public facts of a workflow run status, with no text form. */
+/** The public fields of a workflow run state, with no text form. */
 function statusFacts(status: H.WorkflowRunState): readonly string[] {
   switch (status.kind) {
     case "OPEN":

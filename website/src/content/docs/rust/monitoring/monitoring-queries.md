@@ -35,7 +35,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoErro
 
 | Call | Gives |
 |---|---|
-| `app.state(&run)` | `Ok(TaskRunFacts)` or a workflow run state: state, origin, times, deadline, idempotency key, limit place and trace id. A task state adds the queue, the operation key and the priority. A workflow state adds `allowed_commands`, version, form and pending version move. |
+| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, deadline, idempotency key, limit place and trace id. A task state adds the queue, the operation key and the priority. A workflow state adds `allowed_commands`, version, form and pending version move. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
