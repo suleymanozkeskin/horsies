@@ -1777,6 +1777,9 @@ export function webVerdictsOf(access: string, allowCommands: boolean): { readonl
   }
 }
 
+/** The base path of a web UI that the server mounts at its root: a request that gives no base path. */
+const BASE_PATH_OF_THE_ROOT = "";
+
 export function createWebUi(
   client: NativeCoreClient,
   options: { readonly allowCommands: boolean; readonly page: NativeWebPage; readonly definitions: Definitions },
@@ -1803,7 +1806,7 @@ export function createWebUi(
       const fullPath = queryIdx >= 0 ? request.path.slice(0, queryIdx) : request.path;
       const rawQuery = queryIdx >= 0 ? request.path.slice(queryIdx + 1) : null;
 
-      const basePath = request.basePath ?? "";
+      const basePath = request.basePath === undefined ? BASE_PATH_OF_THE_ROOT : request.basePath;
       const path = unwrapSync("CoreWebHandler.pathBelowMount", () => handler.pathBelowMount(fullPath, basePath));
 
       const access = unwrapSync("CoreWebHandler.routeAccess", () =>

@@ -183,7 +183,7 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
     const expected = parseFrozenRuntimeExports(frozenDts);
     const actual = Object.keys(horsies).sort();
 
-    assert.equal(expected.length, 53);
+    assert.equal(expected.length, 54);
     assert.deepEqual(
       expected.filter((name) => !actual.includes(name)),
       [],
