@@ -856,7 +856,7 @@ mod tests {
         );
         let (status, _, stderr) = ran(&found(vec![finding, blocking]), "check --live");
         assert_eq!(status, 2);
-        assert!(stderr.ends_with(
+        assert!(stderr.starts_with(
             "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n\
              \x20\x20--> no source: the client could not read the site\n\
              \x20\x20= fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.\n"

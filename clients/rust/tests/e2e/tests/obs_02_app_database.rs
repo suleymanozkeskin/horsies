@@ -91,7 +91,7 @@ async fn obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app
     let problems = match &checked {
         LiveCheckAnswer::LiveCheckReport {
             problems, findings, ..
-        } => [problems, findings].concat(),
+        } => [problems.as_slice(), findings.as_slice()].concat(),
         other => panic!("check_live: {other:?}"),
     };
     let same_problems: Vec<_> = problems

@@ -603,7 +603,7 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
     let problems = match &checked {
         LiveCheckAnswer::LiveCheckReport {
             problems, findings, ..
-        } => [problems, findings].concat(),
+        } => [problems.as_slice(), findings.as_slice()].concat(),
         other => panic!("the live check found no problem: {other:?}"),
     };
     let mismatch: Vec<_> = problems
@@ -629,7 +629,7 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
     let problems = match &checked {
         LiveCheckAnswer::LiveCheckReport {
             problems, findings, ..
-        } => [problems, findings].concat(),
+        } => [problems.as_slice(), findings.as_slice()].concat(),
         other => panic!("the live check found no problem: {other:?}"),
     };
     assert!(
