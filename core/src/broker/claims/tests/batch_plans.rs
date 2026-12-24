@@ -6,7 +6,9 @@
 use serde_json::Value;
 
 use super::*;
-use crate::test_support::queue_plans::{fill_attempt_queue, plan_in_a_core_session, reads_index};
+use crate::test_support::queue_plans::{
+    fill_attempt_queue, plan_in_a_core_session, reads_index, PLANNERS,
+};
 
 /// The members of the batch: enough that a comparison of every pair is far above the
 /// ceiling (about 250 times).
@@ -59,18 +61,18 @@ pub(super) fn rows_refused_by_joins(node: &Value) -> f64 {
             .sum::<f64>()
 }
 
-/// Runs `sql` with `values` under `plan_cache_mode = mode` and rolls it back: the rows
-/// that its joins refused.
+/// Runs `sql` with `values` under `plan_cache_mode = mode` and the settings `planner`, and
+/// rolls it back: the rows that its joins refused.
 async fn refused_in_a_run(
     client: &tokio_postgres::Client,
-    mode: &str,
+    (mode, planner): (&str, &str),
     types: &str,
     sql: &str,
     values: &str,
 ) -> f64 {
     client
         .batch_execute(&format!(
-            "BEGIN; SET LOCAL plan_cache_mode = {mode}; PREPARE measured ({types}) AS {sql}"
+            "BEGIN; SET LOCAL plan_cache_mode = {mode}; {planner}; PREPARE measured ({types}) AS {sql}"
         ))
         .await
         .expect("prepare the statement");
@@ -179,11 +181,15 @@ async fn no_statement_before_the_bodies_compares_the_members_of_a_batch_with_eac
     for statistics in ["", "ANALYZE horsies.horsies_attempt_queue"] {
         client.batch_execute(statistics).await.expect("statistics");
         for mode in ["force_generic_plan", "force_custom_plan"] {
-            for (types, sql, values) in &statements {
-                let refused = refused_in_a_run(&client, mode, types, sql, values).await;
+            for (planner, (types, sql, values)) in PLANNERS
+                .iter()
+                .flat_map(|planner| statements.iter().map(move |statement| (planner, statement)))
+            {
+                let settings = (mode, *planner);
+                let refused = refused_in_a_run(&client, settings, types, sql, values).await;
                 assert!(
                     refused <= BATCH as f64,
-                    "{refused} rows refused by joins for {BATCH} members, {mode}, \
+                    "{refused} rows refused by joins for {BATCH} members, {mode}, {planner}, \
                      statistics {statistics:?}: {sql}"
                 );
             }
