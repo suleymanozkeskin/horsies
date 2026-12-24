@@ -1280,8 +1280,7 @@ impl GraphTestHarness {
             fence: Some(fence),
             seat_end: Some(SeatEndCode::BodyEnded),
             exit_facts: None,
-            key_digest: None,
-            key_digest_known: true,
+            key: crate::broker::terminalization::RunKey::NoKey,
             codec_root: Some(running.ctx.tree_root),
             kind,
         };

@@ -27,7 +27,7 @@ use crate::broker::published_values::{
     publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest, PublishedValueError,
 };
 use crate::broker::terminalization::{
-    end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+    end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry, RunKey,
     TerminalizationError,
 };
 use crate::catalog::SeatEndCode;
@@ -57,7 +57,7 @@ pub struct FinishAttemptSuccess {
     pub fence: AttemptFence,
     pub retention_class_id: i16,
     pub result: Option<Vec<u8>>,
-    pub key_digest: Option<Uuid>,
+    pub key: RunKey,
     pub codec_root: Option<CodecRoot>,
 }
 
@@ -72,7 +72,7 @@ pub struct FinishAttemptFailure {
     pub error_message: Option<String>,
     pub error_data: Option<Vec<u8>>,
     pub retry: Option<EndTaskRunRetry>,
-    pub key_digest: Option<Uuid>,
+    pub key: RunKey,
     pub codec_root: Option<CodecRoot>,
 }
 
@@ -90,7 +90,7 @@ pub async fn finish_attempt_success(
         request.retention_class_id,
         request.result.clone(),
     )
-    .with_key_digest(request.key_digest)
+    .with_key(request.key)
     .with_codec_root(request.codec_root);
 
     end_task_run(pool, log, codec, &item, options, notice_pump).await
@@ -116,7 +116,7 @@ pub async fn finish_attempt_failure(
         request.error_data.clone(),
         request.retry,
     )
-    .with_key_digest(request.key_digest)
+    .with_key(request.key)
     .with_codec_root(request.codec_root);
 
     end_task_run(pool, log, codec, &item, options, notice_pump).await
@@ -374,7 +374,7 @@ mod tests {
                     retry_route_id: None,
                     next_suspect_count: None,
                 }),
-                key_digest: None,
+                key: RunKey::NotRead,
                 codec_root: None,
             },
             EndBatchOptions::default(),
@@ -413,7 +413,7 @@ mod tests {
                 fence: fence2,
                 retention_class_id: fx.period_14d_class,
                 result: Some(b"done".to_vec()),
-                key_digest: None,
+                key: RunKey::NotRead,
                 codec_root: None,
             },
             EndBatchOptions::default(),
