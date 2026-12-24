@@ -80,6 +80,7 @@ use GRAPH_CHECK_INPUT_MAXIMUM
 use InvalidConfig
 use LiveCheckProblems
 use LocationKind
+use LostWorkerLine
 use NoSourceCause
 use NoSourceLocation
 use NotRunCause

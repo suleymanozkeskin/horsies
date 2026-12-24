@@ -23,7 +23,7 @@ use self::app_call::{BuiltOperation, CallTerms};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::catalog::{DeployCode, TransientCode};
-use crate::check::CheckedClient;
+use crate::check::{format_lost_worker_line, CheckedClient, LostWorkerLine};
 use crate::client::attempt::{AttemptApp, AttemptAppFacts};
 use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::{
@@ -48,6 +48,7 @@ use crate::refusal::{
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
+use crate::worker::liveness::WorkerLivenessTiming;
 use crate::worker::served_app::{ServedApp, ServedDefinitions};
 use crate::worker_manifest::EventHandlers;
 
@@ -180,6 +181,22 @@ impl ClientCore {
     /// client name (`Telemetry.logs`).
     pub fn log_format(&self) -> crate::client::LogFormat {
         self.shared.checked.config().telemetry.logs
+    }
+
+    /// What `check` prints about a lost worker of this client. Does no I/O.
+    pub fn lost_worker_line(&self) -> LostWorkerLine {
+        match &self.shared.checked.config().worker {
+            CheckedWorker::NoWorker => LostWorkerLine::NoWorker,
+            CheckedWorker::Worker(manifest) => {
+                let recovery = manifest.recovery.to_config();
+                match WorkerLivenessTiming::from_recovery_config(&recovery) {
+                    Ok(timing) => LostWorkerLine::Line(format_lost_worker_line(&timing)),
+                    Err(refused) => {
+                        panic!("the check of the client passed these liveness times: {refused}")
+                    }
+                }
+            }
+        }
     }
 
     /// Whether `close` ran on this client.

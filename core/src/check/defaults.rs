@@ -108,14 +108,14 @@ impl UsedDefault {
                 "1 day".to_owned()
             }
             UsedDefault::Retention(DeclaredRetention::Days(days)) => format!("{days} days"),
-            UsedDefault::CancelGrace => cancel_grace_text(DEFAULT_CANCEL_GRACE_MICROS),
+            UsedDefault::CancelGrace => seconds_text(DEFAULT_CANCEL_GRACE_MICROS),
         }
     }
 }
 
 /// A length in microseconds as whole seconds when it is whole seconds, and
 /// as microseconds otherwise. Pure.
-fn cancel_grace_text(micros: u64) -> String {
+pub(crate) fn seconds_text(micros: u64) -> String {
     match micros % 1_000_000 {
         0 => format!("{} s", micros / 1_000_000),
         _ => format!("{micros} us"),
@@ -504,8 +504,8 @@ mod tests {
 
     #[test]
     fn a_cancel_grace_with_a_part_below_a_second_prints_in_microseconds() {
-        assert_eq!(cancel_grace_text(5_000_000), "5 s");
-        assert_eq!(cancel_grace_text(1_500_000), "1500000 us");
+        assert_eq!(seconds_text(5_000_000), "5 s");
+        assert_eq!(seconds_text(1_500_000), "1500000 us");
     }
 
     #[test]
