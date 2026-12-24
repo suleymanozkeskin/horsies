@@ -163,3 +163,19 @@ fn ended_count(row: Option<Row>) -> Result<i64, BrokerError> {
         })
     })
 }
+
+#[cfg(test)]
+mod linear_batch_tests {
+    use super::*;
+    use crate::test_support::queue_plans::{assert_linear_in_the_batch, BatchStatement};
+
+    #[tokio::test]
+    async fn the_update_of_the_ended_steps_is_linear() {
+        assert_linear_in_the_batch(
+        "CREATE TABLE horsies.linear_steps PARTITION OF horsies.horsies_workflow_run_steps DEFAULT",
+        &["linear_steps"],
+        &[BatchStatement { name: END_STEP_ROWS, sql: &end_step_rows_sql("linear_steps"), members: &["u", "e"] }],
+    )
+    .await;
+    }
+}
