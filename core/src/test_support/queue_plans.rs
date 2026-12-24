@@ -90,6 +90,14 @@ pub(crate) fn reads_index(plan: &[String], index: &str) -> bool {
         .any(|line| line.contains("Scan") && line.split_whitespace().any(|word| word == index))
 }
 
+/// The settings that a plan test runs with: the plan that the core gets, and the worst one
+/// that the form of a statement allows. With nested loops alone a join of a batch with
+/// itself shows its whole square, also when the estimates of today lead to a hash join.
+pub(crate) const PLANNERS: [&str; 2] = [
+    "SET enable_hashjoin = on; SET enable_mergejoin = on",
+    "SET enable_hashjoin = off; SET enable_mergejoin = off",
+];
+
 /// The lines of `plan` (text form, as [`plan_in_a_core_session`] gives it)
 /// that read a relation as a whole: a sequential scan, or a scan of an index
 /// with no condition on the index. A statement that a connection holds
@@ -148,15 +156,21 @@ pub(crate) async fn assert_linear_in_the_batch(
         .expect("the session settings of the core");
     let mut failures = Vec::new();
     for statistics in ["no statistics", "after ANALYZE"] {
-        for statement in statements {
-            let plan = generic_plan_tree(&client, statement.sql).await;
-            let mut loops = Vec::new();
-            loops_over_the_members(&plan, statement.members, &mut loops);
-            failures.extend(
-                loops
-                    .into_iter()
-                    .map(|found| format!("{} ({statistics}): {found}", statement.name)),
-            );
+        for planner in PLANNERS {
+            client
+                .batch_execute(planner)
+                .await
+                .expect("the joins that the planner may use");
+            for statement in statements {
+                let plan = generic_plan_tree(&client, statement.sql).await;
+                let mut loops = Vec::new();
+                loops_over_the_members(&plan, statement.members, &mut loops);
+                failures.extend(
+                    loops.into_iter().map(|found| {
+                        format!("{} ({statistics}, {planner}): {found}", statement.name)
+                    }),
+                );
+            }
         }
         for table in tables {
             client
@@ -241,9 +255,7 @@ async fn a_loop_over_the_members_is_found_and_a_lookup_for_each_member_is_not() 
     let pool = crate::test_support::migrated_pool().await;
     let client = crate::test_support::connect(pool.url()).await;
     client
-        .batch_execute(&format!(
-            "{KEPT_SESSION_SETUP_SQL}; SET enable_hashjoin = off; SET enable_mergejoin = off;"
-        ))
+        .batch_execute(&format!("{KEPT_SESSION_SETUP_SQL}; {}", PLANNERS[1]))
         .await
         .expect("only nested loops");
     let mut found = Vec::new();
