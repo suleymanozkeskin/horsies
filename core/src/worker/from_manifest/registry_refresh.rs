@@ -4,7 +4,8 @@
 //! the registry is now its own, or the rows of its tasks and the schedules of
 //! its schedule set when only those are (`broker::registries::refresh`).
 //!
-//! - Inputs: the main pool, the worker id, the declaration that the worker
+//! - Inputs: the main pool for the read of the duty, the session pool for its
+//!   writes, the worker id, the declaration that the worker
 //!   registered with, and the value codec of the app, which encodes the inputs
 //!   of the code schedules.
 //! - Effects: a pass that has nothing to write is one statement with no lock.
@@ -41,7 +42,11 @@ use crate::db::{CheckoutClass, CheckoutFailure, CorePool};
 /// What the registry refresh of one worker writes again.
 #[derive(Clone)]
 pub(super) struct RegistryRefresh {
+    /// The pool of the read that finds the duty.
     pub(super) main: Arc<CorePool>,
+    /// The pool of the write, whose connections keep their session: the write
+    /// prepares its statements by name.
+    pub(super) session_work: Arc<CorePool>,
     pub(super) log: StatementLog,
     pub(super) worker_id: i32,
     /// The declaration that the worker registered with.
@@ -53,7 +58,7 @@ pub(super) struct RegistryRefresh {
 /// Why one refresh pass wrote nothing.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RefreshFailed {
-    #[error("no connection of the main pool for the registry refresh: {0}")]
+    #[error("no connection for the registry refresh: {0}")]
     Checkout(CheckoutFailure),
     /// The read of the duty failed: no transaction began.
     #[error("the registry refresh could not read its duty: {0}")]
@@ -91,17 +96,17 @@ pub(super) async fn refresh_registrations(
     }
 }
 
-/// Does the duty of the worker on a connection of its main pool. Each
+/// Does the duty of the worker on a connection that keeps its session. Each
 /// transaction has the caller work bound of the pool, as a registration has.
 async fn write_again(refresh: &RegistryRefresh) -> Result<RefreshDone, RefreshFailed> {
-    let bound = refresh.main.caller_work_bound();
+    let bound = refresh.session_work.caller_work_bound();
     let mut connection = refresh
-        .main
+        .session_work
         .checkout(CheckoutClass::Batch)
         .await
         .map_err(RefreshFailed::Checkout)?;
     let done = do_registry_duty(
-        connection.client_mut(),
+        connection.session_client_mut(),
         bound,
         refresh.worker_id,
         &refresh.declaration,
