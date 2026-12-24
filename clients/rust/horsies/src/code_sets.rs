@@ -75,7 +75,6 @@ pub enum ReasonCode {
     EndJoinNotMet,
     NodeSkipped,
     ChildStepReleased,
-    CommandIdReused,
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -340,7 +339,6 @@ impl ReasonCode {
         ReasonCode::EndJoinNotMet,
         ReasonCode::NodeSkipped,
         ReasonCode::ChildStepReleased,
-        ReasonCode::CommandIdReused,
         ReasonCode::DatabaseUnreachable,
         ReasonCode::DatabaseConnectionLost,
         ReasonCode::DatabasePoolWaitTimedOut,
@@ -607,7 +605,6 @@ impl ReasonCode {
             ReasonCode::EndJoinNotMet => "END_JOIN_NOT_MET",
             ReasonCode::NodeSkipped => "NODE_SKIPPED",
             ReasonCode::ChildStepReleased => "CHILD_STEP_RELEASED",
-            ReasonCode::CommandIdReused => "COMMAND_ID_REUSED",
             ReasonCode::DatabaseUnreachable => "DATABASE_UNREACHABLE",
             ReasonCode::DatabaseConnectionLost => "DATABASE_CONNECTION_LOST",
             ReasonCode::DatabasePoolWaitTimedOut => "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -9729,7 +9726,6 @@ impl FromAnyRefusal for SendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -9820,7 +9816,6 @@ impl FromAnyRefusal for NoWaitSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -9909,7 +9904,6 @@ impl FromAnyRefusal for KeyedSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10002,7 +9996,6 @@ impl FromAnyRefusal for NoWaitKeyedSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10096,7 +10089,6 @@ impl FromAnyRefusal for BatchSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10195,7 +10187,6 @@ impl FromAnyRefusal for NoWaitBatchSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10295,7 +10286,6 @@ impl FromAnyRefusal for KeyedBatchSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10398,7 +10388,6 @@ impl FromAnyRefusal for NoWaitKeyedBatchSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10485,7 +10474,6 @@ impl FromAnyRefusal for StartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10576,7 +10564,6 @@ impl FromAnyRefusal for NoWaitStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10665,7 +10652,6 @@ impl FromAnyRefusal for KeyedStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10758,7 +10744,6 @@ impl FromAnyRefusal for NoWaitKeyedStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10852,7 +10837,6 @@ impl FromAnyRefusal for BatchStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -10951,7 +10935,6 @@ impl FromAnyRefusal for NoWaitBatchStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11051,7 +11034,6 @@ impl FromAnyRefusal for KeyedBatchStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11154,7 +11136,6 @@ impl FromAnyRefusal for NoWaitKeyedBatchStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11270,7 +11251,6 @@ impl FromAnyRefusal for SignalReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11385,7 +11365,6 @@ impl FromAnyRefusal for NoWaitSignalReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11489,7 +11468,6 @@ impl FromAnyRefusal for SignalOrStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11600,7 +11578,6 @@ impl FromAnyRefusal for NoWaitSignalOrStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11712,7 +11689,6 @@ impl FromAnyRefusal for TaskRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11827,7 +11803,6 @@ impl FromAnyRefusal for WorkflowRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -11938,7 +11913,6 @@ impl FromAnyRefusal for KeyedTaskRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12053,7 +12027,6 @@ impl FromAnyRefusal for KeyedWorkflowRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12137,7 +12110,6 @@ impl FromAnyRefusal for RepeatSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12212,7 +12184,6 @@ impl FromAnyRefusal for MaybeReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12305,7 +12276,6 @@ impl FromAnyRefusal for NoWaitRepeatSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12400,7 +12370,6 @@ impl FromAnyRefusal for RepeatBatchSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12498,7 +12467,6 @@ impl FromAnyRefusal for NoWaitRepeatBatchSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12585,7 +12553,6 @@ impl FromAnyRefusal for RepeatStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12677,7 +12644,6 @@ impl FromAnyRefusal for NoWaitRepeatStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12772,7 +12738,6 @@ impl FromAnyRefusal for RepeatBatchStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12870,7 +12835,6 @@ impl FromAnyRefusal for NoWaitRepeatBatchStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -12986,7 +12950,6 @@ impl FromAnyRefusal for RepeatSignalReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13106,7 +13069,6 @@ impl FromAnyRefusal for NoWaitRepeatSignalReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13211,7 +13173,6 @@ impl FromAnyRefusal for RepeatTaskRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13320,7 +13281,6 @@ impl FromAnyRefusal for RepeatWorkflowRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13400,7 +13360,6 @@ impl FromAnyRefusal for RunForKeyReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13488,7 +13447,6 @@ impl FromAnyRefusal for TransactionSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13575,7 +13533,6 @@ impl FromAnyRefusal for TransactionKeyedSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13667,7 +13624,6 @@ impl FromAnyRefusal for TransactionBatchSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13758,7 +13714,6 @@ impl FromAnyRefusal for TransactionKeyedBatchSendReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13844,7 +13799,6 @@ impl FromAnyRefusal for TransactionStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -13931,7 +13885,6 @@ impl FromAnyRefusal for TransactionKeyedStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14023,7 +13976,6 @@ impl FromAnyRefusal for TransactionBatchStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14109,7 +14061,6 @@ impl FromAnyRefusal for TransactionSignalReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14196,7 +14147,6 @@ impl FromAnyRefusal for TransactionSignalOrStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14310,7 +14260,6 @@ impl FromAnyRefusal for TransactionTaskRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14425,7 +14374,6 @@ impl FromAnyRefusal for TransactionWorkflowRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14538,7 +14486,6 @@ impl FromAnyRefusal for TransactionKeyedRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14620,7 +14567,6 @@ impl FromAnyRefusal for OutboxCallReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14710,7 +14656,6 @@ impl FromAnyRefusal for OutboxBatchReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14795,7 +14740,6 @@ impl FromAnyRefusal for CallAnswerReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14899,7 +14843,6 @@ impl FromAnyRefusal for ReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -14991,7 +14934,6 @@ impl FromAnyRefusal for WorkflowRunReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15095,7 +15037,6 @@ impl FromAnyRefusal for ValueReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15198,7 +15139,6 @@ impl FromAnyRefusal for PublishedReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15298,7 +15238,6 @@ impl FromAnyRefusal for PageReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15404,7 +15343,6 @@ impl FromAnyRefusal for GraphStepsReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15512,7 +15450,6 @@ impl FromAnyRefusal for DurableStepReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15620,7 +15557,6 @@ impl FromAnyRefusal for GraphStepReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15723,7 +15659,6 @@ impl FromAnyRefusal for DurableStepEndHooksReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15833,7 +15768,6 @@ impl FromAnyRefusal for GraphStepEndHooksReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15915,7 +15849,6 @@ impl FromAnyRefusal for ListRunsReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16040,7 +15973,6 @@ impl FromAnyRefusal for WaitReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16178,7 +16110,6 @@ impl FromAnyRefusal for StateWaitReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16283,7 +16214,6 @@ impl FromAnyRefusal for StateWaitAfterReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16375,7 +16305,6 @@ impl FromAnyRefusal for ReplyWaitReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16480,7 +16409,6 @@ impl FromAnyRefusal for PublishedWaitReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16587,7 +16515,6 @@ impl FromAnyRefusal for PublishedWaitAfterReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16690,7 +16617,6 @@ impl FromAnyRefusal for OutputWaitReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16733,7 +16659,6 @@ impl FromAnyRefusal for OutputWaitReason {
 /// The reasons of `app.cancel.task:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskCancelReason {
-    CommandIdReused(CommandIdReused),
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -16747,7 +16672,6 @@ pub enum TaskCancelReason {
 }
 
 reason_set!(TaskCancelReason {
-    CommandIdReused,
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
     RunAlreadyEnded,
@@ -16763,7 +16687,6 @@ reason_set!(TaskCancelReason {
 impl FromAnyRefusal for TaskCancelReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(TaskCancelReason::CommandIdReused(found)),
             AnyRefusal::CancelRefusedTaskRunning(found) => {
                 Ok(TaskCancelReason::CancelRefusedTaskRunning(found))
             }
@@ -16846,7 +16769,6 @@ impl FromAnyRefusal for TaskCancelReason {
 /// The reasons of `no_wait_app.cancel.task:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitTaskCancelReason {
-    CommandIdReused(CommandIdReused),
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
     CommandOnOwnRun(CommandOnOwnRun),
@@ -16862,7 +16784,6 @@ pub enum NoWaitTaskCancelReason {
 }
 
 reason_set!(NoWaitTaskCancelReason {
-    CommandIdReused,
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
     CommandOnOwnRun,
@@ -16880,9 +16801,6 @@ reason_set!(NoWaitTaskCancelReason {
 impl FromAnyRefusal for NoWaitTaskCancelReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => {
-                Ok(NoWaitTaskCancelReason::CommandIdReused(found))
-            }
             AnyRefusal::CancelRefusedTaskRunning(found) => {
                 Ok(NoWaitTaskCancelReason::CancelRefusedTaskRunning(found))
             }
@@ -17036,7 +16954,6 @@ impl FromAnyRefusal for RecordedTaskCancelReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17078,7 +16995,6 @@ impl FromAnyRefusal for RecordedTaskCancelReason {
 /// The reasons of `app.cancel.workflow:NotApplied`, `app.pause:NotApplied`, `app.resume:NotApplied`, `app.fail:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkflowCommandReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
@@ -17091,7 +17007,6 @@ pub enum WorkflowCommandReason {
 }
 
 reason_set!(WorkflowCommandReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     RunAlreadyEnded,
     RunNotFound,
@@ -17106,7 +17021,6 @@ reason_set!(WorkflowCommandReason {
 impl FromAnyRefusal for WorkflowCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(WorkflowCommandReason::CommandIdReused(found)),
             AnyRefusal::CommandNotAllowedInState(found) => {
                 Ok(WorkflowCommandReason::CommandNotAllowedInState(found))
             }
@@ -17187,7 +17101,6 @@ impl FromAnyRefusal for WorkflowCommandReason {
 /// The reasons of `no_wait_app.cancel.workflow:NotApplied`, `no_wait_app.pause:NotApplied`, `no_wait_app.resume:NotApplied`, `no_wait_app.fail:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitWorkflowCommandReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
     AttemptLostClaim(AttemptLostClaim),
@@ -17202,7 +17115,6 @@ pub enum NoWaitWorkflowCommandReason {
 }
 
 reason_set!(NoWaitWorkflowCommandReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     AttemptLostClaim,
@@ -17219,9 +17131,6 @@ reason_set!(NoWaitWorkflowCommandReason {
 impl FromAnyRefusal for NoWaitWorkflowCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => {
-                Ok(NoWaitWorkflowCommandReason::CommandIdReused(found))
-            }
             AnyRefusal::CommandNotAllowedInState(found) => {
                 Ok(NoWaitWorkflowCommandReason::CommandNotAllowedInState(found))
             }
@@ -17369,7 +17278,6 @@ impl FromAnyRefusal for RecordedWorkflowCommandReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17411,7 +17319,6 @@ impl FromAnyRefusal for RecordedWorkflowCommandReason {
 /// The reasons of `app.unblock:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UnblockReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     NotQuarantined(NotQuarantined),
     QuarantineNotCurrent(QuarantineNotCurrent),
@@ -17426,7 +17333,6 @@ pub enum UnblockReason {
 }
 
 reason_set!(UnblockReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     NotQuarantined,
     QuarantineNotCurrent,
@@ -17443,7 +17349,6 @@ reason_set!(UnblockReason {
 impl FromAnyRefusal for UnblockReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(UnblockReason::CommandIdReused(found)),
             AnyRefusal::CommandNotAllowedInState(found) => {
                 Ok(UnblockReason::CommandNotAllowedInState(found))
             }
@@ -17526,7 +17431,6 @@ impl FromAnyRefusal for UnblockReason {
 /// The reasons of `no_wait_app.unblock:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitUnblockReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     NotQuarantined(NotQuarantined),
     QuarantineNotCurrent(QuarantineNotCurrent),
@@ -17543,7 +17447,6 @@ pub enum NoWaitUnblockReason {
 }
 
 reason_set!(NoWaitUnblockReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     NotQuarantined,
     QuarantineNotCurrent,
@@ -17562,7 +17465,6 @@ reason_set!(NoWaitUnblockReason {
 impl FromAnyRefusal for NoWaitUnblockReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(NoWaitUnblockReason::CommandIdReused(found)),
             AnyRefusal::CommandNotAllowedInState(found) => {
                 Ok(NoWaitUnblockReason::CommandNotAllowedInState(found))
             }
@@ -17710,7 +17612,6 @@ impl FromAnyRefusal for RecordedUnblockReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17750,7 +17651,6 @@ impl FromAnyRefusal for RecordedUnblockReason {
 /// The reasons of `app.request_end:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RequestEndReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
@@ -17763,7 +17663,6 @@ pub enum RequestEndReason {
 }
 
 reason_set!(RequestEndReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     RunAlreadyEnded,
     RunNotFound,
@@ -17778,7 +17677,6 @@ reason_set!(RequestEndReason {
 impl FromAnyRefusal for RequestEndReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(RequestEndReason::CommandIdReused(found)),
             AnyRefusal::CommandNotAllowedInState(found) => {
                 Ok(RequestEndReason::CommandNotAllowedInState(found))
             }
@@ -17859,7 +17757,6 @@ impl FromAnyRefusal for RequestEndReason {
 /// The reasons of `no_wait_app.request_end:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitRequestEndReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
     AttemptLostClaim(AttemptLostClaim),
@@ -17874,7 +17771,6 @@ pub enum NoWaitRequestEndReason {
 }
 
 reason_set!(NoWaitRequestEndReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     AttemptLostClaim,
@@ -17891,9 +17787,6 @@ reason_set!(NoWaitRequestEndReason {
 impl FromAnyRefusal for NoWaitRequestEndReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => {
-                Ok(NoWaitRequestEndReason::CommandIdReused(found))
-            }
             AnyRefusal::CommandNotAllowedInState(found) => {
                 Ok(NoWaitRequestEndReason::CommandNotAllowedInState(found))
             }
@@ -18041,7 +17934,6 @@ impl FromAnyRefusal for RecordedRequestEndReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -18083,7 +17975,6 @@ impl FromAnyRefusal for RecordedRequestEndReason {
 /// The reasons of `app.move_to_version:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VersionMoveReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
@@ -18098,7 +17989,6 @@ pub enum VersionMoveReason {
 }
 
 reason_set!(VersionMoveReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
@@ -18115,7 +18005,6 @@ reason_set!(VersionMoveReason {
 impl FromAnyRefusal for VersionMoveReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(VersionMoveReason::CommandIdReused(found)),
             AnyRefusal::CommandNotAllowedInState(found) => {
                 Ok(VersionMoveReason::CommandNotAllowedInState(found))
             }
@@ -18200,7 +18089,6 @@ impl FromAnyRefusal for VersionMoveReason {
 /// The reasons of `no_wait_app.move_to_version:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitVersionMoveReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
@@ -18217,7 +18105,6 @@ pub enum NoWaitVersionMoveReason {
 }
 
 reason_set!(NoWaitVersionMoveReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
@@ -18236,9 +18123,6 @@ reason_set!(NoWaitVersionMoveReason {
 impl FromAnyRefusal for NoWaitVersionMoveReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => {
-                Ok(NoWaitVersionMoveReason::CommandIdReused(found))
-            }
             AnyRefusal::CommandNotAllowedInState(found) => {
                 Ok(NoWaitVersionMoveReason::CommandNotAllowedInState(found))
             }
@@ -18400,7 +18284,6 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::FireTimeTakenByAnotherRun(_)
             | AnyRefusal::FeedPositionAheadOfReader(_)
@@ -18440,14 +18323,12 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
 /// The reasons of `schedules.create:ScheduleNotCreated`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleCreateReason {
-    CommandIdReused(CommandIdReused),
     InvalidCall(InvalidCall<ScheduleCreateInvalid>),
     DeployError(DeployError<ScheduleCreateDeploy>),
     TransientError(TransientError<ScheduleCreateTransient>),
 }
 
 reason_set!(ScheduleCreateReason {
-    CommandIdReused,
     InvalidCall,
     DeployError,
     TransientError
@@ -18456,7 +18337,6 @@ reason_set!(ScheduleCreateReason {
 impl FromAnyRefusal for ScheduleCreateReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(ScheduleCreateReason::CommandIdReused(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ScheduleCreateReason::InvalidCall)
@@ -18529,7 +18409,6 @@ impl FromAnyRefusal for ScheduleCreateReason {
 /// The reasons of `schedules.change:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleChangeReason {
-    CommandIdReused(CommandIdReused),
     ScheduleOwnedByCode(ScheduleOwnedByCode),
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleChangeInvalid>),
@@ -18538,7 +18417,6 @@ pub enum ScheduleChangeReason {
 }
 
 reason_set!(ScheduleChangeReason {
-    CommandIdReused,
     ScheduleOwnedByCode,
     ScheduleWasRemoved,
     InvalidCall,
@@ -18549,7 +18427,6 @@ reason_set!(ScheduleChangeReason {
 impl FromAnyRefusal for ScheduleChangeReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(ScheduleChangeReason::CommandIdReused(found)),
             AnyRefusal::ScheduleOwnedByCode(found) => {
                 Ok(ScheduleChangeReason::ScheduleOwnedByCode(found))
             }
@@ -18626,7 +18503,6 @@ impl FromAnyRefusal for ScheduleChangeReason {
 /// The reasons of `schedules.remove:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleRemoveReason {
-    CommandIdReused(CommandIdReused),
     ScheduleOwnedByCode(ScheduleOwnedByCode),
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleCommandInvalid>),
@@ -18635,7 +18511,6 @@ pub enum ScheduleRemoveReason {
 }
 
 reason_set!(ScheduleRemoveReason {
-    CommandIdReused,
     ScheduleOwnedByCode,
     ScheduleWasRemoved,
     InvalidCall,
@@ -18646,7 +18521,6 @@ reason_set!(ScheduleRemoveReason {
 impl FromAnyRefusal for ScheduleRemoveReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(ScheduleRemoveReason::CommandIdReused(found)),
             AnyRefusal::ScheduleOwnedByCode(found) => {
                 Ok(ScheduleRemoveReason::ScheduleOwnedByCode(found))
             }
@@ -18723,7 +18597,6 @@ impl FromAnyRefusal for ScheduleRemoveReason {
 /// The reasons of `schedules.pause:NotApplied`, `schedules.resume:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SchedulePauseReason {
-    CommandIdReused(CommandIdReused),
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleCommandInvalid>),
     DeployError(DeployError<ScheduleCommandDeploy>),
@@ -18731,7 +18604,6 @@ pub enum SchedulePauseReason {
 }
 
 reason_set!(SchedulePauseReason {
-    CommandIdReused,
     ScheduleWasRemoved,
     InvalidCall,
     DeployError,
@@ -18741,7 +18613,6 @@ reason_set!(SchedulePauseReason {
 impl FromAnyRefusal for SchedulePauseReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(SchedulePauseReason::CommandIdReused(found)),
             AnyRefusal::ScheduleWasRemoved(found) => {
                 Ok(SchedulePauseReason::ScheduleWasRemoved(found))
             }
@@ -18816,7 +18687,6 @@ impl FromAnyRefusal for SchedulePauseReason {
 /// The reasons of `schedules.fire:NotFired`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleFireReason {
-    CommandIdReused(CommandIdReused),
     FireTimeTakenByAnotherRun(FireTimeTakenByAnotherRun),
     RunLimitFull(RunLimitFull),
     IdRangeClosed(IdRangeClosed),
@@ -18827,7 +18697,6 @@ pub enum ScheduleFireReason {
 }
 
 reason_set!(ScheduleFireReason {
-    CommandIdReused,
     FireTimeTakenByAnotherRun,
     RunLimitFull,
     IdRangeClosed,
@@ -18840,7 +18709,6 @@ reason_set!(ScheduleFireReason {
 impl FromAnyRefusal for ScheduleFireReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(ScheduleFireReason::CommandIdReused(found)),
             AnyRefusal::FireTimeTakenByAnotherRun(found) => {
                 Ok(ScheduleFireReason::FireTimeTakenByAnotherRun(found))
             }
@@ -18962,7 +18830,6 @@ impl FromAnyRefusal for ScheduleReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19053,7 +18920,6 @@ impl FromAnyRefusal for ScheduleFiresReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19139,7 +19005,6 @@ impl FromAnyRefusal for QueueReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19186,14 +19051,12 @@ impl FromAnyRefusal for QueueReadReason {
 /// The reasons of `queues.pause:NotApplied`, `queues.resume:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueueCommandReason {
-    CommandIdReused(CommandIdReused),
     InvalidCall(InvalidCall<QueueCommandInvalid>),
     DeployError(DeployError<QueueCommandDeploy>),
     TransientError(TransientError<QueueCommandTransient>),
 }
 
 reason_set!(QueueCommandReason {
-    CommandIdReused,
     InvalidCall,
     DeployError,
     TransientError
@@ -19202,7 +19065,6 @@ reason_set!(QueueCommandReason {
 impl FromAnyRefusal for QueueCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(QueueCommandReason::CommandIdReused(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(QueueCommandReason::InvalidCall)
@@ -19275,14 +19137,12 @@ impl FromAnyRefusal for QueueCommandReason {
 /// The reasons of `limits.set_max_open:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LimitCommandReason {
-    CommandIdReused(CommandIdReused),
     InvalidCall(InvalidCall<LimitCommandInvalid>),
     DeployError(DeployError<LimitCommandDeploy>),
     TransientError(TransientError<LimitCommandTransient>),
 }
 
 reason_set!(LimitCommandReason {
-    CommandIdReused,
     InvalidCall,
     DeployError,
     TransientError
@@ -19291,7 +19151,6 @@ reason_set!(LimitCommandReason {
 impl FromAnyRefusal for LimitCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(LimitCommandReason::CommandIdReused(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(LimitCommandReason::InvalidCall)
@@ -19404,7 +19263,6 @@ impl FromAnyRefusal for LimitReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19491,7 +19349,6 @@ impl FromAnyRefusal for LimitRunsReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19578,7 +19435,6 @@ impl FromAnyRefusal for FeedRegisterReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19665,7 +19521,6 @@ impl FromAnyRefusal for FeedUnregisterReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19765,7 +19620,6 @@ impl FromAnyRefusal for FeedReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19844,7 +19698,6 @@ impl FromAnyRefusal for OpsReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -19891,7 +19744,6 @@ impl FromAnyRefusal for OpsReadReason {
 /// The reasons of `ops.drain_worker:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrainReason {
-    CommandIdReused(CommandIdReused),
     WorkerNotFound(WorkerNotFound),
     WorkerAlreadyDeclaredDead(WorkerAlreadyDeclaredDead),
     InvalidCall(InvalidCall<OpsDrainInvalid>),
@@ -19900,7 +19752,6 @@ pub enum DrainReason {
 }
 
 reason_set!(DrainReason {
-    CommandIdReused,
     WorkerNotFound,
     WorkerAlreadyDeclaredDead,
     InvalidCall,
@@ -19911,7 +19762,6 @@ reason_set!(DrainReason {
 impl FromAnyRefusal for DrainReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandIdReused(found) => Ok(DrainReason::CommandIdReused(found)),
             AnyRefusal::WorkerNotFound(found) => Ok(DrainReason::WorkerNotFound(found)),
             AnyRefusal::WorkerAlreadyDeclaredDead(found) => {
                 Ok(DrainReason::WorkerAlreadyDeclaredDead(found))
@@ -20026,7 +19876,6 @@ impl FromAnyRefusal for RegisteredWorkflowReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20113,7 +19962,6 @@ impl FromAnyRefusal for OutboxInstallReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20200,7 +20048,6 @@ impl FromAnyRefusal for ReplayTestReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20290,7 +20137,6 @@ impl FromAnyRefusal for AttemptReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20425,7 +20271,6 @@ impl FromAnyRefusal for RecordedNewRunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20504,7 +20349,6 @@ impl FromAnyRefusal for RecordedKeyedNewRunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20614,7 +20458,6 @@ impl FromAnyRefusal for RecordedSignalReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20710,7 +20553,6 @@ impl FromAnyRefusal for RecordedSignalOrStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20799,7 +20641,6 @@ impl FromAnyRefusal for RecordedReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20893,7 +20734,6 @@ impl FromAnyRefusal for RecordedValueReadReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -20990,7 +20830,6 @@ impl FromAnyRefusal for ChangeOfTaskEndReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21083,7 +20922,6 @@ impl FromAnyRefusal for ChangeOfWorkflowEndReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21177,7 +21015,6 @@ impl FromAnyRefusal for ChangeOfStateAfterReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21279,7 +21116,6 @@ impl FromAnyRefusal for ChangeOfPublishedAfterReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21376,7 +21212,6 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21452,7 +21287,6 @@ impl FromAnyRefusal for ChangeOfReplyReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21579,7 +21413,6 @@ impl FromAnyRefusal for ServeReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21668,7 +21501,6 @@ impl FromAnyRefusal for TestRuntimeReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21755,7 +21587,6 @@ impl FromAnyRefusal for ClockAdvanceReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21837,7 +21668,6 @@ impl FromAnyRefusal for ClockNowReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -21926,7 +21756,6 @@ impl FromAnyRefusal for RunUntilIdleReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -22008,7 +21837,6 @@ impl FromAnyRefusal for TestServiceReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -22092,7 +21920,6 @@ impl FromAnyRefusal for HeldNewRunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -22174,7 +22001,6 @@ impl FromAnyRefusal for HeldBatchReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -22261,7 +22087,6 @@ impl FromAnyRefusal for HeldKeyedBatchReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -22366,7 +22191,6 @@ impl FromAnyRefusal for HeldSignalReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -22464,7 +22288,6 @@ impl FromAnyRefusal for HeldSignalOrStartReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -22561,7 +22384,6 @@ impl FromAnyRefusal for HeldRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -22664,7 +22486,6 @@ impl FromAnyRefusal for HeldKeyedRerunReason {
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::AttemptLostClaim(_)
-            | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)

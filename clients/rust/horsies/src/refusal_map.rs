@@ -94,7 +94,6 @@ pub enum AnyRefusal {
     WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp),
     CommandOnOwnRun(CommandOnOwnRun),
     AttemptLostClaim(AttemptLostClaim),
-    CommandIdReused(CommandIdReused),
     NewSegmentWithOpenSteps(NewSegmentWithOpenSteps),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
@@ -268,7 +267,6 @@ struct_from_any!(
     WaitTargetRunsInsideWakeUp,
     CommandOnOwnRun,
     AttemptLostClaim,
-    CommandIdReused,
     NewSegmentWithOpenSteps,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
@@ -567,9 +565,11 @@ pub(crate) fn any_refusal_parts(
         RefusalKind::CommandOnOwnRun => {
             AnyRefusal::CommandOnOwnRun(CommandOnOwnRun { subject, detail })
         }
-        RefusalKind::CommandIdReused => {
-            AnyRefusal::CommandIdReused(CommandIdReused { subject, detail })
-        }
+        // The client makes a new command id for each call, so no program can cause this refusal.
+        RefusalKind::CommandIdReused => crate::link::defect(
+            format!("{:?}", subject.call),
+            format!("the command id of the call was used for another command: {detail:?}"),
+        ),
         RefusalKind::NewSegmentWithOpenSteps { open_steps } => {
             AnyRefusal::NewSegmentWithOpenSteps(NewSegmentWithOpenSteps {
                 open_steps,
@@ -902,22 +902,19 @@ mod tests {
     }
 
     #[test]
-    fn command_id_reused_decodes_to_its_reason_and_the_schedule_create_set() {
-        let any = any_refusal(core_refusal(RefusalKind::CommandIdReused));
-        match any {
-            AnyRefusal::CommandIdReused(reason) => {
-                assert_eq!(reason.code(), ReasonCode::CommandIdReused);
-                assert_eq!(reason.code().text(), "COMMAND_ID_REUSED");
-                assert_eq!(reason.retry(), RetryCondition::AfterCallChange);
-            }
-            other => panic!("another variant: {other:?}"),
-        }
-        let reason: crate::code_sets::ScheduleCreateReason =
-            refusal_of(core_refusal(RefusalKind::CommandIdReused));
-        assert!(matches!(
-            reason,
-            crate::code_sets::ScheduleCreateReason::CommandIdReused(_)
-        ));
+    fn a_reused_command_id_is_a_defect_because_the_client_makes_each_id() {
+        let caught = std::panic::catch_unwind(|| {
+            let _ = any_refusal(core_refusal(RefusalKind::CommandIdReused));
+        });
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert!(
+            defect.cause.contains("was used for another command"),
+            "{}",
+            defect.cause
+        );
     }
 
     #[test]
