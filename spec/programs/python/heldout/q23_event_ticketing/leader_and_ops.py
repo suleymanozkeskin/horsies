@@ -163,7 +163,7 @@ async def _open_runtime(test_db_url: str) -> TestRuntime:
 
 
 async def _step_once(rt: TestRuntime) -> None:
-    match await rt.step():
+    match await rt.run_next():
         case Ok():
             return
         case Err(refused):
@@ -179,7 +179,7 @@ async def _lose_worker(rt: TestRuntime) -> None:
 
 
 async def _run_idle(rt: TestRuntime) -> None:
-    match await rt.run_until_idle(max_steps=MAX_STEPS):
+    match await rt.run_until_idle(max_items=MAX_STEPS):
         case Ok():
             return
         case Err(refused):

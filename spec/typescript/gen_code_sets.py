@@ -19,12 +19,12 @@ CLASS_ALIAS = {
     "DeployError": ("Deploy", "DeployError"),
     "InvalidCall": ("Invalid", "InvalidCall"),
     "CallerTransactionFailed": ("CallerCause", None),
-    "SystemFailure": ("Failure", "SystemFailure"),
+    "BuiltInFailure": ("Failure", "BuiltInFailure"),
     "Cancelled": ("Cancel", "Cancelled"),
     "DeadlinePassed": ("Deadline", "DeadlinePassed"),
 }
 FAULT_CLASSES = ["TransientError", "DeployError", "InvalidCall"]
-END_CLASSES = ["SystemFailure", "Cancelled", "DeadlinePassed"]
+END_CLASSES = ["BuiltInFailure", "Cancelled", "DeadlinePassed"]
 
 def pascal(name: str) -> str:
     return "".join(part[:1].upper() + part[1:] for part in name.split("_"))

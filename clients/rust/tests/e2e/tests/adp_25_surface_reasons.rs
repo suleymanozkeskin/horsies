@@ -873,7 +873,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         )
         .await;
     assert!(
-        matches!(created, ScheduleCreateOutcome::Created { .. }),
+        matches!(created, ScheduleCreateOutcome::ScheduleCreated { .. }),
         "{created:?}"
     );
     let state = app
@@ -2815,7 +2815,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
             "cn",
         )
         .await;
-    let ScheduleCreateOutcome::NotCreated(reason) = created else {
+    let ScheduleCreateOutcome::ScheduleNotCreated(reason) = created else {
         panic!("schedules.create: {created:?}");
     };
     named(&reason, CallName::CreateSchedule);

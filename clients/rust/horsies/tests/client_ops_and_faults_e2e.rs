@@ -205,7 +205,10 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                 )
                 .await;
             assert!(
-                matches!(created, horsies::ScheduleCreateOutcome::Created { .. }),
+                matches!(
+                    created,
+                    horsies::ScheduleCreateOutcome::ScheduleCreated { .. }
+                ),
                 "{created:?}"
             );
             let s_state = app

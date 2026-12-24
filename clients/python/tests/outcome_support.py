@@ -19,7 +19,7 @@ class SystemFailureText:
 def system_failure_text(ended: horsies.TaskWaitOutcome[object, object]) -> SystemFailureText:
     """The system failure that ended a task run. The test fails (`AssertionError`) when the run ended in another way
     or when the failure carries no text."""
-    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
-    failure: horsies.SystemFailure = ended.reason
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
+    failure: horsies.BuiltInFailure = ended.reason
     assert failure.detail is not None, ended
     return SystemFailureText(code=failure.code, detail=failure.detail)

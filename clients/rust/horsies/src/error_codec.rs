@@ -193,7 +193,7 @@ pub(crate) fn deadline_cause_from_str(code: &str) -> Option<DeadlineCause> {
 /// converts to and from it; a code outside the exact set of `N` is refused when it is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndWire {
-    SystemFailure {
+    BuiltInFailure {
         cause: FailureCause,
         detail: Option<String>,
         ended_at: Timestampz,
@@ -444,8 +444,8 @@ pub(crate) fn outside<A: std::fmt::Debug>(set: &str, found: &A) -> String {
 
 /// The variants of an end reason set, written once for each set by `end_reason_wire!`.
 macro_rules! end_arm_to_wire {
-    (SystemFailure, $v:expr) => {
-        $crate::error_codec::EndWire::SystemFailure {
+    (BuiltInFailure, $v:expr) => {
+        $crate::error_codec::EndWire::BuiltInFailure {
             cause: $v.code.into(),
             detail: $v.detail.clone(),
             ended_at: $v.ended_at,
@@ -491,15 +491,15 @@ macro_rules! end_arm_to_wire {
 }
 
 macro_rules! end_arm_from_wire {
-    ($set:ident, SystemFailure, $w:expr) => {
-        if let $crate::error_codec::EndWire::SystemFailure {
+    ($set:ident, BuiltInFailure, $w:expr) => {
+        if let $crate::error_codec::EndWire::BuiltInFailure {
             cause,
             detail,
             ended_at,
         } = $w
         {
             let cause = $crate::error_codec::narrow_code(cause)?;
-            return Ok($set::SystemFailure(SystemFailure {
+            return Ok($set::BuiltInFailure(BuiltInFailure {
                 code: cause,
                 ended_at,
                 subject: $crate::error_codec::wire_subject(),
@@ -627,7 +627,7 @@ fn end_wire_json(wire: &EndWire) -> serde_json::Value {
         EndWire::NodeSkipped { node } => {
             serde_json::json!({ "kind": "skipped", "code": "NODE_SKIPPED", "node_id": node, "step_seq": 0 })
         }
-        EndWire::SystemFailure {
+        EndWire::BuiltInFailure {
             cause,
             detail,
             ended_at,
@@ -891,7 +891,7 @@ pub(crate) fn end_wire_of_err<Er: de::Error>(
         });
     }
     if let Some(cause) = failure_cause_from_str(code) {
-        return Ok(EndWire::SystemFailure {
+        return Ok(EndWire::BuiltInFailure {
             cause,
             detail: message,
             ended_at: need(ended_at, "ended_at")?,
@@ -1026,7 +1026,7 @@ fn hook_fields_of_end(
             }),
             *ended_at,
         )),
-        EndWire::SystemFailure {
+        EndWire::BuiltInFailure {
             cause,
             detail,
             ended_at,
@@ -1377,7 +1377,7 @@ fn decode_hook_end<
             let text = need(end_cause.code, "workflow failure code")?;
             let cause = failure_cause_from_str(&text)
                 .ok_or_else(|| Er::custom(format!("unknown workflow failure cause `{text}`")))?;
-            not_completed(EndWire::SystemFailure {
+            not_completed(EndWire::BuiltInFailure {
                 cause,
                 detail: end_cause.reason,
                 ended_at,
@@ -1575,7 +1575,7 @@ mod tests {
     }
 
     fn failure(cause: StepEndFailure) -> StepEndReason {
-        StepEndReason::SystemFailure(SystemFailure {
+        StepEndReason::BuiltInFailure(BuiltInFailure {
             code: cause,
             ended_at: at(),
             subject: wire_subject(),
@@ -1615,7 +1615,7 @@ mod tests {
         .expect("writes");
         match read(&text).expect("reads") {
             Err(StepError::NotCompleted(NotCompleted {
-                reason: StepEndReason::SystemFailure(found),
+                reason: StepEndReason::BuiltInFailure(found),
             })) => {
                 assert_eq!(found.code, StepEndFailure::ALL[0]);
                 assert_eq!(found.detail.as_deref(), Some("boom"));
@@ -1634,7 +1634,7 @@ mod tests {
             FailureCause::TaskCancelled,
             FailureCause::ValueTooLargeToRecord,
         ] {
-            let wire = || EndWire::SystemFailure {
+            let wire = || EndWire::BuiltInFailure {
                 cause,
                 detail: Some("boom".into()),
                 ended_at: at(),
@@ -1642,21 +1642,21 @@ mod tests {
             assert!(
                 matches!(
                     TaskRunEndReason::from_wire(wire()),
-                    Ok(TaskRunEndReason::SystemFailure(_))
+                    Ok(TaskRunEndReason::BuiltInFailure(_))
                 ),
                 "task run end: {cause:?}"
             );
             assert!(
                 matches!(
                     StepEndReason::from_wire(wire()),
-                    Ok(StepEndReason::SystemFailure(_))
+                    Ok(StepEndReason::BuiltInFailure(_))
                 ),
                 "step end: {cause:?}"
             );
             assert!(
                 matches!(
                     NodeEndReason::from_wire(wire()),
-                    Ok(NodeEndReason::SystemFailure(_))
+                    Ok(NodeEndReason::BuiltInFailure(_))
                 ),
                 "node end: {cause:?}"
             );
@@ -1911,7 +1911,7 @@ mod tests {
     #[test]
     fn every_system_failure_code_of_a_run_end_round_trips() {
         for code in WorkflowRunEndFailure::ALL.iter() {
-            let reason = DurableRunEndReason::SystemFailure(SystemFailure {
+            let reason = DurableRunEndReason::BuiltInFailure(BuiltInFailure {
                 code: *code,
                 ended_at: at(),
                 subject: wire_subject(),
@@ -1919,7 +1919,7 @@ mod tests {
             });
             match run_round_trip(&run_hook(not_completed(reason))).end {
                 Err(StepError::NotCompleted(NotCompleted {
-                    reason: DurableRunEndReason::SystemFailure(found),
+                    reason: DurableRunEndReason::BuiltInFailure(found),
                 })) => {
                     assert_eq!(ReasonCode::from(found.code), ReasonCode::from(*code));
                     assert_eq!(
@@ -2071,7 +2071,7 @@ mod tests {
             let reason = failure(*code);
             match step_round_trip(&step_hook(StepEnd::Ended(not_completed(reason)))).end {
                 StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted {
-                    reason: StepEndReason::SystemFailure(found),
+                    reason: StepEndReason::BuiltInFailure(found),
                 }))) => {
                     assert_eq!(ReasonCode::from(found.code), ReasonCode::from(*code));
                 }
@@ -2129,7 +2129,7 @@ mod tests {
             assert_eq!((read.step, read.input), (4, OrderInput { order: 2 }));
             match read.end {
                 StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted {
-                    reason: DurableChildEndReason::SystemFailure(found),
+                    reason: DurableChildEndReason::BuiltInFailure(found),
                 }))) => assert_eq!(ReasonCode::from(found.code).text(), code),
                 other => panic!("{code}: another end: {other:?}"),
             }

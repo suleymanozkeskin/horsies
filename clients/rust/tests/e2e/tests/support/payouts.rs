@@ -770,7 +770,7 @@ pub async fn check_root_failed_by_operator(app: &Client, batch: &Batch) {
                 waited,
                 Err(WaitError::NotCompleted(not_completed))
                     if matches!(&not_completed.reason,
-                        DurableRunEndReason::SystemFailure(failure)
+                        DurableRunEndReason::BuiltInFailure(failure)
                             if failure.code == WorkflowRunEndFailure::FailedByOperator)
             )
         },

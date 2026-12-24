@@ -65,7 +65,7 @@ describe("TypeScript product finding: limits.listRuns of a workflow run summary"
           return;
         }
 
-        const idle = await rt.runUntilIdle({ maxSteps: 100 });
+        const idle = await rt.runUntilIdle({ maxItems: 100 });
 
         assert.equal(idle.kind, "OK", JSON.stringify(idle));
         const listed = await rt.app.limits.listRuns(LIMIT_NAME, { role: "HOLDS_PLACE", pageSize: 10 });

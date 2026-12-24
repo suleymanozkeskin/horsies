@@ -49,7 +49,7 @@ function refusal(what: string, reason: Reason): ExitOutcome {
 /** Says how a task run ended with no output. */
 function endMessage(reason: TaskRunEndReason): string {
   switch (reason.kind) {
-    case "SYSTEM_FAILURE":
+    case "BUILT_IN_FAILURE":
       return `task failed (${reason.code}): ${reason.detail}`;
     case "CANCELLED":
       return `task cancelled (${reason.code})`;

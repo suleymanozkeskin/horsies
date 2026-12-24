@@ -74,16 +74,16 @@ async function openRuntime(dbUrl: string): Promise<TestRuntime> {
 }
 
 describe("subsurfaces give v10 outcomes", () => {
-  test("schedules: CREATED, SCHEDULE_NAME_TAKEN, FOUND, APPLIED, ALREADY_IN_TARGET_STATE, NOT_READ, FIRED, ALREADY_FIRED", async () => {
+  test("schedules: SCHEDULE_CREATED, SCHEDULE_NAME_TAKEN, FOUND, APPLIED, ALREADY_IN_TARGET_STATE, NOT_READ, FIRED, ALREADY_FIRED", async () => {
     await withTempDatabase("subs_sched", async (dbUrl) => {
       const rt = await openRuntime(dbUrl);
 
       try {
         const created = await rt.app.schedules.create(scheduleDeclaration("s_one", "a"));
 
-        assert.equal(created.kind, "CREATED");
-        assert.ok(created.kind === "CREATED" && created.schedule.name === "s_one");
-        assert.ok(created.kind === "CREATED" && created.schedule.firstFireAt instanceof Date);
+        assert.equal(created.kind, "SCHEDULE_CREATED");
+        assert.ok(created.kind === "SCHEDULE_CREATED" && created.name === "s_one");
+        assert.ok(created.kind === "SCHEDULE_CREATED" && created.firstFireAt instanceof Date);
 
         const taken = await rt.app.schedules.create(scheduleDeclaration("s_one", "b"));
 
@@ -114,7 +114,7 @@ describe("subsurfaces give v10 outcomes", () => {
 
         assert.equal(again.kind, "ALREADY_FIRED");
         assert.ok(again.kind === "ALREADY_FIRED" && "taskName" in again.run && again.run.taskName === "subs_sched_task");
-        assert.equal((await rt.runUntilIdle({ maxSteps: 100 })).kind, "OK");
+        assert.equal((await rt.runUntilIdle({ maxItems: 100 })).kind, "OK");
         const waited: unknown = await rt.app.wait(firedRun, { maxWait: Duration.seconds(5) });
         assert.ok(typeof waited === "object" && waited !== null && "kind" in waited && waited.kind === "COMPLETED");
 
@@ -142,7 +142,7 @@ describe("subsurfaces give v10 outcomes", () => {
     });
   });
 
-  test("a reply of a schedule create lost once is repaired inside the call: CREATED", async () => {
+  test("a reply of a schedule create lost once is repaired inside the call: SCHEDULE_CREATED", async () => {
     await withTempDatabase("subs_lost", async (dbUrl) => {
       const rt = await openRuntime(dbUrl);
 
@@ -151,7 +151,7 @@ describe("subsurfaces give v10 outcomes", () => {
 
         const created = await rt.app.schedules.create(scheduleDeclaration("s_lost", "a"));
 
-        assert.ok(created.kind === "CREATED" || created.kind === "SCHEDULE_NAME_TAKEN", created.kind);
+        assert.ok(created.kind === "SCHEDULE_CREATED" || created.kind === "SCHEDULE_NAME_TAKEN", created.kind);
       } finally {
         await rt.close();
       }
@@ -214,11 +214,11 @@ describe("subsurfaces give v10 outcomes", () => {
 
         assert.equal(empty.kind, "FEED_EMPTY");
 
-        assert.equal((await rt.app.schedules.create(scheduleDeclaration("s_feed", "f"))).kind, "CREATED");
+        assert.equal((await rt.app.schedules.create(scheduleDeclaration("s_feed", "f"))).kind, "SCHEDULE_CREATED");
         const made = await rt.app.schedules.fire("s_feed", { fireTime: pastFireTime(), reason: "f" });
 
         assert.equal(made.kind, "FIRED");
-        assert.equal((await rt.runUntilIdle({ maxSteps: 100 })).kind, "OK");
+        assert.equal((await rt.runUntilIdle({ maxItems: 100 })).kind, "OK");
 
         const window = await rt.app.feed.read("r1", { after: position.value, maxWait: Duration.seconds(2) });
 

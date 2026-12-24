@@ -136,7 +136,7 @@ fn inline_result(outcome: StepOutcome<Held, NoError>) -> InlineOutcome {
         Ok(held) => InlineOutcome::Held(held),
         Err(StepError::Failed(never)) => match never {},
         Err(StepError::NotCompleted(failure)) => {
-            if matches!(&failure.reason, StepEndReason::SystemFailure(_)) {
+            if matches!(&failure.reason, StepEndReason::BuiltInFailure(_)) {
                 InlineOutcome::Lost(InlineLost {
                     code: failure.reason.code().text().to_owned(),
                 })

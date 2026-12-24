@@ -666,7 +666,7 @@ async fn scenario(mode: Mode) {
                 waited,
                 Err(WaitError::NotCompleted(not_completed))
                     if matches!(&not_completed.reason,
-                        GraphRunEndReason::SystemFailure(failure)
+                        GraphRunEndReason::BuiltInFailure(failure)
                             if failure.code == WorkflowRunEndFailure::FailedByOperator)
             )
         },
@@ -683,7 +683,7 @@ async fn scenario(mode: Mode) {
                     waited,
                     Err(WaitError::NotCompleted(not_completed))
                         if matches!(&not_completed.reason,
-                            GraphRunEndReason::SystemFailure(failure)
+                            GraphRunEndReason::BuiltInFailure(failure)
                                 if failure.code == WorkflowRunEndFailure::FailedByOperator)
                 )
             },

@@ -256,12 +256,12 @@ from horsies import (
     AlreadyInTargetState,
     Applied,
     AsyncHorsies,
-    Created,
     Database,
     Err,
     Fired,
     NotApplied,
     Ok,
+    ScheduleCreated,
     ScheduleNameTaken,
     SchedulePattern,
 )
@@ -289,8 +289,8 @@ async def main() -> None:
             catch_up=1,
             reason="ops asked for an hourly digest",
         ):
-            case Created(schedule):
-                print(f"created {schedule.name}, first fire {schedule.first_fire_at.isoformat()}")
+            case ScheduleCreated(name, first_fire_at):
+                print(f"created {name}, first fire {first_fire_at.isoformat()}")
             case ScheduleNameTaken():
                 print("digest_hourly exists already")
             case other:
@@ -363,7 +363,7 @@ Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0
 
 | Call | Outcomes |
 |------|----------|
-| `schedules.create(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `Created(schedule)`, `ScheduleNameTaken`, `NotCreated`, `MaybeCreated`. |
+| `schedules.create(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `ScheduleCreated(name, first_fire_at)`, `ScheduleNameTaken`, `ScheduleNotCreated`, `MaybeScheduleCreated`. |
 | `schedules.change(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `Applied`, `AlreadyInTargetState`, `NotApplied` (`ScheduleOwnedByCode`, `ScheduleWasRemoved`, ...), `MaybeApplied`. |
 | `schedules.remove(name, *, reason)` | The same as `change`. |
 | `schedules.pause(name, *, reason)`, `schedules.resume(name, *, reason)` | `Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied`. Both work on a code schedule. |

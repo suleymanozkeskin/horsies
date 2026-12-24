@@ -131,8 +131,8 @@ fn step_sections() -> Vec<String> {
          }"
         .to_owned(),
         format!(
-            "export function encodeTestRunUntilIdle(maxSteps: number): WireCall {{\n\
-             \x20 return new WireEncoder().finish({{ op: {run_until_idle}, args: {{ max_steps: maxSteps }} }});\n\
+            "export function encodeTestRunUntilIdle(maxItems: number): WireCall {{\n\
+             \x20 return new WireEncoder().finish({{ op: {run_until_idle}, args: {{ max_items: maxItems }} }});\n\
              }}"
         ),
         "export function decodeTestRunUntilIdleAnswer(\n\

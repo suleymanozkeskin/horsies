@@ -284,7 +284,7 @@ These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemR
 ## Wait and read
 
 ```python
-from horsies import Cancelled, Completed, DeadlinePassed, FailedOutcomeReturned, NotCompleted, NotRead, StillOpen, SystemFailure, TaskRunRef
+from horsies import Cancelled, Completed, DeadlinePassed, FailedOutcomeReturned, NotCompleted, NotRead, StillOpen, BuiltInFailure, TaskRunRef
 
 
 async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receipt, CardDeclined]) -> str:
@@ -293,7 +293,7 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
             return receipt.receipt_id
         case CardDeclined(decline_code=code):
             return f'declined {code}'
-        case NotCompleted(SystemFailure(code=code)):
+        case NotCompleted(BuiltInFailure(code=code)):
             return f'horsies ended it: {code}'
         case NotCompleted(Cancelled(code=code)):
             return f'cancelled: {code}'
@@ -444,11 +444,11 @@ async def run_retry_example(url: str) -> None:
     async with runtime:
         sent = await runtime.app.send(flaky_total, ChargeInput(account='a-1', cents=700))
         assert isinstance(sent, Sent)
-        horsies.ignore(await runtime.run_until_idle(max_steps=100))
+        horsies.ignore(await runtime.run_until_idle(max_items=100))
         assert isinstance(await runtime.app.wait(sent.run, max_wait=timedelta(0)), StillOpen)
         for _ in range(2):  # attempts 2 and 3 wait for their retry delay
             horsies.ignore(await runtime.clock.advance(timedelta(seconds=5)))
-            horsies.ignore(await runtime.run_until_idle(max_steps=100))
+            horsies.ignore(await runtime.run_until_idle(max_items=100))
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(0))
         assert isinstance(ended, Completed) and ended.value == 700
 ```
@@ -479,7 +479,7 @@ async def run_key_cancel_rerun_example(url: str) -> None:
 
         delayed = await app.send(charge_card, ChargeInput(account='o-2', cents=500), delay=timedelta(hours=1))
         assert isinstance(delayed, Sent)
-        horsies.ignore(await runtime.run_until_idle(max_steps=100))
+        horsies.ignore(await runtime.run_until_idle(max_items=100))
         cancelled = await app.cancel(delayed.run, scope=CancelScope.ONLY_IF_NOT_RUNNING, reason='not needed')
         assert isinstance(cancelled, Applied)
         ended = await app.wait(delayed.run, max_wait=timedelta(0))

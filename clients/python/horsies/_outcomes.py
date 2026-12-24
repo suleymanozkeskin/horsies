@@ -13,11 +13,11 @@ from horsies._reasons import HorsiesDefect
 if TYPE_CHECKING:
     from datetime import datetime
     from typing import Never, final
-    from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ScheduleCreated, ShortSample
+    from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
     from ._codes import CallAnswerDeploy, CallAnswerInvalid, CallAnswerTransient, ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, CommandMoveVersionDeploy, CommandMoveVersionInvalid, CommandMoveVersionTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitCommandDeploy, LimitCommandInvalid, LimitCommandTransient, LimitListDeploy, LimitListInvalid, LimitListTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, OpsDrainDeploy, OpsDrainInvalid, OpsDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseDeferredInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, ReadEndHooksDeploy, ReadEndHooksInvalid, ReadEndHooksTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadPublishedDeploy, ReadPublishedInvalid, ReadPublishedTransient, ReadStateDeploy, ReadStateInvalid, ReadStateTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient, ReadValueDeploy, ReadValueInvalid, ReadValueTransient, RecordedCommandInvalid, RecordedMoveVersionInvalid, RecordedPublishedInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedSendKeyedInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatRerunTaskDeploy, RepeatRerunWorkflowDeploy, RepeatSendBatchDeploy, RepeatSendBatchInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatStartBatchDeploy, RepeatStartBatchInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, RerunTaskDeploy, RerunTaskInvalid, RerunTaskKeyedDeploy, RerunTaskKeyedInvalid, RerunTaskKeyedTransient, RerunTaskTransient, RerunWorkflowDeploy, RerunWorkflowInvalid, RerunWorkflowKeyedDeploy, RerunWorkflowKeyedInvalid, RerunWorkflowKeyedTransient, RerunWorkflowTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, ScheduleCommandDeploy, ScheduleCommandInvalid, ScheduleCommandTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, SendBatchDeploy, SendBatchInvalid, SendBatchKeyedDeploy, SendBatchKeyedInvalid, SendBatchKeyedTransient, SendBatchTransient, SendDeploy, SendInvalid, SendKeyedDeploy, SendKeyedInvalid, SendKeyedTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, StartBatchDeploy, StartBatchInvalid, StartBatchKeyedDeploy, StartBatchKeyedInvalid, StartBatchKeyedTransient, StartBatchTransient, StartDeploy, StartInvalid, StartKeyedDeploy, StartKeyedInvalid, StartKeyedTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxRerunKeyedCallerCause, TxRerunKeyedDeploy, TxRerunKeyedInvalid, TxSendBatchCallerCause, TxSendBatchDeploy, TxSendBatchInvalid, TxSendBatchKeyedCallerCause, TxSendBatchKeyedDeploy, TxSendBatchKeyedInvalid, TxSendCallerCause, TxSendDeploy, TxSendInvalid, TxSendKeyedCallerCause, TxSendKeyedDeploy, TxSendKeyedInvalid, TxSignalCallerCause, TxSignalDeploy, TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid, TxStartBatchCallerCause, TxStartBatchDeploy, TxStartBatchInvalid, TxStartCallerCause, TxStartDeploy, TxStartInvalid, TxStartKeyedCallerCause, TxStartKeyedDeploy, TxStartKeyedInvalid, WaitChangeAfterDeploy, WaitChangeAfterInvalid, WaitChangeAfterTransient, WaitChangeDeploy, WaitChangeInvalid, WaitChangeTransient, WaitOutputDeploy, WaitOutputInvalid, WaitOutputTransient, WaitPublishedAfterDeploy, WaitPublishedAfterInvalid, WaitPublishedAfterTransient, WaitPublishedDeploy, WaitPublishedInvalid, WaitPublishedTransient, WaitReplyDeploy, WaitReplyInvalid, WaitReplyTransient, WaitRunDeploy, WaitRunInvalid, WaitRunTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure
     from ._context import EndRunCancelled, NewSegment
     from ._errors import Error
-    from ._reasons import ApplyRefused, AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply, LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, SystemFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound
+    from ._reasons import ApplyRefused, AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply, LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, BuiltInFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound
     from ._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef, EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent, FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode, WorkflowRunEvent, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause
     from horsies.core.held_calls import HeldApply
 
@@ -652,10 +652,11 @@ class MaxOpenChanged:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class Created:
-    """The data schedule was created."""
-    __match_args__ = ('schedule',)
-    schedule: ScheduleCreated
+class ScheduleCreated:
+    """The data schedule `name` was created; `first_fire_at` is its first fire time."""
+    __match_args__ = ('name', 'first_fire_at')
+    name: str
+    first_fire_at: datetime
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -665,7 +666,7 @@ class ScheduleNameTaken:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class NotCreated[R: Reason = Reason]:
+class ScheduleNotCreated[R: Reason = Reason]:
     """No schedule was created."""
     __match_args__ = ('reason',)
     reason: R
@@ -674,10 +675,10 @@ class NotCreated[R: Reason = Reason]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeCreated:
+class MaybeScheduleCreated:
     """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
     is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
-    same), and `Created` when it did not."""
+    same), and `ScheduleCreated` when it did not."""
     __match_args__ = ('reason',)
     reason: LostReplyCallingAgain
 
@@ -734,7 +735,7 @@ class ReaderAlreadyRegistered:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class NotRegistered[R: Reason = Reason]:
+class ReaderNotRegistered[R: Reason = Reason]:
     """The reader was not registered."""
     __match_args__ = ('reason',)
     reason: R
@@ -743,7 +744,7 @@ class NotRegistered[R: Reason = Reason]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeRegistered:
+class MaybeReaderRegistered:
     """The register may have committed. The same call again is safe."""
     __match_args__ = ('reason',)
     reason: LostReplyCallAgain
@@ -762,7 +763,7 @@ class ReaderAlreadyAbsent:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class NotRemoved[R: Reason = Reason]:
+class ReaderNotRemoved[R: Reason = Reason]:
     """The reader was not removed."""
     __match_args__ = ('reason',)
     reason: R
@@ -771,7 +772,7 @@ class NotRemoved[R: Reason = Reason]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeRemoved:
+class MaybeReaderRemoved:
     """The remove may have committed. The same call again is safe."""
     __match_args__ = ('reason',)
     reason: LostReplyCallAgain
@@ -794,7 +795,7 @@ class FeedEmpty:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeRead:
+class MaybeAcknowledged:
     """`feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
     came back. The same call again is safe."""
     __match_args__ = ('reason',)
@@ -1338,11 +1339,11 @@ type ListRunsOutcome = Found[RunPage] | NotRead[InvalidCall[ListRunsInvalid]] | 
 
 type _WaitFailure = _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[WaitRunInvalid]] | NotRead[DeployError[WaitRunDeploy]] | NotRead[TransientError[WaitRunTransient]]
 
-type TaskWaitOutcome[T, E] = Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]] | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | StillOpen[TaskRunStateCode] | _WaitFailure
+type TaskWaitOutcome[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]] | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | StillOpen[TaskRunStateCode] | _WaitFailure
 
-type DurableWaitOutcome[T, E] = Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | StillOpen[WorkflowRunStateCode] | _WaitFailure
+type DurableWaitOutcome[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | StillOpen[WorkflowRunStateCode] | _WaitFailure
 
-type GraphWaitOutcome[T] = Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | StillOpen[WorkflowRunStateCode] | _WaitFailure
+type GraphWaitOutcome[T] = Completed[T] | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | StillOpen[WorkflowRunStateCode] | _WaitFailure
 
 type ChangeWaitOutcome = Seen[WorkflowRunState] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[InvalidCall[WaitChangeInvalid]] | NotRead[DeployError[WaitChangeDeploy]] | NotRead[TransientError[WaitChangeTransient]]
 
@@ -1390,7 +1391,7 @@ type RecordedRequestEndOutcome = EndRequestRecorded | EarlierEndRequestKept | No
 
 type RecordedMoveToVersionOutcome = VersionMoveRecorded | NotApplied[CommandNotAllowedInState] | NotApplied[VersionMoveChangesRunLimit] | NotApplied[VersionMoveDropsBufferedSignal] | NotApplied[CommandOnOwnRun] | _CommandTarget | NotApplied[InvalidCall[RecordedMoveVersionInvalid]]
 
-type ScheduleCreateOutcome = Created | ScheduleNameTaken | NotCreated[CommandIdReused] | NotCreated[InvalidCall[ScheduleCreateInvalid]] | NotCreated[DeployError[ScheduleCreateDeploy]] | NotCreated[TransientError[ScheduleCreateTransient]] | MaybeCreated
+type ScheduleCreateOutcome = ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]] | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 
 type ScheduleChangeOutcome = Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode] | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleChangeInvalid]] | NotApplied[DeployError[ScheduleChangeDeploy]] | NotApplied[TransientError[ScheduleChangeTransient]] | MaybeApplied
 
@@ -1418,11 +1419,11 @@ type LimitStateOutcome = Found[RunLimitState] | NotRead[InvalidCall[LimitReadInv
 
 type LimitRunsOutcome = Found[RunPage] | NotRead[InvalidCall[LimitListInvalid]] | NotRead[DeployError[LimitListDeploy]] | NotRead[TransientError[LimitListTransient]]
 
-type FeedRegisterOutcome = ReaderRegistered | ReaderAlreadyRegistered | NotRegistered[InvalidCall[FeedRegisterInvalid]] | NotRegistered[DeployError[FeedRegisterDeploy]] | NotRegistered[TransientError[FeedRegisterTransient]] | MaybeRegistered
+type FeedRegisterOutcome = ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered[InvalidCall[FeedRegisterInvalid]] | ReaderNotRegistered[DeployError[FeedRegisterDeploy]] | ReaderNotRegistered[TransientError[FeedRegisterTransient]] | MaybeReaderRegistered
 
-type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | NotRemoved[InvalidCall[FeedUnregisterInvalid]] | NotRemoved[DeployError[FeedUnregisterDeploy]] | NotRemoved[TransientError[FeedUnregisterTransient]] | MaybeRemoved
+type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved[InvalidCall[FeedUnregisterInvalid]] | ReaderNotRemoved[DeployError[FeedUnregisterDeploy]] | ReaderNotRemoved[TransientError[FeedUnregisterTransient]] | MaybeReaderRemoved
 
-type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead[FeedGap] | NotRead[FeedReaderNotRegistered] | NotRead[FeedPositionAheadOfReader] | NotRead[InvalidCall[FeedReadInvalid]] | NotRead[DeployError[FeedReadDeploy]] | NotRead[TransientError[FeedReadTransient]] | MaybeRead
+type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead[FeedGap] | NotRead[FeedReaderNotRegistered] | NotRead[FeedPositionAheadOfReader] | NotRead[InvalidCall[FeedReadInvalid]] | NotRead[DeployError[FeedReadDeploy]] | NotRead[TransientError[FeedReadTransient]] | MaybeAcknowledged
 
 type _OpsReadFailure = NotRead[DeployError[OpsReadDeploy]] | NotRead[TransientError[OpsReadTransient]]
 
@@ -1444,11 +1445,11 @@ type OutboxInstallOutcome = OutboxInstalled | OutboxAlreadyCurrent | OutboxNotIn
 
 type AttemptPublishedReadOutcome[V] = Published[V] | NotPublishedYet | NotRead[ValueErased] | NotRead[InvalidCall[ReadPublishedInvalid]] | NotRead[DeployError[ReadPublishedDeploy]] | NotRead[TransientError[ReadPublishedTransient]]
 
-type StepOutcome[T, E] = Completed[T] | E | NotCompleted[SystemFailure[StepEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[StepEndCancel]] | NotCompleted[DeadlinePassed[StepEndDeadline]]
+type StepOutcome[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[StepEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[StepEndCancel]] | NotCompleted[DeadlinePassed[StepEndDeadline]]
 
 '`ctx.run_step`, `run_inline_step`, `run_database_step`: the declared errors `E` come as themselves.'
 
-type ChildOutcome[T, E] = Completed[T] | E | NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]] | NotCompleted[DeadlinePassed[ChildEndDeadline]]
+type ChildOutcome[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]] | NotCompleted[DeadlinePassed[ChildEndDeadline]]
 
 '`ctx.run_child` of a durable function.'
 
@@ -1456,7 +1457,7 @@ type GraphChildOutcome[T] = ChildOutcome[T, Never] | NotCompleted[EndJoinNotMet]
 
 '`ctx.run_child` of a graph.'
 
-type NodeOutcome[T, E] = Completed[T] | E | NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]] | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped] | NodeNotEnded
+type NodeOutcome[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]] | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped] | NodeNotEnded
 
 'The outcome of a graph node that runs a task or a durable function.'
 
@@ -1482,11 +1483,11 @@ type RecordedStateOutcome[S] = Found[S] | _ReadTarget | NotRead[InvalidCall[Reco
 
 type RecordedPublishedOutcome[V] = Published[V] | NotPublishedYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[RecordedPublishedInvalid]]
 
-type TaskEndChange[T, E] = Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]] | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | RunEndedValueTooLarge | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type TaskEndChange[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]] | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | RunEndedValueTooLarge | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
-type DurableEndChange[T, E] = Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | RunEndedValueTooLarge | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type DurableEndChange[T, E] = Completed[T] | E | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | RunEndedValueTooLarge | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
-type GraphEndChange[T] = Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | RunEndedValueTooLarge | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type GraphEndChange[T] = Completed[T] | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | RunEndedValueTooLarge | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
 type StateChange = Seen[WorkflowRunState] | NotRead[TokenOfAnotherRun] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
@@ -1510,7 +1511,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | NotCreated | MaybeCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | NotRegistered | MaybeRegistered | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 
 'Every outcome of a call (no base class joins them).'
 
@@ -1523,11 +1524,11 @@ def ignore(outcome: AnyOutcome | Error) -> None:
 
 # The names that the type aliases above read when the codec expands them at run time.
 from horsies._codes import CallAnswerDeploy, CallAnswerInvalid, CallAnswerTransient, ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, CommandMoveVersionDeploy, CommandMoveVersionInvalid, CommandMoveVersionTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitCommandDeploy, LimitCommandInvalid, LimitCommandTransient, LimitListDeploy, LimitListInvalid, LimitListTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, OpsDrainDeploy, OpsDrainInvalid, OpsDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseDeferredInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, ReadEndHooksDeploy, ReadEndHooksInvalid, ReadEndHooksTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadPublishedDeploy, ReadPublishedInvalid, ReadPublishedTransient, ReadStateDeploy, ReadStateInvalid, ReadStateTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient, ReadValueDeploy, ReadValueInvalid, ReadValueTransient, RecordedCommandInvalid, RecordedMoveVersionInvalid, RecordedPublishedInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedSendKeyedInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatRerunTaskDeploy, RepeatRerunWorkflowDeploy, RepeatSendBatchDeploy, RepeatSendBatchInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatStartBatchDeploy, RepeatStartBatchInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, RerunTaskDeploy, RerunTaskInvalid, RerunTaskKeyedDeploy, RerunTaskKeyedInvalid, RerunTaskKeyedTransient, RerunTaskTransient, RerunWorkflowDeploy, RerunWorkflowInvalid, RerunWorkflowKeyedDeploy, RerunWorkflowKeyedInvalid, RerunWorkflowKeyedTransient, RerunWorkflowTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, ScheduleCommandDeploy, ScheduleCommandInvalid, ScheduleCommandTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, SendBatchDeploy, SendBatchInvalid, SendBatchKeyedDeploy, SendBatchKeyedInvalid, SendBatchKeyedTransient, SendBatchTransient, SendDeploy, SendInvalid, SendKeyedDeploy, SendKeyedInvalid, SendKeyedTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, StartBatchDeploy, StartBatchInvalid, StartBatchKeyedDeploy, StartBatchKeyedInvalid, StartBatchKeyedTransient, StartBatchTransient, StartDeploy, StartInvalid, StartKeyedDeploy, StartKeyedInvalid, StartKeyedTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxRerunKeyedCallerCause, TxRerunKeyedDeploy, TxRerunKeyedInvalid, TxSendBatchCallerCause, TxSendBatchDeploy, TxSendBatchInvalid, TxSendBatchKeyedCallerCause, TxSendBatchKeyedDeploy, TxSendBatchKeyedInvalid, TxSendCallerCause, TxSendDeploy, TxSendInvalid, TxSendKeyedCallerCause, TxSendKeyedDeploy, TxSendKeyedInvalid, TxSignalCallerCause, TxSignalDeploy, TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid, TxStartBatchCallerCause, TxStartBatchDeploy, TxStartBatchInvalid, TxStartCallerCause, TxStartDeploy, TxStartInvalid, TxStartKeyedCallerCause, TxStartKeyedDeploy, TxStartKeyedInvalid, WaitChangeAfterDeploy, WaitChangeAfterInvalid, WaitChangeAfterTransient, WaitChangeDeploy, WaitChangeInvalid, WaitChangeTransient, WaitOutputDeploy, WaitOutputInvalid, WaitOutputTransient, WaitPublishedAfterDeploy, WaitPublishedAfterInvalid, WaitPublishedAfterTransient, WaitPublishedDeploy, WaitPublishedInvalid, WaitPublishedTransient, WaitReplyDeploy, WaitReplyInvalid, WaitReplyTransient, WaitRunDeploy, WaitRunInvalid, WaitRunTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure  # noqa: E402
-from horsies._reasons import ApplyRefused, AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply, LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, SystemFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound  # noqa: E402
+from horsies._reasons import ApplyRefused, AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply, LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, BuiltInFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound  # noqa: E402
 
 
 _LATE_NAMES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ('horsies._app', ('ConfigProblem', 'ReplayQuarantineGroup', 'ReplayReport', 'ScheduleCreated', 'ShortSample')),
+    ('horsies._app', ('ConfigProblem', 'ReplayQuarantineGroup', 'ReplayReport', 'ShortSample')),
     ('horsies._context', ('EndRunCancelled', 'NewSegment')),
     ('horsies._errors', ('Error',)),
     ('horsies._runs', ('AnyRunRef', 'AnyTaskRunRef', 'AnyWorkflowRunRef', 'AttemptFacts', 'ChangeToken', 'DurableRunRef', 'EncodedError', 'EncodedTaskRunRef', 'EncodedValue', 'EncodedWorkflowRunRef', 'EndHooksStarted', 'EventAtPosition', 'FeedEvent', 'FeedPosition', 'Fire', 'GraphRunRef', 'HealthReport', 'KeyedRun', 'OutputChunk', 'Page', 'QueueState', 'RegisteredWorkflow', 'ReplyNotComingCause', 'RunEndKind', 'RunLimitState', 'RunPage', 'ScheduleState', 'SignalSent', 'StepFacts', 'StopCause', 'TaskRunStateCode', 'WorkflowRunEvent', 'WorkflowRunState', 'WorkflowRunStateCode')),

@@ -54,7 +54,7 @@ function formatReason(reason: Reason): string {
 
 /** Calls again while the answer is `maybeKind` (the reply was lost), at most `SAME_CALL_ATTEMPTS` times in all. */
 async function callUntilKnown<T extends { readonly kind: string }>(
-  maybeKind: "MAYBE_APPLIED" | "MAYBE_READ",
+  maybeKind: "MAYBE_APPLIED" | "MAYBE_ACKNOWLEDGED",
   call: () => Promise<T>,
 ): Promise<T> {
   let outcome = await call();
@@ -245,7 +245,7 @@ export async function diagnoseSharedProcessIncidents(
     return { kind: "ERROR", reason: formatReason(parsedPos.error) };
   }
 
-  const readRes = await callUntilKnown("MAYBE_READ", () =>
+  const readRes = await callUntilKnown("MAYBE_ACKNOWLEDGED", () =>
     app.feed.read(readerName, {
       after: parsedPos.value,
       maxWait: Duration.seconds(5),
@@ -298,7 +298,7 @@ export async function diagnoseSharedProcessIncidents(
       return readRes.reason.kind === "FEED_GAP"
         ? { kind: "FEED_GAP", lowestPosition: readRes.reason.lowestPosition.toText() }
         : { kind: "ERROR", reason: formatReason(readRes.reason) };
-    case "MAYBE_READ":
+    case "MAYBE_ACKNOWLEDGED":
       return { kind: "ERROR", reason: formatReason(readRes.reason) };
     default:
       return assertNever(readRes);

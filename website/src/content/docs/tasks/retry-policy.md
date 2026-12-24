@@ -131,7 +131,7 @@ from horsies import (
     NotCompleted,
     Ok,
     Sent,
-    SystemFailure,
+    BuiltInFailure,
 )
 
 from tasks import DEFINITIONS, Unavailable, crashy, flaky, hopeless, no_retry
@@ -179,7 +179,7 @@ async def main() -> None:
                 match await app.wait(run, max_wait=wait):
                     case Completed(value):
                         print("crashy:", value, "| attempts:", await attempts_of(app, run))
-                    case NotCompleted(SystemFailure(code=code)):
+                    case NotCompleted(BuiltInFailure(code=code)):
                         raise SystemExit(f"crashy failed: {code}")
                     case other:
                         raise SystemExit(f"crashy: {other}")

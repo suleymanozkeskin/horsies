@@ -305,7 +305,7 @@ class Schedules:
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
     `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost
     reply says `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each write sets a state, so the same call again is
-    safe (see `MaybeCreated`, `MaybeApplied` and `MaybeFired`)."""
+    safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
     @overload
     def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
@@ -1081,7 +1081,7 @@ class WorkflowContext:
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
-    def signal(  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
+    def signal(  # pyright: ignore[reportOverlappingOverload]
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> RecordedSignalOutcome[SignalSent]: ...
@@ -1090,7 +1090,7 @@ class WorkflowContext:
         self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOutcome[SignalAwaitingReply[R]]: ...
     @overload
-    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
+    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...

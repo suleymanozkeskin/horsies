@@ -105,7 +105,7 @@ impl Graph for TotalSizes {
 - A node that reads `node.value()` or `node.outcome()` of another node must wait for it (`NODE_INPUT_NOT_A_DEPENDENCY` when it does not wait for the node at all). A node that reads `node.value()` must also require the node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order and are used only as a field of the input of a later node.
 - Joins are `AllOf::new()`, `AnyOf::new()` and `QuorumOf::new(min)`. Add members with `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other)`.
 - A node whose join can never hold is skipped. `g.end(&node, join)` requires every sink node in the join; if the join cannot hold, the run ends `NotCompleted` with `EndJoinNotMet`.
-- `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(..)` or `NodeNotEnded(..)`. The reason of `NotCompleted` is a `NodeEndReason`: `SystemFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
+- `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(..)` or `NodeNotEnded(..)`. The reason of `NotCompleted` is a `NodeEndReason`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
 
 ## Loop and Signal with a Durable Function
 

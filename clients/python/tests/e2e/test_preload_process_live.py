@@ -50,7 +50,7 @@ async def _report_after_the_kill(app: horsies.AsyncHorsies) -> preload_apps.Chil
         case horsies.Completed():
             return ended.value
         case horsies.NotCompleted(
-            reason=horsies.SystemFailure(code=horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
+            reason=horsies.BuiltInFailure(code=horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
         ):
             return await _report(app)
         case _:

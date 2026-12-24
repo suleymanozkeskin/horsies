@@ -389,7 +389,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           const cause = (stepValue as H.StepState<unknown, unknown>).outcome as { readonly kind: string; readonly reason?: { readonly kind: string; readonly code?: string } };
 
           assert.equal(cause.kind, "NOT_COMPLETED", JSON.stringify(cause));
-          assert.equal(cause.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(cause));
+          assert.equal(cause.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(cause));
           assert.equal(cause.reason?.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(cause));
 
           const lostWakeUps = new Map<string, number>();

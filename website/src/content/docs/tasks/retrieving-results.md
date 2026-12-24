@@ -218,7 +218,7 @@ The answer of a task run is one of these:
 |--------|---------|
 | `Completed(value)` | The run completed. `value` has the output type of the task. |
 | a declared error | The run ended with `Err(error)`. The instance of the declared error is the answer itself: `case DivisionByZero(numerator=n)`. |
-| `NotCompleted(SystemFailure)` | The run failed with a horsies code, such as `UNHANDLED_EXCEPTION` or `TASK_TIMEOUT`. |
+| `NotCompleted(BuiltInFailure)` | The run failed with a horsies code, such as `UNHANDLED_EXCEPTION` or `TASK_TIMEOUT`. |
 | `NotCompleted(FailedOutcomeReturned)` | The body returned the failed outcome of one of its calls (`FAILED_OUTCOME_RETURNED`). `cause` holds the returned outcome. |
 | `NotCompleted(Cancelled)` | The run was cancelled. |
 | `NotCompleted(DeadlinePassed)` | The deadline passed before an attempt began. |

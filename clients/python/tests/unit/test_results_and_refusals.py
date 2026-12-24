@@ -78,7 +78,7 @@ from horsies import (
     SignalDedupKeyConflict,
     SignalRefusedWorkflowRunEnding,
     StateChangeCause,
-    StepLimitReached,
+    ItemLimitReached,
     StepNotInGraph,
     StepNotRecordedYet,
     TaskRunId,
@@ -261,9 +261,9 @@ def test_decode_refusal_every_no_payload_class(cls_name: str, expected_cls: type
             id='SignalBufferFull',
         ),
         pytest.param(
-            {'class': 'StepLimitReached', 'code': 'STEP_LIMIT_REACHED', 'retry': 'NEVER', 'subject': {'call': 'STATE', 'target': None}, 'detail': 'limit', 'steps': 100},
-            StepLimitReached,
-            id='StepLimitReached',
+            {'class': 'ItemLimitReached', 'code': 'ITEM_LIMIT_REACHED', 'retry': 'NEVER', 'subject': {'call': 'STATE', 'target': None}, 'detail': 'limit', 'items': 100},
+            ItemLimitReached,
+            id='ItemLimitReached',
         ),
         pytest.param(
             {'class': 'ApplyRefused', 'code': 'APPLY_REFUSED', 'retry': 'NEVER', 'subject': {'call': 'CALL_ANSWER', 'target': None}, 'detail': 'refused', 'cause': {'class': 'InvalidCall', 'code': 'INPUT_REFUSED', 'field': 'input'}},
@@ -560,5 +560,5 @@ def test_required_dedup_digest_gives_the_digest_and_refuses_a_missing_one_as_a_d
 def test_maybe_outcomes_carry_the_calling_again_lost_reply() -> None:
     assert horsies.LostReplyCallingAgain is not None
     assert horsies.MaybeApplied.__annotations__['reason'] == 'LostReplyCallingAgain'
-    assert horsies.MaybeCreated.__annotations__['reason'] == 'LostReplyCallingAgain'
+    assert horsies.MaybeScheduleCreated.__annotations__['reason'] == 'LostReplyCallingAgain'
     assert horsies.MaybeFired.__annotations__['reason'] == 'LostReplyCallingAgain'

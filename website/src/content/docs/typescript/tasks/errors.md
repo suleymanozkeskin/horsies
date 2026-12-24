@@ -15,7 +15,7 @@ An expected failure is a value: a declared error or a reason code. A defect of t
 
 ## Run End Codes
 
-A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED` and `DEADLINE_PASSED`: each is a reason with `kind` and `code`. `NOT_COMPLETED` holds one of them in `reason`. `FAILED_OUTCOME_RETURNED` also has a typed `cause`: the outcome that the body returned. A graph adds `END_JOIN_NOT_MET` and `NODE_SKIPPED`. A child workflow step adds `CHILD_STEP_RELEASED`.
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED` and `DEADLINE_PASSED`: each is a reason with `kind` and `code`. `NOT_COMPLETED` holds one of them in `reason`. `FAILED_OUTCOME_RETURNED` also has a typed `cause`: the outcome that the body returned. A graph adds `END_JOIN_NOT_MET` and `NODE_SKIPPED`. A child workflow step adds `CHILD_STEP_RELEASED`.
 
 ### Failure Codes (`BuiltInCode`)
 
@@ -177,8 +177,8 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.read: after is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore). |
 | `WorkerNotFound` | `WORKER_NOT_FOUND` | `NEVER` | No worker has this id. |
 | `WorkerAlreadyDeclaredDead` | `WORKER_ALREADY_DECLARED_DEAD` | `NEVER` | The worker was declared dead; recovery took over its work. |
-| `StepLimitReached` | `STEP_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_steps steps and work is still due. |
-| `SystemFailure` | from a call catalog | `NEVER` | The run failed with a horsies cause. |
+| `ItemLimitReached` | `ITEM_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_items items and work is still due. |
+| `BuiltInFailure` | from a call catalog | `NEVER` | The run failed with a horsies cause. |
 | `Cancelled` | from a call catalog | `NEVER` | The run ended cancelled. Work done before stays done. |
 | `DeadlinePassed` | from a call catalog | `NEVER` | The deadline of the run passed before it ended. |
 | `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completesWhen did not hold. |

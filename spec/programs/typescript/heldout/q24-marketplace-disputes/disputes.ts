@@ -342,8 +342,8 @@ export function buildDisputeDefinitions(
               );
             }
             break;
-          case "SYSTEM_FAILURE":
-            detail = `SYSTEM_FAILURE:${end.reason.code}`;
+          case "BUILT_IN_FAILURE":
+            detail = `BUILT_IN_FAILURE:${end.reason.code}`;
             break;
           case "DEADLINE_PASSED":
             detail = `DEADLINE_PASSED:${end.reason.code}`;
@@ -388,7 +388,7 @@ export function buildDisputeDefinitions(
         break;
       case "NOT_COMPLETED":
         switch (holdRes.reason.kind) {
-          case "SYSTEM_FAILURE":
+          case "BUILT_IN_FAILURE":
             return err(EscrowHoldFailed({ detail: `${holdRes.reason.code}: ${holdRes.reason.detail}` }));
           case "CANCELLED":
             return err(EscrowHoldFailed({ detail: `CANCELLED:${holdRes.reason.code}` }));

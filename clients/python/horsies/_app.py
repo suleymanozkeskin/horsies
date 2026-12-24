@@ -1070,14 +1070,6 @@ class RunFilter:
         )
 
 
-@final
-@dataclass(frozen=True)
-class ScheduleCreated:
-    """`Created.schedule`: the data schedule that `schedules.create` made."""
-
-    name: str
-    first_fire_at: datetime
-
 
 type _OpenTaskState = Literal[
     TaskRunStateCode.WAITING,

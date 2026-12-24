@@ -307,7 +307,7 @@ impl EndReason for TaskRunEndReason {
         match self {
             Self::Cancelled(_) => "CANCELLED",
             Self::DeadlinePassed(_) => "DEADLINE_PASSED",
-            Self::SystemFailure(_) | Self::FailedOutcomeReturned(_) => "FAILED",
+            Self::BuiltInFailure(_) | Self::FailedOutcomeReturned(_) => "FAILED",
         }
     }
 }
@@ -317,7 +317,7 @@ impl EndReason for horsies::DurableRunEndReason {
         match self {
             Self::Cancelled(_) => "CANCELLED",
             Self::DeadlinePassed(_) => "DEADLINE_PASSED",
-            Self::SystemFailure(_) | Self::FailedOutcomeReturned(_) => "FAILED",
+            Self::BuiltInFailure(_) | Self::FailedOutcomeReturned(_) => "FAILED",
         }
     }
 }
@@ -327,7 +327,7 @@ impl EndReason for horsies::GraphRunEndReason {
         match self {
             Self::Cancelled(_) => "CANCELLED",
             Self::DeadlinePassed(_) => "DEADLINE_PASSED",
-            Self::SystemFailure(_) | Self::FailedOutcomeReturned(_) | Self::EndJoinNotMet(_) => {
+            Self::BuiltInFailure(_) | Self::FailedOutcomeReturned(_) | Self::EndJoinNotMet(_) => {
                 "FAILED"
             }
         }

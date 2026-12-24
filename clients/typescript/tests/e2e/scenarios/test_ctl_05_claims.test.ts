@@ -532,7 +532,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
         // guarantee: R42p
         assert.equal(failed.kind, "APPLIED", JSON.stringify(failed));
         await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
-        await invariants.checkWorkflowNotCompleted(app, run, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+        await invariants.checkWorkflowNotCompleted(app, run, "FAILED", "BUILT_IN_FAILURE", "FAILED_BY_OPERATOR");
         await invariants.checkNoStuckRun(app);
       });
     });

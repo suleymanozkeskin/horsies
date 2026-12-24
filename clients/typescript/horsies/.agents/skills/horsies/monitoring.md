@@ -136,9 +136,9 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
     case "READER_REGISTERED":
     case "READER_ALREADY_REGISTERED":
       break;
-    case "NOT_REGISTERED":
+    case "READER_NOT_REGISTERED":
       return { kind: "FAILED", detail: registered.reason.code };
-    case "MAYBE_REGISTERED":
+    case "MAYBE_READER_REGISTERED":
       return { kind: "FAILED", detail: "reply lost: call register again" };
     default:
       return registered satisfies never;
@@ -161,7 +161,7 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
       return { kind: "READ", position: window.position, ended: 0 };
     case "NOT_READ":
       return { kind: "FAILED", detail: window.reason.code };
-    case "MAYBE_READ":
+    case "MAYBE_ACKNOWLEDGED":
       return { kind: "FAILED", detail: "reply lost: call read again" };
     default:
       return window satisfies never;
@@ -297,7 +297,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
     const sent = await app.send(checkedJob, { n: -1 });
 
     assert.ok(sent.kind === "SENT");
-    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const failed = await app.ops.listRuns(RunFilter.notCompletedTaskRuns(), { pageSize: 10 });
 
@@ -342,7 +342,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
     const started = await app.start(brokenFlow, { n: 5 });
 
     assert.ok(started.kind === "STARTED");
-    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const quarantined = await app.ops.listRuns(RunFilter.quarantined({ workflow: "broken_flow" }), { pageSize: 10 });
 
@@ -355,7 +355,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
 
     CODE.broken = false;
     assert.equal(await repairIfQuarantined(app, DurableRunRef.ofId(row.run)), "unblock: APPLIED");
-    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const repaired = await app.wait(started.run, { maxWait: Duration.seconds(0) });
 

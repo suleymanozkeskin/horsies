@@ -16,8 +16,8 @@ tags: [testing, test runtime, clock, crash, recovery]
 |--------|------|
 | `TestRuntime.create(definitions, url=, wake_up_crash_limit=3, give_up_after=)` | Makes a fresh schema in the test database at `url` and registers the definitions. `wake_up_crash_limit` is 1 to 1,000. `give_up_after` is the bound of the calls of the app: 0 or more, 5 s by default. Zero is one try. |
 | `runtime.app` | The `AsyncHorsies` app. Send, start, signal, wait and read through it. |
-| `runtime.run_until_idle(max_steps=)` | Runs every item that is due (an attempt, a wake-up, a timer, a schedule fire) until none is due, and gives the number of steps. `max_steps` is 1 to 1,000,000. `Err(StepLimitReached)` when the limit passes first. |
-| `runtime.step()` | Runs one due item. `Ok(False)` means that nothing was due. |
+| `runtime.run_until_idle(max_items=)` | Runs every item that is due (an attempt, a wake-up, a timer, a schedule fire) until none is due, and gives the number of steps. `max_items` is 1 to 1,000,000. `Err(ItemLimitReached)` when the limit passes first. |
+| `runtime.run_next()` | Runs one due item. `Ok(False)` means that nothing was due. |
 | `runtime.clock.advance(by)` | Moves the database clock by `by` (above zero) and gives the new time. Due timers fire at the next step. |
 | `runtime.clock.now()` | The clock of the runtime. |
 | `runtime.crash_at(point)` | The next pass of the engine that reaches `point` dies as a process crash would. A fresh worker recovers. |
@@ -103,7 +103,7 @@ async def test_send_runs_to_completion() -> None:
             case other:
                 raise SystemExit(f"send failed: {other}")
 
-        assert isinstance(await runtime.run_until_idle(max_steps=100), Ok)
+        assert isinstance(await runtime.run_until_idle(max_items=100), Ok)
         match await runtime.app.wait(run, max_wait=timedelta(seconds=5)):
             case Completed(value):
                 assert value == "invoice A-1, attempt 1", value
@@ -125,11 +125,11 @@ async def test_delayed_send_waits_for_the_clock() -> None:
             case other:
                 raise SystemExit(f"send failed: {other}")
 
-        assert isinstance(await runtime.run_until_idle(max_steps=100), Ok)
+        assert isinstance(await runtime.run_until_idle(max_items=100), Ok)
         assert isinstance(await runtime.app.wait(run, max_wait=timedelta(seconds=1)), StillOpen)
 
         assert isinstance(await runtime.clock.advance(timedelta(hours=1)), Ok)
-        assert isinstance(await runtime.run_until_idle(max_steps=100), Ok)
+        assert isinstance(await runtime.run_until_idle(max_items=100), Ok)
         match await runtime.app.wait(run, max_wait=timedelta(seconds=5)):
             case Completed(value):
                 assert value == "invoice A-2, attempt 1", value
@@ -152,9 +152,9 @@ async def test_a_crash_in_the_body_is_retried() -> None:
             case other:
                 raise SystemExit(f"send failed: {other}")
 
-        assert isinstance(await runtime.run_until_idle(max_steps=100), Ok)
+        assert isinstance(await runtime.run_until_idle(max_items=100), Ok)
         assert isinstance(await runtime.clock.advance(timedelta(seconds=2)), Ok)
-        assert isinstance(await runtime.run_until_idle(max_steps=100), Ok)
+        assert isinstance(await runtime.run_until_idle(max_items=100), Ok)
         match await runtime.app.wait(run, max_wait=timedelta(seconds=5)):
             case Completed(value):
                 assert value == "invoice A-3, attempt 2", value

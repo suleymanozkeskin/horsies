@@ -48,8 +48,8 @@ const ResumeSig = defineSignal({
   bufferLimit: 16,
 });
 
-async function runIdle(rt: TestRuntime, maxSteps = 500): Promise<number> {
-  return assertOk(await rt.runUntilIdle({ maxSteps }));
+async function runIdle(rt: TestRuntime, maxItems = 500): Promise<number> {
+  return assertOk(await rt.runUntilIdle({ maxItems }));
 }
 
 describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, Ops, Attempt & Commands", () => {
@@ -134,7 +134,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
           await tx.connection.query("INSERT INTO app_orders (id, status) VALUES ($1, $2)", [
             "ord-commit-1",
-            "CREATED",
+            "SCHEDULE_CREATED",
           ]);
 
           return {
@@ -626,10 +626,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
             catchUp: 1,
             reason: "initial_create",
           }),
-          "CREATED",
+          "SCHEDULE_CREATED",
         );
 
-        assert.ok(created.schedule.firstFireAt instanceof Date);
+        assert.ok(created.firstFireAt instanceof Date);
 
         const st1 = assertOk(await rt.app.schedules.state("dyn_hourly"));
         assert.equal(st1.state, "FIRING");
@@ -1061,7 +1061,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         await runIdle(rt);
         const toFailWfEnd = await rt.app.wait(toFailWf.run, { maxWait: Duration.seconds(5) });
         assert.equal(toFailWfEnd.kind, "NOT_COMPLETED");
-        assert.equal(toFailWfEnd.kind === "NOT_COMPLETED" ? toFailWfEnd.reason.kind : undefined, "SYSTEM_FAILURE");
+        assert.equal(toFailWfEnd.kind === "NOT_COMPLETED" ? toFailWfEnd.reason.kind : undefined, "BUILT_IN_FAILURE");
         const wfRerun = assertOk(await rt.app.rerun(toFailWf.run, { reason: "rerun_failed_wf" }));
         await runIdle(rt);
 

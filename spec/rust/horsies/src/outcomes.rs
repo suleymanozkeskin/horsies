@@ -350,7 +350,7 @@ pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
 ///
 /// `repeat` is the repair of a send, a batch send, a start, a batch start, a signal and a rerun with no key
 /// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a dedup key, a feed reader name) is repaired by the
-/// same call again. `MaybeApplied`, `MaybeCreated`, `MaybeFired` and `MaybeSignaledOrStarted` are not `Repeatable`:
+/// same call again. `MaybeApplied`, `MaybeScheduleCreated`, `MaybeFired` and `MaybeSignaledOrStarted` are not `Repeatable`:
 /// each type states its repair.
 pub trait Repeatable: Sealed {
     type Outcome;
@@ -1040,32 +1040,28 @@ pub enum EndHooksAnswer {
 // Schedules
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The schedule that a create made: its name and its first fire time.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct ScheduleCreated {
-    pub name: String,
-    pub first_fire_at: Timestamp,
-}
-
 /// A create may have committed (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. The same call
 /// again is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers
-/// the same), and `Created` when it did not.
+/// the same), and `ScheduleCreated` when it did not.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct MaybeCreated {
+pub struct MaybeScheduleCreated {
     pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
 /// one schedule), nothing was created, or the create may have committed.
 #[derive(Debug, Clone)]
-#[must_use = "a schedule create answers Created, ScheduleNameTaken, NotCreated or MaybeCreated"]
+#[must_use = "a schedule create answers ScheduleCreated, ScheduleNameTaken, ScheduleNotCreated or MaybeScheduleCreated"]
 pub enum ScheduleCreateOutcome {
-    Created { schedule: ScheduleCreated },
+    /// The data schedule `name` was created; `first_fire_at` is its first fire time.
+    ScheduleCreated {
+        name: String,
+        first_fire_at: Timestamp,
+    },
     ScheduleNameTaken,
-    NotCreated(ScheduleCreateReason),
-    MaybeCreated(MaybeCreated),
+    ScheduleNotCreated(ScheduleCreateReason),
+    MaybeScheduleCreated(MaybeScheduleCreated),
 }
 
 /// A fire may have committed (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. The same call again
@@ -1103,44 +1099,44 @@ pub enum FireOutcome {
 /// A register may have committed. The same call again is safe.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct MaybeRegistered {
+pub struct MaybeReaderRegistered {
     pub reason: LostReply<RepairBySameCall>,
 }
 
 /// The outcome of `feed().register`: the reader is registered at `position`, a reader had this name already (its
 /// position stays), nothing was registered, or the register may have committed.
 #[derive(Debug, Clone)]
-#[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, NotRegistered or MaybeRegistered"]
+#[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, ReaderNotRegistered or MaybeReaderRegistered"]
 pub enum RegisterOutcome {
     ReaderRegistered { position: crate::runs::FeedPosition },
     ReaderAlreadyRegistered { position: crate::runs::FeedPosition },
-    NotRegistered(FeedRegisterReason),
-    MaybeRegistered(MaybeRegistered),
+    ReaderNotRegistered(FeedRegisterReason),
+    MaybeReaderRegistered(MaybeReaderRegistered),
 }
 
 /// A remove may have committed. The same call again is safe.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct MaybeRemoved {
+pub struct MaybeReaderRemoved {
     pub reason: LostReply<RepairBySameCall>,
 }
 
 /// The outcome of `feed().unregister`: the reader was removed, no reader had this name, nothing was removed, or the
 /// remove may have committed.
 #[derive(Debug, Clone)]
-#[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, NotRemoved or MaybeRemoved"]
+#[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, ReaderNotRemoved or MaybeReaderRemoved"]
 pub enum UnregisterOutcome {
     ReaderRemoved,
     ReaderAlreadyAbsent,
-    NotRemoved(FeedUnregisterReason),
-    MaybeRemoved(MaybeRemoved),
+    ReaderNotRemoved(FeedUnregisterReason),
+    MaybeReaderRemoved(MaybeReaderRemoved),
 }
 
 /// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct MaybeRead {
+pub struct MaybeAcknowledged {
     pub reason: LostReply<RepairBySameCall>,
 }
 
@@ -1148,7 +1144,7 @@ pub struct MaybeRead {
 /// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
 /// passes it as `after` and goes on at the next event.
 #[derive(Debug, Clone)]
-#[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeRead"]
+#[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeAcknowledged"]
 pub enum FeedReadOutcome {
     FeedWindow {
         events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>,
@@ -1158,7 +1154,7 @@ pub enum FeedReadOutcome {
         position: crate::runs::FeedPosition,
     },
     NotRead(FeedReadReason),
-    MaybeRead(MaybeRead),
+    MaybeAcknowledged(MaybeAcknowledged),
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1360,25 +1356,25 @@ pub enum OutcomeKind {
     EarlierEndRequestKept,
     VersionMoveRecorded,
     MaxOpenChanged,
-    Created,
+    ScheduleCreated,
     ScheduleNameTaken,
-    NotCreated,
-    MaybeCreated,
+    ScheduleNotCreated,
+    MaybeScheduleCreated,
     Fired,
     AlreadyFired,
     NotFired,
     MaybeFired,
     ReaderRegistered,
     ReaderAlreadyRegistered,
-    NotRegistered,
-    MaybeRegistered,
+    ReaderNotRegistered,
+    MaybeReaderRegistered,
     ReaderRemoved,
     ReaderAlreadyAbsent,
-    NotRemoved,
-    MaybeRemoved,
+    ReaderNotRemoved,
+    MaybeReaderRemoved,
     FeedWindow,
     FeedEmpty,
-    MaybeRead,
+    MaybeAcknowledged,
     Completed,
     NotCompleted,
     StillOpen,

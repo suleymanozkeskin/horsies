@@ -212,7 +212,7 @@ def _name_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], t
         ('limits.set_max_open', lambda: app.limits.set_max_open(_BAD, max_open=3, reason='r'), horsies.NotApplied, 'name'),
         ('limits.state', lambda: app.limits.state(_BAD), horsies.NotRead, 'name'),
         ('limits.list_runs', lambda: app.limits.list_runs(_BAD, page_size=5), horsies.NotRead, 'name'),
-        ('feed.unregister', lambda: app.feed.unregister(_BAD), horsies.NotRemoved, 'name'),
+        ('feed.unregister', lambda: app.feed.unregister(_BAD), horsies.ReaderNotRemoved, 'name'),
         ('ops.registered_workflow', lambda: app.ops.registered_workflow(_BAD), horsies.NotRead, 'name'),
         ('feed.read', lambda: app.feed.read(_BAD, after=position, max_wait=timedelta(seconds=1)), horsies.NotRead, 'name'),
     ]
@@ -266,7 +266,7 @@ def test_the_schedule_create_and_change_refuse_a_name_that_utf8_cannot_encode() 
     from zoneinfo import ZoneInfo
 
     with _unreachable_app() as app:
-        for call, failure in ((app.schedules.create, horsies.NotCreated), (app.schedules.change, horsies.NotApplied)):
+        for call, failure in ((app.schedules.create, horsies.ScheduleNotCreated), (app.schedules.change, horsies.NotApplied)):
             outcome = call(
                 _BAD,
                 _task,
@@ -286,7 +286,7 @@ def test_the_schedule_create_and_change_refuse_an_input_that_does_not_read_back_
     # SAFETY: the input breaks the declared type on purpose; the call must refuse it and write nothing
     misfit = cast('int', 'no number')
     with _unreachable_app() as app:
-        for call, failure in ((app.schedules.create, horsies.NotCreated), (app.schedules.change, horsies.NotApplied)):
+        for call, failure in ((app.schedules.create, horsies.ScheduleNotCreated), (app.schedules.change, horsies.NotApplied)):
             outcome = call(
                 'nightly',
                 _task,
@@ -304,7 +304,7 @@ def test_the_schedule_create_and_change_refuse_an_input_that_does_not_read_back_
 def test_the_feed_register_refuses_a_name_that_utf8_cannot_encode() -> None:
     with _unreachable_app() as app:
         outcome = app.feed.register(_BAD, start=horsies.FeedStart.NOW, max_lag=timedelta(minutes=5))
-    assert isinstance(outcome, horsies.NotRegistered), outcome
+    assert isinstance(outcome, horsies.ReaderNotRegistered), outcome
     _refusal(outcome.reason, 'name')
 
 

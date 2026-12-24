@@ -11,10 +11,10 @@ from horsies import (
     FeedReaderNotRegistered,
     FeedStart,
     FeedWindow,
-    MaybeRead,
-    MaybeRegistered,
+    MaybeAcknowledged,
+    MaybeReaderRegistered,
     NotRead,
-    NotRegistered,
+    ReaderNotRegistered,
     Ok,
     ReaderAlreadyRegistered,
     ReaderRegistered,
@@ -53,9 +53,9 @@ async def register_or_resume_reader(
                 cursor = saved_pos if saved_pos is not None else reg_pos
                 await checkpoints.save_position(cursor.to_text())
                 return cursor
-            case MaybeRegistered():
+            case MaybeReaderRegistered():
                 continue
-            case NotRegistered():
+            case ReaderNotRegistered():
                 return None
     return None
 
@@ -105,6 +105,6 @@ async def poll_feed_once(
         case NotRead(FeedReaderNotRegistered()):
             resumed = await register_or_resume_reader(app, checkpoints)
             return (resumed if resumed is not None else cursor, decisions)
-        case NotRead(FeedPositionAheadOfReader()) | NotRead() | MaybeRead():
-            # MaybeRead: the same call again is safe, so the next poll reads from the same cursor.
+        case NotRead(FeedPositionAheadOfReader()) | NotRead() | MaybeAcknowledged():
+            # MaybeAcknowledged: the same call again is safe, so the next poll reads from the same cursor.
             return (cursor, decisions)

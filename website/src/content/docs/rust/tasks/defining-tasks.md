@@ -318,4 +318,4 @@ A task that uses a published value lists it in `.publish(VALUE)` of its spec. Re
 
 `horsies::check(&definitions)` is a pure function. It checks the definitions, retry policies, run-limit keys and the bodies that `#[horsies::workflow]` scanned. It gives `Result<CheckPassed, InvalidConfig>`.
 
-`TestRuntime::run(definitions, TestSettings::new(url), async |rt| { .. }).await` runs the engine in the test process on a real PostgreSQL test database, with a clock that the test moves. `rt.run_until_idle(max_steps)` runs every due item; `rt.clock().advance(by)` makes retries and delays due. See [Testing](/horsies/rust/operations/testing/).
+`TestRuntime::run(definitions, TestSettings::new(url), async |rt| { .. }).await` runs the engine in the test process on a real PostgreSQL test database, with a clock that the test moves. `rt.run_until_idle(max_items)` runs every due item; `rt.clock().advance(by)` makes retries and delays due. See [Testing](/horsies/rust/operations/testing/).

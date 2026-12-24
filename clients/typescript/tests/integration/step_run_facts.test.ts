@@ -262,7 +262,7 @@ describe("the run of a step read, on real runs", () => {
       try {
         const started = assertOk(await rt.app.start(parentFlow, { mode: "SLEEP_THEN_TASK" }));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         const open = stepOfKind(assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items, "SLEEP");
 
         assert.equal(open.state, "STARTED");
@@ -270,7 +270,7 @@ describe("the run of a step read, on real runs", () => {
         assert.deepEqual(open.run, { kind: "NO_RUN" });
 
         assertOk(await rt.clock.advance(Duration.minutes(6)));
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         const steps = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
         const endedSleep = stepOfKind(steps, "SLEEP");
         const endedTask = stepOfKind(steps, "TASK");
@@ -296,12 +296,12 @@ describe("the run of a step read, on real runs", () => {
       try {
         const started = assertOk(await rt.app.start(parentFlow, { mode: "SLEEP_THEN_TASK" }));
 
-        assertDone(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 500 }));
         const before = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
         assert.deepEqual(before.map((step) => step.kind), ["SLEEP"]);
         assert.equal((await rt.app.pause(started.run, { reason: "hold the task step" })).kind, "APPLIED");
         assertOk(await rt.clock.advance(Duration.minutes(6)));
-        assertDone(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 500 }));
         const whilePaused = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
         assert.deepEqual(whilePaused.map((step) => step.kind), ["SLEEP"]);
         assert.equal(stateCodeText(assertOk(await rt.app.state(started.run)).state), "PAUSED");
@@ -313,7 +313,7 @@ describe("the run of a step read, on real runs", () => {
         assert.ok(pausedSummary.state.kind === "PAUSED");
         assert.equal(pausedSummary.state.pauseReason, "OPERATOR");
         assert.equal((await rt.app.resume(started.run, { reason: "go on" })).kind, "APPLIED");
-        assertDone(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 500 }));
         const afterResume = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
         assert.equal(afterResume.length, 2);
         const taskStep = stepOfKind(afterResume, "TASK");
@@ -334,7 +334,7 @@ describe("the run of a step read, on real runs", () => {
       try {
         const waiting = assertOk(await rt.app.start(parentFlow, { mode: "RUN_CHILD" }));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         const open = stepOfKind(assertOk(await rt.app.steps(waiting.run, { pageSize: 50 })).items, "CHILD");
 
         assert.ok(open.state !== "ENDED" && open.state !== "SKIPPED" && open.state !== "RELEASED");
@@ -343,7 +343,7 @@ describe("the run of a step read, on real runs", () => {
 
         const cancelling = assertOk(await rt.app.start(parentFlow, { mode: "CANCEL_CHILD" }));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         const cancelled = stepOfKind(assertOk(await rt.app.steps(cancelling.run, { pageSize: 50 })).items, "CHILD");
 
         assert.ok(cancelled.state === "ENDED");
@@ -371,7 +371,7 @@ describe("the run of a step read, on real runs", () => {
           if (read.kind === "FOUND") {
             before = read.value.items;
           } else {
-            assertOk(await rt.step());
+            assertOk(await rt.runNext());
           }
         }
 
@@ -381,7 +381,7 @@ describe("the run of a step read, on real runs", () => {
         assert.ok(second !== undefined && second.state !== "ENDED" && second.state !== "SKIPPED" && second.state !== "RELEASED");
         assert.deepEqual(second.run, { kind: "NOT_MADE_YET" });
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
 
         for (const step of assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items) {
           assert.ok(step.state === "ENDED");
@@ -402,7 +402,7 @@ describe("the run of a step read, on real runs", () => {
         assertDone(await rt.app.send(limitedTask, { n: 0 }));
         const started = assertOk(await rt.app.start(refusedParent, { mode: "TASK" }));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         const refused = stepOfKind(assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items, "TASK");
 
         assertEndedWithoutRun(refused, "TASK", "FAILED");
@@ -424,11 +424,11 @@ describe("the run of a step read, on real runs", () => {
           assertDone(await rt.app.start(limitedChild, { n: 0 }));
           const started = assertOk(await rt.app.start(refusedParent, { mode }));
 
-          assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+          assertOk(await rt.runUntilIdle({ maxItems: 500 }));
           const end = await rt.app.wait(started.run, { maxWait: Duration.seconds(5) });
 
           if (mode === "CHILD_NO_WAIT") {
-            assert.ok(end.kind === "NOT_COMPLETED" && end.reason.kind === "SYSTEM_FAILURE");
+            assert.ok(end.kind === "NOT_COMPLETED" && end.reason.kind === "BUILT_IN_FAILURE");
             assert.equal(end.reason.code, "UNHANDLED_FAILED_OUTCOME");
           } else {
             assert.equal(end.kind, "COMPLETED");
@@ -448,7 +448,7 @@ describe("the run of a step read, on real runs", () => {
         assertDone(await rt.app.start(limitedChild, { n: 0 }));
         const started = assertOk(await rt.app.start(refusedParent, { mode: "CHILD" }));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         const refused = stepOfKind(assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items, "CHILD");
 
         assertEndedWithoutRun(refused, "CHILD", "FAILED");
@@ -469,9 +469,9 @@ describe("the run of a step read, on real runs", () => {
         const now = assertOk(await rt.clock.now());
         const started = assertOk(await rt.app.start(lateGraph, { lateAt: Instant.fromDate(new Date(now.getTime() + 30_000)) }));
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         assertOk(await rt.clock.advance(Duration.minutes(2)));
-        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         const steps = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
 
         assertEndedWithoutRun(steps.find((step) => step.node === "late"), "TASK", "DEADLINE_PASSED");

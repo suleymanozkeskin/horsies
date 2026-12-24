@@ -111,7 +111,7 @@ async function withRuntime(label: string, body: (rt: any) => Promise<void>): Pro
 }
 
 async function idle(rt: any): Promise<void> {
-  const ran = await rt.runUntilIdle({ maxSteps: 500 });
+  const ran = await rt.runUntilIdle({ maxItems: 500 });
   assert.equal(ran.kind, "OK");
 }
 
@@ -137,7 +137,7 @@ describe("reads and waits of the app (v10 outcomes)", () => {
 
       const failed = await rt.app.wait(thrown, { maxWait: Duration.seconds(1) });
       assert.equal(failed.kind, "NOT_COMPLETED");
-      assert.equal(failed.reason.kind, "SYSTEM_FAILURE");
+      assert.equal(failed.reason.kind, "BUILT_IN_FAILURE");
       assert.equal(failed.reason.code, "UNHANDLED_EXCEPTION");
       assert.equal(failed.reason.retry, "NEVER");
       assert.ok(failed.reason.endedAt instanceof Date);

@@ -116,7 +116,7 @@ async function onRuntime(run: (rt: TestRuntime) => Promise<void>): Promise<void>
 
 /** Runs the due work, then gives the output of `run`. */
 async function outputOf<I>(rt: TestRuntime, run: DurableRunRef<I, string, never>): Promise<string> {
-  assertDone(await rt.runUntilIdle({ maxSteps: 300 }));
+  assertDone(await rt.runUntilIdle({ maxItems: 300 }));
 
   return assertOk(await rt.app.wait(run, { maxWait: Duration.seconds(5) }));
 }
@@ -144,7 +144,7 @@ describe("a durable function and a run that lives in another retention than its 
     await onRuntime(async (rt) => {
       const { run } = assertOk(await rt.app.start(target, 1, { retention: ANOTHER }));
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 100 }));
       assertDone(await rt.app.state(run));
       assert.equal(await outputOf(rt, assertOk(await rt.app.start(readsById, run.id.toText())).run), "FOUND");
     });

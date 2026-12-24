@@ -1,4 +1,4 @@
-"""GRF-02: a failed step with a deadline cause reads DeadlinePassed and the DEADLINE_PASSED end, not SystemFailure."""
+"""GRF-02: a failed step with a deadline cause reads DeadlinePassed and the DEADLINE_PASSED end, not BuiltInFailure."""
 
 from __future__ import annotations
 
@@ -56,9 +56,9 @@ def test_a_system_failure_with_another_built_in_code_stays_a_system_failure() ->
     )
     decoded = _decode_step_outcome_wire(outcome, _NOW, 3, object, {})
     assert isinstance(decoded, horsies.NotCompleted)
-    # SAFETY: the wire outcome is `SystemFailure` with a built-in code, so the decoded reason is that failure.
-    failed = cast('horsies.NotCompleted[horsies.SystemFailure[horsies.BuiltInCode]]', decoded)
-    assert isinstance(failed.reason, horsies.SystemFailure)
+    # SAFETY: the wire outcome is `BuiltInFailure` with a built-in code, so the decoded reason is that failure.
+    failed = cast('horsies.NotCompleted[horsies.BuiltInFailure[horsies.BuiltInCode]]', decoded)
+    assert isinstance(failed.reason, horsies.BuiltInFailure)
     assert failed.reason.code is horsies.BuiltInCode.TASK_TIMEOUT
 
 

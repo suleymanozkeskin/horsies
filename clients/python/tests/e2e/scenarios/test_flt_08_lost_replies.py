@@ -16,7 +16,7 @@ from tests.e2e.scenarios.programs.lost_replies import Done, Label, Nudge, Progra
 
 IDLE_STEPS: Final = 2_000
 """The most engine steps of one `run_until_idle`: far above the steps of this program (about 40); a run that needs more
-is a defect that the call reports as `StepLimitReached`."""
+is a defect that the call reports as `ItemLimitReached`."""
 DRIVE_ROUNDS: Final = 6
 """The most rounds of the drive loop (run until idle, advance the clock). One crash needs one advance past the death
 span of a worker; 6 is far above that, so a run that is not ended after 6 rounds is stuck."""
@@ -30,7 +30,7 @@ async def drive_until_ended(rt: horsies.TestRuntime, runs: Sequence[horsies.AnyW
     """Run the engine until idle and advance the clock, until every run of `runs` has ended."""
     open_runs: list[horsies.AnyWorkflowRunRef] = list(runs)
     for _ in range(DRIVE_ROUNDS):
-        idle = await rt.run_until_idle(max_steps=IDLE_STEPS)
+        idle = await rt.run_until_idle(max_items=IDLE_STEPS)
         # guarantee: P8-11
         assert isinstance(idle, horsies.Ok), idle
         open_runs = [r for r in runs if isinstance(await rt.app.wait(r, max_wait=timedelta(0)), horsies.StillOpen)]

@@ -329,13 +329,13 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
                 app, tree.root, horsies.RunEndKind.CANCELLED, horsies.Cancelled, horsies.CancelCause.CANCELLED_BY_OPERATOR
             )
         await inv.check_workflow_not_completed(
-            app, p4.root, horsies.RunEndKind.FAILED, horsies.SystemFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
+            app, p4.root, horsies.RunEndKind.FAILED, horsies.BuiltInFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
         )
         await inv.check_workflow_not_completed(
-            app, p6.root, horsies.RunEndKind.FAILED, horsies.SystemFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
+            app, p6.root, horsies.RunEndKind.FAILED, horsies.BuiltInFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
         )
         await inv.check_workflow_not_completed(
-            app, p7.root, horsies.RunEndKind.FAILED, horsies.SystemFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
+            app, p7.root, horsies.RunEndKind.FAILED, horsies.BuiltInFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
         )
         await inv.check_workflow_not_completed(
             app, p5.root, horsies.RunEndKind.DEADLINE_PASSED, horsies.DeadlinePassed,
@@ -1047,7 +1047,7 @@ async def test_ctl_05_a_run_quarantined_while_paused_can_be_failed(scenario: Sce
         assert isinstance(failed, horsies.Applied), failed
         await wait_end(app, run)
         await inv.check_workflow_not_completed(
-            app, run, horsies.RunEndKind.FAILED, horsies.SystemFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
+            app, run, horsies.RunEndKind.FAILED, horsies.BuiltInFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
         )
         await inv.check_no_stuck_run(app)
         worker.terminate()

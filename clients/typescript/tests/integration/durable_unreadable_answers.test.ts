@@ -157,13 +157,13 @@ function answerText(outcome: { readonly kind: string; readonly reason?: { readon
 /** The quarantine of `run` under the build that cannot read its record, and its output after the unblock on the build that
  * reads it. */
 async function heldThenUnblocked<I>(rt: TestRuntime, run: DurableRunRef<I, string, never>): Promise<readonly [Quarantine, string]> {
-  assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+  assertDone(await rt.runUntilIdle({ maxItems: 100 }));
 
   const quarantine = requireQuarantine(assertOk(await rt.app.state(run)));
 
   build = "READS";
   assertDone(await rt.app.unblock(run, { quarantine: quarantine.id, reason: "this build reads the record" }));
-  assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+  assertDone(await rt.runUntilIdle({ maxItems: 100 }));
 
   return [quarantine, assertOk(await rt.app.wait(run, { maxWait: Duration.seconds(5) }))];
 }
@@ -178,7 +178,7 @@ describe("a durable function that cannot read what its run recorded", () => {
       await onRuntime(async (rt) => {
         const published = assertOk(await rt.app.start(publisher, null)).run;
 
-        assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 50 }));
 
         const reading = assertOk(await rt.app.start(stageReader, { run: published.id.toText(), by })).run;
         const [quarantine, ended] = await heldThenUnblocked(rt, reading);
@@ -213,7 +213,7 @@ describe("a read of the app by a definition that does not declare the error of t
       const withStep = assertOk(await rt.app.start(failureReader, "STEP")).run;
       const now = { maxWait: Duration.seconds(5) };
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 100 }));
 
       assert.deepEqual(
         [
@@ -234,7 +234,7 @@ describe("a declared error whose data was over the stored value limit", () => {
     await onRuntime(async (rt) => {
       const { run } = assertOk(await rt.app.send(declinesWithLongNote, null));
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 50 }));
 
       const { reason } = assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "NOT_COMPLETED");
 

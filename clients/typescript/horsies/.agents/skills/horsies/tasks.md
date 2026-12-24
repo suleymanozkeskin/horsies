@@ -331,7 +331,7 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
       return `declined ${outcome.declineCode}`;
     case "NOT_COMPLETED":
       switch (outcome.reason.kind) {
-        case "SYSTEM_FAILURE":
+        case "BUILT_IN_FAILURE":
           return `horsies ended it: ${outcome.reason.code}`;
         case "CANCELLED":
           return `cancelled: ${outcome.reason.code}`;
@@ -533,13 +533,13 @@ export async function runRetryExample(url: string): Promise<void> {
     const sent = await runtime.app.send(flakyTotal, { account: "a-1", cents: 700 });
 
     assert.ok(sent.kind === "SENT");
-    ignore(await runtime.runUntilIdle({ maxSteps: 100 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 100 }));
     assert.equal((await runtime.app.wait(sent.run, { maxWait: READ_ONCE })).kind, "STILL_OPEN");
 
     // Attempts 2 and 3 wait for their retry delay.
     for (let retry = 0; retry < 2; retry += 1) {
       ignore(await runtime.clock.advance(Duration.seconds(5)));
-      ignore(await runtime.runUntilIdle({ maxSteps: 100 }));
+      ignore(await runtime.runUntilIdle({ maxItems: 100 }));
     }
 
     const ended = await runtime.app.wait(sent.run, { maxWait: READ_ONCE });
@@ -577,7 +577,7 @@ export async function runKeyCancelRerunExample(url: string): Promise<void> {
     const delayed = await app.send(chargeCard, { account: "o-2", cents: 500 }, { delay: Duration.hours(1) });
 
     assert.ok(delayed.kind === "SENT");
-    ignore(await runtime.runUntilIdle({ maxSteps: 100 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 100 }));
 
     const cancelled = await app.cancel(delayed.run, { scope: "ONLY_IF_NOT_RUNNING", reason: "not needed" });
 

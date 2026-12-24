@@ -51,7 +51,7 @@ A run ends with one of four **end kinds**:
 | End kind | Wait answer | Meaning |
 |----------|-------------|---------|
 | `COMPLETED` | `Completed(value)` | The run returned a value, or a graph met its end rule. |
-| `FAILED` | The declared error itself (durable function), `NotCompleted(FailedOutcomeReturned)`, `NotCompleted(SystemFailure)`, or `NotCompleted(EndJoinNotMet)` (graph) | The declared error that a durable function returned, a returned failed outcome, a failed outcome that nobody looked at, a horsies cause (`FAILED_BY_OPERATOR`, `FAILED_BY_RUN`), or `END_JOIN_NOT_MET` for a graph. |
+| `FAILED` | The declared error itself (durable function), `NotCompleted(FailedOutcomeReturned)`, `NotCompleted(BuiltInFailure)`, or `NotCompleted(EndJoinNotMet)` (graph) | The declared error that a durable function returned, a returned failed outcome, a failed outcome that nobody looked at, a horsies cause (`FAILED_BY_OPERATOR`, `FAILED_BY_RUN`), or `END_JOIN_NOT_MET` for a graph. |
 | `CANCELLED` | `NotCompleted(Cancelled)` | A command, a parent, an end request that the body accepted, a window that passed (`END_WINDOW_PASSED` and its two forms for a run that waited for a run limit place or for a paused queue), or a delayed run that arrived at a full run limit (`REFUSED_BY_RUN_LIMIT`). |
 | `DEADLINE_PASSED` | `NotCompleted(DeadlinePassed)` | The deadline of the run passed while it was open. |
 
@@ -189,7 +189,7 @@ from horsies import (
     RunningSteps,
     Signaled,
     Started,
-    SystemFailure,
+    BuiltInFailure,
     WorkflowRunQuarantined,
     WorkflowRunPaused,
 )
@@ -282,7 +282,7 @@ async def main() -> None:
             case other:
                 raise SystemExit(f"fail: {other}")
         match await app.wait(third, max_wait=WAIT):
-            case NotCompleted(SystemFailure(code=code)):
+            case NotCompleted(BuiltInFailure(code=code)):
                 print("failed with", code.value)
             case other:
                 raise SystemExit(f"wait: {other}")

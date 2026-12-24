@@ -361,15 +361,15 @@ pub async fn enable_nightly_reconcile(
     account_ids: Vec<String>,
 ) -> Reply {
     match enable_tenant_reconcile(app, tenant_id, account_ids).await {
-        ScheduleCreateOutcome::Created { schedule } => {
-            Reply::new(201, [("schedule", schedule.name)])
+        ScheduleCreateOutcome::ScheduleCreated { name, .. } => {
+            Reply::new(201, [("schedule", name)])
         }
         ScheduleCreateOutcome::ScheduleNameTaken => {
             let error = format!("tenant {tenant_id} has a nightly reconciliation");
             Reply::new(409, [("error", error)])
         }
-        ScheduleCreateOutcome::NotCreated(reason) => reply_for(&reason),
-        ScheduleCreateOutcome::MaybeCreated(maybe) => reply_for(&maybe.reason),
+        ScheduleCreateOutcome::ScheduleNotCreated(reason) => reply_for(&reason),
+        ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => reply_for(&maybe.reason),
     }
 }
 
