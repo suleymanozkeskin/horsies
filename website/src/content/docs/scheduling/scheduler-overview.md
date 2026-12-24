@@ -50,6 +50,7 @@ A worker that starts writes the schedules of its set. It deletes each schedule o
 - **To remove all code schedules of a service:** deploy its set with an empty list. When you remove the `schedules` argument instead, the schedules stay in the database and go on firing.
 - **To move a schedule to another set, or to rename a set:** first deploy the old set without the schedule, then deploy the new set. A schedule name belongs to one set at a time.
 - **A rolling deploy that adds a schedule:** a worker of the old build that starts during the deploy deletes the new schedule, because both builds have the same set. The list of the worker that started last counts while that worker lives. When it stops, a live worker of the new build writes its own list again, with no restart. The schedule comes back with its pause and its counts.
+- **Another set takes a name while a worker of the old set runs:** a live worker that writes its set again is refused for the whole set. It logs a warning with the name and the two sets each 10 seconds, and still writes its tasks, queues and `Cluster` settings. When the name is free again, the worker writes the set.
 - **Two live workers of one set with different lists:** `horsies check --live` compares the list of its build with the list that a live worker registered. It reports a difference as the finding `WORKERS_DISAGREE_ON_SCHEDULES`.
 - **A deleted schedule keeps its pause and its counts.** They come back when a later deploy lists the name again.
 
