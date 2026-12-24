@@ -78,6 +78,8 @@ mod claimed_ahead;
 mod claimed_ahead_tests;
 #[cfg(test)]
 mod closing_drain_tests;
+#[cfg(test)]
+mod cluster_permit_tests;
 mod confirmations;
 #[cfg(test)]
 mod death_span_tests;
