@@ -285,7 +285,7 @@
 {"type":"text","max_bytes":5},
 {"type":"tagged","tag":"kind","variants":[{"tag":"server_refused","fields":[{"name":"sqlstate","type":282,"required":true},{"name":"message","type":102,"required":true}]},{"tag":"not_sent","fields":[{"name":"message","type":102,"required":true}]},{"tag":"outcome_unknown","fields":[{"name":"message","type":102,"required":true}]}]},
 {"type":"integer","min":0,"max":9007199254740991},
-{"type":"tagged","tag":"kind","variants":[{"tag":"no_open_step","fields":[]},{"tag":"transaction_control","fields":[{"name":"word","type":42,"required":true}]},{"tag":"answer_too_large","fields":[{"name":"rows","type":284,"required":true}]},{"tag":"column_type_not_supported","fields":[{"name":"column","type":284,"required":true},{"name":"type_name","type":42,"required":true}]}]},
+{"type":"tagged","tag":"kind","variants":[{"tag":"no_open_step","fields":[]},{"tag":"transaction_control","fields":[{"name":"word","type":42,"required":true}]},{"tag":"transaction_aborted","fields":[]},{"tag":"answer_too_large","fields":[{"name":"rows","type":284,"required":true}]},{"tag":"column_type_not_supported","fields":[{"name":"column","type":284,"required":true},{"name":"type_name","type":42,"required":true}]}]},
 {"type":"tagged","tag":"kind","variants":[{"tag":"rows","fields":[{"name":"rows","type":281,"required":true}]},{"tag":"failed","fields":[{"name":"failure","type":283,"required":true}]},{"tag":"refused","fields":[{"name":"refusal","type":285,"required":true}]}]},
 {"type":"record","fields":[{"name":"error_code","type":98,"required":true},{"name":"error_message","type":103,"required":false},{"name":"ended_at","type":2,"required":false}]},
 {"type":"optional","inner":287},
