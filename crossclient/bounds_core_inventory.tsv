@@ -912,6 +912,7 @@ core/src/worker/from_manifest/site_walk/scenarios.rs	PAUSE_PAST_THE_CANCEL	&[u8]
 core/src/worker/from_manifest/site_walk/scenarios.rs	RUN_COMPLETED	i16	7	no
 core/src/worker/from_manifest/site_walk/sites.rs	SITES_PER_PAIR	u32	3	no
 core/src/worker/from_manifest/snapshots.rs	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
+core/src/worker/from_manifest/step_rest.rs	FIRST_PERMIT_REPEAT	Duration	Duration::from_millis(5)	no
 core/src/worker/from_manifest/test_child.rs	BOOT_FAILURE_EXIT_CODE	i32	3	no
 core/src/worker/from_manifest/test_child.rs	FILE_POLL	Duration	Duration::from_millis(20)	no
 core/src/worker/from_manifest/test_child.rs	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
