@@ -42,6 +42,21 @@ async def _report(app: horsies.AsyncHorsies) -> preload_apps.ChildReport:
     return ended.value
 
 
+async def _report_after_the_kill(app: horsies.AsyncHorsies) -> preload_apps.ChildReport:
+    """The report of the next child after the test killed the one before. The worker can hand the first run to the dead
+    child before it sees the death: that run is lost with a code of its own, and the worker knows the death from then on."""
+    ended = await app.wait(await sent(app, preload_apps.report, 'x'), max_wait=WAIT)
+    match ended:
+        case horsies.Completed():
+            return ended.value
+        case horsies.NotCompleted(
+            reason=horsies.SystemFailure(code=horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
+        ):
+            return await _report(app)
+        case _:
+            raise AssertionError(ended)
+
+
 def _preload_pid(worker_pid: int) -> int:
     (pid,) = [child.pid for child in psutil.Process(worker_pid).children() if child.name() == PRELOAD_PROCESS_NAME]
     return pid
@@ -72,7 +87,7 @@ async def test_after_the_death_of_the_preload_process_its_child_runs_on_and_a_ne
         os.kill(_preload_pid(worker.pid), signal.SIGKILL)
         assert (await _report(app)).pid == forked.pid
         os.kill(forked.pid, signal.SIGKILL)
-        started = await _report(app)
+        started = await _report_after_the_kill(app)
     assert started.pid != forked.pid and started.parent_pid == worker.pid
     assert (forked.frozen_objects > 0, started.frozen_objects) == (True, 0)
     with capsys.disabled():
