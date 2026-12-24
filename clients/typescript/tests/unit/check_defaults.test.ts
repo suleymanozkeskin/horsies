@@ -194,7 +194,7 @@ describe("live check report carries static findings", () => {
     locationCause: "SERVER_SETTING" as const,
   };
 
-  it("exits 1 on passed live check with static findings, 2 on live problem, 3 on transient, 2 on deploy", () => {
+  it("exits 7 on passed live check with static findings, 8 on live problem, 4 on transient, 3 on deploy", () => {
     const bodySource = [
       { stream: "STDERR", text: "  --> src/flows.ts:12:3" },
       { stream: "STDERR", text: "  = fix: Ship the source of the body with the app, so that the check can scan it." },
