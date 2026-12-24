@@ -62,7 +62,7 @@ from ._context import EndRunCancelled, NewSegment
 from ._definitions import Error
 from ._reasons import (
     ApplyRefused, AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull,
-    CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
+    CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
     EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun,
     GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
     LostReply, LostReplyCallAgain, LostReplyReadsTheState, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
@@ -1462,25 +1462,25 @@ type _CommandFailure = (
     | NotApplied[TransientError[CommandTransient]]
 )
 type TaskCancelOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[CancelRefusedTaskRunning]
+    Applied | AlreadyInTargetState | NotApplied[CancelRefusedTaskRunning]
     | NotApplied[TaskRunIsStepOfWorkflowRun] | _CommandTarget | _CommandFailure | MaybeApplied
 )
 type WorkflowCommandOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[CommandNotAllowedInState]
+    Applied | AlreadyInTargetState | NotApplied[CommandNotAllowedInState]
     | _CommandTarget | _CommandFailure | MaybeApplied
 )
 """`cancel` of a workflow run, `pause`, `resume`, `fail`."""
 type UnblockOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[CommandNotAllowedInState]
+    Applied | AlreadyInTargetState | NotApplied[CommandNotAllowedInState]
     | NotApplied[NotQuarantined] | NotApplied[QuarantineNotCurrent] | _CommandTarget | _CommandFailure | MaybeApplied
 )
 type RequestEndOutcome = (
-    EndRequestRecorded | EarlierEndRequestKept | NotApplied[CommandIdReused] | NotApplied[CommandNotAllowedInState]
+    EndRequestRecorded | EarlierEndRequestKept | NotApplied[CommandNotAllowedInState]
     | _CommandTarget | NotApplied[InvalidCall[CommandRequestEndInvalid]] | NotApplied[DeployError[CommandRequestEndDeploy]]
     | NotApplied[TransientError[CommandRequestEndTransient]] | MaybeApplied
 )
 type MoveToVersionOutcome = (
-    VersionMoveRecorded | NotApplied[CommandIdReused] | NotApplied[CommandNotAllowedInState]
+    VersionMoveRecorded | NotApplied[CommandNotAllowedInState]
     | NotApplied[VersionMoveChangesRunLimit] | NotApplied[VersionMoveDropsBufferedSignal] | _CommandTarget
     | NotApplied[InvalidCall[CommandMoveVersionInvalid]] | NotApplied[DeployError[CommandMoveVersionDeploy]]
     | NotApplied[TransientError[CommandMoveVersionTransient]] | MaybeApplied
@@ -1517,27 +1517,27 @@ type RecordedMoveToVersionOutcome = (
 
 # Schedules, queues, limits, the feed, operations
 type ScheduleCreateOutcome = (
-    ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
+    ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
     | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode]
+    Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
     | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleChangeInvalid]]
     | NotApplied[DeployError[ScheduleChangeDeploy]] | NotApplied[TransientError[ScheduleChangeTransient]] | MaybeApplied
 )
 type ScheduleRemoveOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode]
+    Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
     | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleCommandInvalid]]
     | NotApplied[DeployError[ScheduleCommandDeploy]] | NotApplied[TransientError[ScheduleCommandTransient]] | MaybeApplied
 )
 type SchedulePauseOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleWasRemoved]
+    Applied | AlreadyInTargetState | NotApplied[ScheduleWasRemoved]
     | NotApplied[InvalidCall[ScheduleCommandInvalid]] | NotApplied[DeployError[ScheduleCommandDeploy]]
     | NotApplied[TransientError[ScheduleCommandTransient]] | MaybeApplied
 )
 """`schedules.pause` and `schedules.resume`."""
 type ScheduleFireOutcome = (
-    Fired | AlreadyFired | NotFired[CommandIdReused] | NotFired[FireTimeTakenByAnotherRun] | NotFired[RunLimitFull]
+    Fired | AlreadyFired | NotFired[FireTimeTakenByAnotherRun] | NotFired[RunLimitFull]
     | NotFired[IdRangeClosed] | NotFired[ScheduleWasRemoved] | NotFired[InvalidCall[ScheduleFireInvalid]]
     | NotFired[DeployError[ScheduleFireDeploy]] | NotFired[TransientError[ScheduleFireTransient]] | MaybeFired
 )
@@ -1554,12 +1554,12 @@ type QueueStateOutcome = (
     | NotRead[TransientError[QueueReadTransient]]
 )
 type QueueCommandOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[InvalidCall[QueueCommandInvalid]]
+    Applied | AlreadyInTargetState | NotApplied[InvalidCall[QueueCommandInvalid]]
     | NotApplied[DeployError[QueueCommandDeploy]] | NotApplied[TransientError[QueueCommandTransient]] | MaybeApplied
 )
 """`queues.pause` and `queues.resume`."""
 type SetMaxOpenOutcome = (
-    MaxOpenChanged | NotApplied[CommandIdReused] | NotApplied[InvalidCall[LimitCommandInvalid]]
+    MaxOpenChanged | NotApplied[InvalidCall[LimitCommandInvalid]]
     | NotApplied[DeployError[LimitCommandDeploy]] | NotApplied[TransientError[LimitCommandTransient]] | MaybeApplied
 )
 type LimitStateOutcome = (
@@ -1588,7 +1588,7 @@ type FeedPositionOutcome = Found[FeedPosition] | _OpsReadFailure
 type HealthOutcome = Found[HealthReport] | _OpsReadFailure
 type DatabaseTimeOutcome = Found[datetime] | _OpsReadFailure
 type DrainWorkerOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[WorkerNotFound]
+    Applied | AlreadyInTargetState | NotApplied[WorkerNotFound]
     | NotApplied[WorkerAlreadyDeclaredDead] | NotApplied[InvalidCall[OpsDrainInvalid]]
     | NotApplied[DeployError[OpsDrainDeploy]] | NotApplied[TransientError[OpsDrainTransient]] | MaybeApplied
 )

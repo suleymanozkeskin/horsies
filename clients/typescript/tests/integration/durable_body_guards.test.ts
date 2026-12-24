@@ -102,18 +102,12 @@ async function whileACallRuns<T>(ctx: WorkflowContext, call: () => T): Promise<T
   return call();
 }
 
-/** Makes a call while another one runs, and handles its refusal: the body goes on as if nothing happened. */
+/** Makes two calls at once and handles the refusal: the body goes on as if nothing happened. The core refuses the call that
+ * reaches it second, which can be either of the two. */
 async function handledSecondCall(ctx: WorkflowContext): Promise<string> {
-  const first = ctx.now();
+  const calls = await Promise.allSettled([ctx.now(), ctx.newId()]);
 
-  const second = await ctx.newId().then(
-    () => "ANSWERED",
-    () => "REFUSED",
-  );
-
-  await first;
-
-  return second;
+  return calls.some(({ status }) => status === "rejected") ? "REFUSED" : "ANSWERED";
 }
 
 /** Replies twice to one signal and handles the refusal of the second reply. */
