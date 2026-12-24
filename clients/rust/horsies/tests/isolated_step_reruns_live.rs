@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use horsies::{
     Attempt, AttemptStop, CallerTransaction, Client, Config, Database, DatabaseStepSpec,
-    DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, Execution, HorsiesError,
-    IsolatedProcesses, NoError, Retry, RunStop, SendOutcome, StartOutcome, Task, TaskRunId,
-    TaskRunRef, TaskSpec, WaitAnswer, WaitError, Worker, WorkflowContext, WorkflowPolicy,
-    WorkflowRunId,
+    DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec,
+    Execution, HorsiesError, IsolatedProcesses, NoError, Retry, RunStop, SendOutcome, StartOutcome,
+    Task, TaskRunId, TaskRunRef, TaskSpec, WaitAnswer, WaitError, Worker, WorkflowContext,
+    WorkflowPolicy, WorkflowRunId,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -82,7 +82,10 @@ impl DatabaseStepTask for RerunBoth {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(20)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, sources: BothRuns) -> Result<BothRuns, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        sources: BothRuns,
+    ) -> Result<BothRuns, DatabaseStepStop<NoError>> {
         let task = FailingTask::ref_of(sources.task);
         let workflow = FailingFlow::ref_of(sources.workflow);
         let task = tx

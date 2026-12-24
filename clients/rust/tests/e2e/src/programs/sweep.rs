@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, CallerConnection, CallerTransaction, DatabaseStepSpec,
+    AllOf, Attempt, AttemptStop, CallerTransaction, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
     GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason, NodeOutcome,
@@ -333,7 +333,10 @@ impl DatabaseStepTask for RecordOrderRow {
         DatabaseStepSpec::new(BODY_TIMEOUT).retry(Retry::none())
     }
 
-    async fn run(tx: &mut CallerTransaction<'_>, value: RowIn) -> Result<RowOut, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        value: RowIn,
+    ) -> Result<RowOut, DatabaseStepStop<NoError>> {
         let facts = BodyAttempt {
             operation_key: "dbstep".to_owned(),
             attempt: 0,
@@ -346,7 +349,7 @@ impl DatabaseStepTask for RecordOrderRow {
             .connection()
             .execute(
                 &format!("INSERT INTO {DB_ROWS_TABLE} (key) VALUES ($1)"),
-                &[&value.order_id],
+                &[value.order_id.as_str().into()],
             )
             .await
         {

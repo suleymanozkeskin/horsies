@@ -11,23 +11,15 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use horsies_core::db::{NotSentCause, ParameterType, RefusalCause, Row, StatementFailure, ToSql};
-use horsies_core::host::{DatabaseStepTx, transaction_control_word};
+use horsies_core::db::{RefusalCause, StatementFailure};
+use horsies_core::host::{DatabaseStepTx, StepStatement, answer_step_statement};
 use horsies_core::operations::wire::operation::WireCallerOperation;
 use horsies_core::refusal::Refusal;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::client::CallerStatementError;
-
-/// The name that the statement log gives a statement of a step body.
-const STEP_STATEMENT_LOG_NAME: &str = "rust_database_step_statement";
-
-/// The SQLSTATE of a statement whose connection was lost or whose send did not happen (class 08, connection exception).
-const CONNECTION_FAILURE_SQLSTATE: &str = "08006";
-
-/// The SQLSTATE that PostgreSQL gives a statement of an aborted transaction (`in_failed_sql_transaction`). The core
-/// does not send a statement after an earlier one failed, or after a call was refused.
-const TRANSACTION_ABORTED_SQLSTATE: &str = "25P02";
+use crate::sql_values::{
+    DatabaseStatementFailed, SqlValue, StatementAnswer, StatementFailureCause, statement_answer_of,
+};
 
 /// A job for the service loop: one call on the step's transaction.
 pub(crate) trait StepJob: Send {
@@ -101,25 +93,18 @@ impl StepRequests {
         }
     }
 
-    async fn execute(&self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        let (reply, answer) = oneshot::channel();
-        self.send_job(Box::new(ExecuteJob {
-            sql: statement.to_owned(),
-            params: params.iter().map(|text| (*text).to_owned()).collect(),
-            reply,
-        }));
-        self.await_reply(answer).await
-    }
-
-    async fn query(
+    /// Runs one statement of the step connection.
+    pub(crate) async fn run_statement(
         &self,
         statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        params: &[SqlValue],
+    ) -> Result<StatementAnswer, DatabaseStatementFailed> {
         let (reply, answer) = oneshot::channel();
-        self.send_job(Box::new(QueryJob {
-            sql: statement.to_owned(),
-            params: params.iter().map(|text| (*text).to_owned()).collect(),
+        self.send_job(Box::new(StatementJob {
+            statement: StepStatement {
+                sql: statement.to_owned(),
+                params: params.iter().map(SqlValue::to_core).collect(),
+            },
             reply,
         }));
         self.await_reply(answer).await
@@ -178,13 +163,12 @@ impl StepJob for RefuseCommitJob {
     }
 }
 
-struct ExecuteJob {
-    sql: String,
-    params: Vec<String>,
-    reply: oneshot::Sender<Result<u64, CallerStatementError>>,
+struct StatementJob {
+    statement: StepStatement,
+    reply: oneshot::Sender<Result<StatementAnswer, DatabaseStatementFailed>>,
 }
 
-impl StepJob for ExecuteJob {
+impl StepJob for StatementJob {
     fn run<'a, 'b, 'c>(
         self: Box<Self>,
         tx: &'a mut DatabaseStepTx<'b, 'c>,
@@ -195,80 +179,15 @@ impl StepJob for ExecuteJob {
         'c: 'a,
     {
         Box::pin(async move {
-            let ExecuteJob { sql, params, reply } = *self;
-            let answer = match refused_statement(&sql) {
-                Some(refused) => Err(refused),
-                None => {
-                    let types = vec![ParameterType::Text; params.len()];
-                    let values: Vec<&(dyn ToSql + Sync)> = params
-                        .iter()
-                        .map(|text| text as &(dyn ToSql + Sync))
-                        .collect();
-                    match tx
-                        .execute_count_sql(STEP_STATEMENT_LOG_NAME, &sql, &types, &values)
-                        .await
-                    {
-                        Ok(count) => Ok(count),
-                        Err(failure) => Err(statement_error_of(failure, unrefused_failure)),
-                    }
-                }
+            let StatementJob { statement, reply } = *self;
+            let answer = match answer_step_statement(tx, &statement).await {
+                Ok(outcome) => statement_answer_of(outcome),
+                Err(failure) => Err(statement_error_of(failure, unrefused_failure)),
             };
             // A dropped receiver means the body stopped waiting; the answer has no reader.
             let _ = reply.send(answer);
         })
     }
-}
-
-struct QueryJob {
-    sql: String,
-    params: Vec<String>,
-    reply: oneshot::Sender<Result<Vec<Vec<Option<String>>>, CallerStatementError>>,
-}
-
-impl StepJob for QueryJob {
-    fn run<'a, 'b, 'c>(
-        self: Box<Self>,
-        tx: &'a mut DatabaseStepTx<'b, 'c>,
-        unrefused_failure: &'a mut Option<StatementFailure>,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>
-    where
-        'b: 'a,
-        'c: 'a,
-    {
-        Box::pin(async move {
-            let QueryJob { sql, params, reply } = *self;
-            let answer = match refused_statement(&sql) {
-                Some(refused) => Err(refused),
-                None => {
-                    let types = vec![ParameterType::Text; params.len()];
-                    let values: Vec<&(dyn ToSql + Sync)> = params
-                        .iter()
-                        .map(|text| text as &(dyn ToSql + Sync))
-                        .collect();
-                    match tx
-                        .query_sql(STEP_STATEMENT_LOG_NAME, &sql, &types, &values)
-                        .await
-                    {
-                        Ok(answer) => cells_of(&answer.rows),
-                        Err(failure) => Err(statement_error_of(failure, unrefused_failure)),
-                    }
-                }
-            };
-            // A dropped receiver means the body stopped waiting; the answer has no reader.
-            let _ = reply.send(answer);
-        })
-    }
-}
-
-/// The refusal of a statement that controls the transaction (`COMMIT`, `ROLLBACK`, `SAVEPOINT`, ...): the step's end
-/// owns the transaction and its savepoint. `None` for any other statement. The refusal is no database error.
-fn refused_statement(sql: &str) -> Option<CallerStatementError> {
-    transaction_control_word(sql).map(|word| CallerStatementError {
-        sqlstate: String::new(),
-        message: format!(
-            "a database step statement does not control the transaction: it starts with {word}"
-        ),
-    })
 }
 
 /// The statement error of a failed statement. A failure that decides how the core ends the attempt goes to
@@ -279,141 +198,26 @@ fn refused_statement(sql: &str) -> Option<CallerStatementError> {
 fn statement_error_of(
     failure: StatementFailure,
     unrefused_failure: &mut Option<StatementFailure>,
-) -> CallerStatementError {
+) -> DatabaseStatementFailed {
     let message = failure.to_string();
-    let (sqlstate, decides_attempt_end) = match &failure {
+    let (cause, decides_attempt_end) = match &failure {
         StatementFailure::StatementRefused { cause, .. } => (
-            cause.server_error().code().code().to_owned(),
+            StatementFailureCause::RefusedByDatabase {
+                sqlstate: cause.server_error().code().code().to_owned(),
+            },
             match cause {
                 RefusalCause::CancelledAfterBound { .. } => true,
                 RefusalCause::Server(_) => false,
             },
         ),
-        // The body knows why the transaction is aborted, so its own end stays the end of the attempt.
-        StatementFailure::NotSent {
-            cause: NotSentCause::TransactionAborted { .. },
-            ..
-        } => (TRANSACTION_ABORTED_SQLSTATE.to_owned(), false),
         StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => {
-            (CONNECTION_FAILURE_SQLSTATE.to_owned(), true)
+            (StatementFailureCause::ConnectionLost, true)
         }
     };
     if decides_attempt_end && unrefused_failure.is_none() {
         *unrefused_failure = Some(failure);
     }
-    CallerStatementError { sqlstate, message }
-}
-
-/// The text of every cell of `rows`, in column order (`None` for SQL NULL). The column types of the caller
-/// statements (bool, int2, int4, int8, text, bytea, uuid, timestamptz and their arrays) read as the text form that
-/// the caller statements parse; any other column reads as `text` or is refused.
-fn cells_of(rows: &[Row]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-    rows.iter().map(cells_of_row).collect()
-}
-
-fn cells_of_row(row: &Row) -> Result<Vec<Option<String>>, CallerStatementError> {
-    (0..row.len()).map(|index| cell_of(row, index)).collect()
-}
-
-fn cell_of(row: &Row, index: usize) -> Result<Option<String>, CallerStatementError> {
-    use crate::caller_adapter::{format_pg_array_text_elem, hex_encode};
-    use chrono::{DateTime, Utc};
-    use uuid::Uuid;
-
-    let type_name = row.columns()[index].type_().name().to_owned();
-    let unreadable = |cause: &dyn std::fmt::Display| CallerStatementError {
-        sqlstate: String::new(),
-        message: format!(
-            "column {index} of type {type_name} cannot be read as text by the database step connection: {cause}; \
-             cast it in the statement (`column::text`)"
-        ),
-    };
-    let array = |items: Vec<String>| format!("{{{}}}", items.join(","));
-    let text = match type_name.as_str() {
-        "bool" => row
-            .try_get::<_, Option<bool>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|value| if value { "true" } else { "false" }.to_owned()),
-        "int2" => row
-            .try_get::<_, Option<i16>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|value| value.to_string()),
-        "int4" => row
-            .try_get::<_, Option<i32>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|value| value.to_string()),
-        "int8" => row
-            .try_get::<_, Option<i64>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|value| value.to_string()),
-        "bytea" => row
-            .try_get::<_, Option<Vec<u8>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|bytes| format!("\\x{}", hex_encode(&bytes))),
-        "uuid" => row
-            .try_get::<_, Option<Uuid>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|id| id.hyphenated().to_string()),
-        "timestamptz" => row
-            .try_get::<_, Option<DateTime<Utc>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|instant| instant.to_rfc3339()),
-        "_int2" => row
-            .try_get::<_, Option<Vec<i16>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|items| array(items.iter().map(i16::to_string).collect())),
-        "_int4" => row
-            .try_get::<_, Option<Vec<i32>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|items| array(items.iter().map(i32::to_string).collect())),
-        "_int8" => row
-            .try_get::<_, Option<Vec<i64>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|items| array(items.iter().map(i64::to_string).collect())),
-        "_text" | "_varchar" => row
-            .try_get::<_, Option<Vec<String>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|items| {
-                array(
-                    items
-                        .iter()
-                        .map(|item| format_pg_array_text_elem(item))
-                        .collect(),
-                )
-            }),
-        "_bytea" => row
-            .try_get::<_, Option<Vec<Vec<u8>>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|items| {
-                array(
-                    items
-                        .iter()
-                        .map(|bytes| {
-                            format_pg_array_text_elem(&format!("\\x{}", hex_encode(bytes)))
-                        })
-                        .collect(),
-                )
-            }),
-        "_uuid" => row
-            .try_get::<_, Option<Vec<Uuid>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|items| array(items.iter().map(|id| id.hyphenated().to_string()).collect())),
-        "_timestamptz" => row
-            .try_get::<_, Option<Vec<DateTime<Utc>>>>(index)
-            .map_err(|cause| unreadable(&cause))?
-            .map(|items| {
-                array(
-                    items
-                        .iter()
-                        .map(|instant| format_pg_array_text_elem(&instant.to_rfc3339()))
-                        .collect(),
-                )
-            }),
-        _ => row
-            .try_get::<_, Option<String>>(index)
-            .map_err(|cause| unreadable(&cause))?,
-    };
-    Ok(text)
+    DatabaseStatementFailed { cause, message }
 }
 
 /// Runs `body` while it serves the calls that `body` makes through its [`StepConnection`] on `tx`. `body` goes on
@@ -450,26 +254,6 @@ pub(crate) async fn serve_step<F: Future>(
         }
     };
     (output, unrefused_failure)
-}
-
-impl StepRequests {
-    /// Runs a statement of the step connection.
-    pub(crate) async fn execute_statement(
-        &self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<u64, CallerStatementError> {
-        self.execute(statement, params).await
-    }
-
-    /// Runs a query of the step connection.
-    pub(crate) async fn query_statement(
-        &self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        self.query(statement, params).await
-    }
 }
 
 impl std::fmt::Debug for StepRequests {

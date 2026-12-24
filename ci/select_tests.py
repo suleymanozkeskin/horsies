@@ -463,6 +463,28 @@ def _changed_test_group(entry: ChangedTests, path: str, quarantine: tuple[Quaran
     return dataclasses.replace(group, command=_append_cargo_skips(group.command, skipped))
 
 
+def _contains(outer: Group, inner: Group) -> bool:
+    """Whether the cargo command of `outer` runs every test of `inner`: the commands differ only in their one filter,
+    and cargo runs each test whose path holds the filter. Pure."""
+    if outer.runner != "cargo" or inner.runner != "cargo" or outer.name == inner.name:
+        return False
+    if len(outer.targets) != 1 or len(inner.targets) != 1:
+        return False
+    (outer_filter,), (inner_filter,) = outer.targets, inner.targets
+    if outer_filter not in inner_filter or outer_filter == inner_filter:
+        return False
+    outer_words, inner_words = shlex.split(outer.command), shlex.split(inner.command)
+    if outer_words.count(outer_filter) != 1 or inner_words.count(inner_filter) != 1:
+        return False
+    outer_words[outer_words.index(outer_filter)] = inner_filter
+    return outer_words == inner_words
+
+
+def without_contained_groups(groups: tuple[Group, ...]) -> tuple[Group, ...]:
+    """`groups` with no group whose tests another group of them runs. Pure."""
+    return tuple(inner for inner in groups if not any(_contains(outer, inner) for outer in groups))
+
+
 def select_groups(
     test_map: TestMap,
     quarantine: tuple[QuarantineEntry, ...],
@@ -504,7 +526,9 @@ def select_groups(
             add(name)
     if uncovered:
         add(test_map.fallback_group)
-    groups = tuple(apply_quarantine(test_map.groups[name], quarantine) for name in selected_names)
+    groups = without_contained_groups(
+        tuple(apply_quarantine(test_map.groups[name], quarantine) for name in selected_names)
+    )
     for entry in test_map.changed_tests:
         patterns = tuple(_glob_to_regex(pattern) for pattern in entry.paths)
         groups += tuple(
