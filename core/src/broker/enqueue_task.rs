@@ -469,7 +469,7 @@ static OWE_SEND_NOTICES: TypedStatement = TypedStatement::new(
 );
 
 /// The payload of the doorbell that a send owes on each route.
-const SEND_DOORBELL_PAYLOAD: &str = "send";
+pub(crate) const SEND_DOORBELL_PAYLOAD: &str = "send";
 
 /// The notices that a send owes in its transaction.
 struct SendNotices {
@@ -2443,7 +2443,7 @@ async fn commit_send_tx(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<(
     }
 }
 
-fn is_unique_violation(failure: &StatementFailure) -> bool {
+pub(crate) fn is_unique_violation(failure: &StatementFailure) -> bool {
     matches!(
         failure,
         StatementFailure::StatementRefused {

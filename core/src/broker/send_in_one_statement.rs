@@ -1,0 +1,620 @@
+//! The usual send in one round trip: one statement in autocommit that writes every item,
+//! or writes nothing ([`send_in_one_statement`]).
+//!
+//! It serves a send of an app with no run limit and no key conflict. In every other case it writes
+//! no run and says so ([`OneStatementSend::NotWritten`]), and the caller sends with the
+//! transaction ([`super::enqueue_task`]). So each refusal of a send comes from the
+//! transaction, and this module names none.
+//!
+//! The steps of the statement run in the order of the transaction, each one after the
+//! rows of the step before it: the admission of the id ranges, the route priorities, the
+//! key, the task runs with their feed events, the queue entries, the notices owed.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
+
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::enqueue_task::{
+    is_unique_violation, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
+    SendTaskBatchAnswer, SendTaskError, SendTaskLineage, SEND_DOORBELL_PAYLOAD,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::RetentionFamily;
+use crate::broker::send_defaults_cache::TaskSendDefaults;
+use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
+use crate::core::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSendDue};
+use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::db::{CorePool, ParameterType, Row, StatementFailure, TypedStatement, WorkDeadline};
+use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
+
+/// The largest whole number up to which the server multiplies an interval exactly: it
+/// takes the factor as a double. A longer time goes to the transaction.
+const EXACT_MICROS_MAXIMUM: i64 = 1 << 53;
+
+/// Whether the statement sent the items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OneStatementSend {
+    /// Every item is committed.
+    Sent(SendTaskBatchAnswer),
+    /// No task run is written. The transaction answers this send.
+    NotWritten(NotWritten),
+}
+
+/// Why the statement sent no item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotWritten {
+    /// The client saw it before the statement: no round trip was used.
+    NotAsked(NotAsked),
+    /// The server saw it: a registry row that differs, a key that exists, a closed id
+    /// range, a value over the limit, or a time that the rules refuse.
+    AtTheServer,
+}
+
+/// Why the client does not ask the server for the send in one statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotAsked {
+    /// The `COMMIT` of the call has a duty, such as the check of the claim of an attempt.
+    CommitHasADuty,
+    /// A run made the send, or it is a rerun or a fire of a schedule.
+    OtherOrigin,
+    /// An item names a run limit.
+    RunLimit,
+    /// More than one item has a key: a conflict of one must undo the others.
+    SeveralKeys,
+    /// The pool has not read the retention class of an item yet, or not found it open.
+    ClassNotRead,
+    /// A time or a size outside the exact range of the statement.
+    OutOfRange,
+}
+
+/// Parameters: the items `$1` to `$19`, the targets (a task with a queue) `$20` to `$24`,
+/// and the facts of the call `$25` to `$30`. An expected fact of a target that is NULL is
+/// not compared.
+static SEND_ITEMS: TypedStatement = TypedStatement::new(
+    "enqueue_send_in_one_statement",
+    "WITH call AS MATERIALIZED ( \
+         SELECT c.db_now, c.called_at, greatest(c.called_at, c.db_now) AS counts_from, \
+                s.stored_value_limit \
+         FROM (SELECT horsies.horsies_now() AS db_now, \
+                      horsies.horsies_clock_timestamp() AS called_at) c \
+         CROSS JOIN horsies.horsies_cluster_settings s \
+     ), target AS MATERIALIZED ( \
+         SELECT w.target, t.task_name_id, t.options_id, r.route_id \
+         FROM unnest($20::text[], $21::text[], $22::integer[], $23::smallint[], $24::smallint[]) \
+              WITH ORDINALITY \
+              AS w(task_name, queue_name, options_id, queue_priority, class_id, target) \
+         JOIN horsies.horsies_task_names t \
+           ON t.name = w.task_name AND t.kind = 1 AND t.run_limit_id IS NULL \
+         LEFT JOIN horsies.horsies_queues named ON named.name = w.queue_name \
+         JOIN horsies.horsies_queues q \
+           ON q.queue_id = CASE WHEN w.queue_name IS NULL THEN t.queue_id ELSE named.queue_id END \
+         JOIN horsies.horsies_claim_routes r \
+           ON r.kind = 1 AND r.queue_id = q.queue_id AND r.execution_mode = t.execution_mode \
+         WHERE t.options_id = coalesce(w.options_id, t.options_id) \
+           AND q.priority = coalesce(w.queue_priority, q.priority) \
+           AND t.retention_class_id = coalesce(w.class_id, t.retention_class_id) \
+     ), item AS MATERIALIZED ( \
+         SELECT u.*, d.due_at, \
+                coalesce(u.deadline_at, c.counts_from + u.deadline_after * interval '1 microsecond') \
+                    AS deadline \
+         FROM unnest( \
+                  $1::uuid[], $2::bigint[], $3::uuid[], $4::uuid[], $5::uuid[], \
+                  $6::timestamptz[], $7::timestamptz[], $8::bigint[], $9::timestamptz[], \
+                  $10::bigint[], $11::smallint[], $12::smallint[], $13::smallint[], \
+                  $14::smallint[], $15::bytea[], $16::text[], $17::bytea[], $18::bigint[], \
+                  $19::boolean[] \
+              ) WITH ORDINALITY AS u( \
+                  id, target, request_digest, key_digest, trace_id, \
+                  sent_at, due_named, due_after, deadline_at, \
+                  deadline_after, deadline_scope, priority, max_attempts, \
+                  class_id, input, trace_carrier, key_text, keep_micros, \
+                  has_range, place \
+              ) \
+         CROSS JOIN call c \
+         CROSS JOIN LATERAL ( \
+             SELECT coalesce(u.due_named, c.counts_from + u.due_after * interval '1 microsecond') \
+                 AS due_at \
+         ) d \
+     ), id_range AS MATERIALIZED ( \
+         SELECT DISTINCT p.range_id \
+         FROM item i \
+         LEFT JOIN horsies.horsies_partition_ranges p \
+           ON p.retention_class_id = i.class_id AND p.lower_id <= i.id AND p.upper_id > i.id \
+         WHERE i.has_range \
+     ), fits AS MATERIALIZED ( \
+         SELECT 1 \
+         FROM call c \
+         WHERE $25::bigint <= c.stored_value_limit \
+           AND ($26::timestamptz IS NULL \
+                OR (c.db_now - $26::timestamptz <= $28::bigint * interval '1 microsecond' \
+                    AND $27::timestamptz - c.called_at <= $28::bigint * interval '1 microsecond')) \
+           AND (SELECT count(*) FROM target) = cardinality($20::text[]) \
+           AND NOT EXISTS (SELECT 1 FROM item i WHERE i.deadline <= i.due_at) \
+           AND NOT EXISTS (SELECT 1 FROM id_range g WHERE g.range_id IS NULL) \
+     ), admitted AS MATERIALIZED ( \
+         SELECT horsies.horsies_id_range_admit(ARRAY(SELECT g.range_id FROM id_range g)) AS not_open \
+         FROM fits \
+     ), go AS MATERIALIZED ( \
+         SELECT 1 FROM admitted a WHERE cardinality(a.not_open) = 0 \
+     ), route_priority AS ( \
+         INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+         SELECT DISTINCT t.route_id, i.priority \
+         FROM item i JOIN target t ON t.target = i.target CROSS JOIN go \
+         ORDER BY 1, 2 \
+         ON CONFLICT (route_id, priority) DO NOTHING \
+         RETURNING 1 \
+     ), new_key AS ( \
+         INSERT INTO horsies.horsies_idempotency_keys ( \
+             key_digest, subject_id, request_digest, expires_at, keep, \
+             subject_kind, state, end_kind \
+         ) \
+         SELECT i.key_digest, i.id, i.request_digest, NULL, \
+                i.keep_micros * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
+         FROM item i CROSS JOIN go \
+         WHERE i.key_digest IS NOT NULL AND (SELECT count(*) FROM route_priority) >= 0 \
+         ON CONFLICT (key_digest) DO NOTHING \
+         RETURNING 1 \
+     ), writes AS MATERIALIZED ( \
+         SELECT 1 FROM go \
+         WHERE (SELECT count(*) FROM new_key) = (SELECT count(i.key_digest) FROM item i) \
+     ), run AS ( \
+         INSERT INTO horsies.horsies_task_runs ( \
+             id, request_digest, key_digest, trace_id, \
+             sent_at, due_at, deadline, task_name_id, route_id, options_id, priority, \
+             max_attempts, retention_class_id, origin, deadline_scope, answer_due_at, \
+             answer_limit_kind, invocation, input, trace_carrier, key_text \
+         ) \
+         SELECT i.id, i.request_digest, i.key_digest, i.trace_id, \
+                i.sent_at, i.due_at, i.deadline, t.task_name_id, t.route_id, t.options_id, \
+                i.priority, i.max_attempts, i.class_id, 1::smallint, i.deadline_scope, \
+                i.due_at, 1::smallint, 1::smallint, i.input, i.trace_carrier, i.key_text \
+         FROM item i JOIN target t ON t.target = i.target CROSS JOIN writes \
+         ORDER BY i.id \
+         RETURNING id, origin, invocation, task_name_id, sent_at \
+     ), feed AS ( \
+         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, \
+                nextval('horsies.horsies_feed_pending_seq'), \
+                count(*)::smallint, \
+                string_agg( \
+                    horsies.horsies_feed_event( \
+                        1::smallint, r.id, NULL::uuid, r.origin, r.invocation, \
+                        r.task_name_id::bigint, r.sent_at, NULL::bytea, NULL::text \
+                    ), \
+                    ''::bytea ORDER BY r.id \
+                ) \
+         FROM run r \
+         HAVING count(*) > 0 \
+         RETURNING 1 \
+     ), entry AS ( \
+         INSERT INTO horsies.horsies_attempt_queue ( \
+             task_run_id, due_at, deadline, route_id, task_name_id, priority, state, \
+             attempt, claims, origin, suspect_count, retention_class_id \
+         ) \
+         SELECT i.id, i.due_at, i.deadline, t.route_id, t.task_name_id, i.priority, 1::smallint, \
+                1::smallint, 0::smallint, 1::smallint, 0::smallint, i.class_id \
+         FROM item i JOIN target t ON t.target = i.target CROSS JOIN writes \
+         WHERE (SELECT count(*) FROM feed) = 1 \
+         ORDER BY i.id \
+         RETURNING 1 \
+     ), notice AS MATERIALIZED ( \
+         SELECT horsies.horsies_owe_notice($29::text || o.route_id::text, $30::text) \
+         FROM (SELECT DISTINCT t.route_id FROM target t ORDER BY t.route_id) o \
+         WHERE (SELECT count(*) FROM entry) > 0 \
+     ) \
+     SELECT i.id, i.due_at, i.deadline, t.route_id \
+     FROM item i JOIN target t ON t.target = i.target CROSS JOIN writes \
+     WHERE (SELECT count(*) FROM notice) > 0 \
+     ORDER BY i.place",
+    &[
+        ParameterType::UuidArray,        // $1 id
+        ParameterType::Int8Array,        // $2 target, counted from 1
+        ParameterType::UuidArray,        // $3 request_digest
+        ParameterType::UuidArray,        // $4 key_digest
+        ParameterType::UuidArray,        // $5 trace_id
+        ParameterType::TimestamptzArray, // $6 sent_at
+        ParameterType::TimestamptzArray, // $7 the due time that the call names
+        ParameterType::Int8Array,        // $8 or the microseconds after the call
+        ParameterType::TimestamptzArray, // $9 the deadline that the call names
+        ParameterType::Int8Array,        // $10 or the microseconds after the call
+        ParameterType::Int2Array,        // $11 deadline_scope
+        ParameterType::Int2Array,        // $12 priority
+        ParameterType::Int2Array,        // $13 max_attempts
+        ParameterType::Int2Array,        // $14 retention_class_id
+        ParameterType::ByteaArray,       // $15 input
+        ParameterType::TextArray,        // $16 trace_carrier
+        ParameterType::ByteaArray,       // $17 key_text
+        ParameterType::Int8Array,        // $18 keep_micros
+        ParameterType::BoolArray,        // $19 whether the class has id ranges
+        ParameterType::TextArray,        // $20 task name of a target
+        ParameterType::TextArray,        // $21 queue name of a target
+        ParameterType::Int4Array,        // $22 expected options_id
+        ParameterType::Int2Array,        // $23 expected queue priority
+        ParameterType::Int2Array,        // $24 expected retention class of the task
+        ParameterType::Int8,             // $25 stored bytes of every item
+        ParameterType::Timestamptz,      // $26 the oldest id time, NULL: not compared
+        ParameterType::Timestamptz,      // $27 the newest id time
+        ParameterType::Int8,             // $28 the clock skew in microseconds
+        ParameterType::Text,             // $29 the prefix of a route doorbell
+        ParameterType::Text,             // $30 the payload of the doorbell
+    ],
+);
+
+/// A send that the statement may write.
+pub(crate) struct OneStatementRequest<'a> {
+    /// 1 to 1,000 items.
+    pub(crate) items: &'a [PreparedTaskSend],
+    /// The remembered defaults that the items were made with; `None` for items whose
+    /// maker gave every fact itself.
+    pub(crate) made_with: Option<&'a TaskSendDefaults>,
+    pub(crate) lineage: Option<SendTaskLineage>,
+    pub(crate) mode: SendMode,
+}
+
+/// The due time and the deadline of an item, as the statement takes them: each one is an
+/// instant or a time after the call.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ItemTimes {
+    due_named: Option<DateTime<Utc>>,
+    due_after: Option<i64>,
+    deadline_at: Option<DateTime<Utc>>,
+    deadline_after: Option<i64>,
+}
+
+/// The facts of the call that hold for every item.
+struct CallFacts {
+    total_bytes: i64,
+    id_times: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// The targets of the items, with the target of each item, counted from 1.
+struct Targets<'a> {
+    names: Vec<(&'a str, Option<&'a str>)>,
+    of_item: Vec<i64>,
+}
+
+/// `length` in whole microseconds, or [`NotAsked::OutOfRange`]. Pure.
+fn exact_micros(length: Duration) -> Result<i64, NotAsked> {
+    i64::try_from(length.as_micros())
+        .ok()
+        .filter(|micros| *micros <= EXACT_MICROS_MAXIMUM)
+        .ok_or(NotAsked::OutOfRange)
+}
+
+/// The times of `item`. Pure.
+///
+/// Errors: [`NotAsked::OutOfRange`].
+fn times_of(item: &PreparedTaskSend) -> Result<ItemTimes, NotAsked> {
+    let mut times = ItemTimes::default();
+    let after_call = match item.due {
+        TaskSendDue::Immediate => Some(Duration::ZERO),
+        TaskSendDue::AfterDelay(delay) => Some(delay),
+        TaskSendDue::At(instant) => {
+            times.due_named = Some(instant);
+            None
+        }
+    };
+    if let Some(delay) = after_call {
+        times.due_after = Some(exact_micros(delay)?);
+    }
+    match (item.deadline, item.due, after_call) {
+        (None, _, _) => {}
+        (Some(TaskSendDeadline::At { instant, .. }), _, _) => times.deadline_at = Some(instant),
+        (Some(TaskSendDeadline::AfterDue { duration, .. }), _, Some(delay)) => {
+            let length = delay.checked_add(duration).ok_or(NotAsked::OutOfRange)?;
+            times.deadline_after = Some(exact_micros(length)?);
+        }
+        (Some(TaskSendDeadline::AfterDue { duration, .. }), TaskSendDue::At(due), None) => {
+            let instant = ChronoDuration::from_std(duration)
+                .ok()
+                .and_then(|length| due.checked_add_signed(length));
+            times.deadline_at = Some(instant.ok_or(NotAsked::OutOfRange)?);
+        }
+        (
+            Some(TaskSendDeadline::AfterDue { .. }),
+            TaskSendDue::Immediate | TaskSendDue::AfterDelay(_),
+            None,
+        ) => {
+            panic!("a due time that is no instant counts from the call")
+        }
+    }
+    Ok(times)
+}
+
+/// The facts of the call. Pure.
+///
+/// Errors: the first reason of [`NotAsked`] that an item gives.
+fn call_facts(request: &OneStatementRequest<'_>) -> Result<CallFacts, NotAsked> {
+    if request.lineage.is_some() {
+        return Err(NotAsked::OtherOrigin);
+    }
+    let items = request.items;
+    if items.iter().any(|item| item.declared_run_limit.is_some()) {
+        return Err(NotAsked::RunLimit);
+    }
+    if items.iter().filter(|item| item.once.is_some()).count() > 1 {
+        return Err(NotAsked::SeveralKeys);
+    }
+    let total: usize = items.iter().map(PreparedTaskSend::stored_bytes).sum();
+    let total_bytes = i64::try_from(total)
+        .ok()
+        .filter(|_| total <= STORED_VALUE_MAXIMUM)
+        .ok_or(NotAsked::OutOfRange)?;
+    let births: Option<Vec<DateTime<Utc>>> = items
+        .iter()
+        .map(|item| uuid7_birth_at(item.task_run_id))
+        .collect();
+    let births = births.ok_or(NotAsked::OutOfRange)?;
+    let id_times = match request.mode {
+        SendMode::Repeat => None,
+        SendMode::Fresh => births
+            .iter()
+            .min()
+            .copied()
+            .zip(births.iter().max().copied()),
+    };
+    Ok(CallFacts {
+        total_bytes,
+        id_times,
+    })
+}
+
+/// Whether the class of each item has id ranges, from the classes that `pool` has read.
+///
+/// Errors: [`NotAsked::ClassNotRead`].
+fn range_flags(pool: &CorePool, items: &[PreparedTaskSend]) -> Result<Vec<bool>, NotAsked> {
+    let classes: BTreeSet<i16> = items.iter().map(|item| item.retention_class_id).collect();
+    let asked: Vec<i16> = classes.iter().copied().collect();
+    let cache = pool.retention_class_cache();
+    let (known, missing) = cache.find(&asked);
+    let forever: BTreeSet<i16> = known
+        .iter()
+        .filter(|(_, class)| class.meta.kind_code() == 2)
+        .map(|(id, _)| *id)
+        .collect();
+    let of_tasks = known
+        .values()
+        .all(|class| class.family == RetentionFamily::Task);
+    if !missing.is_empty() || !of_tasks || !cache.not_found_open(&forever).is_empty() {
+        return Err(NotAsked::ClassNotRead);
+    }
+    Ok(items
+        .iter()
+        .map(|item| !forever.contains(&item.retention_class_id))
+        .collect())
+}
+
+/// The targets of `items`, in the order of their first item. Pure.
+fn targets_of(items: &[PreparedTaskSend]) -> Targets<'_> {
+    let mut places: HashMap<(&str, Option<&str>), i64> = HashMap::new();
+    let mut names = Vec::new();
+    let mut of_item = Vec::with_capacity(items.len());
+    for item in items {
+        let target = (item.task_name.as_str(), item.queue_override.as_deref());
+        let next = names.len() as i64 + 1;
+        let place = *places.entry(target).or_insert_with(|| {
+            names.push(target);
+            next
+        });
+        of_item.push(place);
+    }
+    Targets { names, of_item }
+}
+
+/// Sends the items of `request` in one statement in autocommit, or writes no task run.
+///
+/// The commit holds every row of the send: the runs, their feed events, the key, the queue
+/// entries and the notices owed. After it, `drain` is told. A `NotWritten` answer can
+/// leave route priority rows, which every send may write.
+///
+/// Errors: [`SendTaskError::TaskRunIdConflict`]; [`SendTaskError::OutcomeUnknown`] when the
+/// reply was lost, and then the send may have committed; [`SendTaskError::Broker`] for a
+/// failed checkout, a refused statement or a row that does not decode.
+pub(crate) async fn send_in_one_statement(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    request: OneStatementRequest<'_>,
+) -> Result<OneStatementSend, SendTaskError> {
+    let not_asked = |why| Ok(OneStatementSend::NotWritten(NotWritten::NotAsked(why)));
+    if pool.commit_has_a_duty() {
+        return not_asked(NotAsked::CommitHasADuty);
+    }
+    let asked = call_facts(&request).and_then(|facts| {
+        let flags = range_flags(pool, request.items)?;
+        let times: Result<Vec<ItemTimes>, NotAsked> = request.items.iter().map(times_of).collect();
+        Ok((facts, flags, times?))
+    });
+    let (facts, has_range, times) = match asked {
+        Ok(asked) => asked,
+        Err(why) => return not_asked(why),
+    };
+    let deadline = pool.caller_work_deadline();
+    let rows = run_statement(pool, log, &request, (&facts, &has_range, &times), deadline).await?;
+    if rows.is_empty() {
+        return Ok(OneStatementSend::NotWritten(NotWritten::AtTheServer));
+    }
+    let items = rows.iter().map(sent_of_row).collect::<Result<_, _>>()?;
+    drain.after_commit();
+    Ok(OneStatementSend::Sent(SendTaskBatchAnswer { items }))
+}
+
+/// The answer of one written item.
+fn sent_of_row(row: &Row) -> Result<SendItemOutcome, BrokerError> {
+    Ok(SendItemOutcome::Sent {
+        task_run_id: column(row, &SEND_ITEMS, "id")?,
+        due_at: column(row, &SEND_ITEMS, "due_at")?,
+        deadline: column(row, &SEND_ITEMS, "deadline")?,
+        route_id: column(row, &SEND_ITEMS, "route_id")?,
+        limit: SendLimitDisposition::Unlimited,
+    })
+}
+
+/// The refusal of a failed statement. It ran in autocommit, so a lost reply leaves the
+/// commit unknown. Pure.
+fn send_failure(failure: StatementFailure, items: &[PreparedTaskSend]) -> SendTaskError {
+    if is_unique_violation(&failure) {
+        let first = items
+            .first()
+            .map_or_else(Uuid::nil, |item| item.task_run_id);
+        return SendTaskError::TaskRunIdConflict { task_run_id: first };
+    }
+    match failure {
+        failure @ StatementFailure::OutcomeUnknown { .. } => SendTaskError::OutcomeUnknown {
+            statement: failure.statement(),
+            source: failure,
+        },
+        failure
+        @ (StatementFailure::NotSent { .. } | StatementFailure::StatementRefused { .. }) => {
+            SendTaskError::Broker(failure.into())
+        }
+    }
+}
+
+/// The columns of the items that the statement takes, one value for each item.
+struct ItemColumns<'a> {
+    ids: Vec<Uuid>,
+    digests: Vec<Uuid>,
+    keys: Vec<Option<Uuid>>,
+    key_texts: Vec<Option<&'a [u8]>>,
+    keeps: Vec<Option<i64>>,
+    trace_ids: Vec<Option<Uuid>>,
+    carriers: Vec<Option<&'a str>>,
+    sent_ats: Vec<DateTime<Utc>>,
+    scopes: Vec<Option<i16>>,
+    priorities: Vec<i16>,
+    max_attempts: Vec<i16>,
+    classes: Vec<i16>,
+    inputs: Vec<&'a [u8]>,
+}
+
+impl<'a> ItemColumns<'a> {
+    /// The columns of `items`, in their order. Pure.
+    fn of(items: &'a [PreparedTaskSend]) -> Self {
+        let once = || items.iter().map(|item| item.once.as_ref());
+        let trace = || items.iter().map(|item| item.trace.as_ref());
+        let scope_of = |item: &PreparedTaskSend| {
+            let deadline = item.deadline?;
+            Some(deadline.scope().to_db_code())
+        };
+        Self {
+            ids: items.iter().map(|item| item.task_run_id).collect(),
+            digests: items.iter().map(|item| item.request_digest).collect(),
+            keys: once().map(|key| key.map(|key| key.key_digest)).collect(),
+            key_texts: once()
+                .map(|key| key.map(|key| key.encoded_key_text.as_slice()))
+                .collect(),
+            keeps: once()
+                .map(|key| key.and_then(|key| key.keep_micros))
+                .collect(),
+            trace_ids: trace().map(|t| t.map(|t| t.trace_id)).collect(),
+            carriers: trace()
+                .map(|t| t.map(|t| t.trace_carrier.as_str()))
+                .collect(),
+            sent_ats: items.iter().map(|item| item.sent_at).collect(),
+            scopes: items.iter().map(scope_of).collect(),
+            priorities: items.iter().map(|item| item.priority).collect(),
+            max_attempts: items.iter().map(|item| item.max_attempts).collect(),
+            classes: items.iter().map(|item| item.retention_class_id).collect(),
+            inputs: items
+                .iter()
+                .map(|item| item.encoded_input.as_slice())
+                .collect(),
+        }
+    }
+}
+
+/// The columns of the targets, with the facts that the statement compares.
+struct TargetColumns<'a> {
+    of_item: Vec<i64>,
+    names: Vec<&'a str>,
+    queues: Vec<Option<&'a str>>,
+    options: Vec<Option<i32>>,
+    priorities: Vec<Option<i16>>,
+    classes: Vec<Option<i16>>,
+}
+
+impl<'a> TargetColumns<'a> {
+    /// The targets of `items`, which were made with `made_with`. Pure.
+    fn of(items: &'a [PreparedTaskSend], made_with: Option<&TaskSendDefaults>) -> Self {
+        let Targets { names, of_item } = targets_of(items);
+        let priority_of = |(_, queue): &(&str, Option<&str>)| {
+            made_with.map(|made_with| made_with.queue_priority(*queue))
+        };
+        let class = made_with.and_then(|made_with| made_with.retention_class_id);
+        Self {
+            of_item,
+            queues: names.iter().map(|(_, queue)| *queue).collect(),
+            options: vec![made_with.map(|made_with| made_with.options_id); names.len()],
+            priorities: names.iter().map(priority_of).collect(),
+            classes: vec![class; names.len()],
+            names: names.iter().map(|(name, _)| *name).collect(),
+        }
+    }
+}
+
+async fn run_statement(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &OneStatementRequest<'_>,
+    (facts, has_range, times): (&CallFacts, &Vec<bool>, &[ItemTimes]),
+    deadline: WorkDeadline,
+) -> Result<Vec<Row>, SendTaskError> {
+    let item = ItemColumns::of(request.items);
+    let target = TargetColumns::of(request.items, request.made_with);
+    let dues: Vec<Option<DateTime<Utc>>> = times.iter().map(|t| t.due_named).collect();
+    let due_afters: Vec<Option<i64>> = times.iter().map(|t| t.due_after).collect();
+    let deadlines: Vec<Option<DateTime<Utc>>> = times.iter().map(|t| t.deadline_at).collect();
+    let deadline_afters: Vec<Option<i64>> = times.iter().map(|t| t.deadline_after).collect();
+    let (oldest, newest) = facts.id_times.unzip();
+    let skew = MAX_CLIENT_CLOCK_SKEW_SECS * 1_000_000;
+    let bound = SEND_ITEMS
+        .bind()
+        .value(&item.ids)
+        .value(&target.of_item)
+        .value(&item.digests)
+        .value(&item.keys)
+        .value(&item.trace_ids)
+        .value(&item.sent_ats)
+        .value(&dues)
+        .value(&due_afters)
+        .value(&deadlines)
+        .value(&deadline_afters)
+        .value(&item.scopes)
+        .value(&item.priorities)
+        .value(&item.max_attempts)
+        .value(&item.classes)
+        .value(&item.inputs)
+        .value(&item.carriers)
+        .value(&item.key_texts)
+        .value(&item.keeps)
+        .value(has_range)
+        .value(&target.names)
+        .value(&target.queues)
+        .value(&target.options)
+        .value(&target.priorities)
+        .value(&target.classes)
+        .value(&facts.total_bytes)
+        .value(&oldest)
+        .value(&newest)
+        .value(&skew)
+        .value(&ROUTE_DOORBELL_PREFIX)
+        .value(&SEND_DOORBELL_PAYLOAD)
+        .finish();
+    let mut connection = checkout_batch(pool, &SEND_ITEMS, deadline).await?;
+    query_on(&mut connection, log, &bound, deadline)
+        .await
+        .map_err(|failure| send_failure(failure, request.items))
+}
