@@ -1210,6 +1210,7 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
             rerun_root_task_run_id: None,
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             tree_root: crate::core::value_codec::CodecRoot::task_run(claimed.task_run_id),
+            key: crate::broker::terminalization::RunKey::NotRead,
             step_seq: None,
             replaced_attempt: ReplacedAttempt::FirstAttempt,
         },

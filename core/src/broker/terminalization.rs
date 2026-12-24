@@ -272,6 +272,32 @@ pub enum EndTaskRunKind {
     },
 }
 
+/// The idempotency key of a task run, as far as the caller knows it. The end of a run
+/// ends its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunKey {
+    /// The caller did not read it: the end reads the row of the task run for it.
+    NotRead,
+    /// The task run has no key.
+    NoKey,
+    /// The digest of the key.
+    Digest(Uuid),
+}
+
+impl RunKey {
+    /// The key of a task run whose stored column `key_digest` is `stored`. Pure.
+    pub fn of_stored(stored: Option<Uuid>) -> Self {
+        stored.map_or(Self::NoKey, Self::Digest)
+    }
+
+    fn digest(self) -> Option<Uuid> {
+        match self {
+            Self::NotRead | Self::NoKey => None,
+            Self::Digest(digest) => Some(digest),
+        }
+    }
+}
+
 /// One item submitted to [`end_task_run_batch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndTaskRunItem {
@@ -281,10 +307,7 @@ pub struct EndTaskRunItem {
     pub fence: Option<AttemptFence>,
     pub seat_end: Option<SeatEndCode>,
     pub exit_facts: Option<ExitFacts>,
-    pub key_digest: Option<Uuid>,
-    /// True when the caller already knows whether the task run carries an
-    /// idempotency key (`key_digest = None` means unkeyed, skipping leaf lookup).
-    pub key_digest_known: bool,
+    pub key: RunKey,
     /// The codec root of the task run's tree
     /// ([`crate::core::value_codec::value_tree_root`]) that the producer knows.
     /// `None` is for an item that writes no stored value, or for a task run
@@ -307,8 +330,7 @@ impl EndTaskRunItem {
             fence: Some(fence),
             seat_end: Some(SeatEndCode::BodyEnded),
             exit_facts: None,
-            key_digest: None,
-            key_digest_known: false,
+            key: RunKey::NotRead,
             codec_root: None,
             kind: EndTaskRunKind::Completed { result },
         }
@@ -333,8 +355,7 @@ impl EndTaskRunItem {
             fence: Some(fence),
             seat_end: Some(seat_end),
             exit_facts,
-            key_digest: None,
-            key_digest_known: false,
+            key: RunKey::NotRead,
             codec_root: None,
             kind: EndTaskRunKind::Failed {
                 error_code: error_code.into(),
@@ -359,8 +380,7 @@ impl EndTaskRunItem {
             fence: Some(fence),
             seat_end: Some(SeatEndCode::WorkerLost),
             exit_facts: None,
-            key_digest: None,
-            key_digest_known: false,
+            key: RunKey::NotRead,
             codec_root: None,
             kind: EndTaskRunKind::Failed {
                 error_code: BuiltInCode::AttemptLostWithWorker.as_str().to_owned(),
@@ -386,8 +406,7 @@ impl EndTaskRunItem {
             fence: None,
             seat_end: None,
             exit_facts: None,
-            key_digest: None,
-            key_digest_known: false,
+            key: RunKey::NotRead,
             codec_root: None,
             kind: EndTaskRunKind::Cancelled {
                 error_code: error_code.into(),
@@ -413,8 +432,7 @@ impl EndTaskRunItem {
             fence,
             seat_end: None,
             exit_facts: None,
-            key_digest: None,
-            key_digest_known: false,
+            key: RunKey::NotRead,
             codec_root: None,
             kind: EndTaskRunKind::DeadlinePassed {
                 error_code: error_code.as_str().to_owned(),
@@ -423,19 +441,10 @@ impl EndTaskRunItem {
         }
     }
 
-    /// Attaches an optional `key_digest` hint (`Some(d)` skips leaf lookup in
-    /// `horsies_end_task_run_batch`; `None` preserves default lookup behavior).
-    pub fn with_key_digest(mut self, key_digest: Option<Uuid>) -> Self {
-        self.key_digest = key_digest;
-        self.key_digest_known = key_digest.is_some();
-        self
-    }
-
-    /// Declares the exact `key_digest` state (`Some(d)` or known-unkeyed `None`)
-    /// so `horsies_end_task_run_batch` never reads `horsies_task_runs`.
-    pub fn with_known_key_digest(mut self, key_digest: Option<Uuid>) -> Self {
-        self.key_digest = key_digest;
-        self.key_digest_known = true;
+    /// Gives the end the key of the task run that the caller read, so that the end does
+    /// not read the row of the task run.
+    pub fn with_key(mut self, key: RunKey) -> Self {
+        self.key = key;
         self
     }
 
@@ -1038,8 +1047,8 @@ fn prepare_items(
             retry_delay_us,
             retry_route_id,
             next_suspect_count,
-            key_digest: item.key_digest,
-            lookup_key_digest: !item.key_digest_known && item.key_digest.is_none(),
+            key_digest: item.key.digest(),
+            lookup_key_digest: item.key == RunKey::NotRead,
             converted_to_result_too_large,
         });
     }
