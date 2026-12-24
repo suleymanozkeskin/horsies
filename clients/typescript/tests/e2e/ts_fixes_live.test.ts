@@ -275,8 +275,8 @@ describe("a live worker ends and refuses as the spec says", () => {
               ["tx.now.send", "NOT_SENT", await written["send"]!(ECHO, 1, options)],
               ["tx.afterCommit.sendKeyed", "NOT_SENT", await held["sendKeyed"]!(ECHO, 1, { ...options, key: keyOf(label) })],
               ["tx.now.sendBatch", "NOT_SENT", await written["sendBatch"]!(ECHO, [{ input: 1, ...options }])],
-              ["tx.afterCommit.start", "NOT_STARTED", await held["start"]!(OPTION_WORKFLOW, 1, options)],
-              ["tx.afterCommit.startBatch", "NOT_STARTED", await held["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
+              ["tx.now.start", "NOT_STARTED", await written["start"]!(OPTION_WORKFLOW, 1, options)],
+              ["tx.now.startBatch", "NOT_STARTED", await written["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
             ];
 
           }));
