@@ -17,8 +17,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::repeat::{
-    decode_text_form, encode_text_form, read_deadline, read_due, read_trace, write_deadline,
-    write_due, write_len_prefixed, write_trace, BinaryReader, TextFormError, TextFormKind,
+    decode_text_form, read_deadline, read_due, read_trace, write_deadline, write_due,
+    write_len_prefixed, write_trace, BinaryReader, CheckedTextForm, TextFormError, TextFormKind,
 };
 use crate::core::history::rerun::TaskRerunRequest;
 use crate::core::SendOnce;
@@ -190,6 +190,13 @@ impl OutcomeUnknownTaskRerun {
     /// Errors: [`TextFormError::TooLarge`] when the request is above the byte
     /// cap of the `OutcomeUnknown` form.
     pub fn to_text(&self) -> Result<String, TextFormError> {
+        self.checked_text().map(|text| text.to_text())
+    }
+
+    /// The text of the rerun, with its length checked.
+    ///
+    /// Errors: as [`Self::to_text`].
+    pub(crate) fn checked_text(&self) -> Result<CheckedTextForm, TextFormError> {
         let request = &self.request;
         let mut buf = Vec::with_capacity(256);
         buf.push(LostCallSubtag::TaskRerun.byte());
@@ -219,7 +226,7 @@ impl OutcomeUnknownTaskRerun {
                 buf.extend_from_slice(&at.timestamp_micros().to_be_bytes());
             }
         }
-        encode_text_form(TextFormKind::OutcomeUnknown, &buf)
+        CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
     }
 
     /// The request that `text` holds.

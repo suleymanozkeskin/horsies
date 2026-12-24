@@ -12,7 +12,8 @@
 
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, RepeatOutcome, TextFormError,
+    CheckedTextForm, OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, RepeatOutcome,
+    TextFormError,
 };
 use crate::catalog::InvalidCallCode;
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
@@ -49,12 +50,8 @@ pub(crate) fn start_record(
     start: &PreparedWorkflowStart,
     form: WorkflowForm,
 ) -> Result<LostCallRecord, Failure> {
-    let text = OutcomeUnknownWorkflowStart {
-        start: start.clone(),
-        form,
-    }
-    .to_text()
-    .map_err(|error| text_failure(&error))?;
+    let text = OutcomeUnknownWorkflowStart::checked_text_of(start, form)
+        .map_err(|error| text_failure(&error))?;
     record_of(CallName::Start, std::slice::from_ref(start), text)
 }
 
@@ -65,29 +62,17 @@ pub(crate) fn batch_record(
     batch: &PreparedWorkflowStartBatch,
     form: WorkflowForm,
 ) -> Result<LostCallRecord, Failure> {
-    let text = OutcomeUnknownWorkflowStartBatch {
-        batch: batch.clone(),
-        form,
-    }
-    .to_text()
-    .map_err(|error| text_failure(&error))?;
+    let text = OutcomeUnknownWorkflowStartBatch::checked_text_of(batch, form)
+        .map_err(|error| text_failure(&error))?;
     record_of(CallName::StartBatch, &batch.items, text)
 }
 
 fn record_of(
     call: CallName,
     starts: &[PreparedWorkflowStart],
-    text: String,
+    text: CheckedTextForm,
 ) -> Result<LostCallRecord, Failure> {
-    let text = LostCallText::new(text).map_err(|refused| {
-        Failure::refused(
-            RefusalKind::InvalidCall {
-                code: InvalidCallCode::TextSizeOutOfRange,
-                field: CallField::Input,
-            },
-            &refused.to_string(),
-        )
-    })?;
+    let text = LostCallText::of_checked(text);
     let ids = BoundedRunIds::new(run_ids_of(starts)).map_err(|refused| {
         Failure::refused(
             RefusalKind::InvalidCall {
