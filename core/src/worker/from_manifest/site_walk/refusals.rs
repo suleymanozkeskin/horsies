@@ -26,6 +26,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -41,11 +42,15 @@ use crate::db::statement_sites::{SiteEffect, WatchWork};
 use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::test_child::PAUSE_TASK;
 
+/// The longest pause of the task beside a refused run: shorter than the time
+/// limit of 30 s that a task on a shared seat has in the walk.
+const LONGEST_PAUSE: Duration = Duration::from_secs(20);
+
 /// The input of the task that runs beside the refused wake-ups: it pauses until
-/// `file` exists, which the walk makes after the stop of the run. The pause ends
-/// by itself when the walk no longer waits for the stop.
+/// `file` exists, which the walk makes after the stop of the run. A run that
+/// stops later than [`LONGEST_PAUSE`] has the task beside it for that time only.
 fn pause_until(file: &str) -> Vec<u8> {
-    json!({"micros": END_BOUND.as_micros(), "until_file": file})
+    json!({"micros": LONGEST_PAUSE.as_micros(), "until_file": file})
         .to_string()
         .into_bytes()
 }
