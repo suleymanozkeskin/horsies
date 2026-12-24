@@ -120,14 +120,27 @@ const ALL_DEFAULTS: [&str; 4] = [
     "[DEFAULT] cancel_grace (task cli_e2e_ping): 5 s",
 ];
 
+/// The worker of the program has short times: beat 1 s, self-stop 3 s, margin 1 s.
+const LOST_WORKER: &str = "[WORKER] a lost worker is declared dead after 10 s (self_stop_after 3 s + beat_interval 1 s \
+     + kill of the children 5 s + liveness_margin 1 s); its running work is recovered after 16 s \
+     (+ beat_interval 1 s + kill of the children 5 s)";
+
 #[test]
-fn check_prints_the_counts_and_every_default_and_exits_0() {
+fn check_prints_the_counts_every_default_and_the_times_of_a_lost_worker_and_exits_0() {
     let ran = run("check", UNREACHABLE_URL, "shared", &["check"]);
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     let mut expected = vec!["check passed: 1 definitions, 0 builders"];
     expected.extend(ALL_DEFAULTS);
+    expected.push(LOST_WORKER);
     assert_eq!(ran.stdout.lines().collect::<Vec<_>>(), expected);
     assert_eq!(ran.stderr, "");
+}
+
+#[test]
+fn check_of_a_client_with_no_worker_prints_no_line_of_a_worker() {
+    let ran = run("check-none", UNREACHABLE_URL, "none", &["check"]);
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+    assert!(!ran.stdout.contains("[WORKER]"), "{}", ran.stdout);
 }
 
 #[test]

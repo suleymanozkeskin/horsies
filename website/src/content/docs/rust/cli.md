@@ -34,7 +34,7 @@ exit code, also for `check`.
 | Command | Does |
 |---|---|
 | `worker` | Serves the worker until a stop signal or a drain request. The config must have a `Worker`. |
-| `check` | Checks the definitions with no database. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, and three lines for each problem and finding on standard error. |
+| `check` | Checks the definitions with no database. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, then, for a config with a `Worker`, the times after which a lost worker is declared dead and its running work is recovered (`[WORKER]`), and three lines for each problem and finding on standard error. |
 | `check --live` | Runs the static check; when it passes, runs the live check against the database. Warnings of the core go to standard error in the log format of `Telemetry`, unless the process has a global `tracing` subscriber of its own. |
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |

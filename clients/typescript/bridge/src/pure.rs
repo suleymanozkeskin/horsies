@@ -9,7 +9,8 @@ use horsies_core::check::{
     render_live_check_not_run, render_live_check_passed, render_static_check_passed,
     render_static_check_refused, schedule_pattern_text_problems, CheckExitCode,
     CheckPassed as CoreCheckPassed, CheckProblem as CoreCheckProblem, CheckProblemCode,
-    CheckReport, CheckReportLine, CheckSeverity, CheckStream, DefinitionInputs, NotRunCause,
+    CheckReport, CheckReportLine, CheckSeverity, CheckStream, DefinitionInputs, LostWorkerLine,
+    NotRunCause,
 };
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
@@ -900,6 +901,7 @@ pub fn render_static_check_report(
     builders_run: u32,
     problems: Vec<NativeCheckProblem>,
     defaults: Vec<NativeRenderedDefault>,
+    lost_worker_line: Option<String>,
 ) -> Envelope<NativeCheckReport> {
     sync_call("render_static_check_report", || {
         let parsed = match parse_native_problems(problems) {
@@ -924,6 +926,9 @@ pub fn render_static_check_report(
                     text: format_default_line(&entry.subject, &entry.option, &entry.value),
                 });
             }
+            r.push_lost_worker_line(
+                lost_worker_line.map_or(LostWorkerLine::NoWorker, LostWorkerLine::Line),
+            );
             r
         } else {
             render_static_check_refused(&parsed)
