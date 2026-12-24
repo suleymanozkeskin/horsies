@@ -8,7 +8,7 @@ tags: [signals, match_key, dedup_key, reply, signal_or_start, end request]
 
 # Signals
 
-A signal is a typed message that a program sends to a workflow run. A durable function takes a signal with a wait: `ctx.wait_first(Signal.arrival(...), until=...)`. A graph takes a signal with a `g.signal_wait(...)` node. A signal that arrives before the wait is stored in the buffer of the run and delivered when a wait asks for it.
+A signal is a typed message that a program sends to a workflow run. A durable function takes a signal with a wait: `ctx.wait(Signal.arrival(...), until=...)`. A graph takes a signal with a `g.signal_wait(...)` node. A signal that arrives before the wait is stored in the buffer of the run and delivered when a wait asks for it.
 
 ## An Example
 
