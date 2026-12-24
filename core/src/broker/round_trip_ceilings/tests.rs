@@ -19,11 +19,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    RoundTrips, BEGIN_PLAIN, BEGIN_STEP, CLAIM_ONE_CAPPED_POOL, CLAIM_UNCAPPED, END_BATCH_ONE_ITEM,
-    INPUT_READ_PLAIN, INPUT_READ_STEP, PUBLISHED_WORKFLOW_VALUE_READ, SEND_BY_TRANSACTION_KEYED,
-    SEND_BY_TRANSACTION_UNKEYED, SEND_ONE_KEYED, SEND_ONE_UNKEYED, TYPED_WAIT_ENDED,
-    TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN,
-    WAKE_UP_CLAIM, WORKFLOW_START,
+    RoundTrips, Written, BEGIN_PLAIN, BEGIN_STEP, CLAIM_ONE_CAPPED_POOL, CLAIM_UNCAPPED,
+    END_BATCH_ONE_ITEM, INPUT_READ_PLAIN, INPUT_READ_STEP, ONE_SEND_WRITES,
+    PUBLISHED_WORKFLOW_VALUE_READ, SEND_BY_TRANSACTION_KEYED, SEND_BY_TRANSACTION_UNKEYED,
+    SEND_ONE_KEYED, SEND_ONE_UNKEYED, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED,
+    TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
@@ -39,7 +39,7 @@ use crate::broker::published_values::{
 };
 use crate::broker::registries::ExecutionMode;
 use crate::broker::send_in_one_statement::{
-    send_in_one_statement, OneStatementRequest, OneStatementSend,
+    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
@@ -213,6 +213,7 @@ async fn counted_short_send(fx: &TaskSendFixture, items: Vec<TaskSendItem>) -> R
         made_with: None,
         lineage: None,
         mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
     };
     let sent = send_in_one_statement(&fx.core, LOG, NoticeDrain::LeaveInOutbox, request);
     let (count, answer) = counted(&fx.core, sent).await;
@@ -236,6 +237,73 @@ async fn a_send_of_one_item_or_of_a_thousand_takes_one_round_trip() {
     keyed.once = Some(SendOnce::new("measured", 3600).expect("a key"));
     let count = counted_short_send(&fx, vec![keyed]).await;
     within("send, one keyed item", count, SEND_ONE_KEYED);
+}
+
+/// The rows of `table`, and the entries of its indexes: each index holds one entry for each
+/// row that its condition takes.
+async fn rows_and_entries(client: &tokio_postgres::Client, table: &'static str) -> (i64, i64) {
+    let conditions: Vec<String> = client
+        .query(
+            "SELECT coalesce(pg_get_expr(i.indpred, i.indrelid), 'true') FROM pg_index i \
+             WHERE i.indrelid = ('horsies.' || $1)::regclass",
+            &[&table],
+        )
+        .await
+        .expect("the indexes of a table")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let mut counts = vec!["count(*)".to_owned()];
+    let of_index = |condition: &String| format!("count(*) FILTER (WHERE {condition})");
+    counts.extend(conditions.iter().map(of_index));
+    let sql = format!(
+        "SELECT ARRAY[{}]::int8[] FROM horsies.{table}",
+        counts.join(", ")
+    );
+    let counted: Vec<i64> = client
+        .query_one(&sql, &[])
+        .await
+        .expect("count a table")
+        .get(0);
+    let (rows, entries) = counted.split_first().expect("the count of the rows");
+    (*rows, entries.iter().sum())
+}
+
+/// What `send` writes to the tables of [`ONE_SEND_WRITES`].
+async fn written_by(fx: &TaskSendFixture, send: impl Future<Output = ()>) -> Vec<Written> {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let mut before = Vec::new();
+    for Written { table, .. } in ONE_SEND_WRITES {
+        before.push(rows_and_entries(&client, table).await);
+    }
+    send.await;
+    let mut written = Vec::new();
+    for (Written { table, .. }, (rows, entries)) in ONE_SEND_WRITES.into_iter().zip(before) {
+        let (rows_now, entries_now) = rows_and_entries(&client, table).await;
+        written.push(Written {
+            table,
+            rows: rows_now - rows,
+            index_entries: entries_now - entries,
+        });
+    }
+    written
+}
+
+#[tokio::test]
+async fn a_send_writes_exactly_the_rows_and_index_entries_that_its_promises_need() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let _knows_the_class = send_item(&fx, &item).await;
+    let one = written_by(&fx, async {
+        let _count = counted_short_send(&fx, vec![item.clone()]).await;
+    })
+    .await;
+    assert_eq!(one, ONE_SEND_WRITES);
+    let by_transaction = written_by(&fx, async {
+        let _sent = send_item(&fx, &item).await;
+    })
+    .await;
+    assert_eq!(by_transaction, ONE_SEND_WRITES, "the transaction");
 }
 
 /// The sends of a client, with the read of the defaults and the drains of the notices: a
