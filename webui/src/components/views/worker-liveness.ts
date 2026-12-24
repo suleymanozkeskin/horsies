@@ -1,4 +1,5 @@
 import { formatRelative } from '@/lib/format-duration';
+import type { KeyItem } from '@/components/views/shared';
 import type { WorkerLiveness } from '@/types/api';
 
 /** The colour of a liveness, and the words that explain it. */
@@ -23,3 +24,16 @@ export function livenessLook(liveness: WorkerLiveness): { color: string; hint: s
       };
   }
 }
+
+/** The dots of the workers that are up. */
+export const UP_KEY: KeyItem[] = [
+  { label: 'live', color: 'var(--success)', shape: 'dot', hint: 'The worker beats and claims work.' },
+  { label: 'draining', color: 'var(--warning)', shape: 'dot', hint: 'The worker claims nothing new, and it ends after its running work.' },
+  { label: 'late', color: 'var(--error)', shape: 'dot', hint: 'The last beat of the worker is late.' },
+];
+
+/** The dots of the ended workers. */
+export const ENDED_KEY: KeyItem[] = [
+  { label: 'stopped', color: 'var(--muted-foreground)', shape: 'dot', hint: 'The worker finished its drain and ended by itself.' },
+  { label: 'dead', color: 'var(--error)', shape: 'dot', hint: 'Its beats stood still, and another worker declared it dead.' },
+];

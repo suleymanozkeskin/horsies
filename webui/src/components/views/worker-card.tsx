@@ -8,18 +8,19 @@ import { Link } from '@tanstack/react-router';
 import { TriangleAlert } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
-import { SeatCells } from '@/components/views/child-processes';
+import { SeatCells, seatWords } from '@/components/views/child-processes';
 import { BusyChart } from '@/components/views/worker-load';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { useInView } from '@/hooks/use-in-view';
 import { formatMilliseconds } from '@/lib/format-duration';
 import { sinceStart } from '@/lib/load-chart';
+import type { ReadClock } from '@/lib/read-clock';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { startLine } from '@/lib/started-with';
 import { instantMs } from '@/lib/time-text';
 import { cn } from '@/lib/utils';
 import { EXECUTIONS, modeSeats, seatUse, type ModeSeats } from '@/lib/worker-groups';
-import { healthMarks, isLate, memoryText, MODE_WORDS, stuckOf, wholeSeconds, type HealthMark } from '@/lib/worker-health';
+import { beatAgeMs, healthMarks, isLate, memoryText, MODE_WORDS, stuckOf, wholeSeconds, type HealthMark } from '@/lib/worker-health';
 import { getWorkerHistory } from '@/services/api';
 import type { ExecutionMode, Fleet, Worker } from '@/types/api';
 
@@ -115,16 +116,19 @@ function CardLoad({ worker }: { worker: Worker }): ReactNode {
   );
 }
 
+export const BEAT_HINT = `How old the last beat was when the page read the workers. It reads them every ${SNAPSHOT_REFRESH_MS / 1_000}s.`;
+export const MEMORY_HINT = 'The resident memory of the worker process and its child processes.';
+
 /** The beat, the age and the memory of a worker. */
-function Vitals({ worker, nowMs }: { worker: Worker; nowMs: number }): ReactNode {
+function Vitals({ worker, clock }: { worker: Worker; clock: ReadClock }): ReactNode {
   const memory = memoryText(worker);
   return (
     <p className="flex flex-wrap gap-x-4 pl-5 text-xs text-muted-foreground tabular-nums">
-      <Hint text="The time since the last beat of the worker." className={cn(isLate(worker, nowMs) && 'font-semibold text-error')}>
-        beat {wholeSeconds(nowMs - instantMs(worker.last_beat_at))} ago
+      <Hint text={BEAT_HINT} className={cn(isLate(worker, clock) && 'font-semibold text-error')}>
+        beat {wholeSeconds(beatAgeMs(worker, clock))} ago
       </Hint>
-      <span>up {formatMilliseconds(Math.max(nowMs - instantMs(worker.started_at), 0))}</span>
-      {memory !== null && <Hint text="The resident memory of the worker process and its child processes.">{memory}</Hint>}
+      <Hint text="The time since the start of the worker.">up {formatMilliseconds(Math.max(clock.nowMs - instantMs(worker.started_at), 0))}</Hint>
+      {memory !== null && <Hint text={MEMORY_HINT}>{memory}</Hint>}
     </p>
   );
 }
@@ -132,29 +136,33 @@ function Vitals({ worker, nowMs }: { worker: Worker; nowMs: number }): ReactNode
 export interface WorkerItemProps {
   worker: Worker;
   fleet: Fleet | undefined;
-  nowMs: number;
+  clock: ReadClock;
   lightOf: LightOf;
 }
 
-export function WorkerCard({ worker, fleet, nowMs, lightOf }: WorkerItemProps): ReactNode {
+export function WorkerCard({ worker, fleet, clock, lightOf }: WorkerItemProps): ReactNode {
   const modes = modeSeats(worker, fleet);
-  const marks = healthMarks(worker, nowMs);
+  const marks = healthMarks(worker, clock);
   const { snapshot } = worker;
   return (
     <li className="content-surface flex flex-col gap-2 rounded-xl p-3.5" aria-label={`Worker ${worker.worker_id}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <LivenessDot worker={worker} late={isLate(worker, nowMs)} />
+        <LivenessDot worker={worker} late={isLate(worker, clock)} />
         <span className="text-sm">
           <WorkerName worker={worker} />
         </span>
         {snapshot !== null && (
-          <span className="font-mono text-muted-foreground">
+          <Hint text="The host of the worker, and the id of its process there." className="font-mono text-muted-foreground">
             {snapshot.hostname} · {snapshot.pid}
-          </span>
+          </Hint>
         )}
-        {snapshot !== null && <b className="ml-auto font-mono text-sm font-semibold tabular-nums">{useText(seatUse(modes))}</b>}
+        {snapshot !== null && (
+          <Hint text="The busy seats and all seats of the worker, over its modes." className="ml-auto font-mono text-sm font-semibold tabular-nums">
+            {useText(seatUse(modes))}
+          </Hint>
+        )}
       </div>
-      <Vitals worker={worker} nowMs={nowMs} />
+      <Vitals worker={worker} clock={clock} />
       {marks.length > 0 && (
         <p className="flex flex-wrap gap-x-4 gap-y-1">
           <HealthMarks marks={marks} />
@@ -178,39 +186,41 @@ export function WorkerCard({ worker, fleet, nowMs, lightOf }: WorkerItemProps): 
 
 export const COMPACT_COLUMNS = 'grid grid-cols-[4rem_3.5rem_4.5rem_repeat(3,minmax(0,1fr))_minmax(0,10.5rem)] items-center gap-x-3';
 
-function CompactMode({ mode, light }: { mode: ModeSeats | undefined; light: Light }): ReactNode {
+function CompactMode({ mode, light, stuck }: { mode: ModeSeats | undefined; light: Light; stuck: number }): ReactNode {
   if (mode === undefined) {
     return <span />;
   }
   const share = mode.seats === 0 ? 0 : (Math.min(mode.busy ?? 0, mode.seats) / mode.seats) * 100;
   return (
-    <span className={cn('flex items-center gap-1.5 px-1', LIGHT_CLASS[light])} data-light={light}>
-      <span className="h-2.5 min-w-0 flex-1 overflow-hidden rounded-xs border border-border" aria-hidden>
-        <span className="block h-full bg-info" style={{ width: `${share}%` }} />
-      </span>
-      <span className="w-12 shrink-0 text-right font-mono text-11 tabular-nums">
-        {mode.busy ?? '?'}/{mode.seats.toLocaleString('en-US')}
-      </span>
+    <span className={cn('px-1', LIGHT_CLASS[light])} data-light={light}>
+      <Hint text={mode.busy === null ? 'The running work is not read.' : seatWords({ busy: mode.busy, seats: mode.seats, stuck })} className="flex items-center gap-1.5">
+        <span className="h-2.5 min-w-0 flex-1 overflow-hidden rounded-xs border border-border" aria-hidden>
+          <span className="block h-full bg-info" style={{ width: `${share}%` }} />
+        </span>
+        <span className="w-12 shrink-0 text-right font-mono text-11 tabular-nums">
+          {mode.busy ?? '?'}/{mode.seats.toLocaleString('en-US')}
+        </span>
+      </Hint>
     </span>
   );
 }
 
 /** One worker in one line: its seats as bars, and its marks in short. */
-export function WorkerLine({ worker, fleet, nowMs, lightOf }: WorkerItemProps): ReactNode {
+export function WorkerLine({ worker, fleet, clock, lightOf }: WorkerItemProps): ReactNode {
   const modes = modeSeats(worker, fleet);
   return (
     <li className={cn(COMPACT_COLUMNS, 'min-h-6 border-t border-hairline text-xs')} aria-label={`Worker ${worker.worker_id}`}>
       <span className="flex items-center gap-1.5">
-        <LivenessDot worker={worker} late={isLate(worker, nowMs)} />
+        <LivenessDot worker={worker} late={isLate(worker, clock)} />
         <WorkerName worker={worker} isShort />
       </span>
-      <span className={cn('text-right font-mono text-11 tabular-nums', isLate(worker, nowMs) ? 'font-semibold text-error' : 'text-muted-foreground')}>{wholeSeconds(nowMs - instantMs(worker.last_beat_at))}</span>
+      <span className={cn('text-right font-mono text-11 tabular-nums', isLate(worker, clock) ? 'font-semibold text-error' : 'text-muted-foreground')}>{wholeSeconds(beatAgeMs(worker, clock))}</span>
       <span className="text-right font-mono text-11 whitespace-nowrap text-muted-foreground tabular-nums">{memoryText(worker) ?? '–'}</span>
       {EXECUTIONS.map(execution => (
-        <CompactMode key={execution} mode={modes.find(mode => mode.execution === execution)} light={lightOf(worker, execution)} />
+        <CompactMode key={execution} mode={modes.find(mode => mode.execution === execution)} light={lightOf(worker, execution)} stuck={stuckOf(worker, execution)} />
       ))}
       <span className="flex min-w-0 flex-wrap gap-x-3">
-        <HealthMarks marks={healthMarks(worker, nowMs)} isShort />
+        <HealthMarks marks={healthMarks(worker, clock)} isShort />
       </span>
     </li>
   );

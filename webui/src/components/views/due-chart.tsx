@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
 import { WAIT_MARKS } from '@/components/views/queues-panel';
-import { Key, markStyle } from '@/components/views/shared';
+import { Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { usePointerPlace } from '@/hooks/use-pointer-place';
 import { dueStretches, dueTop, layerOf, nearestDue, totalPoints, type DueAt } from '@/lib/due-history';
 import { settingTime } from '@/lib/started-with';
@@ -17,6 +17,9 @@ import type { DueHistory } from '@/types/api';
 const LAYERS = ['cap', 'seat'] as const;
 
 const ABOUT = 'The due tasks and turns of all queues that are not paused. The web server counts them, and its line is empty after its start.';
+
+/** The line on top of the two layers. */
+const ALL_DUE: KeyItem = { label: 'all due work', color: 'var(--foreground)', style: 'line', hint: 'The work that waits for a seat and the work that waits for the cap, together.' };
 
 function Reading({ at }: { at: DueAt }): ReactNode {
   return (
@@ -37,6 +40,13 @@ function Reading({ at }: { at: DueAt }): ReactNode {
             {WAIT_MARKS[layer].label}
           </span>
         ))}
+        <span className="tabular-nums">
+          <b className="font-mono">
+            {at.pastLimit ? '≥' : ''}
+            {(at.seat + at.cap).toLocaleString('en-US')}
+          </b>{' '}
+          {ALL_DUE.label}
+        </span>
       </span>
     </>
   );
@@ -55,7 +65,7 @@ function Stretch({ stretch, top }: { stretch: DueAt[]; top: number }): ReactNode
         />
       ))}
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible" aria-hidden>
-        <polyline points={totalPoints(stretch, top)} fill="none" stroke="var(--foreground)" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
+        <polyline points={totalPoints(stretch, top)} fill="none" stroke={ALL_DUE.color} strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
       </svg>
     </>
   );
@@ -75,7 +85,7 @@ export function DueChart({ history }: { history: DueHistory }): ReactNode {
         <Hint text={ABOUT} className="text-sm font-semibold">
           Due work, last {window}
         </Hint>
-        <Key items={[WAIT_MARKS.seat, WAIT_MARKS.cap]} />
+        <Key items={[ALL_DUE, WAIT_MARKS.seat, WAIT_MARKS.cap]} />
       </figcaption>
       <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-1.5 font-mono text-10 text-muted-foreground tabular-nums">
         <span className="flex flex-col justify-between text-right leading-none" aria-hidden>
