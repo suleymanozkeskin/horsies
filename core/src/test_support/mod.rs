@@ -1,6 +1,7 @@
 //! Test support of the library's tests: the test databases
 //! ([`database`]), the statements of the tests ([`sql`]), the stored rows that
-//! break their contract ([`broken_rows`]), the core handle on
+//! break their contract ([`broken_rows`]), the rules of a table where the
+//! schema keeps them ([`schema_rules`]), the core handle on
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
 //! drains of the owed notices ([`owed_notices`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
@@ -19,6 +20,7 @@ pub(crate) mod owed_notices;
 pub(crate) mod own_process;
 pub(crate) mod partitions;
 pub(crate) mod queue_plans;
+pub(crate) mod schema_rules;
 pub(crate) mod silent_server;
 pub(crate) mod sql;
 pub(crate) mod stack;

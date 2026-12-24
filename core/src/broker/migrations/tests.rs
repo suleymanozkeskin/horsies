@@ -1377,10 +1377,41 @@ const QUALIFIED_BODY_FUNCTIONS: &[&str] = &[
 /// The search path setting of a bound function.
 const BOUND_SEARCH_PATH: &str = "search_path=horsies, pg_temp";
 
+/// The row rule functions of `0002_row_rules.sql`, one per table.
+const ROW_RULE_FUNCTIONS: usize = 10;
+
+/// Whether `name` is a row rule function: a statement calls it once per
+/// written row, and its body names no object of the schema, so it binds no
+/// search path.
+fn is_row_rule_function(name: &str) -> bool {
+    name.ends_with("_row_rules")
+}
+
+/// One call of each row rule function of the schema `horsies` with NULL in
+/// every argument, which plans the test of all rules of the function.
+async fn row_rule_calls(client: &tokio_postgres::Client) -> Vec<String> {
+    client
+        .query(
+            "SELECT format('SELECT horsies.%I(%s)', p.proname, \
+                        (SELECT string_agg(format('NULL::%s', format_type(t.type_oid, NULL)), ', ' \
+                                           ORDER BY t.place) \
+                         FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS t(type_oid, place))) \
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'horsies' AND p.proname LIKE '%\\_row\\_rules' ORDER BY p.proname",
+            &[],
+        )
+        .await
+        .expect("read the row rule functions of the schema")
+        .iter()
+        .map(|call| call.get(0))
+        .collect()
+}
+
 /// Every object of the install is in the schema `horsies` and none is in
 /// `public`; each function binds its search path, except the functions of
-/// [`QUALIFIED_BODY_FUNCTIONS`]; and those bodies, with a bound function,
-/// run on a session whose search path is empty.
+/// [`QUALIFIED_BODY_FUNCTIONS`] and the row rule functions; and those
+/// bodies, with a bound function, run on a session whose search path is
+/// empty.
 #[tokio::test]
 async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() {
     let database = TestDatabase::create_empty().await;
@@ -1417,11 +1448,13 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 67);
+    assert_eq!(functions.len(), 67 + ROW_RULE_FUNCTIONS);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
-        let expected: Vec<String> = match QUALIFIED_BODY_FUNCTIONS.contains(&name.as_str()) {
+        let unbound =
+            QUALIFIED_BODY_FUNCTIONS.contains(&name.as_str()) || is_row_rule_function(&name);
+        let expected: Vec<String> = match unbound {
             true => Vec::new(),
             false => vec![BOUND_SEARCH_PATH.to_owned()],
         };
@@ -1454,6 +1487,16 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("the functions run with an empty search path");
+
+    let calls = row_rule_calls(client).await;
+    assert_eq!(calls.len(), ROW_RULE_FUNCTIONS);
+    client
+        .batch_execute(&format!(
+            "BEGIN; SET LOCAL search_path = ''; {}; ROLLBACK;",
+            calls.join("; ")
+        ))
+        .await
+        .expect("the row rule functions run with an empty search path");
 
     pool.close();
     database.drop().await;
