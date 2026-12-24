@@ -427,9 +427,10 @@ class WebResponse:
     def body(self) -> bytes: ...
 
 
-@final
 def trace_link_refusal(template: str) -> str | None: ...
 
+
+@final
 class WebHandler:
     def __init__(
         self,
