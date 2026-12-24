@@ -10,7 +10,7 @@
 from datetime import datetime
 from typing import Never, final
 
-from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ScheduleCreated, ShortSample
+from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
 from ._codes import (
     CallAnswerDeploy, CallAnswerInvalid, CallAnswerTransient, ChildEndCancel, ChildEndDeadline, ChildEndFailure,
     CommandDeploy, CommandInvalid, CommandMoveVersionDeploy, CommandMoveVersionInvalid, CommandMoveVersionTransient,
@@ -70,7 +70,7 @@ from ._reasons import (
     RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason,
     RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode,
     ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph,
-    StepNotRecordedYet, SystemFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased,
+    StepNotRecordedYet, BuiltInFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased,
     VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead,
     WorkerNotFound,
 )
@@ -539,28 +539,30 @@ class MaxOpenChanged:
 # --- schedules.create and schedules.fire
 
 @final
-class Created:
-    """The data schedule was created."""
-    __match_args__ = ("schedule",)
+class ScheduleCreated:
+    """The data schedule `name` was created; `first_fire_at` is its first fire time."""
+    __match_args__ = ("name", "first_fire_at")
     @property
-    def schedule(self) -> ScheduleCreated: ...
+    def name(self) -> str: ...
+    @property
+    def first_fire_at(self) -> datetime: ...
 
 @final
 class ScheduleNameTaken:
     """A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule."""
 
 @final
-class NotCreated[R: Reason = Reason]:
+class ScheduleNotCreated[R: Reason = Reason]:
     """No schedule was created."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
 
 @final
-class MaybeCreated:
+class MaybeScheduleCreated:
     """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
     is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
-    same), and `Created` when it did not."""
+    same), and `ScheduleCreated` when it did not."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> LostReplyReadsTheState: ...
@@ -622,14 +624,14 @@ class ReaderAlreadyRegistered:
     def position(self) -> FeedPosition: ...
 
 @final
-class NotRegistered[R: Reason = Reason]:
+class ReaderNotRegistered[R: Reason = Reason]:
     """The reader was not registered."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
 
 @final
-class MaybeRegistered:
+class MaybeReaderRegistered:
     """The register may have committed. The same call again is safe."""
     __match_args__ = ("reason",)
     @property
@@ -645,14 +647,14 @@ class ReaderAlreadyAbsent:
     # Two facts have two names: an absent reader has its own outcome.
 
 @final
-class NotRemoved[R: Reason = Reason]:
+class ReaderNotRemoved[R: Reason = Reason]:
     """The reader was not removed."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
 
 @final
-class MaybeRemoved:
+class MaybeReaderRemoved:
     """The remove may have committed. The same call again is safe."""
     __match_args__ = ("reason",)
     @property
@@ -676,7 +678,7 @@ class FeedEmpty:
     def position(self) -> FeedPosition: ...
 
 @final
-class MaybeRead:
+class MaybeAcknowledged:
     """`feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
     came back. The same call again is safe."""
     __match_args__ = ("reason",)
@@ -877,14 +879,16 @@ class LiveCheckPassed:
     def short_samples(self) -> tuple[ShortSample, ...]: ...
 
 @final
-class LiveCheckFoundProblems:
-    """The live check found problems or findings. `installation` is the installation id line of the database.
+class LiveCheckReport:
+    """The live check found something. `problems` block a start, and `findings` do not; at least one of the two lists
+    has an entry. `installation` is the installation id line of the database.
 
     `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."""
-    # The name matches ReplayFoundProblems.
-    __match_args__ = ("problems",)
+    __match_args__ = ("problems", "findings")
     @property
-    def problems(self) -> tuple[ConfigProblem, *tuple[ConfigProblem, ...]]: ...
+    def problems(self) -> tuple[ConfigProblem, ...]: ...
+    @property
+    def findings(self) -> tuple[ConfigProblem, ...]: ...
     @property
     def installation(self) -> str: ...
     @property
@@ -1411,16 +1415,16 @@ type _WaitFailure = (
     | NotRead[TransientError[WaitRunTransient]]
 )
 type TaskWaitOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
     | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | StillOpen[TaskRunStateCode] | _WaitFailure
 )
 type DurableWaitOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned]
+    Completed[T] | E | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned]
     | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]]
     | StillOpen[WorkflowRunStateCode] | _WaitFailure
 )
 type GraphWaitOutcome[T] = (
-    Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
+    Completed[T] | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
     | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet]
     | StillOpen[WorkflowRunStateCode] | _WaitFailure
 )
@@ -1513,8 +1517,8 @@ type RecordedMoveToVersionOutcome = (
 
 # Schedules, queues, limits, the feed, operations
 type ScheduleCreateOutcome = (
-    Created | ScheduleNameTaken | NotCreated[CommandIdReused] | NotCreated[InvalidCall[ScheduleCreateInvalid]]
-    | NotCreated[DeployError[ScheduleCreateDeploy]] | NotCreated[TransientError[ScheduleCreateTransient]] | MaybeCreated
+    ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
+    | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
     Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode]
@@ -1567,17 +1571,17 @@ type LimitRunsOutcome = (
     | NotRead[TransientError[LimitListTransient]]
 )
 type FeedRegisterOutcome = (
-    ReaderRegistered | ReaderAlreadyRegistered | NotRegistered[InvalidCall[FeedRegisterInvalid]]
-    | NotRegistered[DeployError[FeedRegisterDeploy]] | NotRegistered[TransientError[FeedRegisterTransient]] | MaybeRegistered
+    ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered[InvalidCall[FeedRegisterInvalid]]
+    | ReaderNotRegistered[DeployError[FeedRegisterDeploy]] | ReaderNotRegistered[TransientError[FeedRegisterTransient]] | MaybeReaderRegistered
 )
 type FeedUnregisterOutcome = (
-    ReaderRemoved | ReaderAlreadyAbsent | NotRemoved[InvalidCall[FeedUnregisterInvalid]]
-    | NotRemoved[DeployError[FeedUnregisterDeploy]] | NotRemoved[TransientError[FeedUnregisterTransient]] | MaybeRemoved
+    ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved[InvalidCall[FeedUnregisterInvalid]]
+    | ReaderNotRemoved[DeployError[FeedUnregisterDeploy]] | ReaderNotRemoved[TransientError[FeedUnregisterTransient]] | MaybeReaderRemoved
 )
 type FeedReadOutcome = (
     FeedWindow | FeedEmpty | NotRead[FeedGap] | NotRead[FeedReaderNotRegistered] | NotRead[FeedPositionAheadOfReader]
     | NotRead[InvalidCall[FeedReadInvalid]] | NotRead[DeployError[FeedReadDeploy]] | NotRead[TransientError[FeedReadTransient]]
-    | MaybeRead
+    | MaybeAcknowledged
 )
 type _OpsReadFailure = NotRead[DeployError[OpsReadDeploy]] | NotRead[TransientError[OpsReadTransient]]
 type FeedPositionOutcome = Found[FeedPosition] | _OpsReadFailure
@@ -1593,7 +1597,7 @@ type RegisteredWorkflowOutcome = (
     | NotRead[DeployError[OpsRegisteredWorkflowDeploy]] | NotRead[TransientError[OpsRegisteredWorkflowTransient]]
 )
 type LiveCheckOutcome = (
-    LiveCheckPassed | LiveCheckFoundProblems | NotChecked[DeployError[OpsReadDeploy]]
+    LiveCheckPassed | LiveCheckReport | NotChecked[DeployError[OpsReadDeploy]]
     | NotChecked[TransientError[OpsReadTransient]]
 )
 type ReplayTestOutcome = (
@@ -1611,19 +1615,19 @@ type AttemptPublishedReadOutcome[V] = (
     | NotRead[DeployError[ReadPublishedDeploy]] | NotRead[TransientError[ReadPublishedTransient]]
 )
 type StepOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[StepEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[StepEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[StepEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[StepEndCancel]]
     | NotCompleted[DeadlinePassed[StepEndDeadline]]
 )
 """`ctx.run_step`, `run_inline_step`, `run_database_step`: the declared errors `E` come as themselves."""
 type ChildOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
     | NotCompleted[DeadlinePassed[ChildEndDeadline]]
 )
 """`ctx.run_child` of a durable function."""
 type GraphChildOutcome[T] = ChildOutcome[T, Never] | NotCompleted[EndJoinNotMet]
 """`ctx.run_child` of a graph."""
 type NodeOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
     | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped] | NodeNotEnded
 )
 """The outcome of a graph node that runs a task or a durable function."""
@@ -1651,17 +1655,17 @@ type RecordedPublishedOutcome[V] = (
 )
 # The answers of ChangeOf members inside ctx.wait_first and ctx.wait_all
 type TaskEndChange[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
     | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | RunEndedValueTooLarge | NotRead[WaitTargetRunsInsideWakeUp]
     | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
 type DurableEndChange[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
     | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | RunEndedValueTooLarge | NotRead[ValueErased]
     | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
 type GraphEndChange[T] = (
-    Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
+    Completed[T] | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
     | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | RunEndedValueTooLarge
     | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
@@ -1706,13 +1710,13 @@ type AnyOutcome = (
     | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
     | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied
     | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept
-    | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | NotCreated | MaybeCreated | Fired
-    | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | NotRegistered | MaybeRegistered
-    | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed
+    | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
+    | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
+    | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey
     | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
     | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
-    | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
+    | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
     | First[object] | Second[object] | Third[object] | Fourth[object]
     | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 )

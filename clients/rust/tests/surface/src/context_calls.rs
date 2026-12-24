@@ -196,7 +196,7 @@ fn step_ended(outcome: Result<Receipt, StepError<ChargeError>>) {
         Ok(receipt) => {}
         Err(StepError::Failed(ChargeError::CardDeclined { code })) => {}
         Err(StepError::Failed(ChargeError::GatewayTimeout)) => {}
-        Err(StepError::SystemFailure(failure)) => {}
+        Err(StepError::BuiltInFailure(failure)) => {}
         Err(StepError::Cancelled(cancelled)) => {}
         Err(StepError::DeadlinePassed(passed)) => {}
     }
@@ -206,7 +206,7 @@ fn child_ended(end: RunEnd<Receipt, OrderError>) {
     match end {
         RunEnd::Completed(receipt) => {}
         RunEnd::Failed(OrderError::Rejected(reason)) => {}
-        RunEnd::SystemFailure(failure) => {}
+        RunEnd::BuiltInFailure(failure) => {}
         RunEnd::Cancelled(cancelled) => {}
         RunEnd::DeadlinePassed(passed) => {}
         RunEnd::EndJoinNotMet(not_met) => {}
@@ -606,7 +606,7 @@ pub fn build_batch(g: &mut GraphBuilder, input: Vec<Order>) -> GraphEnd<Receipt>
         NodeOutcome::Completed(receipt) => {}
         NodeOutcome::Failed(ChildError::Failed(OrderError::Rejected(reason))) => {}
         NodeOutcome::Failed(ChildError::EndJoinNotMet(not_met)) => {}
-        NodeOutcome::SystemFailure(failure) => {}
+        NodeOutcome::BuiltInFailure(failure) => {}
         NodeOutcome::Cancelled(cancelled) => {}
         NodeOutcome::DeadlinePassed(passed) => {}
         NodeOutcome::NodeSkipped(skipped) => {}

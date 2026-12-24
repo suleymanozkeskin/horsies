@@ -108,7 +108,7 @@ async def test_the_end_of_a_task_body_that_raises_names_the_class_and_the_text_o
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
     assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, ended
     for part in TEXTS[which]:
         assert part in (ended.reason.detail or ''), ended
@@ -124,7 +124,7 @@ async def test_the_end_of_a_body_with_an_error_over_the_stored_value_limit_names
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
     assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.SystemFailure), ended
+    assert isinstance(ended.reason, horsies.BuiltInFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.RESULT_TOO_LARGE, ended
     for part in ('END_TEXTS_TOO_MUCH', f'stored value limit of {8 * 1024 * 1024} bytes'):
         assert part in (ended.reason.detail or ''), ended

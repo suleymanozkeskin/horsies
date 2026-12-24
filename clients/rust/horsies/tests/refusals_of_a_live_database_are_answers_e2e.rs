@@ -689,7 +689,10 @@ async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
                 )
                 .await;
             assert!(
-                matches!(created, horsies::ScheduleCreateOutcome::Created { .. }),
+                matches!(
+                    created,
+                    horsies::ScheduleCreateOutcome::ScheduleCreated { .. }
+                ),
                 "{created:?}"
             );
             let now = rt.clock().now().await.expect("the time");
@@ -709,10 +712,10 @@ async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
 }
 
 /// A task that no worker registered, with the default retention.
-struct NotRegistered;
+struct ReaderNotRegistered;
 
 #[horsies::task]
-impl Task for NotRegistered {
+impl Task for ReaderNotRegistered {
     const NAME: &'static str = "live_not_registered";
     type Input = String;
     type Output = String;
@@ -731,7 +734,7 @@ async fn a_schedule_of_a_task_that_no_worker_registered_is_refused() {
         definitions(),
         async |_rt: &TestRuntime, database: &TestDatabase| {
             let client = Client::create(
-                definitions().task::<NotRegistered>(),
+                definitions().task::<ReaderNotRegistered>(),
                 Config::new(Database::new(database.url())),
             )
             .expect("the client of the next build");
@@ -741,7 +744,7 @@ async fn a_schedule_of_a_task_that_no_worker_registered_is_refused() {
                     .create(
                         Schedule::new(
                             "next",
-                            NotRegistered::call("x".to_owned()),
+                            ReaderNotRegistered::call("x".to_owned()),
                             SchedulePattern::interval(DAY),
                             Tz::UTC,
                             1,
@@ -1107,7 +1110,10 @@ async fn a_time_that_the_wire_does_not_hold_is_refused() {
                 )
                 .await;
             assert!(
-                matches!(created, horsies::ScheduleCreateOutcome::Created { .. }),
+                matches!(
+                    created,
+                    horsies::ScheduleCreateOutcome::ScheduleCreated { .. }
+                ),
                 "{created:?}"
             );
             let now = rt.clock().now().await.expect("the time");

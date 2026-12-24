@@ -16,9 +16,9 @@ A write is a send, a start, a signal, a rerun, a command or a schedule change. I
 
 | Fact | Outcome | Meaning |
 |------|---------|---------|
-| It happened | `Sent`, `Started`, `Signaled`, `Applied`, `Rerun`, `Created` | The write committed. The outcome carries the run or the result. |
-| It did not happen | `NotSent`, `NotStarted`, `NotSignaled`, `NotApplied`, `NotRerun`, `NotCreated` | Nothing was written, and nothing will be. The outcome carries a reason. |
-| It may have happened | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeApplied`, `MaybeRerun`, `MaybeCreated` | The reply was lost after every repeat inside `give_up_after`. The write may have committed. |
+| It happened | `Sent`, `Started`, `Signaled`, `Applied`, `Rerun`, `ScheduleCreated` | The write committed. The outcome carries the run or the result. |
+| It did not happen | `NotSent`, `NotStarted`, `NotSignaled`, `NotApplied`, `NotRerun`, `ScheduleNotCreated` | Nothing was written, and nothing will be. The outcome carries a reason. |
+| It may have happened | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeApplied`, `MaybeRerun`, `MaybeScheduleCreated` | The reply was lost after every repeat inside `give_up_after`. The write may have committed. |
 
 A `Maybe...` outcome is never a kind of `Not...`. The caller must handle the third fact: do not read it as a failure and do not read it as success.
 

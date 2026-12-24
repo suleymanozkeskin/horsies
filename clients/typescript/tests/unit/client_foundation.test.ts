@@ -295,7 +295,7 @@ describe("run ends", () => {
     assert.throws(() => reviveCancelledStep("test", facts), HorsiesDefect);
   });
 
-  it("a failed step with an undeclared code is NOT_COMPLETED with a SYSTEM_FAILURE reason", () => {
+  it("a failed step with an undeclared code is NOT_COMPLETED with a BUILT_IN_FAILURE reason", () => {
     const step = unwrapStep(reviveFailedStep("test", "TASK_TIMEOUT", "late", undefined, [], facts));
 
     assert.equal((step as { kind: string }).kind, "NOT_COMPLETED");

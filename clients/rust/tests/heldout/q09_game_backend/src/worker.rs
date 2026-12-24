@@ -70,13 +70,16 @@ pub async fn validate_and_run_worker(
 
     match app.ops().check_live().await {
         Ok(LiveCheckAnswer::LiveCheckPassed { .. }) => {}
-        Ok(LiveCheckAnswer::LiveCheckFoundProblems { problems, .. }) => {
+        Ok(LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        }) => {
             app.close().await;
             return WorkerStartupOutcome {
                 exit_code_number: exit_code_number(WorkerExitCode::DeploymentProblem),
                 message: format!("Worker profile '{profile_label}' failed live pre-start checks"),
                 problems: problems
                     .iter()
+                    .chain(findings.iter())
                     .map(|p| problem_to_diagnostic(profile_label, p))
                     .collect(),
             };

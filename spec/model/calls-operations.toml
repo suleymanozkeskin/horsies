@@ -24,9 +24,9 @@ family = "write"
 targets = ["task", "durable", "graph"]
 blocking = true
 inputs = ["@schedule_body"]
-outcomes = ["Created", "ScheduleNameTaken", { name = "NotCreated", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeCreated", reasons = ["LostReply"] }]
+outcomes = ["ScheduleCreated", "ScheduleNameTaken", { name = "ScheduleNotCreated", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeScheduleCreated", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
-called_again = "After an applied first create: ScheduleNameTaken (another create of the name answers the same; schedules.state reads the schedule). After a first create that wrote nothing: Created."
+called_again = "After an applied first create: ScheduleNameTaken (another create of the name answers the same; schedules.state reads the schedule). After a first create that wrote nothing: ScheduleCreated."
 codes = ["schedule_create"]
 
 [[call]]
@@ -209,7 +209,7 @@ name = "register"
 family = "write"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "start", type = "FeedStart or FeedPosition (exclusive)" }, { name = "max_lag", type = "duration", bound = ">= 1 minute, no maximum" }]
-outcomes = ["ReaderRegistered", "ReaderAlreadyRegistered", { name = "NotRegistered", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeRegistered", reasons = ["LostReply"] }]
+outcomes = ["ReaderRegistered", "ReaderAlreadyRegistered", { name = "ReaderNotRegistered", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeReaderRegistered", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["feed_register"]
 
@@ -221,7 +221,7 @@ name = "unregister"
 family = "write"
 blocking = true
 inputs = [{ name = "name", type = "text" }]
-outcomes = ["ReaderRemoved", "ReaderAlreadyAbsent", { name = "NotRemoved", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeRemoved", reasons = ["LostReply"] }]
+outcomes = ["ReaderRemoved", "ReaderAlreadyAbsent", { name = "ReaderNotRemoved", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeReaderRemoved", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["feed_unregister"]
 
@@ -233,7 +233,7 @@ name = "read"
 family = "read"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "after", type = "FeedPosition (acknowledged)" }, { name = "max_wait", type = "duration", bound = "> 0, no maximum" }]
-outcomes = ["FeedWindow", "FeedEmpty", { name = "NotRead", reasons = ["FeedGap", "FeedReaderNotRegistered", "FeedPositionAheadOfReader", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeRead", reasons = ["LostReply"] }]
+outcomes = ["FeedWindow", "FeedEmpty", { name = "NotRead", reasons = ["FeedGap", "FeedReaderNotRegistered", "FeedPositionAheadOfReader", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeAcknowledged", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["feed_read"]
 
@@ -302,7 +302,7 @@ name = "check_live"
 family = "read"
 blocking = true
 inputs = []
-outcomes = ["LiveCheckPassed", "LiveCheckFoundProblems", { name = "NotChecked", reasons = ["DeployError", "TransientError"] }]
+outcomes = ["LiveCheckPassed", "LiveCheckReport", { name = "NotChecked", reasons = ["DeployError", "TransientError"] }]
 codes = ["ops_read"]
 
 [[call]]

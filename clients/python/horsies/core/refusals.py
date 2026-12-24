@@ -63,7 +63,7 @@ from horsies._reasons import (
     SignalBufferFull,
     SignalDedupKeyConflict,
     SignalRefusedWorkflowRunEnding,
-    StepLimitReached,
+    ItemLimitReached,
     StepNotInGraph,
     StepNotRecordedYet,
     TaskRunIsStepOfWorkflowRun,
@@ -277,8 +277,8 @@ def _decode_payload_refusal(
             return CommandNotAllowedInState(state=_parse_state_code(payload['state']), subject=subject, detail=detail)
         case 'SignalBufferFull':
             return SignalBufferFull(buffer_limit=_req_int(payload['buffer_limit']), subject=subject, detail=detail)
-        case 'StepLimitReached':
-            return StepLimitReached(steps=_req_int(payload['steps']), subject=subject, detail=detail)
+        case 'ItemLimitReached':
+            return ItemLimitReached(items=_req_int(payload['items']), subject=subject, detail=detail)
         case 'ApplyRefused':
             return ApplyRefused(
                 # SAFETY: the core refuses an apply only with codes of `ApplyRefusedDeploy` and `ApplyRefusedInvalid`; `_code_of` has checked that the code is in the full catalog of its class.

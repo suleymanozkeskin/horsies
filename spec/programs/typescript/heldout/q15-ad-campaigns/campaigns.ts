@@ -144,7 +144,7 @@ type CampaignRun = RunRefOf<typeof campaignReportWorkflow>;
 /** The text of a step or run end that gave no value and no declared error. */
 function describeStepEnd(reason: StepEndReason | WorkflowRunEndReason): string {
   switch (reason.kind) {
-    case "SYSTEM_FAILURE":
+    case "BUILT_IN_FAILURE":
       return `${reason.code}: ${reason.detail}`;
     case "CANCELLED":
       return `CANCELLED:${reason.code}`;

@@ -203,7 +203,7 @@ async def test_a_step_that_goes_on_after_a_refused_call_ends_with_its_declared_e
     async with await _open(db_url) as rt:
         started = await rt.app.start(_flow, RefusedStep(by_the_core=by_the_core, declares=True))
         assert isinstance(started, horsies.Started), started
-        idle = await rt.run_until_idle(max_steps=200)
+        idle = await rt.run_until_idle(max_items=200)
         assert isinstance(idle, horsies.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         code = 'COUNT_OUT_OF_RANGE' if by_the_core else 'INPUT_REFUSED'
@@ -222,7 +222,7 @@ async def test_a_step_that_returns_a_value_after_a_refused_call_ends_as_a_failur
     async with await _open(db_url) as rt:
         started = await rt.app.start(_flow, RefusedStep(by_the_core=by_the_core, declares=False))
         assert isinstance(started, horsies.Started), started
-        idle = await rt.run_until_idle(max_steps=200)
+        idle = await rt.run_until_idle(max_items=200)
         assert isinstance(idle, horsies.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         assert isinstance(ended, horsies.Completed), ended

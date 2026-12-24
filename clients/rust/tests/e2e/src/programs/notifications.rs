@@ -138,7 +138,7 @@ pub fn graph_outcome_tag(
         Err(StepError::NotCompleted(failure)) => match failure.reason {
             horsies::GraphRunEndReason::EndJoinNotMet(_) => "join_not_met",
             horsies::GraphRunEndReason::Cancelled(_) => "cancelled",
-            horsies::GraphRunEndReason::SystemFailure(_)
+            horsies::GraphRunEndReason::BuiltInFailure(_)
             | horsies::GraphRunEndReason::FailedOutcomeReturned(_)
             | horsies::GraphRunEndReason::DeadlinePassed(_) => "not_completed",
         },
@@ -154,7 +154,7 @@ pub fn order_outcome_tag(
         Err(StepError::NotCompleted(failure)) => match failure.reason {
             horsies::DurableRunEndReason::Cancelled(_) => "cancelled",
             horsies::DurableRunEndReason::DeadlinePassed(_) => "deadline_passed",
-            horsies::DurableRunEndReason::SystemFailure(_)
+            horsies::DurableRunEndReason::BuiltInFailure(_)
             | horsies::DurableRunEndReason::FailedOutcomeReturned(_) => "not_completed",
         },
     }

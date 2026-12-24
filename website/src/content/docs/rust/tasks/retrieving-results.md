@@ -36,7 +36,7 @@ pub async fn wait_for_receipt(
         Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
         Err(WaitError::Failed(_)) => "task failed".to_owned(),
         Err(WaitError::NotCompleted(failure)) => match failure.reason {
-            TaskRunEndReason::SystemFailure(failed) => format!("horsies ended it: {}", failed.code()),
+            TaskRunEndReason::BuiltInFailure(failed) => format!("horsies ended it: {}", failed.code()),
             TaskRunEndReason::FailedOutcomeReturned(returned) => {
                 format!("returned a failed outcome: {}", returned.code())
             }

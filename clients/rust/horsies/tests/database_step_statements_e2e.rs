@@ -24,7 +24,7 @@ fn described<T: std::fmt::Display, E: HorsiesError>(outcome: &Result<T, StepErro
         Ok(output) => format!("COMPLETED|{output}"),
         Err(StepError::Failed(error)) => error.code().to_owned(),
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            StepEndReason::SystemFailure(reason) => format!(
+            StepEndReason::BuiltInFailure(reason) => format!(
                 "{}|{}",
                 reason.code.text(),
                 reason.detail.clone().unwrap_or_default()

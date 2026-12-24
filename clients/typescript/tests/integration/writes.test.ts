@@ -302,7 +302,7 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
 
       assert.equal(signaled.kind, "SIGNALED");
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 200 }));
 
       const late = await app.signal(started.run, nudge, { note: "y" });
 
@@ -351,7 +351,7 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
 
       assert.equal(early.kind, "NOT_RERUN");
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 200 }));
 
       const rerun = await app.rerun(sent.run, { reason: "again" });
 
@@ -392,7 +392,7 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
 
       assert.equal(cancelled.kind, "APPLIED");
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 200 }));
 
       const afterEnd = await app.pause(started.run, { reason: "p" });
 

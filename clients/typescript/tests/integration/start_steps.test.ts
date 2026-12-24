@@ -113,7 +113,7 @@ async function onRuntime(run: (runtime: TestRuntime) => Promise<void>): Promise<
 
 /** Runs everything that is due after the start of `run`. */
 async function idle(runtime: TestRuntime): Promise<void> {
-  assertDone(await runtime.runUntilIdle({ maxSteps: 5_000 }));
+  assertDone(await runtime.runUntilIdle({ maxItems: 5_000 }));
 }
 
 async function quarantineDetail(runtime: TestRuntime, run: DurableRunRef<unknown, unknown, unknown>): Promise<string> {

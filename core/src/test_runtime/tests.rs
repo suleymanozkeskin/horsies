@@ -1200,10 +1200,10 @@ async fn a_sent_task_runs_through_the_engine_and_the_runtime_goes_idle() {
 async fn run_until_idle_refuses_a_bound_out_of_range_and_reports_the_step_limit() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
-    for refused in [0, RUN_UNTIL_IDLE_STEPS_MAXIMUM + 1] {
+    for refused in [0, RUN_UNTIL_IDLE_ITEMS_MAXIMUM + 1] {
         assert!(matches!(
             runtime.run_until_idle(refused).await,
-            Err(RunUntilIdleError::MaxStepsOutOfRange { .. })
+            Err(RunUntilIdleError::MaxItemsOutOfRange { .. })
         ));
     }
     let (first, second) = (
@@ -1212,7 +1212,7 @@ async fn run_until_idle_refuses_a_bound_out_of_range_and_reports_the_step_limit(
     );
     assert!(matches!(
         runtime.run_until_idle(1).await,
-        Err(RunUntilIdleError::StepLimitReached { max_steps: 1 })
+        Err(RunUntilIdleError::ItemLimitReached { max_items: 1 })
     ));
     assert!(idle(&runtime).await >= 1, "a step was left");
     assert_eq!(end_outcome(&database, first).await, Some(1));

@@ -366,7 +366,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         # guarantee: R42p
         assert isinstance(failed_end, horsies.NotCompleted), failed_end
         # guarantee: R42p
-        assert isinstance(failed_end.reason, horsies.SystemFailure), failed_end
+        assert isinstance(failed_end.reason, horsies.BuiltInFailure), failed_end
         # guarantee: R42p
         assert failed_end.reason.code is horsies.WorkflowFailureCause.FAILED_BY_RUN, failed_end
 
@@ -490,7 +490,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
             app,
             quarantine_run,
             horsies.RunEndKind.FAILED,
-            horsies.SystemFailure,
+            horsies.BuiltInFailure,
             horsies.WorkflowFailureCause.FAILED_BY_OPERATOR,
         )
 

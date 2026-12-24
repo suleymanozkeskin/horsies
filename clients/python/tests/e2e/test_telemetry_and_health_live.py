@@ -250,8 +250,8 @@ async def test_a_worker_with_only_shared_children_runs_shared_tasks_and_leaves_a
     assert isinstance(shared_out, horsies.Completed), shared_out
     assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
     assert state.value.state.code is horsies.TaskRunStateCode.WAITING, state
-    assert isinstance(live, horsies.LiveCheckFoundProblems), live
-    assert horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE in {p.code for p in live.problems}, (live, workers)
+    assert isinstance(live, horsies.LiveCheckReport), live
+    assert horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE in {p.code for p in (*live.problems, *live.findings)}, (live, workers)
 
 
 async def _until_no_worker_serves_isolated(app: horsies.AsyncHorsies, *, seconds: float = 90) -> None:

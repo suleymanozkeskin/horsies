@@ -88,13 +88,13 @@ function serverProblems(checked: H.CheckLiveOutcome): Problem[] {
   }
 
   // guarantee: K9
-  assert.equal(checked.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(checked));
+  assert.equal(checked.kind, "LIVE_CHECK_REPORT", JSON.stringify(checked));
 
-  if (checked.kind !== "LIVE_CHECK_FOUND_PROBLEMS") {
+  if (checked.kind !== "LIVE_CHECK_REPORT") {
     throw new Error(JSON.stringify(checked));
   }
 
-  return checked.problems
+  return [...checked.problems, ...checked.findings]
     .filter((problem) => problem.subject.text === "server")
     .map((problem) => [problem.code, problem.severity, problem.subject.text, problem.detail] as const);
 }
@@ -105,13 +105,13 @@ function programProblems(checked: H.CheckLiveOutcome): H.ConfigProblem[] {
   }
 
   // guarantee: C18p
-  assert.equal(checked.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(checked));
+  assert.equal(checked.kind, "LIVE_CHECK_REPORT", JSON.stringify(checked));
 
-  if (checked.kind !== "LIVE_CHECK_FOUND_PROBLEMS") {
+  if (checked.kind !== "LIVE_CHECK_REPORT") {
     throw new Error(JSON.stringify(checked));
   }
 
-  return checked.problems.filter((problem) => problem.subject.text !== "server");
+  return [...checked.problems, ...checked.findings].filter((problem) => problem.subject.text !== "server");
 }
 
 function routeProblems(checked: H.CheckLiveOutcome): Map<string, H.ConfigProblem> {

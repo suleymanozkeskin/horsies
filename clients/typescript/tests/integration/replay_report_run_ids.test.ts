@@ -49,7 +49,7 @@ describe("the runs of a replay report", () => {
       try {
         const started = assertKind(await runtime.app.start(FLOW, null), "STARTED");
 
-        assertOk(await runtime.runUntilIdle({ maxSteps: 50 }));
+        assertOk(await runtime.runUntilIdle({ maxItems: 50 }));
         build = "NEXT";
 
         const replay = assertKind(await runtime.app.ops.replayTest({ maxRuns: 10 }), "REPLAY_FOUND_PROBLEMS");

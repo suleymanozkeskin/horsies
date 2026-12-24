@@ -72,7 +72,7 @@ async function openTestRuntime(definitions: Definitions, dbUrl: string): Promise
 }
 
 async function driveUntilIdle(rt: TestRuntime): Promise<number> {
-  const ran = await rt.runUntilIdle({ maxSteps: MAX_STEPS });
+  const ran = await rt.runUntilIdle({ maxItems: MAX_STEPS });
 
   if (ran.kind !== "OK") {
     return assert.fail(`runUntilIdle failed: ${JSON.stringify(ran.error)}`);

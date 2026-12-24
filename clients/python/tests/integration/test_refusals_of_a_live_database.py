@@ -122,7 +122,7 @@ async def _open(db_url: str, definitions: horsies.Definitions = DEFINITIONS) -> 
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    result = await rt.run_until_idle(max_steps=500)
+    result = await rt.run_until_idle(max_items=500)
     assert isinstance(result, horsies.Ok), result
 
 
@@ -263,7 +263,7 @@ async def test_a_schedule_created_before_the_cluster_settings_are_registered_nam
             reason='the first schedule',
         )
     match refused:
-        case horsies.NotCreated(
+        case horsies.ScheduleNotCreated(
             reason=horsies.DeployError(code=horsies.DeployCode.CLUSTER_SETTINGS_NOT_REGISTERED)
         ):
             pass
@@ -359,7 +359,7 @@ async def test_a_schedule_of_a_task_that_no_worker_registered_names_the_target(d
                 reason='a schedule of the next build',
             )
     match refused:
-        case horsies.NotCreated(
+        case horsies.ScheduleNotCreated(
             reason=horsies.DeployError(code=horsies.DeployCode.SCHEDULE_TARGET_NOT_REGISTERED)
         ):
             pass
@@ -395,7 +395,7 @@ async def test_a_fire_whose_stored_input_has_no_key_of_the_run_limit_is_refused_
             'tenants', _per_tenant, _ForTenant(tenant=None), pattern=horsies.SchedulePattern.hourly(minute=0),
             timezone=UTC_ZONE, catch_up=1, reason='one run for each tenant',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         fire_time = (await _now(rt)).replace(minute=0, second=0, microsecond=0)
         fired = await rt.app.schedules.fire('tenants', fire_time=fire_time, reason='by hand')
     match fired:
@@ -581,8 +581,8 @@ async def test_a_feed_reader_name_that_is_no_name_is_refused_as_a_name(db_url: s
             removed = await rt.app.feed.unregister(name)
             match (registered, removed):
                 case (
-                    horsies.NotRegistered(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.NAME_INVALID)),
-                    horsies.NotRemoved(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.NAME_INVALID)),
+                    horsies.ReaderNotRegistered(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.NAME_INVALID)),
+                    horsies.ReaderNotRemoved(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.NAME_INVALID)),
                 ):
                     pass
                 case _:
@@ -608,7 +608,7 @@ async def test_a_text_with_a_nul_character_is_refused_with_its_own_code(db_url: 
                 horsies.NotSent(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
                 | horsies.NotApplied(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
                 | horsies.NotRead(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
-                | horsies.NotRegistered(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
+                | horsies.ReaderNotRegistered(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
             ):
                 pass
             case _:

@@ -221,7 +221,7 @@ async def run_check_example(url: str) -> None:
   `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
   `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ` are findings: `check` exits 1 and `create` does not refuse.
 - `await app.ops.check_live()` (or `horsies check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
-  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckFoundProblems`.
+  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckReport`.
   An `idle_in_transaction_session_timeout` of 0 is a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`), and PostgreSQL has 0 by default. Set it above 0 and below the wake-up time limit, or `horsies check --live` exits 2.
 - `await app.ops.replay_test(max_runs=1_000)` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
 
@@ -236,8 +236,8 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async 
 |---|---|
 | `await TestRuntime.create(definitions, url=...)` | `Ok(runtime)` or `Err(...)`. The runtime has no worker profile. |
 | `runtime.app` | An `AsyncHorsies`. Send, start, signal, wait and read as in production. |
-| `await runtime.step()` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(False)`: nothing was due. |
-| `await runtime.run_until_idle(max_steps=n)` | Run every due item. `Ok(steps)`, or `Err(StepLimitReached)`. |
+| `await runtime.run_next()` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(False)`: nothing was due. |
+| `await runtime.run_until_idle(max_items=n)` | Run every due item. `Ok(steps)`, or `Err(ItemLimitReached)`. |
 | `await runtime.clock.advance(by)` | Move the database clock. Due timers fire at the next step. `clock.now()` reads it. |
 | `runtime.crash_at(CrashPoint.X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.lose_worker()` | Lose the worker with its claims. The next step recovers as a new worker. |
@@ -281,11 +281,11 @@ async def run_crash_and_lost_reply_example(url: str) -> None:
         runtime.crash_at(CrashPoint.CHILD_PROCESS_DIES_IN_BODY)
         sent = await app.send(square, Ping(host='abc'))
         assert isinstance(sent, Sent)
-        horsies.ignore(await runtime.run_until_idle(max_steps=50))
+        horsies.ignore(await runtime.run_until_idle(max_items=50))
         assert isinstance(await app.wait(sent.run, max_wait=timedelta(0)), StillOpen)  # waits for its retry
         horsies.ignore(await runtime.lose_worker())
         horsies.ignore(await runtime.clock.advance(timedelta(seconds=2)))
-        horsies.ignore(await runtime.run_until_idle(max_steps=50))
+        horsies.ignore(await runtime.run_until_idle(max_items=50))
         done = await app.wait(sent.run, max_wait=timedelta(0))
         assert isinstance(done, Completed) and done.value == 9
 

@@ -263,8 +263,8 @@ export function buildThumbnailDefinitions(
 /** The manifest text of a node that ended with no value and no declared error. */
 function notCompletedReason(reason: NodeEndReason | NodeSkipped): string {
   switch (reason.kind) {
-    case "SYSTEM_FAILURE":
-      return `SYSTEM_FAILURE:${reason.code} (${reason.detail})`;
+    case "BUILT_IN_FAILURE":
+      return `BUILT_IN_FAILURE:${reason.code} (${reason.detail})`;
     case "CANCELLED":
       return `CANCELLED:${reason.code}`;
     case "DEADLINE_PASSED":
@@ -362,7 +362,7 @@ export async function processUploadAndWait(
       return { kind: "TIMED_OUT", runId, state: waited.state };
     case "NOT_COMPLETED":
       switch (waited.reason.kind) {
-        case "SYSTEM_FAILURE":
+        case "BUILT_IN_FAILURE":
           return { kind: "FAILED", runId, reason: `${waited.reason.code}: ${waited.reason.detail}` };
         case "CANCELLED":
           return { kind: "FAILED", runId, reason: `CANCELLED:${waited.reason.code}` };
@@ -425,7 +425,7 @@ export async function inspectThumbnailFailures(
             break;
           case "NOT_COMPLETED":
             switch (outcome.reason.kind) {
-              case "SYSTEM_FAILURE":
+              case "BUILT_IN_FAILURE":
                 reports.push({
                   size,
                   nodeId,

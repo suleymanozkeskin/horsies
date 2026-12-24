@@ -97,7 +97,7 @@ fn on_process_loss(retry: Retry<AcmeCode>) -> Retry<AcmeCode> {
     retry.on_built_in(PROCESS_LOSS_CODES)
 }
 
-/// The retry of a task that a worker crash ended: `WORKER_CRASHED` only.
+/// The retry of a task that a lost process ended: the codes of `PROCESS_LOSS_CODES` only.
 pub fn crash_retry() -> Retry<AcmeCode> {
     on_process_loss(tuned_retry(tuning::CRASH_RETRY_INTERVALS_SECONDS))
 }

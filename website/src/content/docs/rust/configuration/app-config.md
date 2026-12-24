@@ -249,6 +249,6 @@ fix (see [CLI Reference](/horsies/rust/cli/#commands)). Static problem codes inc
 `PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
 
 `app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or
-`LiveCheckFoundProblems { problems }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs
+`LiveCheckReport { problems, findings, .. }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs
 with no side effects and gives `ReplayClean`, `ReplayFoundProblems` or `ReplayIncomplete`. The test runtime is on
 [Testing](/horsies/rust/operations/testing/).

@@ -415,8 +415,8 @@ async def _quarantine_detail(rt: horsies.TestRuntime, run: horsies.AnyWorkflowRu
     return ''
 
 
-async def _idle(rt: horsies.TestRuntime, max_steps: int = 400) -> None:
-    res = await rt.run_until_idle(max_steps=max_steps)
+async def _idle(rt: horsies.TestRuntime, max_items: int = 400) -> None:
+    res = await rt.run_until_idle(max_items=max_items)
     assert isinstance(res, horsies.Ok), res
 
 
@@ -839,7 +839,7 @@ async def test_durable_lifecycle_commands(db_url: str, cmd_case: str) -> None:
             await _idle(rt)
             ended = await rt.app.wait(wf_ref, max_wait=timedelta(seconds=5))
             assert isinstance(ended, horsies.NotCompleted), ended
-            assert isinstance(ended.reason, horsies.SystemFailure), ended
+            assert isinstance(ended.reason, horsies.BuiltInFailure), ended
         else:
             st = await rt.app.state(wf_ref)
             assert isinstance(st, horsies.Found) and isinstance(st.value.state, horsies.WorkflowRunQuarantined)
@@ -1044,16 +1044,16 @@ async def test_a_fired_schedule_answers_a_typed_run_ref_that_waits(db_url: str) 
             catch_up=1,
             reason='typed ref',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         fired = await rt.app.schedules.fire(
-            'typed-ref-sched', fire_time=created.schedule.first_fire_at, reason='manual'
+            'typed-ref-sched', fire_time=created.first_fire_at, reason='manual'
         )
         assert isinstance(fired, horsies.Fired), fired
         run = fired.run
         assert isinstance(run, horsies.TaskRunRef), run
         assert run.task_name == 'int_double', run
         again = await rt.app.schedules.fire(
-            'typed-ref-sched', fire_time=created.schedule.first_fire_at, reason='manual'
+            'typed-ref-sched', fire_time=created.first_fire_at, reason='manual'
         )
         assert isinstance(again, horsies.AlreadyFired), again
         assert isinstance(again.run, horsies.TaskRunRef) and again.run == run, again
@@ -1077,7 +1077,7 @@ async def test_schedule_full_lifecycle_create_state_change_fires_remove(db_url: 
             catch_up=1,
             reason='init',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
 
         st1 = await rt.app.schedules.state('int-sched')
         assert isinstance(st1, horsies.Found), st1

@@ -2877,7 +2877,7 @@ impl<In, T, E> RunEndHookInput<In, T, E> {
             Ok(_) => RunEndKind::Completed,
             Err(StepError::Failed(_)) => RunEndKind::Failed,
             Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-                DurableRunEndReason::SystemFailure(_)
+                DurableRunEndReason::BuiltInFailure(_)
                 | DurableRunEndReason::FailedOutcomeReturned(_) => RunEndKind::Failed,
                 DurableRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
                 DurableRunEndReason::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
@@ -2905,7 +2905,7 @@ impl<In, T> GraphRunEndHookInput<In, T> {
             Ok(_) => RunEndKind::Completed,
             Err(StepError::Failed(never)) => match *never {},
             Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-                GraphRunEndReason::SystemFailure(_)
+                GraphRunEndReason::BuiltInFailure(_)
                 | GraphRunEndReason::FailedOutcomeReturned(_)
                 | GraphRunEndReason::EndJoinNotMet(_) => RunEndKind::Failed,
                 GraphRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
@@ -2938,7 +2938,7 @@ impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, 
             StepEnd::Ended(Err(StepError::Failed(_))) => StepEndKind::Failed,
             StepEnd::Ended(Err(StepError::NotCompleted(not_completed))) => {
                 match not_completed.reason.to_wire() {
-                    EndWire::SystemFailure { .. }
+                    EndWire::BuiltInFailure { .. }
                     | EndWire::FailedOutcomeReturned { .. }
                     | EndWire::EndJoinNotMet { .. } => StepEndKind::Failed,
                     EndWire::Cancelled { .. } => StepEndKind::Cancelled,
@@ -3094,7 +3094,7 @@ mod end_kind_tests {
 
     #[test]
     fn a_run_end_hook_input_names_how_the_run_ended() {
-        let failure = EndWire::SystemFailure {
+        let failure = EndWire::BuiltInFailure {
             cause: WorkflowRunEndFailure::ALL[0].into(),
             detail: None,
             ended_at: at(),

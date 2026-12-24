@@ -137,7 +137,7 @@ macro_rules! async_program {
                         }),
                         Err(StepError::Failed(never)) => match never {},
                         Err(StepError::NotCompleted(stopped)) => {
-                            if matches!(&stopped.reason, StepEndReason::SystemFailure(_)) {
+                            if matches!(&stopped.reason, StepEndReason::BuiltInFailure(_)) {
                                 let code = stopped.reason.code().text().to_owned();
                                 Ok(LongReport {
                                     key: value.key,

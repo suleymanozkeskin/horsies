@@ -144,13 +144,13 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
             // The live check of the build without the report names the run that waits to be built.
             const checked = await appNoReport.ops.checkLive();
 
-            assert.equal(checked.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(checked));
+            assert.equal(checked.kind, "LIVE_CHECK_REPORT", JSON.stringify(checked));
 
-            if (checked.kind !== "LIVE_CHECK_FOUND_PROBLEMS") {
+            if (checked.kind !== "LIVE_CHECK_REPORT") {
               throw new Error(`live check found no problem: ${JSON.stringify(checked)}`);
             }
 
-            const unbuilt = checked.problems
+            const unbuilt = [...checked.problems, ...checked.findings]
               .filter((problem) => problem.subject.text !== "server")
               .map((problem) => [problem.code, problem.severity, problem.subject.text, problem.detail] as const);
 

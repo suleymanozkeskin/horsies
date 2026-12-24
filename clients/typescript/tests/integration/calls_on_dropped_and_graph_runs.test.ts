@@ -189,7 +189,7 @@ async function withRuntime(suffix: string, body: (rt: TestRuntime, databaseUrl: 
 }
 
 async function idle(rt: TestRuntime): Promise<void> {
-  assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+  assertOk(await rt.runUntilIdle({ maxItems: 500 }));
 }
 
 /** The id of a run of `RECEIVER` that ended, and whose record retention dropped. */

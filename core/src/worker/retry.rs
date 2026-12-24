@@ -549,7 +549,7 @@ pub enum RetryAdmission<'a> {
 /// database clock.
 ///
 /// `error_code` is the code text: a built-in code is compared by its value
-/// (`"WORKER_CRASHED"`), as Python compares `BuiltInTaskCode.value`.
+/// (`"TASK_TIMEOUT"`), as Python compares `BuiltInTaskCode.value`.
 pub fn admit_retry<'a>(
     retry_count: i32,
     max_retries: i32,

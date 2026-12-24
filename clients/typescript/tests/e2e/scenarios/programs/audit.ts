@@ -81,7 +81,7 @@ export function describeOutcome(outcome: { readonly kind: string; readonly [key:
       return "FAILED EndJoinNotMet";
     }
 
-    if (reason.kind === "SYSTEM_FAILURE") {
+    if (reason.kind === "BUILT_IN_FAILURE") {
       return `FAILED ${String(reason.code)}`;
     }
 

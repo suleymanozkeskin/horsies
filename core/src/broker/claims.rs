@@ -146,27 +146,52 @@ static CHECK_REGCLASS_EXISTS: TypedStatement = TypedStatement::new(
     &[ParameterType::Text],
 );
 
+/// The new deadline of an attempt that a batch begins: none for the runs in `$3`.
+macro_rules! deadline_after_begin {
+    () => {
+        "CASE WHEN e.task_run_id IN (SELECT c.id FROM unnest($3::uuid[]) AS c(id)) \
+              THEN NULL ELSE e.deadline END"
+    };
+}
+
+/// Whether an attempt has the claim that its item in the batch names: the pair of
+/// run and claim generation is one of the pairs of `$1` and `$2`.
+///
+/// `IS TRUE` keeps the test a hashed lookup. Without it PostgreSQL makes a join of
+/// it, and for a batch of unknown length it chooses a nested loop that compares
+/// every member with every other.
+macro_rules! claim_named_by_the_batch {
+    () => {
+        "((e.task_run_id, e.claim_generation) IN \
+              (SELECT b.id, b.generation \
+               FROM unnest($1::uuid[], $2::bigint[]) AS b(id, generation))) IS TRUE"
+    };
+}
+
 static BEGIN_UPDATE_BATCH: TypedStatement = TypedStatement::new(
     "claims_begin_update_batch",
-    "UPDATE horsies.horsies_attempt_queue e \
+    concat!(
+        "UPDATE horsies.horsies_attempt_queue e \
      SET state = 3, \
          begun_at = greatest(horsies.horsies_now(), e.claimed_at), \
-         deadline = CASE WHEN b.clear_deadline THEN NULL ELSE e.deadline END \
-     FROM unnest($1::uuid[], $2::bigint[], $3::boolean[]) \
-          AS b(task_run_id, claim_generation, clear_deadline) \
+         deadline = ",
+        deadline_after_begin!(),
+        " \
      WHERE e.task_run_id = ANY($1::uuid[]) \
-       AND e.task_run_id = b.task_run_id \
-       AND e.claim_generation = b.claim_generation \
+       AND ",
+        claim_named_by_the_batch!(),
+        " \
        AND e.worker_id = $4 \
        AND e.state = 2 \
        AND e.lease_until > horsies.horsies_now() \
        AND e.due_at <= horsies.horsies_now() \
        AND (e.deadline IS NULL OR e.deadline > horsies.horsies_clock_timestamp()) \
-     RETURNING e.task_run_id, e.begun_at, e.deadline",
+     RETURNING e.task_run_id, e.begun_at, e.deadline"
+    ),
     &[
         ParameterType::UuidArray,
         ParameterType::Int8Array,
-        ParameterType::BoolArray,
+        ParameterType::UuidArray,
         ParameterType::Int4,
     ],
 );
@@ -1410,6 +1435,11 @@ fn input_keys_by_leaf(
 /// claimed attempts, with the root of each owning workflow run when `owned`
 /// (the owners of the same period are in the leaf `leaf.workflow_runs`). A run
 /// whose options row is missing has a row with no options.
+///
+/// `OFFSET 0` keeps the read of a task run row a lookup by its key for each member
+/// of the batch. Without it PostgreSQL makes a plain join of it, and for a batch of
+/// unknown length it can choose a nested loop that compares every member with every
+/// other.
 fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
     let (owner_column, owner_join) = match owned {
         true => (
@@ -1445,8 +1475,12 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
               WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name, \
              p.attempts AS replaced_attempts, \
              p.seat_ends AS replaced_seat_ends \
-         FROM horsies.{task_runs} t \
-         JOIN unnest($1::uuid[], $3::int2[]) AS c(id, attempt) ON c.id = t.id \
+         FROM unnest($1::uuid[], $3::int2[]) AS c(id, attempt) \
+         CROSS JOIN LATERAL ( \
+             SELECT r.* FROM horsies.{task_runs} r \
+             WHERE r.id = c.id AND r.retention_class_id = $2 \
+             OFFSET 0 \
+         ) t \
          LEFT JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
          {owner_join}\
          LEFT JOIN LATERAL ( \
@@ -1456,9 +1490,7 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
                    WHERE s.task_run_id = c.id AND s.retention_class_id = $2 \
                      AND s.attempt BETWEEN c.attempt - $4 AND c.attempt - 1 \
                    ORDER BY s.attempt DESC LIMIT $4) s \
-         ) p ON true \
-         WHERE t.id = ANY($1::uuid[]) \
-           AND t.retention_class_id = $2",
+         ) p ON true",
         task_runs = leaf.task_runs,
         superseded = leaf.superseded_attempts,
         origin_columns = lineage::TASK_ORIGIN_COLUMNS,
@@ -2256,15 +2288,16 @@ where
     })
 }
 
-/// The ids, claim generations and deadline clears of the batch update of
-/// `update_items`.
-fn update_values(update_items: &[&BeginAttemptItem]) -> (Vec<Uuid>, Vec<i64>, Vec<bool>) {
+/// The ids and claim generations of the batch update of `update_items`, and the ids
+/// of those whose begin clears the deadline.
+fn update_values(update_items: &[&BeginAttemptItem]) -> (Vec<Uuid>, Vec<i64>, Vec<Uuid>) {
     (
         update_items.iter().map(|i| i.task_run_id).collect(),
         update_items.iter().map(|i| i.claim_generation).collect(),
         update_items
             .iter()
-            .map(|i| i.clears_deadline_on_begin())
+            .filter(|i| i.clears_deadline_on_begin())
+            .map(|i| i.task_run_id)
             .collect(),
     )
 }
@@ -2488,23 +2521,20 @@ fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
         "UPDATE horsies.horsies_attempt_queue e \
          SET state = 3, \
              begun_at = greatest(horsies.horsies_clock_timestamp(), e.claimed_at), \
-             deadline = CASE WHEN b.clear_deadline THEN NULL ELSE e.deadline END \
-         FROM unnest($1::uuid[], $2::bigint[], $3::boolean[]) \
-              AS b(task_run_id, claim_generation, clear_deadline) \
+             deadline = {deadline} \
          WHERE e.task_run_id = ANY($1::uuid[]) \
-           AND e.task_run_id = b.task_run_id \
-           AND e.claim_generation = b.claim_generation \
+           AND {named_claim} \
            AND e.worker_id = $4 \
            AND e.state = 2 \
            AND e.lease_until > horsies.horsies_now() \
            AND e.due_at <= horsies.horsies_now() \
            AND (e.deadline IS NULL OR e.deadline > horsies.horsies_clock_timestamp()) \
-           AND EXISTS ( \
-               SELECT 1 FROM horsies.{workflow_runs_leaf} w \
-               WHERE w.id = e.workflow_run_id \
-                 AND w.retention_class_id = $5 \
-                 AND w.state = 1) \
-         RETURNING e.task_run_id, e.begun_at, e.deadline"
+           AND (SELECT w.state FROM horsies.{workflow_runs_leaf} w \
+                WHERE w.id = e.workflow_run_id \
+                  AND w.retention_class_id = $5) = 1 \
+         RETURNING e.task_run_id, e.begun_at, e.deadline",
+        deadline = deadline_after_begin!(),
+        named_claim = claim_named_by_the_batch!(),
     )
 }
 
@@ -2543,7 +2573,7 @@ async fn update_group_b_in(
             &[
                 ParameterType::UuidArray,
                 ParameterType::Int8Array,
-                ParameterType::BoolArray,
+                ParameterType::UuidArray,
                 ParameterType::Int4,
                 ParameterType::Int2,
             ],

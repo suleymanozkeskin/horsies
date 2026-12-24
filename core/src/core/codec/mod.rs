@@ -180,8 +180,10 @@ mod tests {
     #[test]
     fn encode_decode_task_result_err() {
         use crate::core::task::error::{OperationalCode, TaskError};
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "fail"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "fail",
+        ));
         let bytes = encode_task_result(&result).unwrap();
         let back: TaskResult<i32> = decode_task_result(&bytes).unwrap();
         assert!(back.is_err());
@@ -280,11 +282,9 @@ mod tests {
 
     #[test]
     fn task_result_err_round_trip() {
-        use crate::core::task::error::{RetrievalCode, TaskError};
-        let result: TaskResult<String> = TaskResult::Err(TaskError::built_in(
-            RetrievalCode::TaskNotFound,
-            "not found",
-        ));
+        use crate::core::task::error::{OutcomeCode, TaskError};
+        let result: TaskResult<String> =
+            TaskResult::Err(TaskError::built_in(OutcomeCode::TaskTimeout, "timed out"));
         let json = task_result_to_json_string(&result).unwrap();
         let back: TaskResult<String> = task_result_from_json_str(&json).unwrap();
         assert!(back.is_err());

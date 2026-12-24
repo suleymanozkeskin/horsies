@@ -460,7 +460,7 @@ pub async fn waits_and_reads(
         Ok(receipt) => {}
         Err(TaskWaitError::Failed(ChargeError::CardDeclined { code })) => {}
         Err(TaskWaitError::Failed(ChargeError::GatewayTimeout)) => {}
-        Err(TaskWaitError::SystemFailure(failure)) => {}
+        Err(TaskWaitError::BuiltInFailure(failure)) => {}
         Err(TaskWaitError::Cancelled(cancelled)) => {}
         Err(TaskWaitError::DeadlinePassed(passed)) => {}
         Err(TaskWaitError::WaitTimedOut(timed_out)) => {
@@ -474,7 +474,7 @@ pub async fn waits_and_reads(
     match app.wait(&workflow_run, Duration::from_secs(5)).await {
         Ok(receipt) => {}
         Err(WorkflowWaitError::Failed(OrderError::Rejected(reason))) => {}
-        Err(WorkflowWaitError::SystemFailure(failure)) => {}
+        Err(WorkflowWaitError::BuiltInFailure(failure)) => {}
         Err(WorkflowWaitError::Cancelled(cancelled)) => {}
         Err(WorkflowWaitError::DeadlinePassed(passed)) => {}
         Err(WorkflowWaitError::EndJoinNotMet(not_met)) => {}

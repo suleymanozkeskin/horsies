@@ -187,7 +187,7 @@ async function changeOneRow(databaseUrl: string, statement: string): Promise<voi
 }
 
 async function idle(rt: TestRuntime): Promise<void> {
-  assertDone(await rt.runUntilIdle({ maxSteps: 500 }));
+  assertDone(await rt.runUntilIdle({ maxItems: 500 }));
 }
 
 /** A deadline one minute after now: it passes when the clock moves by `TWO_MINUTES`. */
@@ -329,7 +329,7 @@ describe("a database that is not ready for the call", () => {
         reason: "the first schedule",
       });
 
-      const { reason } = assertKind(created, "NOT_CREATED");
+      const { reason } = assertKind(created, "SCHEDULE_NOT_CREATED");
 
       assert.ok(reason.kind === "DEPLOY_ERROR", JSON.stringify(reason));
       assert.ok(reason.code === "CLUSTER_SETTINGS_NOT_REGISTERED", JSON.stringify(reason));
@@ -415,7 +415,7 @@ describe("a database that is not ready for the call", () => {
           reason: "a schedule of the next build",
         });
 
-        const { reason } = assertKind(created, "NOT_CREATED");
+        const { reason } = assertKind(created, "SCHEDULE_NOT_CREATED");
 
         assert.ok(reason.kind === "DEPLOY_ERROR", JSON.stringify(reason));
         assert.ok(reason.code === "SCHEDULE_TARGET_NOT_REGISTERED", JSON.stringify(reason));
@@ -450,7 +450,7 @@ describe("a stored value that the call cannot use", () => {
           catchUp: 1,
           reason: "one run for each tenant",
         }),
-        "CREATED",
+        "SCHEDULE_CREATED",
       ));
 
       const fireTime = assertOk(await rt.clock.now());
@@ -601,8 +601,8 @@ describe("the arguments of a read or a wait", () => {
 
       for (const name of ["", "n".repeat(256)]) {
         const registered = await feed.register(name, { start: "NOW", maxLag: Duration.days(1) });
-        const ofRegister = assertKind(registered, "NOT_REGISTERED").reason;
-        const ofUnregister = assertKind(await feed.unregister(name), "NOT_REMOVED").reason;
+        const ofRegister = assertKind(registered, "READER_NOT_REGISTERED").reason;
+        const ofUnregister = assertKind(await feed.unregister(name), "READER_NOT_REMOVED").reason;
 
         assert.ok(ofRegister.kind === "INVALID_CALL" && ofRegister.code === "NAME_INVALID", JSON.stringify(ofRegister));
         assert.ok(ofUnregister.kind === "INVALID_CALL" && ofUnregister.code === "NAME_INVALID", JSON.stringify(ofUnregister));

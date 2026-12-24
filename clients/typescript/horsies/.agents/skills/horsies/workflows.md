@@ -109,7 +109,7 @@ Rules of a graph:
   A node whose input reads `value()` or `outcome()` of another node lists that node in its `waitsFor` (`NODE_INPUT_NOT_A_DEPENDENCY`).
   For `value()`, the join must also need that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). For `outcome()`, use `node.ended()`, or a failure skips the reader.
 - Joins: `AllOf([...members])`, `AnyOf([...members])`, `QuorumOf(minCompleted, [...members])`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
-- `h.nodeOutcome(definition)` is the schema of a node outcome. A value of it has `kind` `"COMPLETED"` (with `value`), the code of a declared error, `"NOT_COMPLETED"` (with `reason`: `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`; a child-graph node adds `END_JOIN_NOT_MET`) or `"NODE_NOT_ENDED"`.
+- `h.nodeOutcome(definition)` is the schema of a node outcome. A value of it has `kind` `"COMPLETED"` (with `value`), the code of a declared error, `"NOT_COMPLETED"` (with `reason`: `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`; a child-graph node adds `END_JOIN_NOT_MET`) or `"NODE_NOT_ENDED"`.
 - `g.end({ output: node, completesWhen: join })`: every sink node must be in `completesWhen`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NOT_COMPLETED` with the reason `END_JOIN_NOT_MET`.
   A node behind `x.ended()` is refused when `completesWhen` needs `x` to complete, directly or through a later node (`ENDED_NODE_REQUIRED_BY_END_JOIN`): it never runs after a failure of `x`. For a cleanup node, use `{ output: cleanup, completesWhen: AllOf([cleanup, report.ended()]) }`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
@@ -431,7 +431,7 @@ export async function runWorkflowExample(url: string): Promise<void> {
   try {
     const app = runtime.app;
     const idle = async (): Promise<void> => {
-      ignore(await runtime.runUntilIdle({ maxSteps: 500 }));
+      ignore(await runtime.runUntilIdle({ maxItems: 500 }));
     };
 
     // A graph with a fan-out over the input.

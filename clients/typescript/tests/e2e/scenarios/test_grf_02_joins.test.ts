@@ -98,7 +98,7 @@ function assertEndJoinNames(outcome: unknown, expected: readonly string[]): void
 function isUnhandledException(outcome: unknown): boolean {
   return (
     outcomeKind(outcome) === "NOT_COMPLETED"
-    && outcomeReason(outcome)?.kind === "SYSTEM_FAILURE"
+    && outcomeReason(outcome)?.kind === "BUILT_IN_FAILURE"
     && outcomeReason(outcome)?.code === "UNHANDLED_EXCEPTION"
   );
 }
@@ -181,7 +181,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           } else {
             // The known defect named by the strict xfail reproduction below: only this exact wrong shape is accepted
             // while that reproduction shows the defect; any other reason shape fails the scenario.
-            assert.equal(outcomeReason(late.outcome)?.kind, "SYSTEM_FAILURE", JSON.stringify(late.outcome));
+            assert.equal(outcomeReason(late.outcome)?.kind, "BUILT_IN_FAILURE", JSON.stringify(late.outcome));
             assert.equal(
               outcomeReason(late.outcome)?.code,
               "DEADLINE_PASSED_BEFORE_ATTEMPT",

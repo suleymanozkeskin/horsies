@@ -114,7 +114,7 @@ impl std::fmt::Debug for TestClock {
 }
 
 impl TestClock {
-    /// Moves the clock forward by `by` (above 0); answers the new time. Timers that are due now fire at the next step.
+    /// Moves the clock forward by `by` (above 0); answers the new time. Timers that are due now fire at the next `run_next`.
     pub async fn advance(&self, by: Duration) -> Result<Timestamp, ClockAdvanceReason> {
         let answer = crate::link::with_defects(self.runtime.clock().advance(by)).await;
         answer.map_err(|error| {
@@ -133,12 +133,12 @@ impl TestClock {
     }
 }
 
-/// The answer of `step`: one step of due work ran, or no work was due.
+/// The answer of `run_next`: one due item ran, or nothing was due.
 // V9 answered a `bool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[must_use = "a step answers StepRan or NothingDue"]
-pub enum TestStep {
-    StepRan,
+#[must_use = "a call of run_next answers ItemRan or NothingDue"]
+pub enum NextItem {
+    ItemRan,
     NothingDue,
 }
 
@@ -314,23 +314,23 @@ impl TestRuntime {
         let core_call = lost_reply_call_of(call);
         crate::link::with_defects_sync(|| self.runtime.lose_reply_until_give_up(core_call));
     }
-    /// Runs due work until none is due; answers the step count. `max_steps`: 1 to 1,000,000.
-    pub async fn run_until_idle(&self, max_steps: u32) -> Result<u32, RunUntilIdleReason> {
-        use horsies_core::testing::{RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM};
-        if !(RUN_UNTIL_IDLE_STEPS_MINIMUM..=RUN_UNTIL_IDLE_STEPS_MAXIMUM).contains(&max_steps) {
+    /// Runs due work until none is due; answers the number of items that ran. `max_items`: 1 to 1,000,000.
+    pub async fn run_until_idle(&self, max_items: u32) -> Result<u32, RunUntilIdleReason> {
+        use horsies_core::testing::{RUN_UNTIL_IDLE_ITEMS_MAXIMUM, RUN_UNTIL_IDLE_ITEMS_MINIMUM};
+        if !(RUN_UNTIL_IDLE_ITEMS_MINIMUM..=RUN_UNTIL_IDLE_ITEMS_MAXIMUM).contains(&max_items) {
             return Err(RunUntilIdleReason::InvalidCall(InvalidCall {
                 code: TestRunUntilIdleInvalid::CountOutOfRange,
-                field: "max_steps".to_owned(),
+                field: "max_items".to_owned(),
                 subject: ReasonSubject {
                     call: CallName::TestRuntime,
                     target: None,
                 },
                 detail: format!(
-                    "max_steps {max_steps} is outside {RUN_UNTIL_IDLE_STEPS_MINIMUM} to {RUN_UNTIL_IDLE_STEPS_MAXIMUM}"
+                    "max_items {max_items} is outside {RUN_UNTIL_IDLE_ITEMS_MINIMUM} to {RUN_UNTIL_IDLE_ITEMS_MAXIMUM}"
                 ),
             }));
         }
-        let answer = crate::link::with_defects(self.runtime.run_until_idle(max_steps)).await;
+        let answer = crate::link::with_defects(self.runtime.run_until_idle(max_items)).await;
         answer.map_err(|error| {
             crate::link::with_defects_sync(|| {
                 refusal_of(horsies_core::testing::refusal::run_until_idle_refusal(
@@ -339,11 +339,11 @@ impl TestRuntime {
             })
         })
     }
-    /// Runs one step of due work.
-    pub async fn step(&self) -> Result<TestStep, TestServiceReason> {
+    /// Runs one due item: an attempt, a wake-up, a timer or a schedule fire.
+    pub async fn run_next(&self) -> Result<NextItem, TestServiceReason> {
         match crate::link::with_defects(self.runtime.step()).await {
-            Ok(true) => Ok(TestStep::StepRan),
-            Ok(false) => Ok(TestStep::NothingDue),
+            Ok(true) => Ok(NextItem::ItemRan),
+            Ok(false) => Ok(NextItem::NothingDue),
             Err(failure) => Err(crate::link::with_defects_sync(|| {
                 refusal_of(horsies_core::testing::refusal::step_refusal(failure))
             })),
@@ -654,8 +654,8 @@ mod tests {
                     other => panic!("the send commits: {other:?}"),
                 };
                 assert!(!sent.already_sent);
-                let steps = rt.run_until_idle(100).await.expect("the engine goes idle");
-                Ok(steps)
+                let items = rt.run_until_idle(100).await.expect("the engine goes idle");
+                Ok(items)
             },
         )
         .await;
@@ -854,12 +854,12 @@ mod tests {
                     .await
                     .expect("the clock moves");
                 assert_eq!((after - before).num_seconds(), 60);
-                let refused = rt.run_until_idle(0).await.expect_err("0 steps is refused");
+                let refused = rt.run_until_idle(0).await.expect_err("0 items is refused");
                 assert!(
                     matches!(refused, RunUntilIdleReason::InvalidCall(_)),
                     "{refused:?}"
                 );
-                assert_eq!(rt.step().await.expect("a step"), TestStep::NothingDue);
+                assert_eq!(rt.run_next().await.expect("an item"), NextItem::NothingDue);
                 Ok(())
             },
         )

@@ -22,7 +22,7 @@ from horsies import (
     StartOutcome,
     Started,
     StillOpen,
-    SystemFailure,
+    BuiltInFailure,
 )
 
 from .app import build_caller_app
@@ -67,7 +67,7 @@ async def run_batch(app: AsyncHorsies, batch: BatchInput) -> None:
                 f"batch summary: good={summary.good_files}, corrupt={summary.corrupt_files}, "
                 f"unfinished={summary.unfinished_files}, total_bytes={summary.total_bytes}"
             )
-        case NotCompleted(SystemFailure(code=code, detail=detail)):
+        case NotCompleted(BuiltInFailure(code=code, detail=detail)):
             raise SystemExit(f"batch failed ({code}): {detail}")
         case NotCompleted(Cancelled(code=code)):
             raise SystemExit(f"batch cancelled: {code}")

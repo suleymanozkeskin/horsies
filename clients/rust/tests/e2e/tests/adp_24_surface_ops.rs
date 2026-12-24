@@ -832,11 +832,11 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
     };
     // guarantee: R42p
     assert!(
-        matches!(&failed_reason, DurableRunEndReason::SystemFailure(_)),
+        matches!(&failed_reason, DurableRunEndReason::BuiltInFailure(_)),
         "{failed_reason:?}"
     );
     match failed_reason {
-        DurableRunEndReason::SystemFailure(failure) => {
+        DurableRunEndReason::BuiltInFailure(failure) => {
             // guarantee: R42p
             assert_eq!(
                 failure.code,

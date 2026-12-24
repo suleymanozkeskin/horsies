@@ -102,7 +102,7 @@ async def test_durable_state_reads_and_observed_end_carry_the_core_facts(db_url:
     async with created.value as rt:
         started = await rt.app.start(_fs_reader, 5)
         assert isinstance(started, horsies.Started), started
-        res = await rt.run_until_idle(max_steps=400)
+        res = await rt.run_until_idle(max_items=400)
         assert isinstance(res, horsies.Ok), res
         outcome = await rt.app.state(started.run)
         assert isinstance(outcome, horsies.Found), outcome

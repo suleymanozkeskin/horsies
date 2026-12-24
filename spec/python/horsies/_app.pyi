@@ -959,18 +959,11 @@ class WorkerStopped:
 
 
 @final
-@dataclass(frozen=True)
-class ScheduleCreated:
-    """`Created.schedule`: the data schedule that `schedules.create` made."""
-    name: str
-    first_fire_at: datetime
-
-@final
 class AsyncSchedules:
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
     `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost
     reply says `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each write sets a state, so the same call again is
-    safe (see `MaybeCreated`, `MaybeApplied` and `MaybeFired`)."""
+    safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
     @overload
     async def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,

@@ -302,7 +302,7 @@ pub fn blocking_workflow(
             let _: u64 = rows;
         }
         Err(StepError::Failed(never)) => match never {},
-        Err(StepError::SystemFailure(failure)) => {}
+        Err(StepError::BuiltInFailure(failure)) => {}
         Err(StepError::Cancelled(cancelled)) => {}
         Err(StepError::DeadlinePassed(passed)) => {}
     }

@@ -45,7 +45,7 @@ sys.path.insert(0, str(API_DIR / "tools"))
 import model as model_module  # noqa: E402
 from rust_source import UNIT, Crate, Function, Ty, TypeItem, parse_type, read_crate  # noqa: E402
 
-CODED = ("TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed",
+CODED = ("TransientError", "DeployError", "InvalidCall", "BuiltInFailure", "Cancelled", "DeadlinePassed",
          "CallerTransactionFailed")
 SIGNAL_REPAIRS = ("RepairByRepeat", "RepairBySameCall")
 """The markers that implement `SignalRepair`: a signal with no dedup key, and one with it."""

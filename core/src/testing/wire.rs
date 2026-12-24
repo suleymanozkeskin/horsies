@@ -18,7 +18,7 @@
 //!
 //! A request member outside its bound is a defect of the client library
 //! (`CallShapeRefused`), except `by` of `clock_advance`, whose zero is the
-//! refusal `InvalidCall`. `max_steps` is 1 to 1,000,000 and `by` is a whole
+//! refusal `InvalidCall`. `max_items` is 1 to 1,000,000 and `by` is a whole
 //! number of microseconds from 0.
 
 #![deny(
@@ -43,7 +43,7 @@ use crate::operations::wire::{
 };
 use crate::operations::CallName;
 use crate::refusal::Refusal;
-use crate::test_runtime::{CrashPoint, TestRuntime, RUN_UNTIL_IDLE_STEPS_MAXIMUM};
+use crate::test_runtime::{CrashPoint, TestRuntime, RUN_UNTIL_IDLE_ITEMS_MAXIMUM};
 use crate::testing::refusal::{
     clock_refusal, lose_worker_refusal, run_until_idle_refusal, step_refusal,
 };
@@ -235,14 +235,14 @@ impl TestRuntime {
                 Ok(answered(json!(ran)))
             }
             TestOperation::RunUntilIdle => {
-                read_or_raise(args.only_members(&["max_steps"]));
-                let max_steps = integer_of(
+                read_or_raise(args.only_members(&["max_items"]));
+                let max_items = integer_of(
                     args,
-                    "max_steps",
+                    "max_items",
                     1,
-                    i64::from(RUN_UNTIL_IDLE_STEPS_MAXIMUM),
+                    i64::from(RUN_UNTIL_IDLE_ITEMS_MAXIMUM),
                 );
-                let steps = Box::pin(self.run_until_idle(u32::try_from(max_steps).unwrap_or(1)))
+                let steps = Box::pin(self.run_until_idle(u32::try_from(max_items).unwrap_or(1)))
                     .await
                     .map_err(run_until_idle_refusal)?;
                 Ok(answered(json!(steps)))

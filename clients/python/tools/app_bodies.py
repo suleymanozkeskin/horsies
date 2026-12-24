@@ -39,11 +39,11 @@ from horsies._outcomes import (
     MaybeSignaled,
     MaybeStarted,
     NotApplied,
-    NotCreated,
+    ScheduleNotCreated,
     NotFired,
     NotRead,
-    NotRegistered,
-    NotRemoved,
+    ReaderNotRegistered,
+    ReaderNotRemoved,
     NotRerun,
     NotSent,
     NotSignaled,
@@ -1001,7 +1001,7 @@ async def {name}(
     if refused_name is None:
         refused_name = text_refusal(CallName.{'CREATE_SCHEDULE' if not is_change else 'CHANGE_SCHEDULE'}, 'reason', reason)
     if refused_name is not None:
-        return {'NotCreated' if not is_change else 'NotApplied'}(cast('Any', refused_name))
+        return {'ScheduleNotCreated' if not is_change else 'NotApplied'}(cast('Any', refused_name))
     return await _run(
         self._core,
         build_schedule_create_or_change_call(
@@ -1017,7 +1017,7 @@ async def {name}(
             priority=priority,
             deadline_after=deadline_after,
         ),
-        {'NotCreated' if not is_change else 'NotApplied'},
+        {'ScheduleNotCreated' if not is_change else 'NotApplied'},
         {decode},
     )'''
 
@@ -1192,8 +1192,8 @@ _TEXT_GUARDS: dict[tuple[str, str], tuple[str, str, tuple[str, ...]]] = {
     (_L, 'set_max_open'): ('SET_MAX_OPEN', 'NotApplied', ('name', 'reason')),
     (_L, 'state'): ('LIMIT_STATE', 'NotRead', ('name',)),
     (_L, 'list_runs'): ('LIMIT_RUNS', 'NotRead', ('name', 'key')),
-    (_F, 'register'): ('REGISTER_FEED_READER', 'NotRegistered', ('name',)),
-    (_F, 'unregister'): ('UNREGISTER_FEED_READER', 'NotRemoved', ('name',)),
+    (_F, 'register'): ('REGISTER_FEED_READER', 'ReaderNotRegistered', ('name',)),
+    (_F, 'unregister'): ('UNREGISTER_FEED_READER', 'ReaderNotRemoved', ('name',)),
     (_F, 'read'): ('READ_FEED', 'NotRead', ('name',)),
     (_O, 'registered_workflow'): ('REGISTERED_WORKFLOW', 'NotRead', ('name',)),
     (_O, 'drain_worker'): ('DRAIN_WORKER', 'NotApplied', ('reason',)),

@@ -81,7 +81,7 @@ pub struct TestClock {
 }
 
 impl TestClock {
-    /// Moves the clock forward by `by` (above 0); answers the new time. Timers that are due now fire at the next step.
+    /// Moves the clock forward by `by` (above 0); answers the new time. Timers that are due now fire at the next `run_next`.
     pub async fn advance(&self, by: Duration) -> Result<Timestamp, ClockAdvanceReason> {
         unimplemented!("API design crate")
     }
@@ -90,12 +90,12 @@ impl TestClock {
     }
 }
 
-/// The answer of `step`: one step of due work ran, or no work was due.
-// The answer is `StepRan` or `NothingDue`, a named fact.
+/// The answer of `run_next`: one due item ran, or nothing was due.
+// The answer is `ItemRan` or `NothingDue`, a named fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[must_use = "a step answers StepRan or NothingDue"]
-pub enum TestStep {
-    StepRan,
+#[must_use = "a call of run_next answers ItemRan or NothingDue"]
+pub enum NextItem {
+    ItemRan,
     NothingDue,
 }
 
@@ -156,12 +156,12 @@ impl TestRuntime {
     pub fn lose_reply_until_give_up(&self, call: CallName) {
         unimplemented!("API design crate")
     }
-    /// Runs due work until none is due; answers the step count. `max_steps`: 1 to 1,000,000.
-    pub async fn run_until_idle(&self, max_steps: u32) -> Result<u32, RunUntilIdleReason> {
+    /// Runs due work until none is due; answers the number of items that ran. `max_items`: 1 to 1,000,000.
+    pub async fn run_until_idle(&self, max_items: u32) -> Result<u32, RunUntilIdleReason> {
         unimplemented!("API design crate")
     }
-    /// Runs one step of due work.
-    pub async fn step(&self) -> Result<TestStep, TestServiceReason> {
+    /// Runs one due item: an attempt, a wake-up, a timer or a schedule fire.
+    pub async fn run_next(&self) -> Result<NextItem, TestServiceReason> {
         unimplemented!("API design crate")
     }
     /// The runtime's worker dies, as a lost host would; recovery runs as it would for a dead worker.

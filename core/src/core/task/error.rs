@@ -11,14 +11,12 @@ use crate::core::codec::{check_json_text, object_members, JsonText, StrictJsonEr
 use crate::core::workflow::summary::SubWorkflowSummary;
 
 // =============================================================================
-// Built-in error code families (matches Python's 4-family structure)
+// Built-in error code families
 // =============================================================================
 
 /// Something actually broke in execution.
 ///
 /// Typical caller behavior: log, retry conditionally, inspect infra/runtime failure.
-///
-/// `RUN_START_INCOMPLETE` is held by both catalogs.
 #[derive(
     Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
 )]
@@ -27,75 +25,20 @@ use crate::core::workflow::summary::SubWorkflowSummary;
 pub enum OperationalCode {
     /// The task panicked or raised an error that no exception mapper turned into a task error.
     UnhandledException,
-    /// The worker caught an exception outside the task wrapper, or a validator raised on a default.
-    TaskException,
-    WorkerCrashed,
-    DatabaseError,
     WorkerResolutionError,
     WorkerSerializationError,
-    ResultDeserializationError,
-    RunEnqueueFailed,
-    ChildGraphLoadFailed,
-    /// Workflow recovery failed with a persistent error in `workflow_recovery_failure_limit` reaper
-    /// passes, so the workflow failed closed.
-    RunRecoveryLimitReached,
-    /// A child workflow would pass the depth limit (32), so it did not start and its sub-workflow node failed.
-    ChildGraphDepthLimitReached,
-    /// This task held the event loop of its shared async child past the block limit, before its
-    /// `timeout_micros`. The worker killed the child; a retry (only when `retry_for` names this code)
-    /// runs in an isolated child.
-    TaskBlockedLoop,
     /// Another task held the event loop of this task's shared async child past the block limit, before
     /// this task's `timeout_micros`. The worker killed the child. A retry runs only when `retry_for`
     /// names this code.
     NeighbourBlockedLoop,
-    /// A RUNNING workflow has no node rows: its start did not finish. Recovery fails it with this code.
-    RunStartIncomplete,
-    /// The database refused the start of the attempt with a cause that no resend clears, or its answer did
-    /// not decode. No task code ran. The worker charges the attempt under the retry policy of the task: a
-    /// retry runs only when `retry_for` names this code, after the backoff of the policy.
-    StartRefused,
 }
 
 impl OperationalCode {
-    /// Whether an error of this code may clear on a retry. Only a database
-    /// error does.
-    pub const fn is_transient(&self) -> bool {
-        match self {
-            Self::DatabaseError => true,
-            Self::UnhandledException
-            | Self::TaskException
-            | Self::WorkerCrashed
-            | Self::WorkerResolutionError
-            | Self::WorkerSerializationError
-            | Self::ResultDeserializationError
-            | Self::RunEnqueueFailed
-            | Self::ChildGraphLoadFailed
-            | Self::RunRecoveryLimitReached
-            | Self::ChildGraphDepthLimitReached
-            | Self::TaskBlockedLoop
-            | Self::NeighbourBlockedLoop
-            | Self::RunStartIncomplete
-            | Self::StartRefused => false,
-        }
-    }
-
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 4] = [
         Self::UnhandledException,
-        Self::TaskException,
-        Self::WorkerCrashed,
-        Self::DatabaseError,
         Self::WorkerResolutionError,
         Self::WorkerSerializationError,
-        Self::ResultDeserializationError,
-        Self::RunEnqueueFailed,
-        Self::ChildGraphLoadFailed,
-        Self::RunRecoveryLimitReached,
-        Self::ChildGraphDepthLimitReached,
-        Self::TaskBlockedLoop,
         Self::NeighbourBlockedLoop,
-        Self::RunStartIncomplete,
-        Self::StartRefused,
     ];
 }
 
@@ -109,103 +52,10 @@ impl OperationalCode {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ContractCode {
     ReturnTypeMismatch,
-    /// A workflow context read was asked for a node that has no `node_id`.
-    GraphContextMissingId,
-    /// A workflow context read was asked for a node that has an id, but the
-    /// context holds no entry for it: the node is not named in the task
-    /// node's `workflow_context_from`, or its dependency did not finish.
-    NodeNotInContext,
-    /// A handle-level read (`TaskHandle.get`, `WorkflowHandle.get`) asked for a typed value, but the ok
-    /// type cannot be obtained, for example on a handle rebuilt by id without the task or workflow
-    /// registered in this process. The result-returning form is `DatabaseErrorCode.NO_TYPE_AVAILABLE`.
-    NoTypeAvailable,
 }
 
 impl ContractCode {
-    /// Whether an error of this code may clear on a retry. No contract error does.
-    pub const fn is_transient(&self) -> bool {
-        match self {
-            Self::ReturnTypeMismatch
-            | Self::GraphContextMissingId
-            | Self::NodeNotInContext
-            | Self::NoTypeAvailable => false,
-        }
-    }
-
-    pub const ALL: [Self; 4] = [
-        Self::ReturnTypeMismatch,
-        Self::GraphContextMissingId,
-        Self::NodeNotInContext,
-        Self::NoTypeAvailable,
-    ];
-}
-
-/// The caller cannot get the value right now or cannot locate it.
-///
-/// Typical caller behavior: wait, poll again, handle missing value as normal flow.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
-)]
-#[code_catalog(module = "task_codes", values = "equal_text")]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RetrievalCode {
-    WaitTimeout,
-    TaskNotFound,
-    RunNotFound,
-    /// The workflow exists and has no node of the id that a node result read asked for. The same
-    /// id gives the same answer on every read: a caller that polls does not retry it.
-    NodeNotFound,
-    ResultNotAvailable,
-    ResultNotReady,
-    /// A sync get was called on a thread that runs an event loop, so this call site cannot wait for
-    /// the value. Never cached: the async form, or a sync call from a thread without a running loop,
-    /// reads it.
-    #[code_catalog(blocking_form_only)]
-    AsyncContext,
-    /// An argument of the get call was refused before anything ran, for
-    /// example a wait limit above 2^32 - 1 ms. Never cached: a call with a
-    /// valid argument reads the value.
-    InvalidInput,
-    /// A result wait was called in a process that runs task bodies, so it returns at once and waits
-    /// for nothing. Never cached: a task composes with other tasks through a workflow, not through a
-    /// wait.
-    WaitInsideTask,
-    /// The stored error has a custom code that the declared code type of the task does not name: a
-    /// row of another version of the task, or of a task with another code type. The same read gives
-    /// the same error until the stored value or the code type changes.
-    UnknownCustomCode,
-}
-
-impl RetrievalCode {
-    /// Whether an error of this code may clear on a retry. Every retrieval
-    /// error does: the run or its result may exist or be ready later.
-    pub const fn is_transient(&self) -> bool {
-        match self {
-            Self::WaitTimeout
-            | Self::TaskNotFound
-            | Self::RunNotFound
-            | Self::NodeNotFound
-            | Self::ResultNotAvailable
-            | Self::ResultNotReady
-            | Self::AsyncContext
-            | Self::InvalidInput
-            | Self::WaitInsideTask
-            | Self::UnknownCustomCode => true,
-        }
-    }
-
-    pub const ALL: [Self; 10] = [
-        Self::WaitTimeout,
-        Self::TaskNotFound,
-        Self::RunNotFound,
-        Self::NodeNotFound,
-        Self::ResultNotAvailable,
-        Self::ResultNotReady,
-        Self::AsyncContext,
-        Self::InvalidInput,
-        Self::WaitInsideTask,
-        Self::UnknownCustomCode,
-    ];
+    pub const ALL: [Self; 1] = [Self::ReturnTypeMismatch];
 }
 
 /// A non-bug execution outcome or control-flow result.
@@ -218,45 +68,11 @@ impl RetrievalCode {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum OutcomeCode {
     TaskCancelled,
-    TaskExpired,
     TaskTimeout,
-    RunExpired,
-    RunFailed,
-    RunCancelled,
-    ChildRunFailed,
-    RunSuccessCaseNotMet,
-    /// A COMPLETED workflow has no output: its output node is SKIPPED.
-    RunOutputSkipped,
 }
 
 impl OutcomeCode {
-    /// Whether an error of this code may clear on a retry. No outcome code
-    /// does: each names the end of a run.
-    pub const fn is_transient(&self) -> bool {
-        match self {
-            Self::TaskCancelled
-            | Self::TaskExpired
-            | Self::TaskTimeout
-            | Self::RunExpired
-            | Self::RunFailed
-            | Self::RunCancelled
-            | Self::ChildRunFailed
-            | Self::RunSuccessCaseNotMet
-            | Self::RunOutputSkipped => false,
-        }
-    }
-
-    pub const ALL: [Self; 9] = [
-        Self::TaskCancelled,
-        Self::TaskExpired,
-        Self::TaskTimeout,
-        Self::RunExpired,
-        Self::RunFailed,
-        Self::RunCancelled,
-        Self::ChildRunFailed,
-        Self::RunSuccessCaseNotMet,
-        Self::RunOutputSkipped,
-    ];
+    pub const ALL: [Self; 2] = [Self::TaskCancelled, Self::TaskTimeout];
 }
 
 impl std::fmt::Display for OperationalCode {
@@ -279,16 +95,6 @@ impl std::fmt::Display for ContractCode {
     }
 }
 
-impl std::fmt::Display for RetrievalCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}",
-            serde_plain::to_string(self).unwrap_or_else(|_| format!("{:?}", self))
-        )
-    }
-}
-
 impl std::fmt::Display for OutcomeCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -300,11 +106,11 @@ impl std::fmt::Display for OutcomeCode {
 }
 
 // =============================================================================
-// BuiltInTaskCode — union of all 4 families
+// BuiltInTaskCode — union of the three families
 // =============================================================================
 
-/// A [`crate::catalog::BuiltInCode`] whose name is in none of the four families
-/// ([`OperationalCode`], [`ContractCode`], [`RetrievalCode`], [`OutcomeCode`]).
+/// A [`crate::catalog::BuiltInCode`] whose name is in none of the three families
+/// ([`OperationalCode`], [`ContractCode`], [`OutcomeCode`]).
 ///
 /// Only [`CatalogOnlyCode::of`] builds one, so a code text has one built-in
 /// form: its family member when it has one, this type otherwise.
@@ -326,7 +132,7 @@ impl CatalogOnlyCode {
     }
 }
 
-/// The code of the four families that has the text `text`.
+/// The code of the three families that has the text `text`.
 fn family_code(text: &str) -> Option<BuiltInTaskCode> {
     if let Ok(c) = serde_plain::from_str::<OperationalCode>(text) {
         return Some(BuiltInTaskCode::Operational(c));
@@ -334,46 +140,29 @@ fn family_code(text: &str) -> Option<BuiltInTaskCode> {
     if let Ok(c) = serde_plain::from_str::<ContractCode>(text) {
         return Some(BuiltInTaskCode::Contract(c));
     }
-    if let Ok(c) = serde_plain::from_str::<RetrievalCode>(text) {
-        return Some(BuiltInTaskCode::Retrieval(c));
-    }
     if let Ok(c) = serde_plain::from_str::<OutcomeCode>(text) {
         return Some(BuiltInTaskCode::Outcome(c));
     }
     None
 }
 
-/// Union of all built-in error codes: the four families and the catalog codes
+/// Union of all built-in error codes: the three families and the catalog codes
 /// that no family names. Every [`crate::catalog::BuiltInCode`] name is one
 /// member, so a code text has one built-in meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BuiltInTaskCode {
     Operational(OperationalCode),
     Contract(ContractCode),
-    Retrieval(RetrievalCode),
     Outcome(OutcomeCode),
     Catalog(CatalogOnlyCode),
 }
 
 impl BuiltInTaskCode {
-    /// Whether an error of this code may clear on a retry. A family states
-    /// its own answer; a catalog-only code is not transient.
-    pub const fn is_transient(&self) -> bool {
-        match self {
-            Self::Operational(code) => code.is_transient(),
-            Self::Contract(code) => code.is_transient(),
-            Self::Retrieval(code) => code.is_transient(),
-            Self::Outcome(code) => code.is_transient(),
-            Self::Catalog(_) => false,
-        }
-    }
-
-    /// The stored text of the code (for example `"DATABASE_ERROR"`): the wire value of its catalog member.
+    /// The stored text of the code (for example `"WORKER_RESOLUTION_ERROR"`): the wire value of its catalog member.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Operational(code) => code.wire_value(),
             Self::Contract(code) => code.wire_value(),
-            Self::Retrieval(code) => code.wire_value(),
             Self::Outcome(code) => code.wire_value(),
             Self::Catalog(code) => code.code().as_str(),
         }
@@ -406,7 +195,7 @@ impl std::fmt::Display for BuiltInTaskCode {
     }
 }
 
-/// Serializes as `{"__builtin_task_code__": "DATABASE_ERROR"}`.
+/// Serializes as `{"__builtin_task_code__": "WORKER_RESOLUTION_ERROR"}`.
 impl Serialize for BuiltInTaskCode {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
@@ -416,7 +205,7 @@ impl Serialize for BuiltInTaskCode {
     }
 }
 
-/// Deserializes from `{"__builtin_task_code__": "DATABASE_ERROR"}`, exactly that one key (Python
+/// Deserializes from `{"__builtin_task_code__": "WORKER_RESOLUTION_ERROR"}`, exactly that one key (Python
 /// `_scan_task_error_code`, `core/codec/typed.py:1253-1302`).
 impl<'de> Deserialize<'de> for BuiltInTaskCode {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -444,11 +233,6 @@ impl From<OperationalCode> for BuiltInTaskCode {
 impl From<ContractCode> for BuiltInTaskCode {
     fn from(c: ContractCode) -> Self {
         Self::Contract(c)
-    }
-}
-impl From<RetrievalCode> for BuiltInTaskCode {
-    fn from(c: RetrievalCode) -> Self {
-        Self::Retrieval(c)
     }
 }
 impl From<OutcomeCode> for BuiltInTaskCode {
@@ -542,10 +326,10 @@ impl std::fmt::Display for CustomCode {
 // TaskErrorCode — either built-in or custom
 // =============================================================================
 
-/// Error code discriminator: either a built-in code (4 families) or a custom code.
+/// Error code discriminator: either a built-in code (a member of a family or of the catalog) or a custom code.
 ///
 /// Serialization (Python `TaskError._serialize_code`, `core/models/tasks.py:313-327`):
-/// - Built-in: `{"__builtin_task_code__": "DATABASE_ERROR"}`
+/// - Built-in: `{"__builtin_task_code__": "WORKER_RESOLUTION_ERROR"}`
 /// - Custom: `"MY_CUSTOM_ERROR"`
 ///
 /// A read refuses `null`, a plain text that names a built-in or reserved code, an unknown built-in name, and a
@@ -670,11 +454,6 @@ impl From<OperationalCode> for TaskErrorCode {
 }
 impl From<ContractCode> for TaskErrorCode {
     fn from(code: ContractCode) -> Self {
-        Self::BuiltIn(code.into())
-    }
-}
-impl From<RetrievalCode> for TaskErrorCode {
-    fn from(code: RetrievalCode) -> Self {
         Self::BuiltIn(code.into())
     }
 }
@@ -1121,7 +900,7 @@ mod tests {
     fn sub_workflow_error(summary: SubWorkflowSummary) -> TaskError {
         TaskError {
             exception: None,
-            error_code: OutcomeCode::ChildRunFailed.into(),
+            error_code: OutcomeCode::TaskCancelled.into(),
             data: None,
             message: Some("Subworkflow 00000000-0000-0000-0000-000000000000 failed".to_owned()),
             kind: TaskErrorKind::SubWorkflow(Box::new(SubWorkflowFailure {
@@ -1142,9 +921,12 @@ mod tests {
 
     #[test]
     fn builtin_code_tagged_serde() {
-        let code = BuiltInTaskCode::Operational(OperationalCode::DatabaseError);
+        let code = BuiltInTaskCode::Operational(OperationalCode::WorkerResolutionError);
         let json = serde_json::to_string(&code).unwrap();
-        assert_eq!(json, r#"{"__builtin_task_code__":"DATABASE_ERROR"}"#);
+        assert_eq!(
+            json,
+            r#"{"__builtin_task_code__":"WORKER_RESOLUTION_ERROR"}"#
+        );
         let back: BuiltInTaskCode = serde_json::from_str(&json).unwrap();
         assert_eq!(back, code);
     }
@@ -1153,10 +935,10 @@ mod tests {
     #[test]
     fn a_built_in_tag_with_another_key_is_refused() {
         for text in [
-            r#"{"__builtin_task_code__":"DATABASE_ERROR","other":1}"#,
-            r#"{"__builtin_task_code__":"DATABASE_ERROR","__h_x":1}"#,
+            r#"{"__builtin_task_code__":"WORKER_RESOLUTION_ERROR","other":1}"#,
+            r#"{"__builtin_task_code__":"WORKER_RESOLUTION_ERROR","__h_x":1}"#,
             r#"{"__builtin_task_code__":"NOT_A_CODE"}"#,
-            r#"{"code":"DATABASE_ERROR"}"#,
+            r#"{"code":"WORKER_RESOLUTION_ERROR"}"#,
         ] {
             assert!(
                 serde_json::from_str::<TaskErrorCode>(text).is_err(),
@@ -1167,9 +949,12 @@ mod tests {
 
     #[test]
     fn task_error_code_builtin_serde() {
-        let code = TaskErrorCode::BuiltIn(OperationalCode::WorkerCrashed.into());
+        let code = TaskErrorCode::BuiltIn(OperationalCode::WorkerSerializationError.into());
         let json = serde_json::to_string(&code).unwrap();
-        assert_eq!(json, r#"{"__builtin_task_code__":"WORKER_CRASHED"}"#);
+        assert_eq!(
+            json,
+            r#"{"__builtin_task_code__":"WORKER_SERIALIZATION_ERROR"}"#
+        );
         let back: TaskErrorCode = serde_json::from_str(&json).unwrap();
         assert_eq!(back, code);
     }
@@ -1187,12 +972,11 @@ mod tests {
     /// construction, also when the text is built at run time.
     #[test]
     fn a_custom_code_with_a_built_in_name_is_refused() {
-        let dynamic = format!("{}_{}", "RUN", "EXPIRED");
+        let dynamic = format!("{}_{}", "TASK", "STUCK");
         for text in [
-            "RUN_EXPIRED",
-            "DATABASE_ERROR",
+            "TASK_STUCK",
+            "WORKER_RESOLUTION_ERROR",
             "RETURN_TYPE_MISMATCH",
-            "RESULT_NOT_READY",
             "TASK_TIMEOUT",
             dynamic.as_str(),
         ] {
@@ -1236,10 +1020,10 @@ mod tests {
 
     #[test]
     fn task_error_built_in_constructor() {
-        let err = TaskError::built_in(RetrievalCode::WaitTimeout, "timed out");
+        let err = TaskError::built_in(OutcomeCode::TaskTimeout, "timed out");
         assert_eq!(
             err.error_code,
-            TaskErrorCode::BuiltIn(BuiltInTaskCode::Retrieval(RetrievalCode::WaitTimeout))
+            TaskErrorCode::BuiltIn(BuiltInTaskCode::Outcome(OutcomeCode::TaskTimeout))
         );
         assert_eq!(err.kind, TaskErrorKind::Plain);
     }
@@ -1298,11 +1082,11 @@ mod tests {
         let builtin = TaskError {
             data: Some(text(&json!({"elapsed_ms": 5000}))),
             message: None,
-            ..TaskError::built_in(RetrievalCode::WaitTimeout, "")
+            ..TaskError::built_in(OutcomeCode::TaskTimeout, "")
         };
         assert_eq!(
             serde_json::to_string(&builtin).unwrap(),
-            r#"{"exception":null,"error_code":{"__builtin_task_code__":"WAIT_TIMEOUT"},"data":{"elapsed_ms":5000},"message":null}"#
+            r#"{"exception":null,"error_code":{"__builtin_task_code__":"TASK_TIMEOUT"},"data":{"elapsed_ms":5000},"message":null}"#
         );
     }
 
@@ -1316,7 +1100,7 @@ mod tests {
                 repr: "ValueError('boom')".to_owned(),
                 traceback: "Traceback (most recent call last):\n".to_owned(),
             })),
-            error_code: RetrievalCode::WaitTimeout.into(),
+            error_code: OutcomeCode::TaskTimeout.into(),
             data: Some(text(&json!({"elapsed_ms": 5000}))),
             message: Some("timeout".to_owned()),
             kind: TaskErrorKind::Plain,
@@ -1481,7 +1265,7 @@ mod tests {
         let data = nested_list(ERROR_DATA_DEPTH_LIMIT);
         let err = TaskError {
             data: Some(text(&data)),
-            ..TaskError::built_in(OperationalCode::DatabaseError, "m")
+            ..TaskError::built_in(OperationalCode::WorkerResolutionError, "m")
         };
         assert_eq!(err.storage_refusal(), None);
         let back: TaskError = serde_json::from_str(&serde_json::to_string(&err).unwrap()).unwrap();
@@ -1558,7 +1342,7 @@ mod tests {
         assert_eq!(
             text,
             concat!(
-                r#"{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"#,
+                r#"{"exception":null,"error_code":{"__builtin_task_code__":"TASK_CANCELLED"},"data":null,"#,
                 r#""message":"Subworkflow 00000000-0000-0000-0000-000000000000 failed","#,
                 r#""child_run_id":"00000000-0000-0000-0000-000000000000","#,
                 r#""child_run_summary":{"status":"FAILED","output":null,"total_nodes":3,"completed_nodes":1,"#,
@@ -1602,7 +1386,7 @@ mod tests {
     fn sub_workflow_details_none_for_plain_error() {
         let err = TaskError::custom("SOME_OTHER_ERROR", "nope").unwrap();
         assert!(err.sub_workflow_details().is_none());
-        let bare = TaskError::built_in(OutcomeCode::ChildRunFailed, "no child");
+        let bare = TaskError::built_in(OutcomeCode::TaskCancelled, "no child");
         assert!(bare.sub_workflow_details().is_none());
     }
 
@@ -1628,7 +1412,7 @@ mod tests {
         let back = TaskError::from_stored_text(&stored.to_string()).unwrap();
         assert_eq!(
             back.error_code,
-            TaskErrorCode::from(OutcomeCode::ChildRunFailed)
+            TaskErrorCode::from(OutcomeCode::TaskCancelled)
         );
         assert!(back.sub_workflow_details().is_some());
     }
@@ -1643,14 +1427,8 @@ mod tests {
         }
     }
 
-    /// Python `OperationalCode` names the two codes of a blocked event
-    /// loop this way.
     #[test]
-    fn the_blocked_loop_codes_have_python_names() {
-        assert_eq!(
-            serde_json::to_string(&OperationalCode::TaskBlockedLoop).unwrap(),
-            "\"TASK_BLOCKED_LOOP\""
-        );
+    fn the_code_of_a_neighbour_that_blocked_the_loop_has_its_text() {
         assert_eq!(
             serde_json::to_string(&OperationalCode::NeighbourBlockedLoop).unwrap(),
             "\"NEIGHBOUR_BLOCKED_LOOP\""
@@ -1681,12 +1459,9 @@ mod tests {
 
     #[test]
     fn builtin_from_str_known() {
-        assert!(BuiltInTaskCode::parse("DATABASE_ERROR").is_some());
-        assert!(BuiltInTaskCode::parse("WAIT_TIMEOUT").is_some());
+        assert!(BuiltInTaskCode::parse("WORKER_RESOLUTION_ERROR").is_some());
+        assert!(BuiltInTaskCode::parse("TASK_TIMEOUT").is_some());
         assert!(BuiltInTaskCode::parse("TASK_CANCELLED").is_some());
-        assert!(BuiltInTaskCode::parse("NO_TYPE_AVAILABLE").is_some());
-        assert!(BuiltInTaskCode::parse("WAIT_INSIDE_TASK").is_some());
-        assert!(BuiltInTaskCode::parse("UNKNOWN_CUSTOM_CODE").is_some());
         assert!(BuiltInTaskCode::parse("NEIGHBOUR_BLOCKED_LOOP").is_some());
         assert!(BuiltInTaskCode::parse("RETURN_TYPE_MISMATCH").is_some());
     }
@@ -1744,17 +1519,8 @@ mod tests {
     }
 
     #[test]
-    fn python_s_added_members_are_built_in_names() {
-        for text in [
-            "UNHANDLED_EXCEPTION",
-            "TASK_EXCEPTION",
-            "TASK_BLOCKED_LOOP",
-            "NEIGHBOUR_BLOCKED_LOOP",
-            "NO_TYPE_AVAILABLE",
-            "ASYNC_CONTEXT",
-            "WAIT_INSIDE_TASK",
-            "UNKNOWN_CUSTOM_CODE",
-        ] {
+    fn a_family_member_is_a_built_in_name() {
+        for text in ["UNHANDLED_EXCEPTION", "NEIGHBOUR_BLOCKED_LOOP"] {
             assert!(BuiltInTaskCode::parse(text).is_some(), "{text}");
             assert!(
                 matches!(
@@ -1769,8 +1535,8 @@ mod tests {
     #[test]
     fn display_codes_and_errors() {
         assert_eq!(
-            BuiltInTaskCode::Operational(OperationalCode::DatabaseError).to_string(),
-            "DATABASE_ERROR",
+            BuiltInTaskCode::Operational(OperationalCode::WorkerResolutionError).to_string(),
+            "WORKER_RESOLUTION_ERROR",
         );
         assert_eq!(custom_code("CUSTOM").to_string(), "CUSTOM");
         assert_eq!(
@@ -1781,29 +1547,8 @@ mod tests {
         );
         let no_message = TaskError {
             message: None,
-            ..TaskError::built_in(OperationalCode::DatabaseError, "")
+            ..TaskError::built_in(OperationalCode::WorkerResolutionError, "")
         };
-        assert_eq!(no_message.to_string(), "[DATABASE_ERROR]");
-    }
-
-    /// Each family states its own transience: a database error and every
-    /// retrieval error are transient; no other operational, contract or outcome
-    /// code, no catalog-only code and no custom code is.
-    #[test]
-    fn a_task_error_is_transient_by_the_answer_of_its_family() {
-        let transient: Vec<&str> = OperationalCode::ALL
-            .iter()
-            .filter(|code| code.is_transient())
-            .map(OperationalCode::wire_value)
-            .collect();
-        assert_eq!(transient, vec!["DATABASE_ERROR"]);
-        assert!(RetrievalCode::ALL.iter().all(RetrievalCode::is_transient));
-        assert!(!ContractCode::ALL.iter().any(ContractCode::is_transient));
-        assert!(!OutcomeCode::ALL.iter().any(OutcomeCode::is_transient));
-        let catalog_only = BuiltInTaskCode::parse("STEP_INPUT_REFUSED").expect("a built-in code");
-        assert!(!catalog_only.is_transient());
-        assert!(!TaskError::custom("MY_CODE", "x")
-            .expect("a custom code")
-            .is_transient());
+        assert_eq!(no_message.to_string(), "[WORKER_RESOLUTION_ERROR]");
     }
 }

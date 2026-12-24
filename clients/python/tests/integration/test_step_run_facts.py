@@ -278,7 +278,7 @@ async def _sr_refused_parent(ctx: horsies.AsyncWorkflowContext, data: _SrIn) -> 
             answers = await ctx.wait_all(child)
             match answers[0]:
                 case horsies.NotCompleted(reason=reason):
-                    assert isinstance(reason, horsies.SystemFailure), reason
+                    assert isinstance(reason, horsies.BuiltInFailure), reason
                 case other:
                     raise AssertionError(f'the refused child ended {other!r}')
         if data.mode == 'CHILD_STOP':
@@ -337,14 +337,14 @@ async def test_open_sleep_ended_sleep_and_ended_task_steps(db_url: str) -> None:
     async with created.value as rt:
         started = await rt.app.start(_sr_parent, _SrIn(mode='SLEEP_THEN_TASK'))
         assert isinstance(started, horsies.Started), started
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
 
         open_sleep = _step_of_kind(await _steps_of(rt, started.run), horsies.StepKind.SLEEP)
         assert isinstance(open_sleep, horsies.StepOpen)
         assert open_sleep.run == horsies.StepHasNoRun()
 
         assert isinstance(await rt.clock.advance(timedelta(minutes=6)), horsies.Ok)
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
 
         steps = await _steps_of(rt, started.run)
         ended_sleep = _step_of_kind(steps, horsies.StepKind.SLEEP)
@@ -366,11 +366,11 @@ async def test_a_paused_run_starts_no_new_task_step_after_its_sleep_and_resumes_
     async with created.value as rt:
         started = await rt.app.start(_sr_parent, _SrIn(mode='SLEEP_THEN_TASK'))
         assert isinstance(started, horsies.Started), started
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         paused = await rt.app.pause(started.run, reason='hold the task step')
         assert isinstance(paused, horsies.Applied), paused
         assert isinstance(await rt.clock.advance(timedelta(minutes=6)), horsies.Ok)
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         while_paused = await _steps_of(rt, started.run)
         assert [step.kind for step in while_paused] == [horsies.StepKind.SLEEP], while_paused
         state = await rt.app.state(started.run)
@@ -382,7 +382,7 @@ async def test_a_paused_run_starts_no_new_task_step_after_its_sleep_and_resumes_
         assert summaries[0].state == horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), summaries
         resumed = await rt.app.resume(started.run, reason='go on')
         assert isinstance(resumed, horsies.Applied), resumed
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         after_resume = await _steps_of(rt, started.run)
         task_step = _step_of_kind(after_resume, horsies.StepKind.TASK)
         assert isinstance(task_step, horsies.StepEnded)
@@ -398,7 +398,7 @@ async def test_open_child_step_with_a_run_and_a_child_step_that_its_parent_cance
     async with created.value as rt:
         waiting = await rt.app.start(_sr_parent, _SrIn(mode='RUN_CHILD'))
         assert isinstance(waiting, horsies.Started), waiting
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         open_child = _step_of_kind(await _steps_of(rt, waiting.run), horsies.StepKind.CHILD)
         assert isinstance(open_child, horsies.StepOpen)
         assert isinstance(open_child.run, horsies.StepHasRun)
@@ -406,7 +406,7 @@ async def test_open_child_step_with_a_run_and_a_child_step_that_its_parent_cance
 
         cancelling = await rt.app.start(_sr_parent, _SrIn(mode='CANCEL_CHILD'))
         assert isinstance(cancelling, horsies.Started), cancelling
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         cancelled_child = _step_of_kind(await _steps_of(rt, cancelling.run), horsies.StepKind.CHILD)
         assert isinstance(cancelled_child, horsies.StepEnded)
         assert cancelled_child.end is horsies.RunEndKind.CANCELLED
@@ -428,13 +428,13 @@ async def test_a_graph_task_node_is_open_before_its_run_exists_then_has_a_run(db
             if isinstance(read, horsies.Found):
                 before = list(read.value.items)
                 break
-            assert isinstance(await rt.step(), horsies.Ok)
+            assert isinstance(await rt.run_next(), horsies.Ok)
         assert before, 'the graph run never built its shape'
         second = [s for s in before if s.node == 'second']
         assert len(second) == 1 and isinstance(second[0], horsies.StepOpen), before
         assert second[0].run == horsies.StepRunNotMadeYet()
 
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         after = await _steps_of(rt, started.run)
         for step in after:
             assert isinstance(step, horsies.StepEnded), step
@@ -460,7 +460,7 @@ async def test_a_task_step_refused_by_a_full_run_limit_is_ended_without_a_run(db
         assert isinstance(holder, horsies.Sent), holder
         started = await rt.app.start(_sr_refused_parent, _SrIn(mode='TASK'))
         assert isinstance(started, horsies.Started), started
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
 
         steps = await _steps_of(rt, started.run)
         refused = _step_of_kind(steps, horsies.StepKind.TASK)
@@ -483,15 +483,15 @@ async def test_a_refused_child_that_the_parent_never_waits_for_ends_the_parent_a
         assert isinstance(holder, horsies.Started), holder
         started = await rt.app.start(_sr_refused_parent, _SrIn(mode=mode))
         assert isinstance(started, horsies.Started), started
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         assert isinstance(await rt.clock.advance(timedelta(seconds=2)), horsies.Ok)
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         end = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
     if mode != 'CHILD_NO_WAIT':
         assert end == horsies.Completed(0), end
         return
     assert isinstance(end, horsies.NotCompleted), end
-    assert isinstance(end.reason, horsies.SystemFailure), end
+    assert isinstance(end.reason, horsies.BuiltInFailure), end
     assert end.reason.code is horsies.BuiltInCode.UNHANDLED_FAILED_OUTCOME, end
 
 
@@ -505,7 +505,7 @@ async def test_a_child_step_refused_by_a_full_run_limit_is_ended_without_a_run(d
         assert isinstance(holder, horsies.Started), holder
         started = await rt.app.start(_sr_refused_parent, _SrIn(mode='CHILD'))
         assert isinstance(started, horsies.Started), started
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
 
         steps = await _steps_of(rt, started.run)
         refused = _step_of_kind(steps, horsies.StepKind.CHILD)
@@ -525,9 +525,9 @@ async def test_a_graph_node_whose_deadline_passed_before_its_dispatch_is_ended_w
         assert isinstance(clock, horsies.Ok), clock
         started = await rt.app.start(_sr_late_graph, _SrLateIn(late_at=clock.value + timedelta(seconds=30)))
         assert isinstance(started, horsies.Started), started
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
         assert isinstance(await rt.clock.advance(timedelta(minutes=2)), horsies.Ok)
-        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_items=400), horsies.Ok)
 
         steps = await _steps_of(rt, started.run)
         late = [s for s in steps if s.node == 'late']

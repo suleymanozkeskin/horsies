@@ -217,7 +217,7 @@ macro_rules! view_reason_set {
 }
 
 macro_rules! view_reason_variant {
-    (SystemFailure, $reason:expr) => {
+    (BuiltInFailure, $reason:expr) => {
         view_of_system_failure($reason.code)
     };
     (FailedOutcomeReturned, $reason:expr) => {
@@ -240,38 +240,38 @@ macro_rules! view_reason_variant {
 }
 
 view_reason_set!(StepEndReason {
-    SystemFailure,
+    BuiltInFailure,
     FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed
 });
 view_reason_set!(DurableChildEndReason {
-    SystemFailure,
+    BuiltInFailure,
     FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed
 });
 view_reason_set!(GraphChildEndReason {
-    SystemFailure,
+    BuiltInFailure,
     FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
     EndJoinNotMet
 });
 view_reason_set!(TaskRunEndReason {
-    SystemFailure,
+    BuiltInFailure,
     FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed
 });
 view_reason_set!(DurableRunEndReason {
-    SystemFailure,
+    BuiltInFailure,
     FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed
 });
 view_reason_set!(GraphRunEndReason {
-    SystemFailure,
+    BuiltInFailure,
     FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,

@@ -298,7 +298,7 @@ pub enum InlineStepBodyError {
         error_data: Option<Vec<u8>>,
         retryable: bool,
     },
-    /// Unhandled runtime failure (`TASK_EXCEPTION`).
+    /// Unhandled runtime failure (`UNHANDLED_EXCEPTION`).
     Unhandled { message: String, retryable: bool },
     /// The body stopped for the stop request that it saw. After the stop of the
     /// worker, the attempt is given back. After the stop of the run it ends

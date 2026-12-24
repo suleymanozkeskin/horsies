@@ -52,12 +52,12 @@ DEFAULT_PATHS = {
 PYTHON_IMPORT_DEPTH = 16
 # The longest time the TypeScript facts script may take (it type-checks the d.ts once).
 TYPESCRIPT_FACTS_TIMEOUT_SECONDS = 600
-CODED = {"TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed"}
+CODED = {"TransientError", "DeployError", "InvalidCall", "BuiltInFailure", "Cancelled", "DeadlinePassed"}
 CATALOG_OF = {
     "TransientError": ("TransientCode",),
     "DeployError": ("DeployCode",),
     "InvalidCall": ("InvalidCallCode",),
-    "SystemFailure": ("BuiltInCode", "WorkflowFailureCause"),
+    "BuiltInFailure": ("BuiltInCode", "WorkflowFailureCause"),
     "Cancelled": ("CancelCause",),
     "DeadlinePassed": ("DeadlineCause",),
     "CallerTransactionFailed": ("TransientCode", "DeployCode", "CallerTransactionCode"),

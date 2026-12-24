@@ -78,9 +78,9 @@ async def test_a_problem_of_the_server_reaches_the_caller_with_its_code_its_seve
 ) -> None:
     _set_idle_timeout(db_url, '0')
     outcome = await _check_live(db_url)
-    assert isinstance(outcome, horsies.LiveCheckFoundProblems), outcome
-    found = [p for p in outcome.problems if p.code is horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF]
-    assert len(found) == 1, outcome.problems
+    assert isinstance(outcome, horsies.LiveCheckReport), outcome
+    found = [p for p in (*outcome.problems, *outcome.findings) if p.code is horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF]
+    assert len(found) == 1, (*outcome.problems, *outcome.findings)
     problem = found[0]
     assert problem.severity == 'PROBLEM' and problem.subject.text == 'server'
     assert problem.detail == 'idle_in_transaction_session_timeout is 0: a frozen client holds its locks'
@@ -91,7 +91,7 @@ async def test_a_problem_of_the_server_reaches_the_caller_with_its_code_its_seve
 async def test_the_problem_of_the_idle_timeout_is_gone_when_the_server_setting_is_set(db_url: str) -> None:
     _set_idle_timeout(db_url, '60000')
     outcome = await _check_live(db_url)
-    problems = outcome.problems if isinstance(outcome, horsies.LiveCheckFoundProblems) else ()
+    problems = (*outcome.problems, *outcome.findings) if isinstance(outcome, horsies.LiveCheckReport) else ()
     assert horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF not in {p.code for p in problems}
 
 
@@ -115,9 +115,9 @@ async def test_a_worker_that_needs_more_connections_than_the_server_allows_is_a_
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
     )
     outcome = await _check_live(db_url, worker, WORKFLOW_DEFINITIONS)
-    assert isinstance(outcome, horsies.LiveCheckFoundProblems), outcome
-    found = [p for p in outcome.problems if p.code is horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT]
-    assert len(found) == 1, outcome.problems
+    assert isinstance(outcome, horsies.LiveCheckReport), outcome
+    found = [p for p in (*outcome.problems, *outcome.findings) if p.code is horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT]
+    assert len(found) == 1, (*outcome.problems, *outcome.findings)
     assert found[0].severity == 'PROBLEM' and found[0].subject.text.startswith('profile wide on ')
     assert 'needs ' in found[0].detail and 'the server allows' in found[0].detail
 
@@ -129,7 +129,7 @@ async def test_the_children_of_a_worker_that_serves_tasks_only_hold_no_connectio
 ) -> None:
     worker = horsies.Worker('wide-tasks', isolated=horsies.IsolatedProcesses(count=1024))
     outcome = await _check_live(db_url, worker)
-    problems = outcome.problems if isinstance(outcome, horsies.LiveCheckFoundProblems) else ()
+    problems = (*outcome.problems, *outcome.findings) if isinstance(outcome, horsies.LiveCheckReport) else ()
     assert horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT not in {p.code for p in problems}, problems
 
 

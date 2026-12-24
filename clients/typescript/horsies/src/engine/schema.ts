@@ -735,7 +735,7 @@ function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, 
       return isWorkflowRunId(reason["child"])
         ? schemaOk({ kind: "released", code, child_run: workflowRunIdToUuid(reason["child"]), released_at: endedAt })
         : doesNotFit(`${path}.child`, "a workflow run id");
-    case "SYSTEM_FAILURE":
+    case "BUILT_IN_FAILURE":
       return schemaOk({ kind: "err", code, message, data: null, ended_at: endedAt });
     case "END_JOIN_NOT_MET":
       return schemaOk({
@@ -1104,7 +1104,7 @@ function endReasonSubject(call: CallName): ReasonSubject {
   return { call };
 }
 
-/** A run-end reason of horsies (`SYSTEM_FAILURE`, `CANCELLED`, `DEADLINE_PASSED`) with the fields that every reason has.
+/** A run-end reason of horsies (`BUILT_IN_FAILURE`, `CANCELLED`, `DEADLINE_PASSED`) with the fields that every reason has.
  * `call`: the call that read the end (`STEP` by default). */
 export function endReason<K extends "CANCELLED" | "DEADLINE_PASSED", C extends string>(
   kind: K,
@@ -1114,14 +1114,14 @@ export function endReason<K extends "CANCELLED" | "DEADLINE_PASSED", C extends s
   call?: CallName,
 ): { readonly kind: K; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail: string; readonly endedAt: Date };
 export function endReason<C extends string>(
-  kind: "SYSTEM_FAILURE",
+  kind: "BUILT_IN_FAILURE",
   code: C,
   detail: string | undefined,
   endedAt: Date,
   call?: CallName,
-): { readonly kind: "SYSTEM_FAILURE"; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail?: string | undefined; readonly endedAt: Date };
+): { readonly kind: "BUILT_IN_FAILURE"; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail?: string | undefined; readonly endedAt: Date };
 export function endReason(
-  kind: "SYSTEM_FAILURE" | "CANCELLED" | "DEADLINE_PASSED",
+  kind: "BUILT_IN_FAILURE" | "CANCELLED" | "DEADLINE_PASSED",
   code: string,
   detail: string | undefined,
   endedAt: Date,
@@ -1153,7 +1153,7 @@ type StepEndCause =
   | { readonly kind: "CANCELLED"; readonly cause: CancelCause }
   | { readonly kind: "DEADLINE_PASSED"; readonly cause: DeadlineCause }
   | { readonly kind: "END_JOIN_NOT_MET" }
-  | { readonly kind: "SYSTEM_FAILURE"; readonly code: SystemFailureCode }
+  | { readonly kind: "BUILT_IN_FAILURE"; readonly code: SystemFailureCode }
   | { readonly kind: "ERROR_OF_AN_APP" };
 
 const SYSTEM_FAILURE_CODES: ReadonlySet<string> = new Set([
@@ -1183,7 +1183,7 @@ function stepEndCauseOf(code: string): StepEndCause {
   }
 
   // SAFETY: the set holds the codes of horsies only, and a reader takes FAILED_OUTCOME_RETURNED before it asks for a cause.
-  return SYSTEM_FAILURE_CODES.has(code) ? { kind: "SYSTEM_FAILURE", code: code as SystemFailureCode } : { kind: "ERROR_OF_AN_APP" };
+  return SYSTEM_FAILURE_CODES.has(code) ? { kind: "BUILT_IN_FAILURE", code: code as SystemFailureCode } : { kind: "ERROR_OF_AN_APP" };
 }
 
 function returnedOutcomeFailure(message: string): SchemaResult<ReturnedOutcome> {
@@ -1281,7 +1281,7 @@ function errorDataNotStoredText(code: string): string {
 
 /**
  * Revive a declared error, or a built-in failure, from its wire representation. A declared error is a flat object
- * (`kind` is its code). Any other code gives `NOT_COMPLETED` with a `SYSTEM_FAILURE` of that code that ended at
+ * (`kind` is its code). Any other code gives `NOT_COMPLETED` with a `BUILT_IN_FAILURE` of that code that ended at
  * `endedAt`.
  */
 export function reviveDeclaredOrSystemError(
@@ -1396,8 +1396,8 @@ function reviveCoreEnd(end: CoreEnd, ledger: OutcomeLedger | undefined): SchemaR
         : schemaOk(notCompleted(unmet, ledger));
     }
 
-    case "SYSTEM_FAILURE":
-      return schemaOk(notCompleted(endReason("SYSTEM_FAILURE", cause.code, message, endedAt, call), ledger));
+    case "BUILT_IN_FAILURE":
+      return schemaOk(notCompleted(endReason("BUILT_IN_FAILURE", cause.code, message, endedAt, call), ledger));
   }
 }
 
@@ -1445,7 +1445,7 @@ export function reviveCancelledStep(
  * returned as declared. A cancel or deadline cause, in the ended facts or as the code, makes it `CANCELLED` or
  * `DEADLINE_PASSED`. A child graph whose end join did not hold (`END_JOIN_NOT_MET`) is `NOT_COMPLETED` with the
  * `EndJoinNotMet` reason, read from the detail that the core stores with it (the Python client reads the same
- * detail). A code of horsies is a `SYSTEM_FAILURE`; it needs `endedAt`. Any other code does not read
+ * detail). A code of horsies is a `BUILT_IN_FAILURE`; it needs `endedAt`. Any other code does not read
  * (`ERROR_CODE_NOT_DECLARED`).
  */
 export function reviveFailedStep(
@@ -1694,7 +1694,7 @@ function reviveNodeOutcome(
     return schemaOk(notCompleted(released));
   }
 
-  if (kind === "ERR" || kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {
+  if (kind === "ERR" || kind === "FAILED" || kind === "BUILT_IN_FAILURE" || kind === "DECLARED_ERROR") {
     const rawCode = obj["error_code"] ?? obj["errorCode"] ?? obj["code"];
 
     if (typeof rawCode !== "string") {
@@ -1750,7 +1750,7 @@ function endKindOfStep(end: RevivedOutcome): RunEndKind {
       return "CANCELLED";
     case "DEADLINE_PASSED":
       return "DEADLINE_PASSED";
-    case "SYSTEM_FAILURE":
+    case "BUILT_IN_FAILURE":
     case "FAILED_OUTCOME_RETURNED":
     case "END_JOIN_NOT_MET":
       return "FAILED";

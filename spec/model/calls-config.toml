@@ -171,15 +171,15 @@ capability = ["CHK-7"]
 surfaces = ["test_runtime"]
 name = "run_until_idle"
 family = "work_or_fail"
-inputs = [{ name = "max_steps", type = "count", bound = "1..1,000,000" }]
-outcomes = ["Ok", { name = "Err", reasons = ["StepLimitReached", "InvalidCall", "DeployError", "TransientError"] }]
+inputs = [{ name = "max_items", type = "count", bound = "1..1,000,000" }]
+outcomes = ["Ok", { name = "Err", reasons = ["ItemLimitReached", "InvalidCall", "DeployError", "TransientError"] }]
 codes = ["test_run_until_idle"]
 
 [[call]]
-id = "test_runtime.step"
+id = "test_runtime.run_next"
 capability = ["CHK-7"]
 surfaces = ["test_runtime"]
-name = "step"
+name = "run_next"
 family = "work_or_fail"
 inputs = []
 outcomes = ["Ok", { name = "Err", reasons = ["DeployError", "TransientError"] }]

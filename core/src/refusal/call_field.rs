@@ -92,7 +92,7 @@ pub enum CallField {
     Point,
     By,
     StandIn,
-    MaxSteps,
+    MaxItems,
     WakeUpCrashLimit,
     ErrorCode,
 }
@@ -172,7 +172,7 @@ impl CallField {
         Self::Point,
         Self::By,
         Self::StandIn,
-        Self::MaxSteps,
+        Self::MaxItems,
         Self::WakeUpCrashLimit,
         Self::ErrorCode,
     ];
@@ -257,7 +257,7 @@ impl CallField {
             Self::Point => "point",
             Self::By => "by",
             Self::StandIn => "stand_in",
-            Self::MaxSteps => "max_steps",
+            Self::MaxItems => "max_items",
             Self::WakeUpCrashLimit => "wake_up_crash_limit",
             Self::ErrorCode => "error_code",
         }

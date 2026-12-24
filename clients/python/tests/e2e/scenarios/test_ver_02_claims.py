@@ -336,8 +336,8 @@ async def test_ver_02_a_changed_stored_outcome_type_is_reported_by_check_live(
         w2 = worker('build6', OUTPUT_CHANGED_BUILD)
         await live_worker_id(app, w2.pid)
         live = await app_changed.ops.check_live()
-        assert isinstance(live, (horsies.LiveCheckPassed, horsies.LiveCheckFoundProblems)), live
-        problems = live.problems if isinstance(live, horsies.LiveCheckFoundProblems) else ()
+        assert isinstance(live, (horsies.LiveCheckPassed, horsies.LiveCheckReport)), live
+        problems = (*live.problems, *live.findings) if isinstance(live, horsies.LiveCheckReport) else ()
         changed_outcomes = [p.severity for p in problems if p.code is horsies.CheckProblemCode.STORED_OUTCOME_TYPE_CHANGED]
         # guarantee: C19p
         assert changed_outcomes == ['PROBLEM'], live
