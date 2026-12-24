@@ -5461,7 +5461,6 @@ class ListRunsAns(WireRecord):
     items: tuple[ListRunsAnsItemsItem, ...]
     next_page: str | None = None
     position: str
-    scan: Literal['COMPLETE', 'SCAN_LIMIT_REACHED']
 
 
 class ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive(WireRecord):
@@ -14059,15 +14058,10 @@ def _dec_ListRunsAns(raw: object, dec: WireDecoder) -> ListRunsAns:
         raise WireDecodeError(dec.in_answer('missing member ListRunsAns.position'))
     raw_v = obj['position']
     f_position = dec.expect_str(raw_v, 'ListRunsAns.position')
-    if 'scan' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member ListRunsAns.scan'))
-    raw_v = obj['scan']
-    f_scan = cast('Literal[\'COMPLETE\', \'SCAN_LIMIT_REACHED\']', dec.expect_choice(raw_v, ('COMPLETE', 'SCAN_LIMIT_REACHED',), 'ListRunsAns.scan'))
     return ListRunsAns(
         items=f_items,
         next_page=f_next_page,
         position=f_position,
-        scan=f_scan,
     )
 
 

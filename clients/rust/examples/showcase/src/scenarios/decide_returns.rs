@@ -5,7 +5,7 @@ use std::convert::Infallible;
 
 use horsies::{
     Client, DurableFunction, PageRequest, PublishedAnswer, Reason, RunFilter, RunSummary, Signal,
-    SignalOutcome, Value, WorkflowRunId, WorkflowRunStateCode,
+    SignalOutcome, Value, WorkflowRunId,
 };
 
 use crate::settings::resolve_database_settings;

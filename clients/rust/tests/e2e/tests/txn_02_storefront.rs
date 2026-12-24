@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use horsies::{
     CallAnswer, Client, DurableRunRef, NoError, Once, OutboxInstallOutcome, PageRequest, Reason,
     ReasonCode, RelayWake, RunEndKind, RunFilter, SendHeld, SendOutcome, SignalOrStartHeld,
-    SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef, WorkflowRunStateCode,
+    SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef,
 };
 use horsies_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, wait_until, worker_start,

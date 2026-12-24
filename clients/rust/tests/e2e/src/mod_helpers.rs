@@ -9,8 +9,8 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BuiltInCode, Client, Definitions, HorsiesError,
     PageRequest, Reason, RunFilter, RunRef, SendOutcome, SharedProcessSpec, TaskCall, TaskRunId,
-    TaskRunRef, TaskRunStateCode, TaskRunStatus, WaitAnswer, WakeUpEndCode, Worker, WorkerEntry,
-    WorkerStateCode, WorkflowRef, WorkflowRunEvent,
+    TaskRunRef, TaskRunStatus, WaitAnswer, WakeUpEndCode, Worker, WorkerEntry, WorkerStateCode,
+    WorkflowRef, WorkflowRunEvent,
 };
 use serde::Serialize;
 use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};

@@ -11259,7 +11259,6 @@ export interface ListRunsAns {
   readonly items: ReadonlyArray<ListRunsAnsItemsItem>;
   readonly nextPage: string | null;
   readonly position: string;
-  readonly scan: "COMPLETE" | "SCAN_LIMIT_REACHED";
 }
 
 export interface ReadHealthReq {}
@@ -43046,18 +43045,10 @@ function decListRunsAns(raw: WireJson | undefined, dec: WireDecoder): ListRunsAn
   const rawPosition = obj["position"];
   const fPosition = dec.expectStr(rawPosition, "ListRunsAns.position");
 
-  if (!Object.hasOwn(obj, "scan")) {
-    throw new WireDecodeError("missing member ListRunsAns.scan");
-  }
-
-  const rawScan = obj["scan"];
-  const fScan = dec.expectChoice(rawScan, ["COMPLETE", "SCAN_LIMIT_REACHED"] as const, "ListRunsAns.scan");
-
   return {
     items: fItems,
     nextPage: fNextPage,
     position: fPosition,
-    scan: fScan,
   };
 }
 
