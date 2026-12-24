@@ -260,7 +260,7 @@ impl Task for OtherTask {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(Q_DEFAULT)
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())

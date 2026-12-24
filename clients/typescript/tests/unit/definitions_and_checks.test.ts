@@ -995,7 +995,16 @@ describe("check(definitions) static verification", () => {
       retention: Retention.days(7),
     } as const;
 
-    const { def: charge, impl: chargeImpl } = makeBaseTask("charge");
+    const charge = defineTask({
+      ...signature,
+      name: "charge",
+      execution: "SHARED_ASYNC",
+      queue: defaultQueue,
+      timeout: Duration.seconds(30),
+      retention: Retention.days(14),
+    });
+
+    const chargeImpl = implement(charge, async () => ok({ done: true }));
     const afterRun = defineGraph({ ...common, name: "after_run", input: h.runEndHookInput(signature), output: signature.output });
     const flow = defineDurableFunction({ ...common, ...signature, name: "hooked_flow", endHooks: [EndHook.workflow(afterRun)] });
     const flowImpl = implement(flow, async () => ok({ done: true }));
@@ -1051,23 +1060,32 @@ describe("check(definitions) static verification", () => {
       const left: Single = defineGraph({ ...common, ...signature, name: "left" });
       const right: Single = defineGraph({ ...common, ...signature, name: "right" });
 
-      /** Ends for its own check input. For another id it starts `other` with the same id. */
-      const startsUnlessEnds = (other: Single): GraphBody<{ readonly id: string }, { readonly done: boolean }> => ({
+      // Each one ends for its own check input. For another id it starts the other one with the same id.
+      const leftBody: GraphBody<{ readonly id: string }, { readonly done: boolean }> = {
         checkInputs: [{ id: "ends" }],
         build(g, input) {
-          const node = input.id === "ends" ? g.task("charge", charge, input) : g.child("other", other, input);
+          const node = input.id === "ends" ? g.task("charge", charge, input) : g.child("other", right, input);
 
           return g.end({ output: node, completesWhen: AllOf([node]) });
         },
-      });
+      };
+
+      const rightBody: GraphBody<{ readonly id: string }, { readonly done: boolean }> = {
+        checkInputs: [{ id: "ends" }],
+        build(g, input) {
+          const node = input.id === "ends" ? g.task("charge", charge, input) : g.child("other", left, input);
+
+          return g.end({ output: node, completesWhen: AllOf([node]) });
+        },
+      };
 
       const res = check(
         Definitions({
           tasks: [chargeImpl],
           workflows: [
             flowImpl,
-            implement(left, startsUnlessEnds(right)),
-            implement(right, startsUnlessEnds(left)),
+            implement(left, leftBody),
+            implement(right, rightBody),
             implement(afterRun, {
               checkInputs: [{ run: flow.ref(runId()), ...ended }],
               build(g, hook) {

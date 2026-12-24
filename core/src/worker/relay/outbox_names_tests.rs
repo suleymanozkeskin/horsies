@@ -694,7 +694,7 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
     let signal = json!({
         "run": started_id.to_string(),
         "workflow": DURABLE,
-        "signal": { "name": "approval", "payload": whole(payload) },
+        "signal": { "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     let (signal_record, signal_answer) = app
         .call_wire(&client, "signal_workflow_in_caller", signal, payload)
@@ -735,7 +735,7 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
     let sos = json!({
         "workflow": durable_target(),
         "item": sos_item,
-        "signal": { "name": "approval", "payload": slot(2, 4) },
+        "signal": { "name": "approval", "payload": slot(2, 4), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     let (sos_record, sos_answer) = app
         .call_wire(&client, "signal_or_start_workflow_in_caller", sos, values)
@@ -798,7 +798,7 @@ async fn an_outbox_signal_or_start_whose_key_names_a_lost_run_stays_queued_and_t
     let signal_or_start = json!({
         "workflow": durable_target(),
         "item": item,
-        "signal": { "name": "approval", "payload": slot(2, 4) },
+        "signal": { "name": "approval", "payload": slot(2, 4), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     let operation = "signal_or_start_workflow_in_caller";
     let values = b"{}\"go\"";

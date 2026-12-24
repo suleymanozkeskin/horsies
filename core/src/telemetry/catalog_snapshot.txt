@@ -242,7 +242,7 @@ horsies.feed.events
   unit: 1
   recorder: worker
   help: Feed events that the sequencer of this worker moved into the feed, by kind. Only the sequencer that holds the sequencer lock moves events, so the sum over the workers is each event once.
-  label kind (horsies.feed.kind): "TASK_RUN_SENT" "TASK_RUN_ENDED" "ATTEMPT_SUPERSEDED" "WORKFLOW_RUN_STARTED" "SIGNAL_RECEIVED" "WAKE_UP_ENDED" "WORKFLOW_RUN_EVENT" "CHILD_PROCESS_INCIDENT" "SCHEDULE_FIRE_REFUSED"
+  label kind (horsies.feed.kind): "TASK_RUN_SENT" "TASK_RUN_ENDED" "ATTEMPT_SUPERSEDED" "WORKFLOW_RUN_STARTED" "SIGNAL_RECEIVED" "WAKE_UP_ENDED" "WORKFLOW_RUN_EVENT" "CHILD_PROCESS_INCIDENT" "SCHEDULE_FIRE_REFUSED" "HELD_CALL_REFUSED"
 horsies.feed.sequencer.groups
   prometheus: horsies_feed_sequencer_groups_total
   kind: counter
