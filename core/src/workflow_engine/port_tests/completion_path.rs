@@ -618,23 +618,25 @@ async fn the_step_state_check_accepts_each_state_of_the_enum_and_refuses_another
 
     let pool = crate::test_support::migrated_pool().await;
     let client = crate::test_support::connect(pool.url()).await;
+    let state_rule = crate::test_support::schema_rules::rule_expression(
+        &client,
+        "horsies_workflow_run_steps",
+        "horsies_workflow_run_steps_state_known",
+    )
+    .await;
     client
-        .batch_execute(
-            "CREATE TEMP TABLE step_state_probe \
-                 (LIKE horsies.horsies_workflow_run_steps INCLUDING CONSTRAINTS); \
+        .batch_execute(&format!(
+            "CREATE TEMP TABLE step_state_probe (LIKE horsies.horsies_workflow_run_steps); \
+             ALTER TABLE step_state_probe \
+                 ADD CONSTRAINT horsies_workflow_run_steps_state_known CHECK ({state_rule}); \
              DO $$ DECLARE c record; BEGIN \
-                 FOR c IN SELECT conname FROM pg_constraint \
-                          WHERE conrelid = 'step_state_probe'::regclass AND contype = 'c' \
-                            AND conname <> 'horsies_workflow_run_steps_state_known' LOOP \
-                     EXECUTE format('ALTER TABLE step_state_probe DROP CONSTRAINT %I', c.conname); \
-                 END LOOP; \
                  FOR c IN SELECT attname FROM pg_attribute \
                           WHERE attrelid = 'step_state_probe'::regclass AND attnum > 0 \
                             AND NOT attisdropped AND attname <> 'state' LOOP \
                      EXECUTE format('ALTER TABLE step_state_probe ALTER COLUMN %I DROP NOT NULL', c.attname); \
                  END LOOP; \
-             END $$",
-        )
+             END $$"
+        ))
         .await
         .expect("build the probe table of the state check");
     let carries_the_check: i64 = client

@@ -13,18 +13,11 @@ struct GeneratedBaselineFile {
     file: &'static str,
 }
 
-/// The generated baseline files. The row rule tool reads the schema with
-/// the parser of the compact CHECK tool.
-const GENERATED_BASELINE_FILES: [GeneratedBaselineFile; 2] = [
-    GeneratedBaselineFile {
-        tool: "tools/compact-check/generate.py",
-        file: "baseline/0002_compact_checks.sql",
-    },
-    GeneratedBaselineFile {
-        tool: "tools/row-rules/generate.py",
-        file: "baseline/0002_row_rules.sql",
-    },
-];
+/// The generated baseline files.
+const GENERATED_BASELINE_FILES: [GeneratedBaselineFile; 1] = [GeneratedBaselineFile {
+    tool: "tools/row-rules/generate.py",
+    file: "baseline/0002_row_rules.sql",
+}];
 
 fn main() {
     println!("cargo:rerun-if-changed={SCHEMA}");

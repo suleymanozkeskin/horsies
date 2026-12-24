@@ -359,8 +359,8 @@ SELECT ddl_case('B', 'run: the hook choice of an ending is retired: no column en
     $q$INSERT INTO horsies_workflow_runs (ending_hooks) VALUES (2)$q$);
 SELECT ddl_case('B', 'run: the CHECK failed_hook_by_state is dropped, and the stopped index names no failed hook step (states 2, 3, 5, 11)', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF EXISTS (SELECT 1 FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
-                   AND conname IN ('horsies_workflow_runs_failed_hook_by_state'))
+        IF EXISTS (SELECT 1 FROM ddl_check_rules()
+                   WHERE conname IN ('horsies_workflow_runs_failed_hook_by_state'))
            OR pg_get_indexdef('horsies_workflow_runs_stopped'::regclass) LIKE '%failed_hook%' THEN
             RAISE check_violation USING CONSTRAINT = 'failed_hook_still_present';
         END IF;
@@ -582,8 +582,8 @@ SELECT ddl_case('D', 'incident: the half number is retired: no column half', 'RE
     $q$INSERT INTO horsies_child_process_incidents (half) VALUES (1)$q$);
 SELECT ddl_case('D', 'incident: the CHECKs kind_known, seq_by_kind and half_by_kind are dropped with their columns', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF EXISTS (SELECT 1 FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
-                   AND conname IN ('horsies_child_process_incidents_kind_known', 'horsies_child_process_incidents_seq_by_kind', 'horsies_child_process_incidents_half_by_kind')) THEN
+        IF EXISTS (SELECT 1 FROM ddl_check_rules()
+                   WHERE conname IN ('horsies_child_process_incidents_kind_known', 'horsies_child_process_incidents_seq_by_kind', 'horsies_child_process_incidents_half_by_kind')) THEN
             RAISE check_violation USING CONSTRAINT = 'incident_event_checks_still_present';
         END IF;
     END $d$$q$);
@@ -969,8 +969,8 @@ SELECT format($f$INSERT INTO horsies_worker_states (worker_id, snapshot_at, host
 $$;
 SELECT ddl_case('F', 'worker snapshot: the CHECK probation_shape is dropped with its column', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF EXISTS (SELECT 1 FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
-                   AND conname IN ('horsies_worker_states_probation_shape')) THEN
+        IF EXISTS (SELECT 1 FROM ddl_check_rules()
+                   WHERE conname IN ('horsies_worker_states_probation_shape')) THEN
             RAISE check_violation USING CONSTRAINT = 'probation_shape_still_present';
         END IF;
     END $d$$q$);
@@ -1988,8 +1988,8 @@ SELECT ddl_case('I', 'run: the rank of an end request is gone', 'REFUSE undefine
 SELECT ddl_case('I', 'run: the event of an end request is gone', 'REFUSE undefined_column:end_request_event_seq',
     $q$INSERT INTO horsies_workflow_runs (end_request_event_seq) VALUES (21)$q$);
 SELECT ddl_case('I', 'run: the CHECK end_request_shape is gone', 'ACCEPT',
-    $q$DO $d$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'horsies_workflow_runs_end_request_shape')
-        OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'horsies_workflow_runs_end_window_shape') THEN
+    $q$DO $d$ BEGIN IF EXISTS (SELECT 1 FROM ddl_check_rules() WHERE conname = 'horsies_workflow_runs_end_request_shape')
+        OR NOT EXISTS (SELECT 1 FROM ddl_check_rules() WHERE conname = 'horsies_workflow_runs_end_window_shape') THEN
         RAISE check_violation USING CONSTRAINT = 'end_request_shape_still_there'; END IF; END $d$$q$);
 SELECT ddl_case('I', 'run: the column names are gone: no cancel_window_ends_at', 'REFUSE undefined_column:cancel_window_ends_at',
     $q$INSERT INTO horsies_workflow_runs (cancel_window_ends_at) VALUES (now())$q$);
