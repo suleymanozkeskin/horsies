@@ -11,6 +11,7 @@ declared.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
@@ -87,6 +88,25 @@ def scan_declared_errors_final(error_map: Mapping[str, type], subject: HostSubje
     ]
 
 
+def scan_error_fields_named_code(error_map: Mapping[str, type], subject: HostSubject) -> list[HostProblem]:
+    """`ERROR_DATA_MEMBER_RESERVED`: a declared error with a data field `code`, the name of the fact that tells its code."""
+    return [
+        host_problem(
+            CheckProblemCode.ERROR_DATA_MEMBER_RESERVED,
+            subject,
+            f'declared error {error_class.__name__} (code {code}) has the data field `code`, which tells the code of the error',
+            class_site(error_class),
+        )
+        for code, error_class in sorted(error_map.items())
+        if dataclasses.is_dataclass(error_class) and any(field.name == 'code' for field in dataclasses.fields(error_class))
+    ]
+
+
+def scan_declared_errors(error_map: Mapping[str, type], subject: HostSubject) -> list[HostProblem]:
+    """The problems of the declared errors of one definition."""
+    return [*scan_declared_errors_final(error_map, subject), *scan_error_fields_named_code(error_map, subject)]
+
+
 def python_language_problems(definitions: Definitions) -> list[HostProblem]:
     """The two Python body checks, as host problems. The core gives the severity. A discarded outcome is a finding.
 
@@ -101,17 +121,17 @@ def python_language_problems(definitions: Definitions) -> list[HostProblem]:
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             typed_task = cast('Task[Any, Any, Any]', task)
             found.extend(scan_discarded_outcomes(typed_task._body, subject))
-            found.extend(scan_declared_errors_final(typed_task._error_map, subject))
+            found.extend(scan_declared_errors(typed_task._error_map, subject))
         elif isinstance(task, DatabaseStepTask):
             # SAFETY: the isinstance above narrows to `DatabaseStepTask` with unknown type arguments; `Any` names them, and this code reads no type argument.
             typed_step = cast('DatabaseStepTask[Any, Any, Any]', task)
             found.extend(scan_discarded_outcomes(typed_step._body, subject))
-            found.extend(scan_declared_errors_final(typed_step._error_map, subject))
+            found.extend(scan_declared_errors(typed_step._error_map, subject))
     for workflow in definitions._workflows:
         if isinstance(workflow, DurableFunction):
             # SAFETY: the isinstance above narrows to `DurableFunction` with unknown type arguments; `Any` names them, and this code reads no type argument.
             durable = cast('DurableFunction[Any, Any, Any]', workflow)
             subject = workflow_subject(durable.name, durable.version)
-            found.extend(scan_declared_errors_final(durable._error_map, subject))
+            found.extend(scan_declared_errors(durable._error_map, subject))
             found.extend(scan_discarded_outcomes(durable._body, subject))
     return found

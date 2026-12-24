@@ -399,6 +399,7 @@ class CheckProblemCode(StrEnum):
     NAME_TEXT_INVALID = "NAME_TEXT_INVALID"
     """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
     ON_STOP_REQUEST_ON_SHARED_TASK = "ON_STOP_REQUEST_ON_SHARED_TASK"
+    ERROR_DATA_MEMBER_RESERVED = "ERROR_DATA_MEMBER_RESERVED"
     """A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice."""
 
 @final

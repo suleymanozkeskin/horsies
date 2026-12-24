@@ -927,6 +927,23 @@ export function serializeDefinitions(
         );
       }
 
+      // The core quarantines a run that observes a run whose definition its version does not list, also a run that it
+      // started itself. So a body that observes a run and lists nothing can never run.
+      const observingCall = bodyScan?.kind === "SCANNED" && explicitWaits.length === 0 ? bodyScan.facts.observingCalls[0] : undefined;
+
+      if (observingCall !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos([
+            {
+              code: "WAIT_TARGETS_NOT_DECLARED",
+              subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
+              detail: `the body observes another run (${observingCall}) and declares no waitsOn; list the definition of that run in waitsOn`,
+              site: impl._site,
+            },
+          ]),
+        );
+      }
+
       workflowVersionsDto.push({
         workflow_name: durDef.name,
         version: durDef.version,

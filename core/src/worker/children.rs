@@ -156,24 +156,21 @@ pub fn pending_task_limit(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZ
         .saturating_mul(PENDING_TASKS_PER_CLAIM_BUDGET)
 }
 
-/// The bound of the end batch queue of the worker (`Q`):
-/// `max(2·B, H + B + 1)`. Pure.
+/// The bound of the end batch queue of the worker (`Q`): `2·B + 1`. Pure.
 ///
 /// Each held end has at most one row in the queue, and submits again only
 /// after its answer. The claim gate closes when the held ends and the ends
-/// in transit reach `H` (the seats of the profile,
-/// [`HeldEndsCapacity::of_profile`]), and at most `B` attempts are in
-/// flight (the claim budget, [`claim_budget`]); so `Q` is strictly above
-/// the rows that can wait, and never below the pending task limit `2·B`
-/// ([`pending_task_limit`]). A submit on a full queue gets its item back
+/// in transit reach the claim budget `B` ([`claim_budget`],
+/// [`HeldEndsCapacity::of_claim_budget`]), and at most `B` attempts are in
+/// flight; so `Q` is strictly above the rows that can wait, and above the
+/// pending task limit `2·B` ([`pending_task_limit`]). A submit on a full queue gets its item back
 /// and is sent again by the resend rule of the end path.
 pub fn finalize_queue_bound(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
-    let held_ends = HeldEndsCapacity::of_profile(profile).get();
     let in_flight = claim_budget(profile, prefetch_buffer);
-    let above_held_and_in_flight = held_ends
+    HeldEndsCapacity::of_claim_budget(in_flight)
+        .get()
         .saturating_add(in_flight.get())
-        .saturating_add(FINALIZE_QUEUE_MARGIN_ROWS);
-    pending_task_limit(profile, prefetch_buffer).max(above_held_and_in_flight)
+        .saturating_add(FINALIZE_QUEUE_MARGIN_ROWS)
 }
 
 /// The children of each kind of the profile, on the board. Pure.

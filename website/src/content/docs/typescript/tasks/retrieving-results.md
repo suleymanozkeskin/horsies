@@ -301,6 +301,8 @@ The answer of a task run is one of these:
 | `STILL_OPEN` | `maxWait` passed and the run is open. `state` is a task run state code. |
 | `NOT_READ` | The wait could not read: the run does not exist, its value was erased, the call is invalid, or the database failed. `reason` says which. |
 
+Switch over every kind, or test for the success: `if (answer.kind !== "COMPLETED")`. A test for `"NOT_COMPLETED"` misses the declared errors of the task, because a declared error is an answer of its own.
+
 The type checker knows this list from the ref. A task with no declared error has no declared-error case. End the switch with `satisfies never`, so that a missing case is a type error.
 
 A build can read a run that another build ran. A stored value that does not fit the type of the ref gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. An error that the definition of the ref does not declare gives `NOT_READ` with the code `RUN_ERROR_CODE_UNKNOWN`, and the detail names the error. Both have the reason `DEPLOY_ERROR`: the value is in the database, and a build that declares it reads it. A durable function that meets such a value is quarantined with `RECORD_UNREADABLE`.

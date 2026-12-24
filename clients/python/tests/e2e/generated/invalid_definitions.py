@@ -535,6 +535,18 @@ def final_declared_error() -> Extra:
     return Extra(tasks=(task,), workflows=())
 
 
+def error_with_a_field_named_code() -> Extra:
+    class Numbered(horsies.Error, code='INV_NUMBERED'):
+        code: int  # type: ignore[misc]  # SAFETY: the mutation is this data field with the name of the fact that tells the code
+
+    @horsies.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+    async def task(attempt: AsyncAttempt, value: int) -> TaskResult[int, Numbered]:
+        _ = attempt
+        return Ok(value)
+
+    return Extra(tasks=(task,), workflows=())
+
+
 def input_type_that_cannot_cross_the_wire() -> Extra:
     class NotWire:
         pass
@@ -888,6 +900,7 @@ def _option_mutations() -> tuple[DefinitionMutation, ...]:
         _m('error_code_with_a_space', error_code_with_a_space, check_refuses('ERROR_CODE_TEXT_INVALID')),
         _m('error_code_of_a_built_in_code', error_code_of_a_built_in_code, check_refuses('ERROR_CODE_RESERVED')),
         _m('final_declared_error', final_declared_error, check_refuses('DECLARED_ERROR_IS_FINAL')),
+        _m('error_with_a_field_named_code', error_with_a_field_named_code, check_refuses('ERROR_DATA_MEMBER_RESERVED')),
         _m('input_type_that_cannot_cross_the_wire', input_type_that_cannot_cross_the_wire, check_refuses('TYPE_CANNOT_CROSS_WIRE')),
         _m(
             'blocking_shared_task_with_a_cancel_grace',

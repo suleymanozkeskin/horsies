@@ -1114,7 +1114,7 @@ impl WorkflowContext {
     ) -> StepOutcome<T, E> {
         unimplemented!("API design crate")
     }
-    /// Reads and writes tables in the horsies database and records the step in one transaction, exactly once.
+    /// Reads and writes tables of the horsies database in the step's transaction: once, with the record of the step.
     pub fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,

@@ -3551,7 +3551,8 @@ export interface Queue {
   readonly name: string;
 }
 
-/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. */
+/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. A call can name only a retention
+ * that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for those only. */
 export interface Retention {
   readonly [brand]: "Retention";
 }
@@ -3655,7 +3656,8 @@ export type DeadlineApi = {
 };
 
 
-/** The key of a keyed call. While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
+/** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
+ * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
  * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export interface Once {
@@ -4241,7 +4243,8 @@ export interface SendOptions {
   readonly delay?: Duration | Date | undefined;
   /** 1 to 100. Absent: the priority of the queue. */
   readonly priority?: number | undefined;
-  /** Absent: the retention of the task. */
+  /** Absent: the retention of the task. A registered definition must use the value, or the send is refused
+   * (`RETENTION_CLASS_NOT_REGISTERED`). */
   readonly retention?: Retention | undefined;
   /** Absent: the queue of the task. */
   readonly queue?: Queue | undefined;
@@ -4256,6 +4259,8 @@ export interface StartOptions {
   readonly deadline?: Duration | undefined;
   readonly delay?: Duration | Date | undefined;
   readonly priority?: number | undefined;
+  /** Absent: the retention of the version. A registered definition must use the value, or the start is refused
+   * (`RETENTION_CLASS_NOT_REGISTERED`). */
   readonly retention?: Retention | undefined;
   readonly key?: never;
 }
@@ -5895,6 +5900,8 @@ export interface TestClock {
   advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>>;
   now(): Promise<Ok<Date> | Err<TestClockNowFaults>>;
 }
+/** The test runtime in the process, on a real PostgreSQL test database.
+ * It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker. */
 export interface TestRuntime {
   readonly app: Horsies;
   readonly clock: TestClock;
