@@ -686,13 +686,7 @@ async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
 
 /// The connected client of `client`, after its first call connected it.
 fn connected_of(client: &ClientCore) -> Arc<Connected> {
-    use crate::client::connect_stage::ClientStage;
-    match &*client.shared.stage.lock() {
-        ClientStage::Connected(connected) => Arc::clone(connected),
-        ClientStage::NotConnected | ClientStage::Connecting(_) | ClientStage::Closed => {
-            panic!("the client is connected after its first call")
-        }
-    }
+    client.connected_in_test()
 }
 
 /// A migration that commits after the connect, with a minimum above the

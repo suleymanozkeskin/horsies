@@ -25,6 +25,7 @@ use crate::core::history::enqueue::{OptionSource, TaskSendBatch, TaskSendItem, T
 use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::reads::{ExpectedDefinition, ExpectedForm, ExpectedWorkflow};
+use crate::operations::sends::task_send::made_with::MadeWith;
 use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::wire::families::sends::requests::{
@@ -34,10 +35,11 @@ use crate::operations::wire::families::sends::requests::{
 };
 use crate::operations::wire::families::sends::resolve::{
     build_site, holding_class_of_workflow_calls, id_source, mint_failure,
-    resolve_task_retention_classes, resolve_workflow_retention_classes, retention_class_id,
-    send_config, start_config, task_default_retention_class_id, task_rerun_source,
-    task_send_defaults, workflow_default_retention_class_id, workflow_definition,
-    workflow_location, IdSource, TaskSendDefaults,
+    remembered_task_send_defaults, resolve_task_retention_classes,
+    resolve_workflow_retention_classes, retention_class_id, send_config, start_config,
+    task_default_retention_class_id, task_rerun_source, task_send_defaults,
+    workflow_default_retention_class_id, workflow_definition, workflow_location, IdSource,
+    TaskSendDefaults,
 };
 use crate::operations::wire::families::sends::values::TraceWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -172,6 +174,35 @@ fn item_id(ids: IdSource, given: Option<Uuid>, call: CallName) -> Result<Option<
         .map_err(|error| mint_failure(error, call))
 }
 
+/// Where the defaults of a send come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultsFrom {
+    /// A read of the registry for this call: for a send in the caller's transaction,
+    /// which compares nothing before it writes.
+    TheRegistry,
+    /// What the pool remembers, when it does: for a send on the own pool, which compares
+    /// it with the registry in the statement that writes.
+    TheMemoryOfThePool,
+}
+
+/// The defaults of a send of `task_name` with the queues `queues`.
+///
+/// Errors: as [`task_send_defaults`].
+async fn defaults_from(
+    from: DefaultsFrom,
+    context: &BuildContext<'_>,
+    call: CallName,
+    (task_name, queues): (&str, &[&str]),
+) -> Result<TaskSendDefaults, Failure> {
+    let on = context.connected;
+    match from {
+        DefaultsFrom::TheRegistry => task_send_defaults(on, call, task_name, queues).await,
+        DefaultsFrom::TheMemoryOfThePool => {
+            remembered_task_send_defaults(on, call, task_name, queues).await
+        }
+    }
+}
+
 /// The task send of `request`, prepared.
 ///
 /// Errors: the refusal of the prepare step; a registry or clock read that
@@ -179,6 +210,7 @@ fn item_id(ids: IdSource, given: Option<Uuid>, call: CallName) -> Result<Option<
 pub(crate) async fn task_send(
     request: SendTaskRequest,
     context: &BuildContext<'_>,
+    from: DefaultsFrom,
 ) -> Result<SendTask, BuildFailure> {
     let call = CallName::Send;
     let ids = id_source(context, call).await?;
@@ -188,8 +220,8 @@ pub(crate) async fn task_send(
         .iter()
         .map(|queue| queue.0.as_str())
         .collect();
-    let defaults =
-        task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
+    let target = (request.task.name.as_str(), queues.as_slice());
+    let defaults = defaults_from(from, context, call, target).await?;
     let class = match request.item.retention {
         Some(retention) => {
             retention_class_id(context.connected, call, RetentionFamily::Task, retention).await?
@@ -209,7 +241,9 @@ pub(crate) async fn task_send(
         class,
         run,
     );
-    SendTask::prepare(&item, &send_config(context)).map_err(BuildFailure::Refused)
+    SendTask::prepare(&item, &send_config(context))
+        .map(|send| send.made_with(MadeWith::of([&item], defaults)))
+        .map_err(BuildFailure::Refused)
 }
 
 /// The task send batch of `request`, prepared.
@@ -218,6 +252,7 @@ pub(crate) async fn task_send(
 pub(crate) async fn task_send_batch(
     request: SendTaskBatchRequest,
     context: &BuildContext<'_>,
+    from: DefaultsFrom,
 ) -> Result<SendTaskBatch, BuildFailure> {
     let call = CallName::SendBatch;
     let ids = id_source(context, call).await?;
@@ -227,8 +262,8 @@ pub(crate) async fn task_send_batch(
         .iter()
         .filter_map(|item| item.queue.as_ref().map(|queue| queue.0.as_str()))
         .collect();
-    let defaults =
-        task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
+    let target = (request.task.name.as_str(), queues.as_slice());
+    let defaults = defaults_from(from, context, call, target).await?;
     let retentions: Vec<_> = request.items.0.iter().map(|item| item.retention).collect();
     let classes = resolve_task_retention_classes(
         context.connected,
@@ -251,7 +286,9 @@ pub(crate) async fn task_send_batch(
             run,
         ));
     }
+    let made_with = MadeWith::of(&items, defaults);
     SendTaskBatch::prepare(&TaskSendBatch::new(items), &send_config(context))
+        .map(|batch| batch.made_with(made_with))
         .map_err(BuildFailure::Refused)
 }
 
