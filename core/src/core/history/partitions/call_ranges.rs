@@ -41,6 +41,7 @@ use crate::core::history::partitions::catalog::{
     current_utc_date, list_retention_classes, RetentionClassKind, RetentionClassRow,
 };
 use crate::core::history::partitions::manager::{cover_class, CoverageLockMode};
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::periods::{aligned_range_for_date, uuid_utc_date, EPOCH_DATE};
 use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
 
@@ -49,11 +50,13 @@ use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadli
 /// the ranges among them that are not open.
 static ADMIT_RANGES_OF_RUNS: TypedStatement = TypedStatement::new(
     "call_ranges_admit_ranges_of_runs",
-    "SELECT horsies.horsies_id_range_admit(coalesce(array_agg(p.range_id), '{}')) AS not_open \
+    concat!(
+        "SELECT horsies.horsies_id_range_admit(coalesce(array_agg(p.range_id), '{}')) AS not_open \
      FROM unnest($1::smallint[], $2::uuid[]) AS run(retention_class_id, run_id) \
-     JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = run.retention_class_id \
-      AND p.lower_id <= run.run_id AND p.upper_id > run.run_id",
+     JOIN ",
+        range_of_id!("run.retention_class_id", "run.run_id"),
+        ""
+    ),
     &[ParameterType::Int2Array, ParameterType::UuidArray],
 );
 
