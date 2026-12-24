@@ -1700,6 +1700,9 @@ there are none. A body that saw a stop request ends cleanly by returning the `St
 `attempt.stop_request()` gave it: a cancel ends the run `Cancelled` with the request's cancel cause, `WORKER_DRAINING`
 releases the attempt (no failure, no retry), and a timeout, a wake-up time limit or a lost claim keep their own end."""
 # A task body has a clean end for a stop request: it returns the StopRequested of attempt.stop_request.
+type DatabaseStepResult[T, E: Error = Never] = Ok[T] | Err[E] | AttemptCallFailure
+"""What a database step body returns: a `TaskResult` with no `StopRequested`, as a step has no attempt that can stop at a
+stop request. A failed outcome of a call of its transaction ends the step with `FAILED_OUTCOME_RETURNED`."""
 type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure | EndRunCancelled | NewSegment
 """What a durable body returns. A declared error of a step is not here: the author says what it means for the run."""
 

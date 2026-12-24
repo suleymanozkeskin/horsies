@@ -334,10 +334,8 @@ async def e2e_db_target_task(attempt: horsies.AsyncAttempt, val: int) -> horsies
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.none(),
 )
-async def e2e_db_step_task(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[dict[str, object]]:
-    rows = await tx.connection.execute('SELECT $1::int + 7', (x,))
-    # SAFETY: the executed SELECT on a plain connection returns its rows as a list of tuples
-    rows_list = cast('list[tuple[object, ...]]', rows)
+async def e2e_db_step_task(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.DatabaseStepResult[dict[str, object]]:
+    rows_list = (await tx.connection.execute('SELECT $1::int + 7', (x,))).rows
     assert len(rows_list) == 1
     # SAFETY: the one row of `SELECT $1::int + 7` holds one int column
     computed = int(cast('int', rows_list[0][0]))

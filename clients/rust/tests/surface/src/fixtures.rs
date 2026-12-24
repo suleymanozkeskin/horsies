@@ -7,11 +7,11 @@ use std::time::Duration;
 use horsies::{
     Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, BlockingTask,
     BlockingTaskSpec, CallerConnection, CallerStatementError, CallerTransaction, Cap,
-    DatabaseStepSpec, DatabaseStepTask, DurableFunction, DurableFunctionSpec, EndHook, Execution,
-    Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec, HorsiesError, NoError,
-    OnStopRequest, PROCESS_LOSS_CODES, Patch, PlaceReuseDelay, PublishedValue, Queue, Retention,
-    Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome, Signal, StepEndHookInput, Task,
-    TaskSpec, WhenFull, WorkflowContext, blocking,
+    DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DurableFunction, DurableFunctionSpec,
+    EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec,
+    HorsiesError, NoError, OnStopRequest, PROCESS_LOSS_CODES, Patch, PlaceReuseDelay,
+    PublishedValue, Queue, Retention, Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome,
+    Signal, StepEndHookInput, Task, TaskSpec, WhenFull, WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -194,8 +194,11 @@ impl DatabaseStepTask for Ledger {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(5))
     }
-    async fn run(tx: &mut CallerTransaction<'_>, _input: Order) -> Result<u64, NoError> {
-        let _ = tx.connection().query("SELECT 1", &[]).await;
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        _input: Order,
+    ) -> Result<u64, DatabaseStepStop<NoError>> {
+        let _ = tx.connection().execute("SELECT 1", &[]).await;
         Ok(1)
     }
 }
@@ -211,8 +214,11 @@ impl BlockingDatabaseStepTask for BlockingLedger {
     fn spec() -> BlockingDatabaseStepSpec<Self> {
         BlockingDatabaseStepSpec::new(Duration::from_secs(5))
     }
-    fn run(tx: &mut blocking::CallerTransaction<'_>, _input: Order) -> Result<u64, NoError> {
-        let _ = blocking::CallerConnection::query(tx.connection(), "SELECT 1", &[]);
+    fn run(
+        tx: &mut blocking::CallerTransaction<'_>,
+        _input: Order,
+    ) -> Result<u64, DatabaseStepStop<NoError>> {
+        let _ = tx.connection().execute("SELECT 1", &[]);
         Ok(1)
     }
 }

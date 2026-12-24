@@ -532,6 +532,77 @@ class AsyncDbConnection(Protocol):
     def execute(self, query: LiteralString, params: Sequence[object], /) -> Awaitable[object]: ...
 
 @final
+class StatementAnswer:
+    """What a statement of a database step answers. `rows`: each row holds its values in column order; a statement with no
+    result set answers no row. `row_count`: the rows that the command read or wrote, also when it answers none of them
+    (`UPDATE` with no `RETURNING`); `None`: the command has no count (`CREATE TABLE`, `SET`)."""
+    __match_args__ = ("rows", "row_count")
+    @property
+    def rows(self) -> tuple[tuple[object, ...], ...]: ...
+    @property
+    def row_count(self) -> int | None: ...
+
+class StatementRefusalCode(StrEnum):
+    """The rules of horsies for a statement of a database step."""
+    NO_OPEN_STEP = "NO_OPEN_STEP"
+    """The body of the step has ended. The statement did not run."""
+    TRANSACTION_CONTROL = "TRANSACTION_CONTROL"
+    """The statement starts with a word that controls the transaction (`COMMIT`, `ROLLBACK`, `SAVEPOINT`). It did not run."""
+    TRANSACTION_ABORTED = "TRANSACTION_ABORTED"
+    """An earlier statement of the transaction failed, or an earlier call in it was refused, so the transaction can only
+    roll back. The statement did not run."""
+    ANSWER_TOO_LARGE = "ANSWER_TOO_LARGE"
+    """The statement ran and answered more than 10,000 rows."""
+    COLUMN_TYPE_NOT_SUPPORTED = "COLUMN_TYPE_NOT_SUPPORTED"
+    """The statement ran and answered a column of a type that no value holds. Cast the column in the statement
+    (`ids::text`)."""
+    PARAMETER_REFUSED = "PARAMETER_REFUSED"
+    """A parameter has a type or a value that no statement takes. The statement did not run."""
+    TIME_ZONE_MISSING = "TIME_ZONE_MISSING"
+    """A `datetime` parameter has no time zone. The statement did not run."""
+
+@final
+class StatementRefusedByDatabase:
+    """The database refused the statement. The transaction of the step can only roll back. `sqlstate`: the SQLSTATE that the
+    database gave."""
+    __match_args__ = ("sqlstate",)
+    @property
+    def sqlstate(self) -> str: ...
+
+@final
+class StatementConnectionLost:
+    """The connection of the step was lost, or the statement was not sent on it. Nothing of the transaction of the step
+    commits, whatever the body does next. The step is not recorded and uses no attempt of its retry policy: the next
+    wake-up runs its body again."""
+    __match_args__ = ()
+
+@final
+class StatementRefusedByHorsies:
+    """horsies refused the statement, or the answer of a statement that ran. `code`: the rule that it broke."""
+    __match_args__ = ("code",)
+    @property
+    def code(self) -> StatementRefusalCode: ...
+
+type StatementFailureCause = StatementRefusedByDatabase | StatementConnectionLost | StatementRefusedByHorsies
+"""Why a statement of a database step failed."""
+
+@final
+class DatabaseStatementFailed(Exception):
+    """A statement of a database step that the database or horsies refused, or that a lost connection ended. `execute` of
+    the step connection raises it. `cause` says which of the three it is."""
+    cause: StatementFailureCause
+
+@final
+class AsyncStepConnection:
+    """The connection of an `async def` body of a database step: its statements run in the transaction of the step, which
+    commits or rolls back with the step. A statement that controls the transaction (`COMMIT`, `ROLLBACK`, `SAVEPOINT`) is
+    refused. A parameter is `None`, a `bool`, an `int`, a `float`, a `str`, a `bytes`, a `UUID`, a `datetime` with a time
+    zone, or a `dict` or `list` (as `jsonb`). An answered value has one of these types: cast a column of another type in
+    the statement (`ids::text`). One statement answers at most 10,000 rows."""
+    async def execute(self, query: str, params: Sequence[object], /) -> StatementAnswer:
+        """Runs one statement and answers its rows and the row count of its command."""
+
+@final
 class SendItem[In]:
     """One item of `send_batch`. It has no key: a keyed item goes to `send_batch_keyed`."""
     def __init__(
@@ -682,7 +753,7 @@ class AsyncCallsAfterCommit:
     ) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
 
 @final
-class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
+class AsyncCallerTransaction[C: AsyncDbConnection = AsyncStepConnection]:
     """An open caller transaction on the horsies database. Its two objects say when a call takes effect: `now` writes the
     call in the transaction, and `after_commit` holds the call, which horsies applies after the commit. A failed call
     leaves the transaction able only to roll back; the commit of the caller decides, so there is no `Maybe...`. Usable as

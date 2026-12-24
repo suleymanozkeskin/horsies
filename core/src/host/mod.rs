@@ -64,8 +64,9 @@ pub use hosted_steps::{
     StepConnectionOpened, StepTxHandle, StepTxToken,
 };
 pub use step_statements::{
-    transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,
-    StepStatementOutcome, StepStatementRefusal, StepValue, STEP_STATEMENT_ROWS_MAXIMUM,
+    answer_step_statement, transaction_control_word, StepParam, StepRow, StepStatement,
+    StepStatementFailure, StepStatementOutcome, StepStatementRefusal, StepValue,
+    STEP_STATEMENT_ROWS_MAXIMUM,
 };
 pub use task_body_built_in_end::task_body_built_in_end;
 pub use unhandled_failed_outcome::{

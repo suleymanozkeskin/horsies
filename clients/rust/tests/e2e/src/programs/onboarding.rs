@@ -13,10 +13,10 @@ use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask,
     BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec,
-    CallerTransaction, DatabaseStepSpec, DatabaseStepTask, DefinitionRef, Definitions,
-    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph,
-    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, NodeValue, PublishedValue, RunStop,
-    Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, values_of,
+    CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DefinitionRef,
+    Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef,
+    Execution, Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, NodeValue,
+    PublishedValue, RunStop, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -167,7 +167,6 @@ macro_rules! async_program {
     ($module:ident, $execution:expr) => {
         pub mod $module {
             use super::*;
-            use horsies::CallerConnection;
 
             async_effect_task!(
                 ValidateTenant,
@@ -301,10 +300,10 @@ macro_rules! async_program {
                 async fn run(
                     tx: &mut CallerTransaction<'_>,
                     input: TenantRef,
-                ) -> Result<RowCreated, NoError> {
+                ) -> Result<RowCreated, DatabaseStepStop<NoError>> {
                     match tx
                         .connection()
-                        .execute(INSERT_TENANT_ROW, &[input.tenant_id.as_str()])
+                        .execute(INSERT_TENANT_ROW, &[input.tenant_id.as_str().into()])
                         .await
                     {
                         Ok(_rows) => Ok(RowCreated {
@@ -514,7 +513,6 @@ async_program!(shared_async, Execution::Shared);
 /// The blocking program: the same tasks, graphs and durable functions on the thread seats.
 pub mod shared_thread {
     use super::*;
-    use horsies::blocking::CallerConnection;
 
     blocking_effect_task!(
         ValidateTenant,
@@ -647,10 +645,10 @@ pub mod shared_thread {
         fn run(
             tx: &mut blocking::CallerTransaction<'_>,
             input: TenantRef,
-        ) -> Result<RowCreated, NoError> {
+        ) -> Result<RowCreated, DatabaseStepStop<NoError>> {
             match tx
                 .connection()
-                .execute(INSERT_TENANT_ROW, &[input.tenant_id.as_str()])
+                .execute(INSERT_TENANT_ROW, &[input.tenant_id.as_str().into()])
             {
                 Ok(_rows) => Ok(RowCreated {
                     tenant_id: input.tenant_id,

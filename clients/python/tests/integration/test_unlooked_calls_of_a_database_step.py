@@ -24,13 +24,13 @@ async def _work(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult
 
 
 @horsies.database_step_task('ul_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _step(tx: horsies.AsyncCallerTransaction, by_the_core: bool) -> horsies.TaskResult[str]:
+async def _step(tx: horsies.AsyncCallerTransaction, by_the_core: bool) -> horsies.DatabaseStepResult[str]:
     _ = await (tx.now.send(_work, 1, priority=0) if by_the_core else tx.now.send(_work, _MISFIT))
     return horsies.Ok('returned')
 
 
 @horsies.database_step_task('ul_blocking_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-def _blocking_step(tx: horsies.CallerTransaction, by_the_core: bool) -> horsies.TaskResult[str]:
+def _blocking_step(tx: horsies.CallerTransaction, by_the_core: bool) -> horsies.DatabaseStepResult[str]:
     _ = tx.now.send(_work, 1, priority=0) if by_the_core else tx.now.send(_work, _MISFIT)
     return horsies.Ok('returned')
 

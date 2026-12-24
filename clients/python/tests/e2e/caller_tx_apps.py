@@ -144,7 +144,7 @@ class DbStepIn:
 
 
 @horsies.database_step_task('tx_db_step', timeout=timedelta(seconds=15), retry=horsies.Retry.none())
-async def tx_db_step(tx: horsies.AsyncCallerTransaction, data: DbStepIn) -> horsies.TaskResult[str, TxFailure]:
+async def tx_db_step(tx: horsies.AsyncCallerTransaction, data: DbStepIn) -> horsies.DatabaseStepResult[str, TxFailure]:
     target = horsies.WorkflowRunId.parse(data.target)
     assert isinstance(target, horsies.Ok), target
     started = await tx.after_commit.start(tx_flow, data.child)
