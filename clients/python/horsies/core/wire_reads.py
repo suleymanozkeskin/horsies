@@ -1093,9 +1093,7 @@ def _decode_task_wait_end(
 
 def _failed_task_wait_end(end: wo.WaitTaskRunAnsEndedEnd, error_map: Mapping[str, type], return_encoded: bool) -> object:
     """The end of a task run that failed: its declared error, the failed outcome that its body returned, or the failure
-    of the system."""
-    if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataErased):
-        return _value_erased(CallName.WAIT)
+    of the system. The reason of a failure of the system needs no data, so it is the answer also when its data is erased."""
     match end.cause:
         case wo.WaitTaskRunAnsEndedEndCauseDeclaredError(error=error):
             code = error.code
@@ -1112,6 +1110,8 @@ def _failed_task_wait_end(end: wo.WaitTaskRunAnsEndedEnd, error_map: Mapping[str
             raise HorsiesDefect('wire.wait', f'core fact missing: the failed task run {end.task_run_id} has neither a declared error nor a built-in code')
         case _:
             assert_never(end.cause)
+    if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataErased):
+        return _value_erased(CallName.WAIT)
     return _outcome_or_unreadable(
         decode_error_outcome(
             code,

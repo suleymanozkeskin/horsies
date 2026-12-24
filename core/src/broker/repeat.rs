@@ -141,7 +141,7 @@ fn decode_b64url_char(byte: u8) -> Option<u8> {
     }
 }
 
-fn decode_base64url_nopad(encoded: &str) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn decode_base64url_nopad(encoded: &str) -> Result<Vec<u8>, &'static str> {
     let bytes = encoded.as_bytes();
     let rem = bytes.len() % 4;
     if rem == 1 {

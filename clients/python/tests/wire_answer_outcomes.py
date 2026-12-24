@@ -21,11 +21,12 @@ import json
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
-from typing import Final
+from typing import Final, TypeAliasType, get_args
 
 import horsies
 from tests.answer_record import OutcomeKinds, RecordWriter, compact, kinds_of, print_never_read, write_record
 from tests.context_answer_outcomes import write_context_record
+from tests.deferred_call_text import deferred_call_text
 from tests.json_values import (
     Json,
     JsonObject,
@@ -40,7 +41,16 @@ from tests.json_values import (
 from tests.neutral_outcomes import kind_of_class, neutral
 from tests.spec_call_outcomes import LOST_REPLY_REASONS, outcomes_of_calls
 from tests.wire_answer_calls import CALLS, WORKFLOW_UUID, Call, CoreStandIn, outcome_on, surface_over
-from tests.wire_answer_samples import FIXTURES, AnswerSample, AnswerShapes, SampleValues, WireReplyBytes, event_samples
+from tests.wire_answer_samples import (
+    FIXTURES,
+    AnswerSample,
+    AnswerShapes,
+    SampleValues,
+    WireReplyBytes,
+    core_texts,
+    event_samples,
+    remedies,
+)
 
 RECORDED: Final = FIXTURES / 'outcomes.jsonl'
 RECORDED_REFUSALS: Final = FIXTURES / 'refusal_outcomes.json'
@@ -49,6 +59,9 @@ RECORDED_REFUSALS: Final = FIXTURES / 'refusal_outcomes.json'
 
 _EVENTS: Final[dict[str, Json]] = event_samples()
 _POSITION: Final[str] = horsies.FeedPosition('EVENT', 1, 9).to_text()
+_WORKER: Final[str] = horsies.WorkerId(3).to_text()
+_CORE_TEXTS: Final[Mapping[str, str]] = core_texts()
+_REMEDIES: Final[Mapping[str, str]] = remedies()
 
 
 def _family_of(event: Json) -> str:
@@ -121,7 +134,9 @@ def sample_values_of(operation: str) -> SampleValues:
             'task_name': ('sample_task',),
             'workflow_name': ('sample_flow', 'sample_graph') if operation in _IN_CALLER else ('sample_flow',),
             'name': ('sample_task',),
-            'id': (horsies.WorkerId(3).to_text(),),
+            **dict.fromkeys(('id', 'worker'), (_WORKER,)),
+            **{name: (text,) for name, text in _CORE_TEXTS.items()},
+            'app_database': ('orders',),
         },
         slots={
             'data': (_ERROR_DATA, _RETURNED_OUTCOME),
@@ -235,6 +250,7 @@ def _bytes_of(slot: JsonObject | None, area: bytes) -> bytes | None:
 
 
 _RETURNED_CODE: Final[str] = 'FAILED_OUTCOME_RETURNED'
+_MESSAGE: Final[str] = 'sample message'
 
 
 def _end_code_of(part: JsonObject) -> str | None:
@@ -295,16 +311,157 @@ def _workflow_details(answer: Json) -> Iterator[JsonObject]:
 
 
 def _settle_workflow_detail(detail: JsonObject) -> bool:
-    """Only a graph run ends with an unmet end join."""
+    """Only a graph run ends with an unmet end join, and the code of a failure is one of a workflow run."""
     end = detail.get('end')
-    if end is not None and text_of(object_of(end)['kind']).startswith('end_join_not_met'):
+    if end is None:
+        return True
+    end = object_of(end)
+    if text_of(end['kind']).startswith('end_join_not_met'):
         object_of(detail['run'])['form'] = 'GRAPH'
+    return _end_fits(end, _WORKFLOW_ENDS)
+
+
+def _end_fits(end: JsonObject, codes: _EndCodes) -> bool:
+    """Whether the end of a workflow run or of a step has a code of `codes`. A returned failed outcome has its message."""
+    match text_of(end['kind']):
+        case 'system_failure':
+            code = object_of(end['code'])
+            # A code of the catalog, or a cause that only a workflow run has (`workflow_failure_cause`).
+            return text_of(code['code'] if code['kind'] == 'built_in' else code['cause']) in codes.failures
+        case 'cancelled':
+            return text_of(end['cause']) in codes.cancels
+        case 'deadline_passed':
+            return text_of(end['cause']) in codes.deadlines
+        case 'failed':
+            if end['code'] == _RETURNED_CODE:
+                end['message'] = _MESSAGE
+            return True
+        case 'completed' | 'succeeded' | 'signal_consumed' | 'node_skipped' | 'child_step_released':
+            return True
+        case 'end_join_not_met' | 'end_join_not_met_erased':
+            return True
+        case other:
+            raise AssertionError(f'a run or a step has an end of the unknown kind {other!r}')
+
+
+def _settle_held_calls(answer: JsonObject) -> bool:
+    """A held call always names its runs, its text holds the facts that stand beside it, and the answer repeats its runs."""
+    parts = list(objects_in(answer))
+    if not all(bool(part['runs']) for part in parts if 'runs' in part):
+        return False
+    for part in (part for part in parts if 'call' in part and isinstance(part['call'], dict)):
+        call = object_of(part['call'])
+        held_by = part.get('caller_transaction_xid')
+        call['text'] = deferred_call_text(call, None if held_by is None else int(text_of(held_by)))
+        if 'runs' in part:
+            part['runs'] = [run.get('run', run.get('call')) for run in objects_of(call['runs'])]
     return True
 
 
-def _names_its_runs(answer: JsonObject) -> bool:
-    """A held call always names its runs."""
-    return all(bool(part['runs']) for part in objects_in(answer) if 'runs' in part)
+_NAMED_RECEIVERS: Final[Mapping[str, str]] = {
+    'started_with_signal': 'run',
+    'run_started_with_signal': 'run',
+    'signaled_open_run': 'run',
+    'signal_sent': 'receiver',
+}
+"""The answers that name the receiver of a signal twice: in this member, and inside the sent signal."""
+
+
+def _settle_receiver(answer: JsonObject) -> bool:
+    """The sent signal names the run that the call named, started or found open."""
+    for part in (part for part in objects_in(answer) if part.get('kind') in _NAMED_RECEIVERS):
+        run = part[_NAMED_RECEIVERS[text_of(part['kind'])]]
+        sent = next(object_of(one['sent']) for one in objects_in(part) if 'sent' in one)
+        object_of(sent['receiver'])['workflow_run_id'] = run['run'] if isinstance(run, dict) else run
+    return True
+
+
+def _codes_of(code_set: TypeAliasType) -> frozenset[str]:
+    """The texts of the codes in an exact set of the client."""
+    return frozenset(str(code.value) for code in get_args(code_set.__value__))
+
+
+@dataclass(frozen=True, slots=True)
+class _EndCodes:
+    """The codes that the end of one kind of run or of step can have."""
+
+    failures: frozenset[str]
+    cancels: frozenset[str]
+    deadlines: frozenset[str]
+
+
+_TASK_ENDS: Final = _EndCodes(
+    failures=_codes_of(horsies.TaskRunEndFailure),
+    cancels=_codes_of(horsies.TaskRunEndCancel),
+    deadlines=_codes_of(horsies.TaskRunEndDeadline),
+)
+_WORKFLOW_ENDS: Final = _EndCodes(
+    failures=_codes_of(horsies.WorkflowRunEndFailure),
+    cancels=_codes_of(horsies.WorkflowRunEndCancel),
+    deadlines=_codes_of(horsies.WorkflowRunEndDeadline),
+)
+_CHILD_ENDS: Final = _EndCodes(
+    failures=_codes_of(horsies.ChildEndFailure),
+    cancels=_codes_of(horsies.ChildEndCancel),
+    deadlines=_codes_of(horsies.ChildEndDeadline),
+)
+_TASK_STEP_ENDS: Final = _EndCodes(
+    failures=_codes_of(horsies.NodeEndFailure),
+    cancels=_codes_of(horsies.NodeEndCancel),
+    deadlines=_codes_of(horsies.NodeEndDeadline),
+)
+
+
+def _settle_task_end(end: JsonObject) -> bool:
+    """The kind of the end of a task run follows from its cause, and the code of the cause is one of a task run."""
+    cause = object_of(end['cause'])
+    match text_of(cause['kind']):
+        case 'no_cause':
+            end['outcome'] = 'COMPLETED'
+            return end.get('result') is not None
+        case 'cancel':
+            end['outcome'] = 'CANCELLED'
+            return text_of(cause['cause']) in _TASK_ENDS.cancels
+        case 'deadline':
+            end['outcome'] = 'DEADLINE_PASSED'
+            return text_of(cause['cause']) in _TASK_ENDS.deadlines
+        case 'stopped_at_stop_request':
+            return False
+        case 'built_in':
+            end['outcome'] = 'FAILED'
+            if cause['code'] == _RETURNED_CODE:
+                end['error_message'] = _MESSAGE
+            return text_of(cause['code']) in _TASK_ENDS.failures | {_RETURNED_CODE}
+        case 'declared_error':
+            end['outcome'] = 'FAILED'
+            if object_of(cause['error'])['code'] == _RETURNED_CODE:
+                # The core reads the code of a returned failed outcome as a built-in code, not as a declared error.
+                end.update(cause={'kind': 'built_in', 'code': _RETURNED_CODE}, error_message=_MESSAGE)
+            return True
+        case other:
+            raise AssertionError(f'a task run has a cause of the unknown kind {other!r}')
+
+
+def _settle_task_answer(answer: JsonObject) -> bool:
+    end = answer.get('end')
+    return end is None or _settle_task_end(object_of(end))
+
+
+def _settle_problems(answer: JsonObject) -> bool:
+    """A check that found problems names at least one, and the remedy of a problem follows from its code."""
+    if answer['kind'] != 'problems':
+        return True
+    problems = objects_of(answer['problems'])
+    for problem in problems:
+        problem['remedy'] = _REMEDIES[text_of(problem['code'])]
+    return bool(problems)
+
+
+def _settle_health(answer: JsonObject) -> bool:
+    """The busy seats of a worker are its running attempts and wake-ups."""
+    for part in (part for part in objects_in(answer) if 'seats_busy' in part):
+        part['seats_busy'] = whole_number_of(part['attempts_running']) + whole_number_of(part['wake_ups_running'])
+    return True
 
 
 _SETTLES: Final[Mapping[str, Callable[[JsonObject], bool]]] = {
@@ -315,9 +472,12 @@ _SETTLES: Final[Mapping[str, Callable[[JsonObject], bool]]] = {
     'list_limit_runs': lambda answer: all(
         _settle_listed_run(object_of(limited['summary'])) for limited in objects_of(answer['runs'])
     ),
-    'check_live': lambda answer: answer['kind'] != 'problems' or bool(answer['problems']),
+    'check_live': _settle_problems,
+    'read_health': _settle_health,
+    **dict.fromkeys(('call_answer', 'signal_or_start_workflow'), _settle_receiver),
+    **dict.fromkeys(('wait_task_run', 'wait_output'), _settle_task_answer),
     **dict.fromkeys(_WORKFLOW_READS, lambda answer: all(map(_settle_workflow_detail, _workflow_details(answer)))),
-    **dict.fromkeys(_IN_CALLER, _names_its_runs),
+    **dict.fromkeys(_IN_CALLER, _settle_held_calls),
 }
 """What gives the members of an answer that depend on another member the value that the core gives them, by operation.
 `False`: the core never makes such an answer. In the answers of the other operations each member stands for itself."""
@@ -338,11 +498,30 @@ def _form_that_reads(call: str) -> str:
     return 'GRAPH' if call.endswith(('.graph', '(graph)')) else 'DURABLE_FUNCTION'
 
 
+def _step_reads(call: str, step: JsonObject) -> bool:
+    """Whether `step` has the kind and the end of the definition that `call` names: a task, a durable child or a graph
+    child. Only a graph ends with an unmet end join, and a graph declares no error."""
+    is_child = step['kind'] == 'CHILD'
+    if is_child != call.startswith('app.step.graph'):
+        return False
+    if step.get('outcome') is None:
+        return True
+    outcome = object_of(step['outcome'])
+    kind = text_of(outcome['kind'])
+    if kind.startswith('end_join_not_met'):
+        return call == 'app.step.graph (graph)'
+    if kind == 'failed' and outcome['code'] != _RETURNED_CODE and call == 'app.step.graph (graph)':
+        return False
+    return _end_fits(outcome, _CHILD_ENDS if is_child else _TASK_STEP_ENDS)
+
+
 def can_read(operation: str, call: str, answer: Json) -> bool:
     """Whether the core gives `answer` to `call`: another call of the same operation can have other variants."""
     if operation in _WORKFLOW_READS:
         form = _form_that_reads(call)
         return all(object_of(detail['run'])['form'] == form for detail in _workflow_details(answer))
+    if operation == 'read_step':
+        return _step_reads(call, object_of(answer))
     if operation not in _IN_CALLER:
         return True
     members = object_of(answer)

@@ -39,6 +39,7 @@ pub mod context;
 pub mod families;
 
 use crate::operations::list::OPERATION_SCHEMAS;
+pub use families::attempts::relayed::read_reply;
 pub use operation::{
     BuildContext, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation, WireOperation,
 };

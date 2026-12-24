@@ -37,12 +37,24 @@ macro_rules! wire_family {
         #[cfg(test)]
         pub(crate) const REWRITES: &[(
             &str,
-            $crate::operations::wire::schema::RequestRewrite,
+            $crate::operations::wire::schema::Rewrite,
         )] = &[
             $( (
                 <$op as $crate::operations::wire::operation::WireOperation>::NAME,
-                $crate::operations::wire::schema::rewrite_request::<
+                $crate::operations::wire::schema::rewrite::<
                     <$op as $crate::operations::wire::operation::WireOperation>::Request,
+                >,
+            ) ),*
+        ];
+
+        /// The rewrite of the answer of every operation of this family, by
+        /// wire name.
+        #[cfg(test)]
+        pub(crate) const ANSWER_REWRITES: &[(&str, $crate::operations::wire::schema::Rewrite)] = &[
+            $( (
+                <$op as $crate::operations::wire::operation::WireOperation>::NAME,
+                $crate::operations::wire::schema::rewrite::<
+                    <$op as $crate::operations::CoreOperation>::Answer,
                 >,
             ) ),*
         ];
@@ -109,12 +121,24 @@ macro_rules! wire_caller_family {
         #[cfg(test)]
         pub(crate) const REWRITES: &[(
             &str,
-            $crate::operations::wire::schema::RequestRewrite,
+            $crate::operations::wire::schema::Rewrite,
         )] = &[
             $( (
                 <$op as $crate::operations::wire::operation::WireCallerOperation>::NAME,
-                $crate::operations::wire::schema::rewrite_request::<
+                $crate::operations::wire::schema::rewrite::<
                     <$op as $crate::operations::wire::operation::WireCallerOperation>::Request,
+                >,
+            ) ),*
+        ];
+
+        /// The rewrite of the answer of every operation of this family, by
+        /// wire name.
+        #[cfg(test)]
+        pub(crate) const ANSWER_REWRITES: &[(&str, $crate::operations::wire::schema::Rewrite)] = &[
+            $( (
+                <$op as $crate::operations::wire::operation::WireCallerOperation>::NAME,
+                $crate::operations::wire::schema::rewrite::<
+                    <$op as $crate::operations::CallerOperation>::Answer,
                 >,
             ) ),*
         ];
