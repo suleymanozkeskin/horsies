@@ -21,11 +21,15 @@ use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
 use crate::core::history::enqueue::PreparedTaskSend;
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::db::{CorePool, ParameterType, TypedStatement, WorkDeadline};
+use crate::db::{runs_at_read_committed, CorePool, ParameterType, TypedStatement, WorkDeadline};
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
 /// An expected fact that is NULL is not compared. The admission of the id range has no
 /// range when none is open: then it answers that NULL is not open, and nothing is written.
+///
+/// The last condition of `go` is a `CASE` that asks the level of the statement first
+/// ([`runs_at_read_committed`]): above READ COMMITTED `go` has no row, and the admission
+/// of the id range, which locks a row at such a level, is not called.
 static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
     "enqueue_send_one_item",
     concat!("WITH go AS MATERIALIZED ( \
@@ -49,7 +53,8 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
              AND ($24::timestamptz IS NULL \
                  OR (c.db_now - $24::timestamptz <= $25::bigint * interval '1 microsecond' \
                      AND $24::timestamptz - c.called_at <= $25::bigint * interval '1 microsecond')) \
-             AND CASE WHEN $18::boolean THEN horsies.horsies_id_range_admit_one(( \
+             AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \
+                 WHEN $18::boolean THEN horsies.horsies_id_range_admit_one(( \
                      SELECT p.range_id FROM (SELECT 1) AS one JOIN ", range_of_id!("$13::smallint", "$1::uuid"), " \
                  )) ELSE true END \
      ), route_priority AS ( \
