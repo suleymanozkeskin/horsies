@@ -124,6 +124,30 @@ def test_unnameable_step_call_without_waits_on_is_refused() -> None:
     assert horsies.CheckProblemCode.WAIT_TARGETS_NOT_DECLARED in codes
 
 
+@horsies.durable_function(
+    'wt_py_list_of_steps', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(minutes=5)
+)
+async def _list_of_steps(ctx: horsies.AsyncWorkflowContext, count: int) -> horsies.WorkflowResult[int]:
+    return horsies.Ok(len(await ctx.start_steps(_target_task, [horsies.StepItem(n) for n in range(count)])))
+
+
+@horsies.durable_function(
+    'wt_py_unnamed_list', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(minutes=5)
+)
+async def _unnamed_list_of_steps(ctx: horsies.AsyncWorkflowContext, count: int) -> horsies.WorkflowResult[int]:
+    picked = _pick_task()
+    return horsies.Ok(len(await ctx.start_steps(picked, [horsies.StepItem(n) for n in range(count)])))
+
+
+def test_a_list_of_steps_names_its_task_as_a_single_step_does() -> None:
+    named = horsies.Definitions(tasks=(_target_task,), workflows=(_list_of_steps,))
+    assert isinstance(horsies.check(named), horsies.Ok)
+    assert _step_edges(named, 'wt_py_list_of_steps') == [{'kind': 'TASK', 'name': 'wt_py_target_task'}]
+    unnamed = horsies.check(horsies.Definitions(tasks=(_target_task,), workflows=(_unnamed_list_of_steps,)))
+    assert isinstance(unnamed, horsies.Err)
+    assert [p.code for p in unnamed.error.problems] == [horsies.CheckProblemCode.WAIT_TARGETS_NOT_DECLARED]
+
+
 def test_unnameable_child_call_without_waits_on_is_refused() -> None:
     checked = horsies.check(
         horsies.Definitions(tasks=(_target_task,), workflows=(_child_target, _undeclared_child))

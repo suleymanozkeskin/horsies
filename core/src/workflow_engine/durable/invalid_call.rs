@@ -16,7 +16,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::catalog::InvalidCallCode;
-use crate::core::defaults::{STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+use crate::core::defaults::{START_STEPS_ITEM_MAXIMUM, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::core::task::error::ErrorCodeTextRefusal;
 use crate::core::value_codec::ValueCodecError;
 use crate::refusal::CallField;
@@ -65,6 +65,9 @@ pub enum InvalidDurableCall {
     /// A `stop_steps` call with no handle, or with more than its maximum.
     #[error("stop_steps takes 1..={STOP_STEPS_MAXIMUM} handles, got {given}")]
     StopStepsCountOutOfRange { given: usize },
+    /// A `start_steps` call with no item, or a list with more than its maximum.
+    #[error("start_steps takes 1..={START_STEPS_ITEM_MAXIMUM} items, got {given}")]
+    StartStepsCountOutOfRange { given: usize },
     /// The input of a step or a child is above the stored value limit.
     #[error("the step input of {actual} bytes is above the limit of {limit} bytes")]
     StepInputTooLarge { actual: usize, limit: usize },
@@ -170,13 +173,13 @@ impl InvalidDurableCall {
             Self::StopStepsCountOutOfRange { .. } => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Pending)
             }
+            Self::StartStepsCountOutOfRange { .. } => {
+                coded(InvalidCallCode::CountOutOfRange, CallField::Items)
+            }
             Self::StepInputTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Input)
             }
-            Self::ReplyValueTooLarge { .. } => {
-                coded(InvalidCallCode::ValueTooLarge, CallField::Value)
-            }
-            Self::PublishedValueTooLarge { .. } => {
+            Self::ReplyValueTooLarge { .. } | Self::PublishedValueTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value)
             }
             Self::StepDeadlineNotAfterDueTime { .. } => coded(

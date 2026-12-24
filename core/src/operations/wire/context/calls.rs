@@ -18,6 +18,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::host::{ContextCall, ContextCallName, DurableContextHandle};
 use crate::operations::wire::context::answers::{
     RecordBegunWire, RecordedSendWire, RecordedSignalOrStartWire, RecordedSignalWire,
@@ -28,7 +29,7 @@ use crate::operations::wire::context::requests::{
     AwaitStepCall, CancelTaskCall, ChildCall, CommandCall, DatabaseStepCallWire, EmptyCall,
     InlineStepCallWire, PatchAppliesCall, PublishCall, ReadOtherRunCall, RecordFinishCall,
     ReplyCall, RequestEndCall, SendCall, SignalCall, SignalOrStartCall, SleepCall, StartCall,
-    StepStatementCall, StopStepsCall, TaskStepCall, WaitAllCall, WaitFirstCall,
+    StartStepsCall, StepStatementCall, StopStepsCall, TaskStepCall, WaitAllCall, WaitFirstCall,
 };
 use crate::operations::wire::context::scalars::{NoMembers, ReadArguments};
 use crate::operations::wire::context::wait_answers::{
@@ -36,6 +37,7 @@ use crate::operations::wire::context::wait_answers::{
     WaitAllAnswerWire, WaitFirstAnswerWire,
 };
 use crate::operations::wire::read::{ReadFailure, Reader, ShapeCause, ShapeRefused, ValueRefused};
+use crate::operations::wire::scalars::Items;
 use crate::operations::wire::shape::{WireField, WireShape, WireType, WireVariant};
 
 /// The member of the metadata that names the call.
@@ -194,6 +196,8 @@ context_calls! {
         |call, _| Ok(WireContextCall::Direct(ContextCall::RunStep(call.into())));
     "start_step" StartStep => TaskStepCall, answer HandleWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::StartStep(call.into())));
+    "start_steps" StartSteps => StartStepsCall, answer Items<HandleWire, BATCH_ITEM_MAXIMUM>,
+        |call, _| Ok(WireContextCall::Direct(ContextCall::StartSteps(call.into())));
     "await_step" AwaitStep => AwaitStepCall, answer StepOutcomeWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::AwaitStep(call.handle.into())));
     "run_inline_step" RunInlineStep => InlineStepCallWire, answer StepOutcomeWire,

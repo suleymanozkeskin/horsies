@@ -82,7 +82,7 @@ enum Other {
 }
 
 #[derive(Debug)]
-enum Outcome {
+pub(super) enum Outcome {
     Turn(Result<DurableTurnOutcome, BrokerError>),
     Command(Result<CommandAnswer, String>),
     Signal(Result<(), String>),
@@ -118,7 +118,11 @@ async fn turn(
     Ok(report.outcome)
 }
 
-async fn command(url: &str, begun: &BegunWakeUp, action: WorkflowRunCommandAction) -> Outcome {
+pub(super) async fn command(
+    url: &str,
+    begun: &BegunWakeUp,
+    action: WorkflowRunCommandAction,
+) -> Outcome {
     let request = WorkflowRunCommand {
         target: location(begun),
         command_id: mint_workflow_id().expect("a command id"),
@@ -201,7 +205,7 @@ impl Pair for PendingStepEndPair {
 }
 
 /// What is wrong with the end of a session; none when its path ran to its answer.
-fn failure_of(end: &SessionEnd<Outcome>) -> Option<String> {
+pub(super) fn failure_of(end: &SessionEnd<Outcome>) -> Option<String> {
     match end {
         SessionEnd::Returned(
             Outcome::Turn(Ok(_))
