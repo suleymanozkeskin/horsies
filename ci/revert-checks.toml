@@ -689,3 +689,63 @@ replace = '''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::embedded_baseline_files_match_core_baseline_directory --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-new-inline-step-reads-no-attempt-before"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "            StepAtCall::New => AttemptsBefore::NONE,"
+replace = "            StepAtCall::New => read_attempts_before_in(&mut tx, log, to_begin, deadline).await?,"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-inline-step-with-no-hook-reads-no-hook-fact"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        (StepAtCall::New, DeclaredEndHooks::NoHooks) => return Ok(None),"
+replace = '''        (StepAtCall::New, DeclaredEndHooks::NoHooks) => {
+            let step = BTreeSet::from([req.step_seq]);
+            read_step_hook_plan_in(tx, log, begun.steps_leaf, run, &step, deadline).await?
+        }'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-final-inline-failure-looks-its-error-code-up-once"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        let env = failure.envelope();"
+replace = '''        let err_id = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
+        let env = failure.envelope();'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-begin-reads-its-clock-with-its-locks"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        let db_now = locked.locked_at;"
+replace = "        let db_now = crate::workflow_engine::engine_clock::read_run_locked_clock_in(&mut tx, log, deadline).await?;"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-inline-lock-statement-reads-its-clock-after-its-locks"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                horsies.horsies_clock_timestamp() AS locked_at \'''
+replace = '''                statement_timestamp() AS locked_at \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::run_lock_tests::the_lock_statement_reads_its_clock_after_the_exclusive_lock_of_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wake-up-without-the-claim-waits-for-no-lock-of-its-run"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''            " AND wake_up_state = 2 AND wake_up_worker_id = $4 AND wake_up_generation = $5"
+'''
+replace = '''            ""
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::run_lock_tests::the_lock_statement_of_a_claimed_run_waits_for_no_lock_without_the_claim --exact'
+expect = "fail"
+timeout_minutes = 45
