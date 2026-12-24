@@ -274,7 +274,7 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
 ) -> None:
     monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
     monkeypatch.setattr(sys, 'orig_argv', [sys.executable, '-X', 'dev', '-W', 'default', '-m', 'pytest'])
-    launch = compile_mod._default_child_launch()
+    launch = compile_mod._default_child_launch(horsies.ChildPreload.LIBRARY)
     assert launch == {
         'command': {
             'program': sys.executable,
@@ -294,14 +294,31 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
     monkeypatch.delenv('HORSIES_APP_LOCATOR')
     # `horsies worker package.module:app` keeps the locator in its process: the child gets it on its command line too.
     with app_locator_of_the_worker_command('package.module:app'):
-        assert compile_mod._default_child_launch() == launch
+        assert compile_mod._default_child_launch(horsies.ChildPreload.LIBRARY) == launch
     # A command-text entry cannot be run again, so the child gets the locator program (`serve()` refuses this entry).
     monkeypatch.setattr(sys, 'orig_argv', [sys.executable, '-c', 'pass'])
-    assert compile_mod._default_child_launch() == {
+    assert compile_mod._default_child_launch(horsies.ChildPreload.LIBRARY) == {
         'command': {'program': sys.executable, 'args': ['-m', 'horsies.core.worker.child_main']},
         'preload': None,
         'log_level': 'INFO',
     }
+
+
+@pytest.mark.parametrize('child_preload', [horsies.ChildPreload.LIBRARY, horsies.ChildPreload.APP])
+def test_the_child_launch_names_what_the_preload_process_imports(
+    child_preload: horsies.ChildPreload, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
+    preload = compile_mod._default_child_launch(child_preload)['preload']
+    assert isinstance(preload, dict)
+    assert preload['imports'] == child_preload.value
+
+
+def test_the_child_launch_with_no_preload_has_no_preload_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
+    no_preload = compile_mod._default_child_launch(horsies.ChildPreload.NO_PRELOAD)
+    library = compile_mod._default_child_launch(horsies.ChildPreload.LIBRARY)
+    assert no_preload == {**library, 'preload': None}
 
 
 def _compiled_worker(worker: horsies.Worker, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:  # SAFETY: the compiled worker settings are a plain dict of settings of different types
@@ -319,7 +336,7 @@ def _compiled_worker(worker: horsies.Worker, monkeypatch: pytest.MonkeyPatch) ->
 
 def test_the_compiled_worker_holds_the_child_launch(monkeypatch: pytest.MonkeyPatch) -> None:
     compiled = _compiled_worker(_async_processes(), monkeypatch)
-    assert compiled['launch'] == compile_mod._default_child_launch()
+    assert compiled['launch'] == compile_mod._default_child_launch(horsies.ChildPreload.LIBRARY)
     assert compiled['launch']['command']['args'][-2:] == ['--app', 'package.module:app']
 
 
