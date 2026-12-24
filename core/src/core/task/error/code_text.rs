@@ -21,7 +21,7 @@ use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
 /// One list, read by the declared-code rule of
 /// [`super::DeclaredErrorCodes::parse`] and [`super::CustomCode::parse`]: the
 /// outcome kinds and the names and codes of the reasons of the model, sorted.
-pub const RESERVED_DECLARED_ERROR_CODES: [&str; 170] = [
+pub const RESERVED_DECLARED_ERROR_CODES: [&str; 172] = [
     "ALREADY_FIRED",
     "ALREADY_IN_TARGET_STATE",
     "APPLIED",
@@ -32,6 +32,7 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 170] = [
     "BATCH_SENT",
     "BATCH_SENT_ON_COMMIT",
     "BATCH_STARTED",
+    "BATCH_STARTED_ON_COMMIT",
     "BUILT_IN_FAILURE",
     "CALLER_TRANSACTION_FAILED",
     "CALL_NOT_COMMITTED",
@@ -172,6 +173,7 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 170] = [
     "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
     "SIXTH",
     "STARTED",
+    "STARTED_ON_COMMIT",
     "STARTED_WITH_SIGNAL",
     "START_BATCH_HELD",
     "START_HELD",

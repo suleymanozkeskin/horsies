@@ -308,6 +308,20 @@ class BatchSentOnCommit[R = AnyTaskRunRef]:
     def runs(self) -> tuple[R, ...]: ...
 
 @final
+class StartedOnCommit[R = AnyWorkflowRunRef]:
+    """The start is written in the caller transaction; the run exists if and only if that transaction commits."""
+    __match_args__ = ("run",)
+    @property
+    def run(self) -> R: ...
+
+@final
+class BatchStartedOnCommit[R = AnyWorkflowRunRef]:
+    """The batch is written in the caller transaction; the runs exist if and only if it commits."""
+    __match_args__ = ("runs",)
+    @property
+    def runs(self) -> tuple[R, ...]: ...
+
+@final
 class RerunOnCommit[R = AnyRunRef]:
     """The rerun is written in the caller transaction; the new run exists if and only if it commits."""
     __match_args__ = ("run",)
@@ -1260,7 +1274,7 @@ type TxSendBatchKeyedOutcome[R] = (
     | NotSent[DeployError[TxSendBatchKeyedDeploy]]
 )
 type TxStartOutcome[R] = (
-    StartHeld[R, DeferredStart[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]]
+    StartedOnCommit[R] | NotStarted[CallerTransactionFailed[TxStartCallerCause]]
     | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
 )
 type TxStartKeyedOutcome[R] = (
@@ -1268,7 +1282,7 @@ type TxStartKeyedOutcome[R] = (
     | NotStarted[InvalidCall[TxStartKeyedInvalid]] | NotStarted[DeployError[TxStartKeyedDeploy]]
 )
 type TxStartBatchOutcome[R] = (
-    StartBatchHeld[R, DeferredStartBatch[R]] | NotStarted[BatchItemRefused]
+    BatchStartedOnCommit[R] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]]
     | NotStarted[DeployError[TxStartBatchDeploy]]
 )
@@ -1711,7 +1725,8 @@ type AnyOutcome = (
     Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started
     | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled
     | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun
-    | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
+    | SentOnCommit | BatchSentOnCommit | StartedOnCommit | BatchStartedOnCommit | RerunOnCommit
+    | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
     | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied
     | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept
     | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired

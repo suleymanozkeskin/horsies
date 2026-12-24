@@ -154,9 +154,9 @@ async function insertInvoiceAndStart(tx: CallerTransaction<PoolClient>, invoice:
   if (email.kind !== "SENT_ON_COMMIT") {
     return replyFor(email.reason); // this transaction can only roll back now
   }
-  // A start in a caller transaction is held: horsies applies it after the commit. START_HELD carries its run id.
-  const started = await tx.afterCommit.start(invoiceLifecycle, invoice);
-  if (started.kind !== "START_HELD") {
+  // A start with no key is written in the transaction too. Its run exists if and only if the transaction commits.
+  const started = await tx.now.start(invoiceLifecycle, invoice);
+  if (started.kind !== "STARTED_ON_COMMIT") {
     return replyFor(started.reason); // this transaction can only roll back now
   }
   return { status: 201, body: { run_id: started.run.id.toText() } };

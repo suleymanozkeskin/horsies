@@ -130,17 +130,17 @@ export async function publishGivesNoOutcome(ctx: WorkflowContext, attempt: Attem
   return String(attempt.number);
 }
 
-export async function heldStartIsNotWrittenOnCommit(app: Horsies, connection: CallerConnection): Promise<string> {
+export async function writtenStartIsNotHeld(app: Horsies, connection: CallerConnection): Promise<string> {
   const outcome = await app.inTransaction(connection, async (tx): Promise<string> => {
-    const started = await tx.afterCommit.start(order, ORDER);
+    const started = await tx.now.start(order, ORDER);
     switch (started.kind) {
-      case "START_HELD":
-        return "held";
-      case "NOT_STARTED":
-        return "not started";
-      // @ts-expect-error NEG v10-9: a start in a caller transaction is held, so it is never `STARTED_ON_COMMIT`.
       case "STARTED_ON_COMMIT":
         return "written";
+      case "NOT_STARTED":
+        return "not started";
+      // @ts-expect-error NEG v10-9: an unkeyed start is written in the caller transaction, so it is never `START_HELD`.
+      case "START_HELD":
+        return "held";
       // @ts-expect-error NEG v10-10: `SENT_ON_COMMIT` is the outcome of a send, not of a start.
       case "SENT_ON_COMMIT":
         return "sent";
@@ -376,8 +376,10 @@ export async function transactionHasNoVerbOfItsOwn(app: Horsies, connection: Cal
   const done = await app.inTransaction(connection, async (tx) => {
     // @ts-expect-error NEG v10-42: the transaction has no verb; `tx.now` writes a send and `tx.afterCommit` holds a keyed send.
     void tx.send;
-    // @ts-expect-error NEG v10-43: a start is held, so it is not in `tx.now`.
-    void tx.now.start;
+    // @ts-expect-error NEG v10-43: a keyed start is held, so it is not in `tx.now`.
+    void tx.now.startKeyed;
+    // @ts-expect-error NEG v10-46: an unkeyed start is written on the horsies database, so it is not in `tx.afterCommit`.
+    void tx.afterCommit.start;
     // @ts-expect-error NEG v10-44: an unkeyed send is written on the horsies database, so it is not in `tx.afterCommit`.
     void tx.afterCommit.send;
   });

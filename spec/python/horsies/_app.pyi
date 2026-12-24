@@ -571,8 +571,9 @@ class KeyedStartItem[In]:
 @final
 class AsyncCallsNow:
     """`tx.now`: the calls that horsies writes in the caller transaction (`...OnCommit`). The run exists if and only if
-    the transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies
-    can write there; every other call is in `tx.after_commit`."""
+    the transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a
+    start, a batch of each, and a rerun. Every other call is in `tx.after_commit`. Nothing of the run executes at the
+    call: a worker takes it after the commit."""
     async def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -581,6 +582,24 @@ class AsyncCallsNow:
     async def send_batch[In, T, E](
         self, task: Task[In, T, E], items: Sequence[SendItem[In]]
     ) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    async def start[In, T, E](
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    async def start[In, T](
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> TxStartOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    async def start_batch[In, T, E](
+        self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]
+    ) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    async def start_batch[In, T](
+        self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
+    ) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def rerun[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str
@@ -608,16 +627,6 @@ class AsyncCallsAfterCommit:
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
     ) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]: ...
     @overload
-    async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
-    @overload
-    async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> TxStartOutcome[GraphRunRef[In, T]]: ...
-    @overload
     async def start_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -627,14 +636,6 @@ class AsyncCallsAfterCommit:
         self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxStartKeyedOutcome[GraphRunRef[In, T]]: ...
-    @overload
-    async def start_batch[In, T, E](
-        self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]
-    ) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
-    @overload
-    async def start_batch[In, T](
-        self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
-    ) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_batch_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]

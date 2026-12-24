@@ -46,8 +46,8 @@ from horsies import (
     SentOnCommit,
     SignalAwaitingReply,
     Signaled,
-    StartHeld,
     Started,
+    StartedOnCommit,
     StillOpen,
     TaskRunRef,
     WorkflowRunId,
@@ -175,10 +175,9 @@ async def create_invoice(conn: AsyncConnection, invoice: InvoiceInput) -> Reply:
         email = await tx.now.send(send_invoice_email, created_email(invoice))
         if not isinstance(email, SentOnCommit):
             return reply_for(email.reason)  # this transaction can only roll back now
-        # A start in a caller transaction is held: horsies applies it after the commit. `run` is the run it makes;
-        # `app.call_answer(started.call)` reads the answer of the apply.
-        started = await tx.after_commit.start(invoice_lifecycle, invoice)
-        if not isinstance(started, StartHeld):
+        # A start with no key is written in the transaction too. `run` exists if and only if the transaction commits.
+        started = await tx.now.start(invoice_lifecycle, invoice)
+        if not isinstance(started, StartedOnCommit):
             return reply_for(started.reason)  # this transaction can only roll back now
     return Reply(201, {"run_id": started.run.id.to_text()})
 

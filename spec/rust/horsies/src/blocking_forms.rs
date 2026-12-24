@@ -135,7 +135,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn now(&mut self) -> CallsNow<'_, C> {
         unimplemented!("API design crate")
     }
-    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    /// The calls that horsies applies after this transaction commits: every keyed call and every signal.
     pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
         unimplemented!("API design crate")
     }
@@ -153,6 +153,19 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        unimplemented!("API design crate")
+    }
+    pub fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartedOnCommit<S::Run>, TransactionStartReason> {
+        unimplemented!("API design crate")
+    }
+    /// 1 to 1,000 unkeyed starts.
+    pub fn start_batch<S: StartCall>(
+        &mut self,
+        calls: Vec<S>,
+    ) -> Result<BatchStartedOnCommit<S::Run>, TransactionBatchStartReason> {
         unimplemented!("API design crate")
     }
     pub fn rerun<R: RunRef>(
@@ -185,23 +198,11 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     > {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(
-        &mut self,
-        call: S,
-    ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        unimplemented!("API design crate")
-    }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
-        unimplemented!("API design crate")
-    }
-    pub fn start_batch<S: StartCall>(
-        &mut self,
-        calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
         unimplemented!("API design crate")
     }
     pub fn start_batch_keyed<S: StartCall>(

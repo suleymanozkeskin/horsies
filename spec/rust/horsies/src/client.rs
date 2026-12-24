@@ -15,16 +15,17 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, CallAnswer, CommandOutcome,
-    DeferredRerunKeyed, DeferredSendBatchKeyed, DeferredSendKeyed, DeferredStartBatchKeyed,
-    DeferredStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer, EndRequestOutcome, FeedReadOutcome,
-    FireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer,
-    OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer, PublishedWaitAnswer, RegisterOutcome,
-    Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld, RerunOnCommit, RerunOutcome,
-    RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
-    SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome,
-    Signaled, StartBatchHeld, StartHeld, StartOutcome, StateWaitAnswer, UnregisterOutcome,
-    VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, CallAnswer,
+    CommandOutcome, DeferredRerunKeyed, DeferredSendBatchKeyed, DeferredSendKeyed,
+    DeferredStartBatchKeyed, DeferredStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer,
+    EndRequestOutcome, FeedReadOutcome, FireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome,
+    KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer,
+    PublishedWaitAnswer, RegisterOutcome, Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld,
+    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld,
+    SendOutcome, SentOnCommit, SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld,
+    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
+    StartedOnCommit, StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError,
+    WorkerStopped,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -904,15 +905,16 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn now(&mut self) -> CallsNow<'_, C> {
         unimplemented!("API design crate")
     }
-    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    /// The calls that horsies applies after this transaction commits: every keyed call and every signal.
     pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
         unimplemented!("API design crate")
     }
 }
 
 /// `tx.now()`: the calls that horsies writes in the caller's transaction (`…OnCommit`). The run exists if and only if the
-/// transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
-/// write there; every other call is in `tx.after_commit()`.
+/// transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a start, a
+/// batch of each, and a rerun. Every other call is in `tx.after_commit()`. Nothing of the run executes at the call: a
+/// worker takes it after the commit.
 pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
     connection: &'t mut C,
 }
@@ -929,6 +931,19 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        unimplemented!("API design crate")
+    }
+    pub async fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartedOnCommit<S::Run>, TransactionStartReason> {
+        unimplemented!("API design crate")
+    }
+    /// 1 to 1,000 unkeyed starts.
+    pub async fn start_batch<S: StartCall>(
+        &mut self,
+        calls: Vec<S>,
+    ) -> Result<BatchStartedOnCommit<S::Run>, TransactionBatchStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn rerun<R: RunRef>(
@@ -968,23 +983,11 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     > {
         unimplemented!("API design crate")
     }
-    pub async fn start<S: StartCall>(
-        &mut self,
-        call: S,
-    ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        unimplemented!("API design crate")
-    }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
-        unimplemented!("API design crate")
-    }
-    pub async fn start_batch<S: StartCall>(
-        &mut self,
-        calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_batch_keyed<S: StartCall>(

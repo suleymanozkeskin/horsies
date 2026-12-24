@@ -184,6 +184,20 @@ params = ["R"]
 fields = { runs = "list of R, in input order" }
 meaning = "The batch is written in the caller transaction; the runs exist if and only if it commits."
 
+[outcome.StartedOnCommit]
+verb = "start (caller transaction)"
+fact = "held"
+params = ["R"]
+fields = { run = "R" }
+meaning = "The start is written in the caller transaction; the run exists if and only if that transaction commits."
+
+[outcome.BatchStartedOnCommit]
+verb = "start_batch (caller transaction)"
+fact = "held"
+params = ["R"]
+fields = { runs = "list of R, in input order" }
+meaning = "The batch is written in the caller transaction; the runs exist if and only if it commits."
+
 [outcome.RerunOnCommit]
 verb = "rerun (caller transaction)"
 fact = "held"
@@ -199,7 +213,7 @@ fields = { run = "R (pre-assigned)", call = "D: DeferredSend[R] or DeferredSendK
 meaning = "The send is held in the caller transaction; after the commit horsies applies it. app.call_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
 
 [outcome.StartHeld]
-verb = "start (caller transaction)"
+verb = "start_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
 fields = { run = "R (pre-assigned)", call = "D: DeferredStart[R] or DeferredStartKeyed[R]" }
@@ -213,7 +227,7 @@ fields = { runs = "list of R (pre-assigned)", call = "D: DeferredSendBatch[R] or
 meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.StartBatchHeld]
-verb = "start_batch (caller transaction)"
+verb = "start_batch_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
 fields = { runs = "list of R (pre-assigned)", call = "D: DeferredStartBatch[R] or DeferredStartBatchKeyed[R]" }
