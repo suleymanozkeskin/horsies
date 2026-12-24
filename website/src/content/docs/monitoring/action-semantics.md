@@ -22,7 +22,7 @@ A command changes the state of a run, a queue, a schedule or a worker. Each comm
 | Cancel a task run | `/api/tasks/{run}/cancel` | `scope`: `STOP_IF_RUNNING` or `ONLY_IF_NOT_RUNNING`. |
 | Pause a workflow run | `/api/workflows/{run}/commands/pause` | none |
 | Resume a workflow run | `/api/workflows/{run}/commands/resume` | none |
-| Cancel a workflow run | `/api/workflows/{run}/commands/cancel` | `running_steps`: `WAITING_OR_CLAIMED_ONLY` or `INCLUDE_RUNNING`. |
+| Cancel a workflow run | `/api/workflows/{run}/commands/cancel` | `running_steps`: `LET_RUNNING_STEPS_FINISH` or `STOP_RUNNING_STEPS`. |
 | Fail a workflow run | `/api/workflows/{run}/commands/fail` | `running_steps`, as for cancel. |
 | Unblock a quarantined run | `/api/workflows/{run}/commands/unblock` | `quarantine_id`: the quarantine that the run is in now. |
 | Move a durable function run to a version | `/api/workflows/{run}/commands/move_to_version` | `version`: the version number. |
@@ -50,50 +50,53 @@ A move to a version records no time, so its `at` is `null`. The next wake-up of 
 
 ## Refusals
 
-A refusal has one status and one closed code. Two causes never share a code.
+A refusal has one status and one closed code. A refusal of the call has the code that the clients use for it, for example `LOST_REPLY` or `RUN_ALREADY_ENDED`. The other codes are of the HTTP request, or they stand for a group of database causes.
 
 | Status | Code | Cause |
 |--------|------|-------|
 | 400 | `INVALID_INPUT` | The path, the query or the body is not valid. |
 | 403 | `NOT_AUTHORIZED` | Commands are off for this deployment, or your own guard refused. |
 | 403 | `INTENT_HEADER_MISSING` | The intent header is missing. |
-| 404 | `ROUTE_NOT_FOUND`, `OBJECT_NOT_FOUND`, `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION` | The route, the queue, the schedule or the worker, or the run does not exist. |
+| 404 | `ROUTE_NOT_FOUND` | No route has this path. |
+| 404 | `QUEUE_NOT_REGISTERED`, `SCHEDULE_NOT_REGISTERED`, `RUN_LIMIT_NOT_REGISTERED`, `WORKER_NOT_FOUND` | The queue, the schedule, the run limit or the worker does not exist. |
+| 404 | `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION` | The run does not exist, or retention deleted it. |
 | 404 | `RUN_NOT_FOUND_MAY_STILL_COMMIT` | The run is not there yet. The send that makes it may still commit. |
 | 409 | `RUN_ALREADY_ENDED` | The run ended before the command applied. |
 | 409 | `COMMAND_NOT_ALLOWED_IN_STATE` | The state of the run does not allow the command. |
+| 409 | `CANCEL_REFUSED_TASK_RUNNING` | The task runs, and the cancel had the scope `ONLY_IF_NOT_RUNNING`. |
 | 409 | `NOT_QUARANTINED`, `QUARANTINE_NOT_CURRENT` | An unblock of a run in no quarantine, or of a quarantine that is not the current one. |
 | 409 | `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` | The task run is a step. Command the workflow run. |
 | 409 | `COMMAND_ON_OWN_RUN` | A run commanded itself. |
-| 409 | `VERSION_MOVE_OF_GRAPH_RUN`, `VERSION_NOT_REGISTERED`, `VERSION_MOVE_CHANGES_RUN_LIMIT`, `VERSION_MOVE_DROPS_BUFFERED_SIGNAL` | A version move that is not allowed. |
+| 409 | `VERSION_MOVE_OF_GRAPH_RUN`, `WORKFLOW_VERSION_NOT_REGISTERED`, `WAKE_UP_ROUTE_NOT_REGISTERED`, `VERSION_MOVE_CHANGES_RUN_LIMIT`, `VERSION_MOVE_DROPS_BUFFERED_SIGNAL` | A version move that is not allowed. |
 | 409 | `SCHEDULE_WAS_REMOVED` | The schedule was removed. |
 | 409 | `COMMAND_ID_REUSED` | The `command_id` was used for another command. |
-| 409 | `WORKER_DECLARED_DEAD` | The worker was declared dead. |
-| 409 | `REQUEST_RECORD_LOST_TO_RETENTION` | The record of the `command_id` is deleted, so the first outcome cannot be known. |
+| 409 | `WORKER_ALREADY_DECLARED_DEAD` | The worker was declared dead. |
+| 409 | `OUTCOME_UNKNOWABLE` | The record of the `command_id` is deleted, so the first outcome cannot be known. |
 | 409 | `DATABASE_SCHEMA_OBJECT_MISSING`, `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The schema of the database does not fit this build. |
 | 500 | `READ_FAILED` | A failure of the database that stays. |
 | 500 | `UNEXPECTED_REFUSAL` | The command was refused for a cause that has no code here. A command with no `command_id` gets it when the clock of the web host is behind the command records that retention deleted. |
 | 413 | `REQUEST_BODY_TOO_LARGE` | The body is over 1 MiB. |
 | 503 | `DATABASE_UNAVAILABLE` | A transient database cause. The same request may succeed later. |
-| 503 | `RETENTION_LEAF_MISSING` | The storage for the time of the request does not exist yet. |
-| 503 | `OUTCOME_UNKNOWN` | The commit reply was lost. The command may have been applied. |
+| 503 | `ID_RANGE_NOT_OPEN` | The storage for the time of the request does not exist yet. |
+| 503 | `LOST_REPLY` | The commit reply was lost. The command may have been applied. |
 
-A refusal changes nothing, except `OUTCOME_UNKNOWN`, where completion is not known.
+A refusal changes nothing, except `LOST_REPLY`, where completion is not known.
 
 ## Repeat a Command
 
 - A `command_id` is a UUIDv7 that the caller may choose. Without one, the route mints one and returns it.
 - The same `command_id` with the same command answers `ALREADY_APPLIED`. It does not apply twice.
-- After `OUTCOME_UNKNOWN`, send the same command with the same `command_id`. The answer tells whether the first send applied.
-- The record of a `command_id` is kept for a bounded time. After retention deletes it, a repeat gives `REQUEST_RECORD_LOST_TO_RETENTION`.
+- After `LOST_REPLY`, send the same command with the same `command_id`. The answer tells whether the first send applied.
+- The record of a `command_id` is kept for a bounded time. After retention deletes it, a repeat gives `OUTCOME_UNKNOWABLE`.
 
 ## What Each Command Does
 
 | Command | Effect |
 |---------|--------|
-| Cancel a task run | `STOP_IF_RUNNING`: a running body is asked to stop, and the run ends cancelled when it stopped. `ONLY_IF_NOT_RUNNING`: a running run refuses the cancel with 409 `COMMAND_NOT_ALLOWED_IN_STATE`, and nothing is written. |
+| Cancel a task run | `STOP_IF_RUNNING`: a running body is asked to stop, and the run ends cancelled when it stopped. `ONLY_IF_NOT_RUNNING`: a running run refuses the cancel with 409 `CANCEL_REFUSED_TASK_RUNNING`, and nothing is written. |
 | Pause a workflow run | Nothing new starts. Running work finishes. |
 | Resume a workflow run | Ends a pause. On a run quarantined while paused, the quarantine stays: use Unblock. |
-| Cancel a workflow run | Ends the run as cancelled. `running_steps` decides how open task steps end: `INCLUDE_RUNNING` stops running steps too, `WAITING_OR_CLAIMED_ONLY` stops only the steps that wait or are claimed. |
+| Cancel a workflow run | Ends the run as cancelled. `running_steps` decides how open task steps end: `STOP_RUNNING_STEPS` stops running steps too, `LET_RUNNING_STEPS_FINISH` stops only the steps that wait or are claimed. |
 | Fail a workflow run | Ends the run as failed, with the same `running_steps` choice. |
 | Unblock | Lifts one quarantine after its cause is fixed. |
 | Move to a version | The next wake-up of the durable function run replays on that version. |

@@ -88,7 +88,7 @@ describe('the button of a command', () => {
   });
 
   it.each([
-    ['the commit reply is lost', refused(503, 'OUTCOME_UNKNOWN', 'the reply was lost')],
+    ['the commit reply is lost', refused(503, 'LOST_REPLY', 'the reply was lost')],
     ['no answer comes back', () => Promise.reject(new TypeError('failed'))],
   ])('repeats the same command when %s', async (_name, lost) => {
     const server = stubAnswers(lost, answered('ALREADY_APPLIED'));

@@ -5,14 +5,15 @@ use serde::Serialize;
 use crate::broker::ops::worker_load::LoadWindow;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
-    AttemptEndedBy, ChildProcessExitKind, EndingTaskPolicy, GraphBuildStage, LimitPlace,
-    PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode, WakeUpEndCode, WakeUpQueueState,
+    AttemptEndedBy, ChildProcessExitKind, GraphBuildStage, LimitPlace, PauseReason,
+    QuarantineReason, RunEndKind, TaskRunStateCode, WakeUpEndCode, WakeUpQueueState,
     WorkflowCommand, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::{ExecutionMode, TaskRunOrigin};
 use crate::feed::packed::FeedEventKind;
 use crate::web::app::ActionsDisabledReason;
+use crate::web::commands::RunningSteps;
 use crate::web::feed_stream::kind_text;
 use crate::web::run_parts::delivery_text;
 use crate::web::schema::SchemaState;
@@ -175,11 +176,7 @@ fn run_lists() -> Vec<CodeList> {
             "GraphBuildStage",
             &GraphBuildStage::ALL,
         ),
-        CodeList::serialized(
-            "ENDING_TASK_POLICIES",
-            "EndingTaskPolicy",
-            &EndingTaskPolicy::ALL,
-        ),
+        CodeList::serialized("RUNNING_STEPS", "RunningSteps", &RunningSteps::ALL),
     ]
 }
 

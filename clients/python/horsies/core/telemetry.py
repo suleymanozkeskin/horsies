@@ -186,7 +186,7 @@ def _result_label(outcome: _CountedSend | _CountedStart) -> str:
         case KeyConflict():
             return 'KEY_CONFLICT'
         case MaybeSent() | MaybeStarted() | MaybeBatchSent() | MaybeBatchStarted():
-            return 'OUTCOME_UNKNOWN'
+            return 'LOST_REPLY'
         case NotSent(reason=reason) | NotStarted(reason=reason):
             return _reason_label(reason)
         case _:

@@ -139,7 +139,7 @@ fn a_leaf_that_does_not_exist_yet_has_its_own_503_code() {
     );
 
     assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(error.code(), ApiCode::RetentionLeafMissing);
+    assert_eq!(error.code(), ApiCode::IdRangeNotOpen);
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn a_lost_reply_answers_503_outcome_unknown_and_tells_to_repeat_with_the_command
     let error = api_error_of_kind(&RefusalKind::OutcomeUnknownCallAgain, "the reply was lost");
 
     assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(error.code(), ApiCode::OutcomeUnknown);
+    assert_eq!(error.code(), ApiCode::LostReply);
     assert!(error.detail().contains("command_id"), "{}", error.detail());
 }
 
