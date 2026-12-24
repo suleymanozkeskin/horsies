@@ -27,6 +27,46 @@ pub(crate) const SEND_ONE_UNKEYED: RoundTrips = 1;
 /// A send of one keyed item whose key is new: the same one statement. 0.8.2 needs 1.
 pub(crate) const SEND_ONE_KEYED: RoundTrips = 1;
 
+/// What one send of an app writes to a table: rows, and entries in the indexes of the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) table: &'static str,
+    pub(crate) rows: i64,
+    pub(crate) index_entries: i64,
+}
+
+/// What one plain send writes, with a route priority that exists already. Each write has a
+/// promise: the run row is the lasting record; the queue entry is found by the claim order
+/// and by its run; the feed event tells the change in commit order; the notice wakes a
+/// worker. A new row or index entry here needs a promise too.
+pub(crate) const ONE_SEND_WRITES: [Written; 5] = [
+    Written {
+        table: "horsies_task_runs",
+        rows: 1,
+        index_entries: 1,
+    },
+    Written {
+        table: "horsies_attempt_queue",
+        rows: 1,
+        index_entries: 2,
+    },
+    Written {
+        table: "horsies_feed_pending",
+        rows: 1,
+        index_entries: 0,
+    },
+    Written {
+        table: "horsies_notice_outbox",
+        rows: 1,
+        index_entries: 1,
+    },
+    Written {
+        table: "horsies_route_priorities",
+        rows: 0,
+        index_entries: 0,
+    },
+];
+
 /// A send of one unkeyed item by the transaction, which answers every send that the
 /// one statement does not write: `BEGIN`; the clock and the settings; the
 /// period ranges of the item; their admission; the task registration; the
