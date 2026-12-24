@@ -1381,7 +1381,8 @@ async fn claim_wake_ups_of(
             return WakeUpTurnEnd::NOT_RUN;
         }
     };
-    drain_after_settled_claims(serving, turn.settled_without_dispatch);
+    // a begin that gave its entry back owes notices too: its route, and its permit
+    drain_after_settled_claims(serving, turn.reconciled_without_dispatch);
     let left = turn.left;
     let begun = turn
         .ready_to_dispatch
