@@ -1,10 +1,10 @@
-//! The run-time schema check of an app: the interval, the latch, and the
-//! failed read that latches nothing.
+//! The run-time schema check of an app: the interval, the latch, the failed
+//! read that latches nothing, and the read that got no connection.
 
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::broker::pools::core_pool_for_test_url;
+use crate::broker::pools::{core_pool_for_test_url, core_pool_of_one_for_test_url};
 use crate::test_support::TestDatabase;
 
 const OWN: i64 = 1;
@@ -49,9 +49,11 @@ fn a_definitive_read_with_a_minimum_above_the_build_latches_for_every_later_call
     let ReadDue::Due { previous } = watch.take_read_due(start + SCHEMA_CHECK_INTERVAL) else {
         panic!("a read is due");
     };
-    let stop = watch
-        .settle(previous, ReadOutcome::Read(read(2, 2)))
-        .expect_err("the minimum 2 is above the build 1");
+    let Err(SchemaCheckRefused::Stopped(stop)) =
+        watch.settle(previous, ReadOutcome::Read(read(2, 2)))
+    else {
+        panic!("the minimum 2 is above the build 1");
+    };
     assert_eq!(stop.minimum_compatible, 2);
     assert_eq!(stop.newest_version, 2);
     assert_eq!(stop.own_version, OWN);
@@ -119,7 +121,9 @@ async fn the_read_inside_the_interval_does_not_touch_the_database() {
     let after = watch
         .check(&pool, StatementLog::Off, start + SCHEMA_CHECK_INTERVAL)
         .await;
-    let stop = after.expect_err("the read after the interval sees the breaking version");
+    let Err(SchemaCheckRefused::Stopped(stop)) = after else {
+        panic!("the read after the interval sees the breaking version: {after:?}");
+    };
     assert_eq!(stop.minimum_compatible, 2);
     pool.close();
     database.drop().await;
@@ -183,6 +187,39 @@ async fn a_failed_read_does_not_latch() {
         watch.take_read_due(start + SCHEMA_CHECK_INTERVAL),
         ReadDue::Due { previous: start },
         "nothing latched, and the failed read is read again"
+    );
+    pool.close();
+    database.drop().await;
+}
+
+/// A read that waits the whole checkout wait and gets no connection ends its
+/// call. It latches nothing: with a free connection the next call reads the
+/// chain and goes on.
+#[tokio::test]
+async fn a_read_that_got_no_connection_ends_the_call_and_is_read_again() {
+    let database = TestDatabase::create().await;
+    let wait = Duration::from_secs(1);
+    let pool = core_pool_of_one_for_test_url(database.url(), 1);
+    let held = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("the one connection of the pool");
+    let start = Instant::now();
+    let watch = SchemaWatch::admitted_at(OWN, start);
+    let due = start + SCHEMA_CHECK_INTERVAL;
+
+    let refused = watch.check(&pool, StatementLog::Off, due).await;
+
+    let Err(SchemaCheckRefused::NoConnection { waited }) = refused else {
+        panic!("the read got no connection: {refused:?}");
+    };
+    assert!(waited >= wait, "the read waited {waited:?} of {wait:?}");
+    drop(held);
+    assert_eq!(watch.check(&pool, StatementLog::Off, due).await, Ok(()));
+    assert_eq!(
+        watch.take_read_due(due),
+        ReadDue::NotDue,
+        "the second call read the chain"
     );
     pool.close();
     database.drop().await;

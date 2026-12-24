@@ -237,6 +237,39 @@ probe_operation!(ProbeStartBatch, CallName::StartBatch);
 probe_operation!(ProbeSignalOrStart, CallName::SignalOrStart);
 probe_operation!(ProbeRerun, CallName::Rerun);
 
+/// A call that takes a connection of the pool for a statement, as every call of
+/// an app does.
+#[derive(Clone)]
+struct ProbeStatement;
+
+impl sealed::Sealed for ProbeStatement {}
+
+impl CoreOperation for ProbeStatement {
+    const CALL: CallName = CallName::Wait;
+    const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
+    type Answer = ();
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ()> {
+        Box::pin(async move {
+            let pools = on.open_pools().expect("the pools of the client are open");
+            let _connection = pools
+                .main()
+                .checkout(crate::db::CheckoutClass::Batch)
+                .await
+                .expect("the schema check of the call met the full pool first");
+            Ok(())
+        })
+    }
+}
+
 macro_rules! probe_caller_operation {
     ($name:ident, $call:expr) => {
         /// A call in the caller's transaction that answers nothing.
@@ -737,6 +770,103 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
         .await
         .expect_err("the refusal is latched");
     assert_eq!(again.code(), RefusalCode::DatabaseSchemaNewerThanClient);
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+/// The `acquire_timeout` of the tests with a pool that has no free connection.
+const SHORT_ACQUIRE_TIMEOUT_SECONDS: u32 = 1;
+const SHORT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(SHORT_ACQUIRE_TIMEOUT_SECONDS as u64);
+
+/// A connected client with a pool of one connection and
+/// [`SHORT_ACQUIRE_TIMEOUT`], whose calls get one try and whose schema check is
+/// due.
+async fn client_of_one_connection_with_a_due_check(url: &str) -> ClientCore {
+    let mut config = small_config(url);
+    config.pool_size = 1;
+    config.pool_timeout =
+        crate::manifest::WholeMicroseconds::from_secs(SHORT_ACQUIRE_TIMEOUT_SECONDS);
+    let client = ClientCore::create(checked_giving_up_after(
+        config,
+        SendsAndStarts::Allowed,
+        CheckedWorker::NoWorker,
+        empty_definitions(),
+        crate::client::GiveUpAfter::new(Duration::ZERO).expect("one try"),
+    ));
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("the client connects");
+    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    client
+}
+
+/// The one connection of the pool of `client`.
+async fn only_connection_of(client: &ClientCore) -> crate::db::PooledConnection {
+    connected_of(client)
+        .open_pools()
+        .expect("the pools of the client are open")
+        .main()
+        .checkout(crate::db::CheckoutClass::Batch)
+        .await
+        .expect("the one connection of the pool")
+}
+
+/// A call whose schema read is due waits for a connection one time, as
+/// `acquire_timeout` says, and not one time more for its own statement. With a
+/// free connection the next call goes on.
+#[tokio::test]
+async fn a_call_with_a_due_schema_read_waits_one_time_for_a_connection() {
+    let database = TestDatabase::create().await;
+    let client = client_of_one_connection_with_a_due_check(database.url()).await;
+    let held = only_connection_of(&client).await;
+
+    let begun = Instant::now();
+    let refused = client
+        .run(ProbeStatement, CallForm::Async)
+        .await
+        .expect_err("no connection is free");
+    let waited = begun.elapsed();
+
+    assert_eq!(refused.code(), RefusalCode::DatabasePoolWaitTimedOut);
+    assert!(
+        waited >= SHORT_ACQUIRE_TIMEOUT && waited < SHORT_ACQUIRE_TIMEOUT * 2,
+        "the call waited {waited:?} with an acquire_timeout of {SHORT_ACQUIRE_TIMEOUT:?}"
+    );
+    drop(held);
+    let answer = client.run(ProbeStatement, CallForm::Async).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+/// A call that answers on a database that was never installed asks for the
+/// connect before its own steps. That question waits for no connection, so this
+/// call waits one time too.
+#[tokio::test]
+async fn a_replay_test_with_a_due_schema_read_waits_one_time_for_a_connection() {
+    let database = TestDatabase::create().await;
+    let client = client_of_one_connection_with_a_due_check(database.url()).await;
+    let held = only_connection_of(&client).await;
+    let operation = crate::operations::ops::replay_test::ReplayTest::new(
+        Arc::new(app_code()),
+        Arc::new(empty_definitions()),
+        10,
+    );
+
+    let begun = Instant::now();
+    let refused = client
+        .run(operation, CallForm::Async)
+        .await
+        .expect_err("no connection is free");
+    let waited = begun.elapsed();
+
+    assert_eq!(refused.code(), RefusalCode::DatabasePoolWaitTimedOut);
+    assert!(
+        waited < SHORT_ACQUIRE_TIMEOUT * 2,
+        "the call waited {waited:?} with an acquire_timeout of {SHORT_ACQUIRE_TIMEOUT:?}"
+    );
+    drop(held);
     let _closed = client.close().await;
     database.drop().await;
 }
