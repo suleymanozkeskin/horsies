@@ -244,7 +244,7 @@ async def test_a_graph_node_span_is_in_the_trace_of_the_start_of_its_graph(db_ur
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_a_carrier_over_the_bound_is_refused_as_an_invalid_call(db_url: str) -> None:
+async def test_a_send_with_a_carrier_over_the_bound_goes_on_with_no_trace_and_the_worker_runs_it(db_url: str) -> None:
     from opentelemetry.context.context import Context
     from opentelemetry.propagate import get_global_textmap, set_global_textmap
     from opentelemetry.propagators.textmap import (
@@ -281,12 +281,16 @@ async def test_a_carrier_over_the_bound_is_refused_as_an_invalid_call(db_url: st
                 await _wait_for_live_worker(app)
                 with _tracer().start_as_current_span('test-send'):
                     sent = await app.send(apps.async_value, 7)
+                assert isinstance(sent, horsies.Sent), sent
+                ended = await _end(app, sent.run)
+                state = await app.state(sent.run)
     finally:
         server.shutdown()
         set_global_textmap(original)
-    assert isinstance(sent, horsies.NotSent), sent
-    assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
-    assert sent.reason.code is horsies.InvalidCallCode.TEXT_SIZE_OUT_OF_RANGE, sent.reason
+    assert isinstance(ended, horsies.Completed), ended
+    assert ended.value == 7
+    assert isinstance(state, horsies.Found), state
+    assert state.value.trace_id is None
 
 
 @pytest.mark.e2e
