@@ -36,7 +36,7 @@ use crate::broker::claims::{is_undefined_table, load_retention_classes_on, reten
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
-    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    query_leaf_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -7394,7 +7394,7 @@ pub(super) async fn load_durable_run_row_in(
          FROM horsies.{run_leaf} r \
          WHERE id = $1 AND retention_class_id = $2{suffix}"
     );
-    let rows = match query_unnamed_in(
+    let rows = match query_leaf_in(
         tx,
         log,
         LOAD_DURABLE_RUN_ROW,
@@ -7797,7 +7797,7 @@ async fn load_active_segment_outcomes_in(
            AND o.step_seq > $3 \
          ORDER BY o.step_seq ASC"
     );
-    let rows = match query_unnamed_in(
+    let rows = match query_leaf_in(
         tx,
         log,
         "durable_load_active_segment_outcomes",
