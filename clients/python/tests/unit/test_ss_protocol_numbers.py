@@ -15,6 +15,7 @@ def test_the_run_lease_exit_code_is_83_and_every_exit_code_of_a_child_is_a_diffe
         'core_stopped': numbers.core_stopped_exit_code,
         'parent_gone': numbers.parent_gone_exit_code,
         'protocol_mismatch': numbers.protocol_mismatch_exit_code,
+        'reparent_failed': numbers.reparent_failed_exit_code,
         'run_lease_ended': numbers.run_lease_ended_exit_code,
     }
     assert numbers.run_lease_ended_exit_code == 83
