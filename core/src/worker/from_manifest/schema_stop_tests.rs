@@ -22,6 +22,7 @@ use super::*;
 use crate::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker::executor::supervisor::ChildCommand;
 
 /// The manifest of a worker that beats at the shortest interval: only a beat
 /// reads the schema chain of a serving worker.
