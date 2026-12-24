@@ -130,7 +130,7 @@ pub fn format_default_line(subject: &str, option: &str, value: &str) -> String {
 /// The text of the line of a worker: the death span, then the time from the
 /// last beat to the recovery of its running work (the death span and the settle
 /// span), each with the times that it is the sum of. Pure.
-pub fn format_lost_worker_line(timing: &WorkerLivenessTiming) -> String {
+pub(crate) fn format_lost_worker_line(timing: &WorkerLivenessTiming) -> String {
     let beat = duration_text(timing.beat_interval);
     let kill = duration_text(timing.child_kill_wait);
     format!(

@@ -302,7 +302,7 @@ def test_the_check_command_prints_one_line_for_each_default_and_exits_0(
 def _worker(*, short: bool) -> horsies.Worker:
     second = timedelta(seconds=1)
     shared = horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * second)
-    policy = horsies.WorkflowPolicy()
+    policy = horsies.WorkflowPolicy(wake_up_crash_limit=5)
     if not short:
         return horsies.Worker('lost_worker_line', shared_async=shared, workflows=policy)
     return horsies.Worker(
