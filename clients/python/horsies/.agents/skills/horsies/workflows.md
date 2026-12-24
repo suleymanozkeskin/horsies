@@ -134,7 +134,7 @@ async def order_flow(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult
         case NotCompleted() as failure:
             return failure
     match await ctx.wait(Approval.arrival(), until=timedelta(hours=4)):
-        case First(SignalReceived(payload=Approval(by=approver)) as received):
+        case SignalReceived(payload=Approval(by=approver)) as received:
             await ctx.reply(received, f'approved by {approver}')
         case TimeReached():
             return Err(Rejected(why='no approval in 4 hours'))
