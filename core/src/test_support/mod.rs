@@ -30,8 +30,9 @@ pub(crate) mod telemetry;
 pub(crate) use database::{
     close_sessions_of, connect, copy_database, database_name_prefix, database_of_this_test,
     drop_database_now, is_generated_name, is_valid_prefix, new_test_database_name, proxied_url,
-    resolve_server_url, server_url, set_death_spans, set_settle_spans, with_database, TestDatabase,
-    DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
+    resolve_server_url, server_url, set_death_spans, set_settle_spans, with_database,
+    PreparedDatabase, TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX,
+    SERVER_URL_VARIABLE,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 
@@ -40,6 +41,11 @@ pub(crate) use log_capture::{CapturedEvent, LogCapture};
 /// have two digits. dash, the `/bin/sh` of Debian and Ubuntu, takes one
 /// digit only in a redirection ("Bad fd number"); bash takes any.
 pub(crate) const SCRIPT_SHELL: &str = "/bin/bash";
+
+/// The registered workers of a copied fixture database started now: their rows
+/// are as old as the prepared database.
+pub(crate) const WORKERS_START_NOW_SQL: &str = "UPDATE horsies.horsies_workers \
+     SET booted_at = horsies.horsies_now(), alive_at = horsies.horsies_now()";
 
 /// The app key horizon of the tests' app configs: one day.
 pub(crate) const TEST_KEY_HORIZON: crate::KeyHorizon = match crate::KeyHorizon::from_days(1) {
