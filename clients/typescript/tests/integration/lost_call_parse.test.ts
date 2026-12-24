@@ -28,6 +28,10 @@ import { assertDone } from "../support/outcomes.ts";
 const QUEUE = Queue("lost_parse_q", { priority: 50 });
 const Boom = defineError("LOST_PARSE_BOOM");
 
+/** The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
+ * loses every reply commits at its first try, and ends when the bound passes. */
+const SHORT_GIVE_UP = Duration.milliseconds(300);
+
 const echo = defineTask({
   name: "lost_parse_echo",
   input: h.object({ text: h.string() }),
@@ -95,9 +99,16 @@ const DEFINITIONS = Definitions({
   workflows: [flowBody, otherFlowBody],
 });
 
-async function withApp(label: string, body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>): Promise<void> {
+/** The settings of a test runtime that a test chooses. With no `giveUpAfter` the default bound applies. */
+type RuntimeSettings = { readonly giveUpAfter?: Duration };
+
+async function withApp(
+  label: string,
+  body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>,
+  settings: RuntimeSettings = { giveUpAfter: SHORT_GIVE_UP },
+): Promise<void> {
   await withTempDatabase(label, async (url) => {
-    const created = await TestRuntime.create(DEFINITIONS, { url });
+    const created = await TestRuntime.create(DEFINITIONS, { url, ...settings });
 
     assert.equal(created.kind, "OK");
 
@@ -369,10 +380,11 @@ describe("a lost call read back from its text", () => {
       }),
       /HorsiesDefect.*crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply/u,
     );
+    // The repair of a reply that is lost once needs time inside the bound, so this runtime has the default bound.
     await withApp("fault_met", async (app, rt) => {
       rt.loseNextReply("SEND");
       assert.equal((await app.send(echo, { text: "a" })).kind, "SENT");
-    });
+    }, {});
   });
 
   test("a text of an older format version is malformed, of a newer one is from a newer format", async () => {

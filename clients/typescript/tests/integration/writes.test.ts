@@ -29,6 +29,10 @@ import { assertDone } from "../support/outcomes.ts";
 const QUEUE = Queue("writes_q", { priority: 50 });
 const ONE_AT_A_TIME = RunLimit("writes_one", { initialMaxOpen: 1, whenFull: "REFUSE" });
 
+/** The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
+ * loses every reply commits at its first try, and ends when the bound passes. */
+const SHORT_GIVE_UP = Duration.milliseconds(300);
+
 const echo = defineTask({
   name: "writes_echo",
   input: h.object({ text: h.string() }),
@@ -83,9 +87,16 @@ const flowBody = implement(flow, async (_ctx, input) => ok({ id: input.id }));
 
 const DEFINITIONS = Definitions({ tasks: [echoBody, limitedBody, failingBody], workflows: [flowBody] });
 
-async function withApp(label: string, body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>): Promise<void> {
+/** The settings of a test runtime that a test chooses. With no `giveUpAfter` the default bound applies. */
+type RuntimeSettings = { readonly giveUpAfter?: Duration };
+
+async function withApp(
+  label: string,
+  body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>,
+  settings: RuntimeSettings = {},
+): Promise<void> {
   await withTempDatabase(label, async (url) => {
-    const created = await TestRuntime.create(DEFINITIONS, { url });
+    const created = await TestRuntime.create(DEFINITIONS, { url, ...settings });
 
     assert.equal(created.kind, "OK");
     assert.equal(created.kind, "OK");
@@ -176,7 +187,7 @@ describe("lost reply and repeat", () => {
         assert.equal(lost.reason.retry, "ONLY_AS_REPEAT");
         assert.match(lost.run.id.toText(), /^tr_/);
       }
-    });
+    }, { giveUpAfter: SHORT_GIVE_UP });
   });
 
   test("a reply lost once is repaired inside the call: SENT with its run (the Maybe form needs loseReplyUntilGiveUp)", async () => {

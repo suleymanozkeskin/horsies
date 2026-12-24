@@ -30,6 +30,10 @@ const QUEUE = Queue("repeat_parsed_q", { priority: 50 });
 const Refused = defineError("REPEAT_PARSED_REFUSED", h.object({ at: h.instant() }));
 const NOON = Instant.fromDate(new Date("2026-12-22T12:00:00Z"));
 
+/** The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
+ * loses every reply commits at its first try, and ends when the bound passes. */
+const SHORT_GIVE_UP = Duration.milliseconds(300);
+
 const echo = defineTask({
   name: "repeat_parsed_echo",
   input: h.object({ at: h.instant(), refuse: h.bool() }),
@@ -80,7 +84,7 @@ const DEFINITIONS = Definitions({
 
 async function withRuntime(body: (rt: TestRuntime) => Promise<void>): Promise<void> {
   await withTempDatabase("repeat_parsed", async (url) => {
-    const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url }));
+    const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url, giveUpAfter: SHORT_GIVE_UP }));
 
     try {
       await body(rt);
