@@ -603,6 +603,10 @@ export interface CtxStepStatementAnsRefusedRefusalTransactionControl {
   readonly word: string;
 }
 
+export interface CtxStepStatementAnsRefusedRefusalTransactionAborted {
+  readonly kind: "transaction_aborted";
+}
+
 export interface CtxStepStatementAnsRefusedRefusalAnswerTooLarge {
   readonly kind: "answer_too_large";
   readonly rows: number;
@@ -617,6 +621,7 @@ export interface CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported {
 export type CtxStepStatementAnsRefusedRefusal =
   | CtxStepStatementAnsRefusedRefusalNoOpenStep
   | CtxStepStatementAnsRefusedRefusalTransactionControl
+  | CtxStepStatementAnsRefusedRefusalTransactionAborted
   | CtxStepStatementAnsRefusedRefusalAnswerTooLarge
   | CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported;
 
@@ -6770,6 +6775,12 @@ function decCtxStepStatementAnsRefusedRefusalTransactionControl(raw: WireJson | 
   };
 }
 
+function decCtxStepStatementAnsRefusedRefusalTransactionAborted(raw: WireJson | undefined, dec: WireDecoder): CtxStepStatementAnsRefusedRefusalTransactionAborted {
+  dec.expectObject(raw, "CtxStepStatementAnsRefusedRefusalTransactionAborted");
+
+  return { kind: "transaction_aborted" };
+}
+
 function decCtxStepStatementAnsRefusedRefusalAnswerTooLarge(raw: WireJson | undefined, dec: WireDecoder): CtxStepStatementAnsRefusedRefusalAnswerTooLarge {
   const obj = dec.expectObject(raw, "CtxStepStatementAnsRefusedRefusalAnswerTooLarge");
 
@@ -6819,6 +6830,8 @@ function decCtxStepStatementAnsRefusedRefusal(raw: WireJson | undefined, dec: Wi
       return decCtxStepStatementAnsRefusedRefusalNoOpenStep(obj, dec);
     case "transaction_control":
       return decCtxStepStatementAnsRefusedRefusalTransactionControl(obj, dec);
+    case "transaction_aborted":
+      return decCtxStepStatementAnsRefusedRefusalTransactionAborted(obj, dec);
     case "answer_too_large":
       return decCtxStepStatementAnsRefusedRefusalAnswerTooLarge(obj, dec);
     case "column_type_not_supported":

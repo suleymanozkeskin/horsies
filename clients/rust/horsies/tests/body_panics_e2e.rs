@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use horsies::{
     AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, DatabaseStepSpec,
-    DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect,
-    NoError, Retry, RunStop, StepEndReason, StepError, Task, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
+    DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec,
+    Execution, HorsiesDefect, NoError, Retry, RunStop, StepEndReason, StepError, Task, TaskSpec,
+    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -220,7 +220,7 @@ impl DatabaseStepTask for BadAsyncStep {
     async fn run(
         _tx: &mut horsies::CallerTransaction<'_>,
         input: String,
-    ) -> Result<String, NoError> {
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         panic!("{input} raises on purpose");
     }
 }
@@ -284,7 +284,10 @@ impl BlockingDatabaseStepTask for BadBlockingStep {
         BlockingDatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
     }
 
-    fn run(_tx: &mut blocking::CallerTransaction<'_>, input: String) -> Result<String, NoError> {
+    fn run(
+        _tx: &mut blocking::CallerTransaction<'_>,
+        input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         panic!("{input} raises on purpose");
     }
 }
@@ -405,7 +408,7 @@ impl DatabaseStepTask for FragileStep {
     fn run(
         _tx: &mut horsies::CallerTransaction<'_>,
         input: FragileInput,
-    ) -> impl Future<Output = Result<FragileOutput, NoError>> + Send {
+    ) -> impl Future<Output = Result<FragileOutput, DatabaseStepStop<NoError>>> + Send {
         std::future::ready(Ok(fragile_output_of(&input)))
     }
 }
@@ -425,7 +428,7 @@ impl BlockingDatabaseStepTask for BlockingFragileStep {
     fn run(
         _tx: &mut blocking::CallerTransaction<'_>,
         input: FragileInput,
-    ) -> Result<FragileOutput, NoError> {
+    ) -> Result<FragileOutput, DatabaseStepStop<NoError>> {
         Ok(fragile_output_of(&input))
     }
 }
