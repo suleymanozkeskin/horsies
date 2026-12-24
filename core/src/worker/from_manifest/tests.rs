@@ -81,6 +81,7 @@ pub(super) fn one_isolated_child() -> Value {
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
         "drain_timeout_micros": 5_000_000,
+        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
 }
@@ -108,6 +109,7 @@ pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
             "program": command.program.to_string_lossy(),
             "args": command.args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
         },
+        "preload": {"kind": "NO_PRELOAD_PROGRAM"},
         "program": {"kind": "HOST"},
         "log_level": "INFO",
         "start_hook": {"kind": "NO_START_HOOK"}

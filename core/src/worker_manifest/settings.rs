@@ -40,8 +40,8 @@ use super::{
     ClusterWideCap, CustomQueueManifest, DatabaseStepConnections, DefaultExecutor,
     DrainTimeoutMicros, EventHandlers, Isolated, IsolatedCount, IsolatedPoolManifest,
     IsolatedRecycleManifest, LimitBytes, LimitTasks, MaxDrainTimeMicros, MemoryLimit,
-    MetricsEndpoint, Microseconds, ParentPoolManifest, PoolMaxSize, QueueConcurrency,
-    QueueConcurrencyLimit, QueuePriority, Queues, SharedAsync, SharedAsyncCount,
+    MetricsEndpoint, Microseconds, ParentPoolManifest, PoolMaxSize, Preload, PreloadLaunch,
+    QueueConcurrency, QueueConcurrencyLimit, QueuePriority, Queues, SharedAsync, SharedAsyncCount,
     SharedAsyncSeatCount, SharedPoolManifest, SharedRecycleManifest, SharedThread,
     SharedThreadCount, SharedThreadSeatCount, TaskLimit, WorkerClaimManifest,
     WorkerDatabaseManifest, WorkerEndedSpans, WorkerManifest, WorkerManifestVersion,
@@ -50,9 +50,9 @@ use super::{
 use crate::broker::registries::{ClusterSettingsDeclaration, QueueDeclaration, MAX_PRIORITY};
 use crate::client::worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, DatabaseStepConnectionsSetting,
-    IsolatedProcessesSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
-    SchedulerSettings, SharedProcessSettings, SharedProcessesSettings, WorkerSettings,
-    WorkflowPolicySettings,
+    IsolatedProcessesSettings, PreloadImports, PreloadSettings, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, SchedulerSettings, SharedProcessSettings,
+    SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
     DatabaseSettings, MetricsPort, OtlpEndpoint, SessionConnection, TelemetrySettings,
@@ -116,6 +116,7 @@ pub(crate) enum WorkerSettingField {
         field: QueueSettingField,
     },
     LaunchCommand,
+    PreloadCommand,
     /// A value of v9 `Cluster`, which the definitions hold.
     Cluster(ClusterSettingField),
     /// v9 `Telemetry.metrics_port`.
@@ -176,6 +177,7 @@ impl WorkerSettingField {
             Self::PrefetchBuffer
             | Self::Queue { .. }
             | Self::LaunchCommand
+            | Self::PreloadCommand
             | Self::Cluster(_)
             | Self::MetricsPort => false,
         }
@@ -220,6 +222,7 @@ impl std::fmt::Display for WorkerSettingField {
             Self::ShutdownWaitLimit => f.write_str("shutdown_wait_limit"),
             Self::SchedulerCheckInterval => f.write_str("scheduler.check_interval"),
             Self::LaunchCommand => f.write_str("launch.command"),
+            Self::PreloadCommand => f.write_str("launch.preload.command"),
             Self::MetricsPort => f.write_str("telemetry.metrics_port"),
         }
     }
@@ -691,6 +694,13 @@ fn profile_of(
     let isolated = isolated_of(worker.isolated, refusals);
     let shared_async = shared_async_of(worker.shared_async, steps, refusals);
     let shared_thread = shared_thread_of(worker.shared_thread, steps, refusals);
+    let preload = match &worker.launch.preload {
+        PreloadSettings::NoPreload => Preload::NoPreload,
+        PreloadSettings::Preload { imports, .. } => match imports {
+            PreloadImports::Library => Preload::Library,
+            PreloadImports::App => Preload::App,
+        },
+    };
     match (isolated, shared_async, shared_thread, drain_micros) {
         (Some(isolated), Some(shared_async), Some(shared_thread), Some(drain_timeout_micros)) => {
             Some(WorkerProfileManifest {
@@ -705,6 +715,7 @@ fn profile_of(
                     claimed_per_worker: TaskLimit::NoLimit,
                 },
                 drain_timeout_micros,
+                preload,
                 parent_cpu: worker.parent_cpu,
             })
         }
@@ -1122,6 +1133,14 @@ fn launch_of(
         command_of(&launch.command, WorkerSettingField::LaunchCommand),
         refusals,
     );
+    let preload = match &launch.preload {
+        PreloadSettings::NoPreload => Some(PreloadLaunch::NoPreloadProgram),
+        PreloadSettings::Preload { command, .. } => take(
+            command_of(command, WorkerSettingField::PreloadCommand),
+            refusals,
+        )
+        .map(|command| PreloadLaunch::Command { command }),
+    };
     let start_hook = match start {
         ChildProcessStartSettings::NoStart => Some(ChildStartHookManifest::NoStartHook),
         ChildProcessStartSettings::Within(limit) => take(
@@ -1137,6 +1156,7 @@ fn launch_of(
     };
     Some(ChildLaunchManifest {
         command: command?,
+        preload: preload?,
         program: launch.program.clone(),
         log_level: launch.log_level,
         start_hook: start_hook?,

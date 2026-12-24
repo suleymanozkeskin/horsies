@@ -22,6 +22,9 @@ pub const MAX_BLOCKED_WHERE_CHARS: usize = 500;
 /// `MAX_FAILED_REASON_CHARS`). One character takes at most 12 bytes as JSON
 /// text, so the detail stays well under the metadata bound.
 pub const MAX_FAILURE_DETAIL_CHARS: usize = 64 * 1024;
+/// The reason of a fork failure or a preload refusal (Python
+/// `core/worker/preload_main.py`, the refusal bound).
+pub const MAX_PRELOAD_REASON_CHARS: usize = 4096;
 /// The reason of a refusal of stored options. The parent builds it from the
 /// stored text and cuts it to this bound.
 pub const MAX_REFUSAL_REASON_CHARS: usize = 4096;
