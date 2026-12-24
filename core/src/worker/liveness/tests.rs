@@ -357,7 +357,9 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
 
     let gate = runtime.gate();
 
-    // Wait for at least 3 beats to commit.
+    // Wait for at least 3 leases. The count in the database is no sign of them: a
+    // beat with no answer within its interval (80 ms) gives no lease, and its
+    // number is used up.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let count: i64 = client
@@ -368,17 +370,20 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
             .await
             .expect("read beat_count")
             .get(0);
-        if count >= 3 {
+        let recorded = leases.lock().unwrap().len();
+        if count >= 3 && recorded >= 3 {
             break;
         }
-        assert!(Instant::now() < deadline, "beats did not advance in time");
+        assert!(
+            Instant::now() < deadline,
+            "beats did not advance in time: beat count {count}, {recorded} lease(s)"
+        );
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
 
     assert!(gate.is_claim_allowed());
     {
         let recorded = leases.lock().unwrap();
-        assert!(recorded.len() >= 3, "leases: {:?}", *recorded);
         for lease in recorded.iter() {
             let remaining = lease.expect("healthy beat emits Some(lease)");
             assert!(remaining <= timing.self_stop_after);
