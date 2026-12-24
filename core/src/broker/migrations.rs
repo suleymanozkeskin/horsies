@@ -6,11 +6,11 @@
 //! [`BASELINE_MIGRATION_VERSION`] (`1`), followed by the migrations of
 //! [`LATER_MIGRATIONS`] (none in 0.9.0). The default install applies
 //! [`BaselineForm::Compact`] (the bookkeeping tables, the readable baseline
-//! schema, the generated compact CHECK layer, the bookkeeping helpers and
-//! the task and workflow functions) in one `READ COMMITTED` transaction with
-//! one SHA-384 checksum over the concatenated UTF-8 bytes.
-//! [`BaselineForm::Readable`] omits the compact CHECK layer for dual-form
-//! verification tests.
+//! schema, the generated compact CHECK layer, the generated row rule
+//! functions, the bookkeeping helpers and the task and workflow functions)
+//! in one `READ COMMITTED` transaction with one SHA-384 checksum over the
+//! concatenated UTF-8 bytes. [`BaselineForm::Readable`] omits the two
+//! generated layers for dual-form verification tests.
 //!
 //! Every object lives in the schema [`HORSIES_SCHEMA`]. The target rule:
 //! - no schema [`HORSIES_SCHEMA`], or an empty one (no relation, function,
@@ -155,13 +155,15 @@ baseline_sql_files!(
     "0000_bookkeeping.sql",
     "0001_schema.sql",
     "0002_compact_checks.sql",
+    "0002_row_rules.sql",
     "0003_bookkeeping_helpers.sql",
     "0004_task_functions.sql",
     "0005_workflow_functions.sql",
 );
 
 /// The files of the baseline migration in readable CHECK form (without
-/// `0002_compact_checks.sql`), as `(file name, text)` pairs in apply order.
+/// `0002_compact_checks.sql` and `0002_row_rules.sql`), as
+/// `(file name, text)` pairs in apply order.
 pub const READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
     (
         "0000_bookkeeping.sql",
@@ -198,9 +200,11 @@ const READABLE_BASELINE_SQL: &str = concat!(
 /// Which CHECK-constraint form of the baseline schema to install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BaselineForm {
-    /// Production default: applies `0002_compact_checks.sql` after `0001_schema.sql`.
+    /// Production default: applies `0002_compact_checks.sql` and
+    /// `0002_row_rules.sql` after `0001_schema.sql`.
     Compact,
-    /// Readable CHECK form: omits `0002_compact_checks.sql` for dual-form tests.
+    /// Readable CHECK form: omits `0002_compact_checks.sql` and
+    /// `0002_row_rules.sql` for dual-form tests.
     Readable,
 }
 

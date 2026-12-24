@@ -22,7 +22,6 @@
 
 use std::time::Duration;
 
-use crate::check::DeclaredCodeSchedule;
 use crate::client::defaults::CLIENT_DEFAULTS;
 pub use crate::core::config::worker_profile::ParentCpu;
 use crate::worker::executor::supervisor::spawner::ChildCommand;
@@ -171,13 +170,11 @@ pub enum ChildProcessStartSettings {
     Within(Duration),
 }
 
-/// The scheduler option of an app (v9 `Scheduler`).
+/// Whether the worker process runs the scheduler (v9 `Scheduler`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerSettings {
-    /// The app gives no scheduler option. A worker of an app with a code
-    /// schedule runs the scheduler with the default interval; a worker of any
-    /// other app runs no scheduler.
-    NotDeclared,
+    /// The process runs no scheduler.
+    NoScheduler,
     /// The process runs the scheduler: one tick, then one every
     /// `check_interval` while no schedule is left due. The worker manifest
     /// holds whole seconds, 1 to 60: a length with a part below a second,
@@ -191,14 +188,6 @@ impl SchedulerSettings {
     pub const fn with_defaults() -> SchedulerSettings {
         SchedulerSettings::RunScheduler {
             check_interval: CLIENT_DEFAULTS.scheduler.check_interval,
-        }
-    }
-
-    /// The scheduler of a worker of an app that lists `code_schedules`. Pure.
-    pub(crate) const fn of_app(self, code_schedules: &[DeclaredCodeSchedule]) -> Self {
-        match self {
-            Self::NotDeclared if !code_schedules.is_empty() => Self::with_defaults(),
-            Self::NotDeclared | Self::RunScheduler { .. } => self,
         }
     }
 }

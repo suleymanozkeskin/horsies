@@ -317,7 +317,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         ),
         app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerSettings::NotDeclared,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

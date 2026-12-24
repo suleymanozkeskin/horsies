@@ -1,19 +1,30 @@
-//! Scenario SCH-03 (schedules): two services with two schedule sets on one database, and the scheduler of a worker whose
-//! config has no `.scheduler(..)`.
+//! Scenario SCH-03 (schedules): two services with two schedule sets on one database, and a worker that lists schedules
+//! and whose config has no `.scheduler(..)`.
 
-use horsies::{Client, FireRefusalCode, Reason, ReasonCode};
+use std::path::Path;
+
+use horsies::{Client, FireRefusalCode, Reason, ReasonCode, SendOutcome, WaitAnswer};
+use horsies_e2e::flt_helpers::send_task;
 use horsies_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, producer, worker_start,
 };
 use horsies_e2e::ledger;
+use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::programs::command_line::WORKER_VARIABLE;
 use horsies_e2e::programs::schedule_sets::{
-    self as program, BILLING_SET, EVERY, INVOICES, REPORTS_SET, SetBuild, WEEKLY,
+    self as program, BILLING_SET, EVERY, INVOICES, REPORTS_SET, SetBuild, Tick, TickIn, WEEKLY,
 };
 use horsies_e2e::sch_helpers::{fires_of, history_of, pass_database_time, wait_fires};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
+/// The program that gives its command line to `horsies::cli::create_and_run`.
+const COMMAND_LINE: &str = env!("CARGO_BIN_EXE_e2e-cli");
 const DEPLOYMENT_PROBLEM_EXIT_CODE: i32 = 3;
+const EXIT_OK: i32 = 0;
+const EXIT_FINDINGS: i32 = 1;
+const FINDING_LINE: &str = "[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile sch03-worker): the schedule set billing \
+     lists 1 schedule(s), and the app has no scheduler: they do not fire on this worker";
 
 /// A fire time that the scheduler meets before the worker opens the id range of a new database is refused so.
 const ALLOWED_REFUSALS: [FireRefusalCode; 1] = [FireRefusalCode::IdRangeClosed];
@@ -52,6 +63,24 @@ fn start(scenario: &mut Scenario, build: SetBuild) -> WorkerRef {
         .workers
         .start(selection, build.program_name(), &[])
         .expect("the worker starts")
+}
+
+/// Runs the command `check` of the app of `build`; gives its exit and its output.
+async fn run_check(scenario: &mut Scenario, build: SetBuild) -> (WorkerExit, String) {
+    let check = scenario
+        .workers
+        .start_program(
+            "check",
+            Path::new(COMMAND_LINE),
+            &["check"],
+            &[(WORKER_VARIABLE, build.program_name())],
+        )
+        .expect("the check starts");
+    let process = scenario.workers.get(check);
+    match worker_start(process).await {
+        WorkerStart::Exited(exit) => (exit, process.log_tail()),
+        WorkerStart::StillRuns => panic!("the check did not end: {}", process.log_tail()),
+    }
 }
 
 /// Starts the worker of `build` and waits until it is live, which is after its registration.
@@ -130,31 +159,57 @@ async fn sch_03_a_service_changes_only_the_schedules_of_its_own_set() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sch_03_a_worker_with_no_scheduler_option_fires_only_when_its_definitions_have_a_schedule()
-{
-    let mut scenario = Scenario::start(WORKER, "sch03_default")
+async fn sch_03_a_worker_that_lists_schedules_and_has_no_scheduler_is_a_finding_and_fires_none() {
+    let mut scenario = Scenario::start(WORKER, "sch03_finding")
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
+
+    let (exit, output) = run_check(&mut scenario, SetBuild::BillingNoScheduler).await;
+    assert_eq!(exit, WorkerExit::Code(EXIT_FINDINGS), "{output}");
+    let listed: Vec<&str> = output
+        .lines()
+        .filter(|line| line.starts_with("[FINDING]"))
+        .collect();
+    assert_eq!(listed, [FINDING_LINE]);
+    let (exit, output) = run_check(&mut scenario, SetBuild::Billing).await;
+    assert_eq!(exit, WorkerExit::Code(EXIT_OK), "{output}");
+    assert!(!output.contains("[FINDING]"), "{output}");
+
     let app = producer(program::definitions(SetBuild::NoSet), &url).expect("the producer");
+    // The worker starts, stores its schedule and serves tasks. It names the finding one time, and no child does.
+    let no_scheduler = start_live(&mut scenario, &app, SetBuild::BillingNoScheduler).await;
+    assert_stored(&url, &[BILLING_ROW]).await;
+    let sent = send_task(&app, || {
+        Tick::call(TickIn {
+            label: "sent".to_owned(),
+        })
+    })
+    .await;
+    let run = match sent {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("the send: {other:?}"),
+    };
+    match app.wait(&run, STEP_BOUND).await {
+        Ok(WaitAnswer::Completed(label)) => assert_eq!(label, "sent"),
+        other => panic!("the task run: {other:?}"),
+    }
+    let log = scenario.workers.get(no_scheduler).log_tail();
+    assert_eq!(log.matches(FINDING_LINE).count(), 1, "{log}");
 
-    let with_schedule = start_live(&mut scenario, &app, SetBuild::Billing).await;
-    let _fires = wait_fires(&app, INVOICES, 1, &ALLOWED_REFUSALS).await;
-    stop_clean(&mut scenario, with_schedule);
-    let before = history_of(&app, INVOICES).await;
-
-    // The stored schedule is due each second, and this worker can run its task: only a scheduler is missing.
-    let _without_schedule = start_live(&mut scenario, &app, SetBuild::NoSet).await;
-    // Five fire times and one more second: a scheduler with the default interval of 1 s fires in this time.
+    // The schedule is due each second, and nothing fires it.
+    // Five fire times and one more second: a scheduler that checks each second fires in this time.
     let quiet =
         chrono::Duration::from_std(5 * EVERY).expect("a short span") + chrono::Duration::seconds(1);
     let _now = pass_database_time(&app, quiet, "the time of five fires passes").await;
-    assert_stored(&url, &[BILLING_ROW]).await;
-    let after = history_of(&app, INVOICES).await;
-    assert_eq!(format!("{after:?}"), format!("{before:?}"));
+    let history = history_of(&app, INVOICES).await;
+    assert!(history.is_empty(), "{history:?}");
 
-    let _again = start_live(&mut scenario, &app, SetBuild::Billing).await;
-    wait_next_fire(&app, INVOICES).await;
+    // Another worker of the same definitions has a scheduler, and fires it.
+    let billing = start_live(&mut scenario, &app, SetBuild::Billing).await;
+    let _fires = wait_fires(&app, INVOICES, 1, &ALLOWED_REFUSALS).await;
+    let log = scenario.workers.get(billing).log_tail();
+    assert!(!log.contains("WORKER_HAS_NO_SCHEDULER"), "{log}");
 
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

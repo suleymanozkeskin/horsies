@@ -19,7 +19,7 @@ A schedule makes a run of a task, a durable function or a graph at each fire tim
 | Scheduler | The loop in a worker process that makes the runs of the fire times that are due. |
 | Fire record | One row for a fire time that the scheduler made a run for, or refused to make a run for. |
 
-There is no separate scheduler process and no `horsies scheduler` command. A worker whose `Definitions` has a schedule runs the loop beside its child processes. A `Scheduler` option sets its interval, and turns the loop on for an app that has only data schedules. See [Schedule Config](/horsies/scheduling/schedule-config/) for the code.
+There is no separate scheduler process and no `horsies scheduler` command. A worker whose app has a `Scheduler` runs the loop beside its child processes. It is the only switch: a worker that lists schedules and has no `Scheduler` fires none of them, and `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER`. See [Schedule Config](/horsies/scheduling/schedule-config/) for the code.
 
 ## Two Owners
 
@@ -39,7 +39,7 @@ A schedule has one owner for its whole life. The name of a schedule is unique ac
 
 The code schedules of an app are a `ScheduleSet`: a name and a list of schedules. The name says which service owns them. Give all workers of one service the same set, and give each service on the database a set name of its own.
 
-A worker that starts writes the schedules of its set. It deletes each schedule of the same set that its list does not name. It never writes or deletes a schedule of another set, and never a data schedule. A worker does this with or without a `Scheduler`.
+A worker that starts writes the schedules of its set. It deletes each schedule of the same set that its list does not name. It never writes or deletes a schedule of another set, and never a data schedule. A worker does this with or without a `Scheduler`, so every worker of a service lists every schedule of its set, also a worker that fires none.
 
 | `Definitions` of the worker | What its start deletes |
 |-----------------------------|------------------------|

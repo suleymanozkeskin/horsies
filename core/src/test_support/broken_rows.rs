@@ -4,17 +4,15 @@
 use tokio_postgres::types::ToSql;
 use tokio_postgres::Client;
 
+use super::schema_rules::lift_rule;
 use crate::broker::error::BrokerError;
 
-/// Lifts `checks`, CHECKs or foreign keys of `horsies.<table>`; a partitioned
-/// table lifts them from its partitions too.
+/// Lifts `checks`, CHECKs or foreign keys of `horsies.<table>`, each where the
+/// schema keeps it ([`lift_rule`]); a partitioned table lifts them from its
+/// partitions too.
 pub(crate) async fn lift_checks(client: &Client, table: &str, checks: &[&str]) {
     for check in checks {
-        let lift = format!("ALTER TABLE horsies.{table} DROP CONSTRAINT {check}");
-        client
-            .batch_execute(&lift)
-            .await
-            .unwrap_or_else(|cause| panic!("{lift}: {cause:?}"));
+        lift_rule(client, table, check).await;
     }
 }
 

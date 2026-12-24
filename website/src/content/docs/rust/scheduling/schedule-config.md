@@ -8,7 +8,7 @@ tags: [rust, scheduling, Schedule, SchedulePattern, Scheduler, Weekday, Tz]
 # Schedule Config
 
 A schedule names a call and a pattern. A code schedule is a `Schedule` value in the `ScheduleSet` of `Definitions`. A
-worker of these definitions runs the scheduler that fires them. How the scheduler fires a slot, keeps its state
+worker whose config has `.scheduler(Scheduler::new())` runs the scheduler that fires them. How the scheduler fires a slot, keeps its state
 rows, reads the database clock and catches up is on [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
 
 ## Define Schedules
@@ -143,7 +143,8 @@ pub fn build_scheduler_client(database_url: &str) -> Result<Client, horsies::Inv
 ```
 
 - `Scheduler::new().check_interval(duration)` sets the time between two checks of the schedules (1 to 60 s, default 1 s).
-- A worker whose `Definitions` has a schedule runs the scheduler with the default interval. Call `.scheduler(..)` for another interval, or when the only schedules are data schedules.
+- `.scheduler(..)` is the only switch that makes a worker fire schedules: the ones of the code and the ones of the database.
+- A worker with no `.scheduler(..)` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. The command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
 - Several schedulers never fire one slot twice.
 - `ScheduleSet::new(name)` names the service that owns the schedules (1 to 255 bytes). A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 - Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`. `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
