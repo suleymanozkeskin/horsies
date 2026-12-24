@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (33 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (33 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -114,6 +114,11 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
+
+/// The codes of an attempt that ran longer than its timeout: its body stopped
+/// (`TASK_TIMEOUT`), or it did not stop and its child process was killed
+/// (`TASK_STUCK`).
+pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCode::TaskStuck];
 
 impl BuiltInCode {
     pub const ALL: [Self; 33] = [
@@ -3605,6 +3610,18 @@ mod tests {
             WorkflowStateChangeCause::as_str,
             WorkflowStateChangeCause::from_str_code,
         );
+    }
+
+    #[test]
+    fn the_timeout_codes_are_the_two_ends_of_an_attempt_over_its_timeout() {
+        assert_eq!(
+            TIMEOUT_CODES.map(BuiltInCode::as_str),
+            ["TASK_TIMEOUT", "TASK_STUCK"]
+        );
+        for code in TIMEOUT_CODES {
+            assert!(code.is_retryable_by_policy(), "{code:?}");
+            assert!(!code.is_process_loss(), "{code:?}");
+        }
     }
 
     #[test]

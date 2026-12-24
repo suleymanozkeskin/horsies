@@ -17,7 +17,7 @@ use horsies_core::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, CodeCatalog, CodeEnum, DeadlineCause,
     LimitPlace, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode,
     WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
-    WorkflowStateChangeCause, PROCESS_LOSS_CODES,
+    WorkflowStateChangeCause, PROCESS_LOSS_CODES, TIMEOUT_CODES,
 };
 use horsies_core::check::CheckProblemCode;
 use horsies_core::client::ClientFamily;
@@ -476,7 +476,8 @@ pub fn render_catalog_module() -> String {
     }
     text.push_str("\n\n# Alias matching the core event contract name.\n");
     text.push_str("WorkflowStateChangeCause = StateChangeCause\n");
-    text.push_str(&render_process_loss_codes());
+    text.push_str(&render_code_set("PROCESS_LOSS_CODES", &PROCESS_LOSS_CODES));
+    text.push_str(&render_code_set("TIMEOUT_CODES", &TIMEOUT_CODES));
     text.push_str(&render_call_fields());
     text
 }
@@ -489,6 +490,7 @@ fn render_all_exports(specs: &[EnumSpec]) -> String {
     for extra in [
         "WorkflowStateChangeCause",
         "PROCESS_LOSS_CODES",
+        "TIMEOUT_CODES",
         "CALL_FIELDS_PYTHON",
     ] {
         text.push_str(&format!("    {},\n", string_literal(extra)));
@@ -520,9 +522,10 @@ fn render_enum(spec: &EnumSpec) -> String {
     text
 }
 
-fn render_process_loss_codes() -> String {
-    let mut text = String::from("\n\nPROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (\n");
-    for code in PROCESS_LOSS_CODES {
+/// The tuple `name` of the built-in codes `codes`. Pure.
+fn render_code_set(name: &str, codes: &[BuiltInCode]) -> String {
+    let mut text = format!("\n\n{name}: Final[tuple[BuiltInCode, ...]] = (\n");
+    for code in codes {
         text.push_str(&format!("    BuiltInCode.{},\n", code.as_str()));
     }
     text.push_str(")\n");
@@ -558,6 +561,7 @@ mod tests {
             "class StateChangeCause(Enum):",
             "class CrashPoint(Enum):",
             "PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]]",
+            "TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]] = (\n    BuiltInCode.TASK_TIMEOUT,\n    BuiltInCode.TASK_STUCK,\n)",
         ] {
             assert!(rendered.contains(name), "missing {name}");
         }
