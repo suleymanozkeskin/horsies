@@ -502,19 +502,27 @@ mod held_call_seal {
     pub trait Sealed {}
 }
 
-/// A deferred-call type: the stored id, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
+/// A deferred-call type: the stored text, `id()`, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
 /// below it.
 macro_rules! deferred_call {
     ($name:ident<$($param:ident),+>) => {
         #[derive(Debug, Clone)]
         pub struct $name<$($param),+> {
-            id: String,
+            text: String,
             types: PhantomData<fn() -> ($($param,)+)>,
         }
 
         impl<$($param),+> fmt::Display for $name<$($param),+> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.id)
+                f.write_str(&self.text)
+            }
+        }
+
+        impl<$($param),+> $name<$($param),+> {
+            /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call
+            /// has the same id.
+            pub fn id(&self) -> uuid::Uuid {
+                unimplemented!("API design crate")
             }
         }
 
@@ -633,6 +641,12 @@ pub enum DeferredCall {
 }
 
 impl DeferredCall {
+    /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call has
+    /// the same id.
+    pub fn id(&self) -> uuid::Uuid {
+        unimplemented!("API design crate")
+    }
+
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {

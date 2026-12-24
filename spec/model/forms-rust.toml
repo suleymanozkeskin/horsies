@@ -437,6 +437,11 @@ fields = ["run", "name", "sent_at"]
 left_out = { form = "the task row has no `form` field in Rust (the variant is the form)", state = "TaskRunStatus and WorkflowRunStatus are two types; Rust has no type that holds both" }
 source = "`run()` returns a RunId made from the row's id (the doc of the method says it)"
 
+[[accessor]]
+union = "DeferredCall"
+fields = ["id"]
+source = "the id of a held call that `DeferredCall::parse` read back is read through a method on the union, as on each deferred-call type"
+
 # [[outcome_enum]]: the flat `#[must_use]` outcome enum of each write that can end in a Maybe. The enum has one
 # variant per outcome of its calls (`Sent`, `NotSent`,
 # `MaybeSent`, and the other answers of the verb), is never `#[non_exhaustive]`, and the call gives it directly: no

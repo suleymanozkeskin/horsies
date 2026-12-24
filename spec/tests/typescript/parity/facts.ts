@@ -578,21 +578,27 @@ for (const call of repeatCalls) {
 
 // ── held answers: each callAnswer form, beyond the answers that every form shares ──────────────────────────────────
 
-const heldAnswers: Record<string, { type: string; outcomes: Record<string, unknown> }> = {};
+const heldAnswers: Record<string, { type: string; fields: string[]; outcomes: Record<string, unknown> }> = {};
 const callAnswer = calls.find((call) => call.per_verb === true);
 const callAnswerType = callAnswer === undefined ? undefined : memberType(surfaceOwners("app")[0] ?? "", camel(callAnswer.name));
 if (callAnswerType !== undefined) {
   const perVerb = callAnswerType.getCallSignatures().map((signature) => {
     const parameterType = checker.getTypeOfSymbol(signature.getParameters()[0] ?? fail("callAnswer", "no parameter"));
     const typeName = parameterType.getSymbol()?.name ?? "";
-    return { typeName, outcomes: outcomesOfTypes([signature.getReturnType()], "read") };
+    const fields = checker
+      .getPropertiesOfType(parameterType)
+      .filter((property) => property.valueDeclaration !== undefined && ts.isPropertySignature(property.valueDeclaration))
+      .flatMap((property) => publicName(property) ?? [])
+      .filter((member) => member !== "kind" && !member.startsWith("["))
+      .map(snake);
+    return { typeName, fields, outcomes: outcomesOfTypes([signature.getReturnType()], "read") };
   });
   const shared = [...(perVerb[0]?.outcomes.keys() ?? [])].filter((name) => perVerb.every((v) => v.outcomes.has(name)));
-  for (const { typeName, outcomes } of perVerb) {
+  for (const { typeName, fields, outcomes } of perVerb) {
     const verb = deferredTypeToVerb.get(typeName);
     if (verb === undefined) continue;
     for (const name of shared) outcomes.delete(name);
-    heldAnswers[verb] = { type: typeName, outcomes: outcomesJson(outcomes) };
+    heldAnswers[verb] = { type: typeName, fields, outcomes: outcomesJson(outcomes) };
   }
 }
 

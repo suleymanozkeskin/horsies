@@ -2244,6 +2244,8 @@ export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT">
  * `DeferredCall`, with its values left encoded. Only horsies makes one. */
 interface DeferredCallOf<K extends string, R> {
   readonly kind: K;
+  /** The id of the held call. A `HeldCallRefusedEvent` of the call has the same id. */
+  readonly id: string;
   toText(): string;
   readonly [phantom]?: (run: R) => R;
 }

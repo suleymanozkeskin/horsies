@@ -990,6 +990,14 @@ def check_held_answers(model: model_module.Model, package: PyPackage, resolver: 
     for verb, type_name in model.deferred_calls.items():
         if type_name not in package.classes:
             report.add("held answer", verb, f"no deferred call class {type_name}")
+    facts = {
+        item.name for item in package.classes["DeferredCall"].node.body if isinstance(item, ast.FunctionDef)
+        and any(isinstance(d, ast.Name) and d.id == "property" for d in item.decorator_list)
+    }
+    want = model_module.shared_fields(model, "DeferredCall")
+    if facts != want:
+        report.add("held call", "DeferredCall", f"properties {sorted(facts)}, model {sorted(want)}")
+    report.count("held call")
     for name, uses in model.held_answers.items():
         alias = "".join(part.capitalize() for part in name.split("_")) + "HeldAnswer"
         if alias not in package.aliases:

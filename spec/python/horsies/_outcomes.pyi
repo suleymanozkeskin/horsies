@@ -9,6 +9,7 @@
 
 from datetime import datetime
 from typing import Never, final
+from uuid import UUID
 
 from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
 from ._codes import (
@@ -320,6 +321,9 @@ class DeferredCall:
     variant a `match` narrows before `call_answer`."""
     # One deferred-call type per held verb; no program matches the answers of every verb. pyright expands a union
     # argument over the overloads of call_answer, so Python narrows by match (TypeScript and Rust refuse the union).
+    @property
+    def id(self) -> UUID:
+        """The id of the held call. A `HeldCallRefusedEvent` of the call has the same id."""
     def to_text(self) -> str: ...
     @staticmethod
     def parse(text: str) -> Ok[AnyDeferredCall] | Err[InvalidCall[ParseDeferredInvalid]]: ...
