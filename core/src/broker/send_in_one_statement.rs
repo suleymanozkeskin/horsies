@@ -670,3 +670,6 @@ async fn send_list(
         .map(|rows| (&SEND_ITEMS, rows))
         .map_err(|failure| send_failure(failure, request.items))
 }
+
+#[cfg(test)]
+mod batch_plan_tests;
