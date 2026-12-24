@@ -1026,6 +1026,10 @@ pub enum DeployCode {
     ChildBootAttemptsExhausted,
     ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
+    /// The preload process of the children did not load the app that they would
+    /// share: its import failed, or it left a thread or a socket behind. The
+    /// detail names the cause.
+    AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
@@ -1048,7 +1052,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 75] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1104,6 +1108,7 @@ impl DeployCode {
         Self::ChildBootAttemptsExhausted,
         Self::ChildSlotDefectsRepeated,
         Self::ChildBaselineOverLimit,
+        Self::AppPreloadRefused,
         Self::SessionUrlKeepsNoSessionState,
         Self::AppDatabaseRelayListenNotDelivered,
         Self::ListenerSubscriptionLimitReached,
@@ -1186,6 +1191,7 @@ impl DeployCode {
             Self::ChildBootAttemptsExhausted => "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
             Self::ChildSlotDefectsRepeated => "CHILD_SLOT_DEFECTS_REPEATED",
             Self::ChildBaselineOverLimit => "CHILD_BASELINE_OVER_LIMIT",
+            Self::AppPreloadRefused => "APP_PRELOAD_REFUSED",
             Self::SessionUrlKeepsNoSessionState => "SESSION_URL_KEEPS_NO_SESSION_STATE",
             Self::AppDatabaseRelayListenNotDelivered => "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
             Self::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
@@ -1277,6 +1283,7 @@ impl DeployCode {
             "CHILD_BOOT_ATTEMPTS_EXHAUSTED" => Some(Self::ChildBootAttemptsExhausted),
             "CHILD_SLOT_DEFECTS_REPEATED" => Some(Self::ChildSlotDefectsRepeated),
             "CHILD_BASELINE_OVER_LIMIT" => Some(Self::ChildBaselineOverLimit),
+            "APP_PRELOAD_REFUSED" => Some(Self::AppPreloadRefused),
             "SESSION_URL_KEEPS_NO_SESSION_STATE" => Some(Self::SessionUrlKeepsNoSessionState),
             "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED" => {
                 Some(Self::AppDatabaseRelayListenNotDelivered)
@@ -3580,7 +3587,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 74);
+        assert_eq!(DeployCode::ALL.len(), 75);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);

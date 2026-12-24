@@ -54,7 +54,7 @@ const TRANSIENT_CODES: [RefusalCode; 30] = [
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not
 /// ready.
-const DEPLOY_CODES: [RefusalCode; 74] = [
+const DEPLOY_CODES: [RefusalCode; 75] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -110,6 +110,7 @@ const DEPLOY_CODES: [RefusalCode; 74] = [
     RefusalCode::ChildBootAttemptsExhausted,
     RefusalCode::ChildSlotDefectsRepeated,
     RefusalCode::ChildBaselineOverLimit,
+    RefusalCode::AppPreloadRefused,
     RefusalCode::SessionUrlKeepsNoSessionState,
     RefusalCode::AppDatabaseRelayListenNotDelivered,
     RefusalCode::ListenerSubscriptionLimitReached,
@@ -211,9 +212,11 @@ pub(crate) const fn join<const N: usize>(
     joined
 }
 
-const SERVICE_JOINED: [RefusalCode; 104] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
+const SERVICE_JOINED: [RefusalCode; TRANSIENT_CODES.len() + DEPLOY_CODES.len()] =
+    join(&TRANSIENT_CODES, &DEPLOY_CODES);
 
-const INFRASTRUCTURE_JOINED: [RefusalCode; 156] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+const INFRASTRUCTURE_JOINED: [RefusalCode; SERVICE_JOINED.len() + INVALID_CALL_CODES.len()] =
+    join(&SERVICE_JOINED, &INVALID_CALL_CODES);
 
 /// `DeployError | TransientError`: the refusals of a call with no validated
 /// input.

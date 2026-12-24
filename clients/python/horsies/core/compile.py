@@ -10,7 +10,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
@@ -68,6 +68,7 @@ from horsies.core.wire_fields import required_field
 if TYPE_CHECKING:
     from horsies._app import (
         AppDatabase,
+        ChildPreload,
         ConfigProblem,
         Database,
         DefinitionDefaults,
@@ -960,14 +961,22 @@ def compile_database_config(db: Database) -> BridgeDict:
     }
 
 
-def _child_launch(child_args: list[str], preload_args: list[str] | None) -> BridgeDict:
+def _child_launch(child_args: list[str], preload_args: list[str] | None, child_preload: ChildPreload) -> BridgeDict:
     """The launch of the children: their own command, and the command of the preload process that forks them on Linux.
     The core starts no preload process on another platform."""
-    preload = (
-        None
-        if preload_args is None
-        else {'imports': 'LIBRARY', 'command': {'program': sys.executable, 'args': preload_args}}
-    )
+    from horsies._app import ChildPreload
+
+    match child_preload:
+        case ChildPreload.NO_PRELOAD:
+            preload = None
+        case ChildPreload.LIBRARY | ChildPreload.APP:
+            preload = (
+                None
+                if preload_args is None
+                else {'imports': child_preload.value, 'command': {'program': sys.executable, 'args': preload_args}}
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
     return {
         'command': {'program': sys.executable, 'args': child_args},
         'preload': preload,
@@ -975,7 +984,7 @@ def _child_launch(child_args: list[str], preload_args: list[str] | None) -> Brid
     }
 
 
-def _default_child_launch() -> BridgeDict:
+def _default_child_launch(child_preload: ChildPreload) -> BridgeDict:
     """A worker started by `horsies worker <app>` (it keeps the locator) starts children of the locator. Any other
     worker starts each child as its own command line again (`child_entry`). An entry that cannot be run again gets the
     locator program here; `serve()` refuses that entry before any child starts."""
@@ -985,12 +994,13 @@ def _default_child_launch() -> BridgeDict:
         return _child_launch(
             [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator],
             [*options, '-m', PRELOAD_MODULE, LOCATOR_KIND, app_locator],
+            child_preload,
         )
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
     rerun_args = child_launch_arguments(entry)
     if rerun_args is None:
-        return _child_launch(['-m', 'horsies.core.worker.child_main'], None)
-    return _child_launch(rerun_args, preload_launch_arguments(entry))
+        return _child_launch(['-m', 'horsies.core.worker.child_main'], None, child_preload)
+    return _child_launch(rerun_args, preload_launch_arguments(entry), child_preload)
 
 
 def compile_client_config(
@@ -1003,7 +1013,7 @@ def compile_client_config(
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None = None,
 ) -> BridgeDict:
-    from horsies._app import LogFormat, ParentCpu
+    from horsies._app import ChildPreload, LogFormat, ParentCpu
 
     app_dbs: dict[str, BridgeDict] = {}
     for adb in app_databases:
@@ -1027,9 +1037,14 @@ def compile_client_config(
     if worker is not None:
         # SAFETY: `_parent_cpu` is typed `ParentCpu`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
         parent_cpu = cast('object', worker._parent_cpu)
+        # SAFETY: as for `_parent_cpu`. The bound check reads `child_preload`; the core reads its effect in `launch`.
+        child_preload = cast('object', worker._child_preload)
         worker_dict = {
             'name': worker._name,
-            'launch': _default_child_launch(),
+            'launch': _default_child_launch(
+                child_preload if isinstance(child_preload, ChildPreload) else ChildPreload.LIBRARY
+            ),
+            'child_preload': child_preload.value if isinstance(child_preload, ChildPreload) else child_preload,
             'isolated': None
             if worker._isolated is None
             else {

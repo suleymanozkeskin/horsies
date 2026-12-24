@@ -274,6 +274,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::ChildBootAttemptsExhausted
             | DeployCode::ChildSlotDefectsRepeated
             | DeployCode::ChildBaselineOverLimit
+            | DeployCode::AppPreloadRefused
             | DeployCode::DatabaseServerVersionUnsupported => {
                 (SERVER_ERROR, ApiCode::UnexpectedRefusal)
             }
