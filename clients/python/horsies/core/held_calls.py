@@ -568,6 +568,15 @@ def _encoded_ref_maker(
             assert_never(facts['kind'])
 
 
+def id_of_held_call_text(text: str) -> uuid.UUID:
+    """The id that the text of a held call holds. The core wrote or read the text, so a text that does not read is a
+    defect."""
+    try:
+        return _core.deferred_call_id(text)
+    except ValueError as err:
+        raise HorsiesDefect('DeferredCall.id', f'the text of a held call does not read: {err}') from None
+
+
 def parse_deferred_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseDeferredInvalid]]:
     """`DeferredCall.parse`: the deferred call of the verb that the text names, with refs that carry the definition
     that the text records. A text that is no held call text is the `InvalidCall`."""

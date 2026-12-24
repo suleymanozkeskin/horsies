@@ -534,7 +534,7 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
   `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`. A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`.
+- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`. A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`.
   `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
   Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.

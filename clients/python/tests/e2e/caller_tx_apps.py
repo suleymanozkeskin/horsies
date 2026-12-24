@@ -197,7 +197,7 @@ def app_databases_of_env() -> tuple[horsies.AppDatabase, ...]:
 
 def refused_call_line(event: horsies.HeldCallRefusedEvent) -> str:
     """The line that the notice handler writes for a refused held call."""
-    return f'{event.run!r} {event.verb.value} {event.definition!r} {event.item} {event.code}'
+    return f'{event.call_id} {event.run!r} {event.verb.value} {event.definition!r} {event.item} {event.code}'
 
 
 def _record_refused_call(event: horsies.FeedEvent) -> None:

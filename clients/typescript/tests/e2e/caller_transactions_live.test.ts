@@ -645,39 +645,70 @@ describe("caller transactions on a live worker", () => {
   });
 
   for (const form of FORMS) {
-    test(`a held call refused at its apply on the ${form} form reaches the notice handler once`, { timeout: TEST_TIMEOUT_MS }, async () => {
+    test(`a held send, batch and signal refused at their apply on the ${form} form each reach the notice handler once, with the id of the held call`, { timeout: TEST_TIMEOUT_MS }, async () => {
       const app = newApp(liveEnv());
       const label = `send-refused-notice-${form}`;
+      const other = effect(`${label}-other`);
 
       try {
-        const runs: string[] = [];
-        const kinds: string[] = [];
+        const ended = asOutcome(await app.start(TX_WAIT, effect(label)));
 
-        for (const input of [label, `${label}-other`]) {
-          const held = asOutcome(
-            await inTransaction(app, form, true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(input), { key: onceOf(label) })),
-          );
+        assert.equal(ended.kind, "STARTED");
 
-          const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `call of ${input}`));
+        const released = asOutcome(await app.signal(ended["run"], GO, { note: label }, { matchKey: label }));
 
-          runs.push(held["run"].id.toText());
-          kinds.push(answer.kind);
+        assert.equal(released.kind, "SIGNALED");
+        assert.equal(asOutcome(await app.wait(ended["run"], { maxWait: RUN_WAIT })).kind, "COMPLETED");
+
+        const applied = asOutcome(
+          await inTransaction(app, form, true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
+        );
+
+        const appliedAnswer = asOutcome(await answerOf(() => app.callAnswer(applied["call"]), "the applied call"));
+
+        assert.equal(appliedAnswer.kind, "SENT");
+
+        const send = asOutcome(
+          await inTransaction(app, form, true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, other, { key: onceOf(label) })),
+        );
+
+        const batch = asOutcome(
+          await inTransaction(app, form, true, (tx) =>
+            tx.afterCommit.sendBatchKeyed(TX_EFFECT, [
+              { input: other, key: onceOf(`${label}-free`) },
+              { input: other, key: onceOf(label) },
+            ]),
+          ),
+        );
+
+        const signal = asOutcome(
+          await inTransaction(app, form, true, (tx) => tx.afterCommit.signal(ended["run"], GO, { note: "late" }, { matchKey: label })),
+        );
+
+        assert.deepEqual([send.kind, batch.kind, signal.kind], ["SEND_HELD", "SEND_BATCH_HELD", "SIGNAL_HELD"]);
+
+        const task = { kind: "TASK", name: TX_EFFECT.name };
+        const flow = { kind: "WORKFLOW_OF_ANY_VERSION", name: TX_WAIT.name };
+
+        const linesOf = (callId: string): unknown[] =>
+          refusedCallLines()
+            .map((line) => JSON.parse(line) as { readonly callId: string })
+            .filter((line) => line.callId === callId);
+
+        for (const [held, facts] of [
+          [send, { run: send["run"].id.toText(), verb: "SEND", definition: task, item: "WHOLE_CALL", code: "KEY_CONFLICT" }],
+          [batch, { run: "RUNS_OF_BATCH", verb: "SEND_BATCH", definition: task, item: 1, code: "KEY_CONFLICT" }],
+          [signal, { run: ended["run"].id.toText(), verb: "SIGNAL", definition: flow, item: "WHOLE_CALL", code: "RUN_ALREADY_ENDED" }],
+        ] as const) {
+          const callId: string = held["call"].id;
+
+          await answerOf(() => app.callAnswer(held["call"]), `the refused call ${callId}`);
+          await until(() => linesOf(callId).length, 1, `the notice of the refused call ${callId}`);
+          assert.deepEqual(linesOf(callId), [{ callId, ...facts }]);
+          assert.equal(parseHeldCall(held["call"].toText()).id, callId);
         }
 
-        assert.deepEqual(kinds, ["SENT", "KEY_CONFLICT"]);
-
-        const [applied, refused] = runs;
-
-        assert.ok(applied !== undefined && refused !== undefined);
-
-        const linesOf = (run: string): string[] => refusedCallLines().filter((line) => line.includes(run));
-
-        await until(() => linesOf(refused).length, 1, `the notice of the refused call ${refused}`);
-        assert.deepEqual(
-          linesOf(refused).map((line) => JSON.parse(line) as unknown),
-          [{ run: refused, verb: "SEND", definition: { kind: "TASK", name: TX_EFFECT.name }, hasItem: false, code: "KEY_CONFLICT" }],
-        );
-        assert.deepEqual(linesOf(applied), []);
+        assert.deepEqual(linesOf(applied["call"].id), []);
       } finally {
         await app.close();
       }

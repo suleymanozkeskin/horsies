@@ -57,6 +57,23 @@ pub async fn send_with_the_order(
 - `tx.now()` also has `send_batch` and `rerun`, with no key.
 - `tx.after_commit()` has every keyed call, every start and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - When the apply refuses a held call, horsies writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/horsies/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
+- `held.call.id()` is the id of a held call, a `uuid::Uuid`. A call that `DeferredCall::parse` read back has the same id, and the event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
+
+  ```rust
+  use horsies::FeedEvent;
+  use uuid::Uuid;
+
+  /// The id of the held call that the event refuses: compare it with the stored `held.call.id()`.
+  fn refused_call(event: &FeedEvent) -> Option<Uuid> {
+      match event {
+          FeedEvent::HeldCallRefused { call_id, .. } => Some(*call_id),
+          FeedEvent::TaskRun(_)
+          | FeedEvent::WorkflowRun(_)
+          | FeedEvent::ChildProcessIncident { .. }
+          | FeedEvent::ScheduleFireRefused { .. } => None,
+      }
+  }
+  ```
 - A held call waits until a worker applies it, also for days (no worker runs, or the value codec fails for a value of the call). Keep the wait shorter than the retention of the run: after that time retention can have removed the day of the call, and the apply refuses the call with `IdRangeClosed`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
 - The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.

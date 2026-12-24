@@ -299,13 +299,13 @@ def _refused_calls_file(env: LiveEnv) -> pathlib.Path:
     return env.marker_dir.parent / 'refused-calls.log'
 
 
-async def _refused_call_lines(env: LiveEnv, run_text: str) -> list[str]:
-    """The lines of the notice handler that name `run_text`, once there is one, within the answer wait."""
+async def _refused_call_lines(env: LiveEnv, call_id: str) -> list[str]:
+    """The lines of the notice handler that name the call `call_id`, once there is one, within the answer wait."""
     deadline = time.monotonic() + _ANSWER_WAIT.total_seconds()
     path = _refused_calls_file(env)
     while True:
         text = path.read_text(encoding='utf-8') if path.exists() else ''
-        lines = [line for line in text.splitlines() if run_text in line]
+        lines = [line for line in text.splitlines() if line.startswith(call_id)]
         if lines or time.monotonic() >= deadline:
             return lines
         await asyncio.sleep(0.1)
@@ -612,26 +612,57 @@ async def test_a_keyed_send_with_another_input_answers_a_key_conflict(live_env: 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('form', FORMS, ids=lambda form: form.name)
 async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: LiveEnv, form: Form) -> None:
-    """A held keyed send that ends in `KeyConflict` gives `on_notice` one `HeldCallRefusedEvent`; a held call that
-    horsies applied gives none."""
+    """A held send, batch and signal that horsies refuses each give `on_notice` one `HeldCallRefusedEvent` with the id
+    of the held call. The id is the same on the call that `DeferredCall.parse` reads back. An applied call gives none."""
     label = f'send-refused-notice-{form.name}'
+    other = _effect(live_env, f'{label}-other')
     async with _app_of(live_env) as app:
-        held: list[horsies.SendHeld[horsies.AnyTaskRunRef, horsies.DeferredSendKeyed[horsies.AnyTaskRunRef]]] = []
-        for data in (_effect(live_env, label), _effect(live_env, f'{label}-other')):
-            outcome = await _in_psycopg_transaction(
-                app, live_env, form, True, lambda tx, data=data: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
-            )
-            assert isinstance(outcome, horsies.SendHeld), outcome
-            await _answer_of(app, outcome.call, live_env)
-            held.append(outcome)
-        applied, refused = held
-        assert isinstance(await _answer_of(app, refused.call, live_env), horsies.KeyConflict)
-        lines = await _refused_call_lines(live_env, repr(refused.run.id))
-        assert lines == [
-            f'{refused.run.id!r} SEND {horsies.HeldCallTask(name=tx_effect.name)!r} None KEY_CONFLICT'
-        ], lines
+        ended = await _start_waiting_flow(app, live_env, label)
+        released = await app.signal(ended, GoSignal(note=label), match_key=label)
+        assert isinstance(released, horsies.Signaled), released
+        await _completed(app, ended, label)
+
+        applied = await _in_psycopg_transaction(
+            app, live_env, form, True, lambda tx: tx.after_commit.send_keyed(tx_effect, _effect(live_env, label), key=_key(label))
+        )
+        assert isinstance(applied, horsies.SendHeld), applied
+        applied_answer = await _answer_of(app, applied.call, live_env)
+        assert isinstance(applied_answer, horsies.Sent), applied_answer
+
+        send = await _in_psycopg_transaction(
+            app, live_env, form, True, lambda tx: tx.after_commit.send_keyed(tx_effect, other, key=_key(label))
+        )
+        batch = await _in_psycopg_transaction(
+            app,
+            live_env,
+            form,
+            True,
+            lambda tx: tx.after_commit.send_batch_keyed(
+                tx_effect,
+                [horsies.KeyedSendItem(other, key=_key(f'{label}-free')), horsies.KeyedSendItem(other, key=_key(label))],
+            ),
+        )
+        signal_held = await _in_psycopg_transaction(
+            app, live_env, form, True, lambda tx: tx.after_commit.signal(ended, GoSignal(note='late'), match_key=label)
+        )
+        assert isinstance(send, horsies.SendHeld), send
+        assert isinstance(batch, horsies.SendBatchHeld), batch
+        assert isinstance(signal_held, horsies.SignalHeld), signal_held
+
+        task = horsies.HeldCallTask(name=tx_effect.name)
+        flow = horsies.HeldCallWorkflowOfAnyVersion(name=tx_wait.name)
+        expected: tuple[tuple[horsies.DeferredCall, str], ...] = (
+            (send.call, f'{send.run.id!r} SEND {task!r} None KEY_CONFLICT'),
+            (batch.call, f'{horsies.HeldCallRunsOfBatch()!r} SEND_BATCH {task!r} 1 KEY_CONFLICT'),
+            (signal_held.call, f'{ended.id!r} SIGNAL {flow!r} None RUN_ALREADY_ENDED'),
+        )
+        for call, facts in expected:
+            _ = await _answer_of(app, call, live_env)
+            assert await _refused_call_lines(live_env, str(call.id)) == [f'{call.id} {facts}']
+            parsed = horsies.DeferredCall.parse(call.to_text())
+            assert isinstance(parsed, horsies.Ok) and parsed.value.id == call.id, parsed
         written = _refused_calls_file(live_env).read_text(encoding='utf-8')
-        assert repr(applied.run.id) not in written, written
+        assert str(applied.call.id) not in written, written
 
 
 @pytest.mark.e2e

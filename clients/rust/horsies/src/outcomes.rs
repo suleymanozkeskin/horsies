@@ -550,21 +550,27 @@ macro_rules! deferred_call {
     ($name:ident<$($param:ident),+>, $run:ident) => {
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name<$($param),+> {
-            id: String,
+            text: String,
             template: Option<$run>,
             types: PhantomData<fn() -> ($($param,)+)>,
         }
 
         impl<$($param),+> fmt::Display for $name<$($param),+> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.id)
+                f.write_str(&self.text)
             }
         }
 
         impl<$($param),+> $name<$($param),+> {
+            /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call
+            /// has the same id.
+            pub fn id(&self) -> uuid::Uuid {
+                id_of_held_text(&self.text)
+            }
+
             /// The held call of the text that the core gave for it. `template`: the first run of the call.
-            pub(crate) fn of_text(id: String, template: Option<$run>) -> Self {
-                Self { id, template, types: PhantomData }
+            pub(crate) fn of_text(text: String, template: Option<$run>) -> Self {
+                Self { text, template, types: PhantomData }
             }
         }
     };
@@ -575,20 +581,26 @@ macro_rules! deferred_signal {
     ($name:ident<$($param:ident),+>) => {
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name<$($param),+> {
-            id: String,
+            text: String,
             types: PhantomData<fn() -> ($($param,)+)>,
         }
 
         impl<$($param),+> fmt::Display for $name<$($param),+> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.id)
+                f.write_str(&self.text)
             }
         }
 
         impl<$($param),+> $name<$($param),+> {
+            /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call
+            /// has the same id.
+            pub fn id(&self) -> uuid::Uuid {
+                id_of_held_text(&self.text)
+            }
+
             /// The held call of the text that the core gave for it.
-            pub(crate) fn of_text(id: String) -> Self {
-                Self { id, types: PhantomData }
+            pub(crate) fn of_text(text: String) -> Self {
+                Self { text, types: PhantomData }
             }
         }
     };
@@ -607,15 +619,28 @@ deferred_call!(DeferredSignalOrStart<W, R>, W);
 deferred_call!(DeferredRerun<R>, R);
 deferred_call!(DeferredRerunKeyed<R>, R);
 
-/// The parts of one decode of a held call: its pre-assigned runs, from its stored text.
-fn held_record_of_text(text: &str) -> crate::held_apply::HeldRecord {
+/// The record of a held call, from the text that the core gave for it. `subject`: the call that reads it.
+fn core_record_of_text(
+    subject: &str,
+    text: &str,
+) -> horsies_core::operations::caller::DeferredCallRecord {
     match horsies_core::operations::caller::DeferredCallRecord::parse(text) {
-        Ok(record) => crate::held_apply::held_record_of(&record),
+        Ok(record) => record,
         Err(error) => crate::link::defect(
-            "call_answer".to_owned(),
+            subject.to_owned(),
             format!("the text of a held call that the core gave does not read: {error}"),
         ),
     }
+}
+
+/// The id that the text of a held call holds.
+fn id_of_held_text(text: &str) -> uuid::Uuid {
+    core_record_of_text("held_call.id", text).command_id
+}
+
+/// The parts of one decode of a held call: its pre-assigned runs, from its stored text.
+fn held_record_of_text(text: &str) -> crate::held_apply::HeldRecord {
+    crate::held_apply::held_record_of(&core_record_of_text("call_answer", text))
 }
 
 /// Implements `Sealed` of a deferred-call type that makes runs: `$decode` is the method of `Decode` that reads the apply
@@ -630,7 +655,7 @@ macro_rules! held_run_call {
                 applied: crate::held_apply::AppliedOrRefused,
             ) -> std::pin::Pin<Box<dyn std::future::Future<Output = $outcome> + Send + 'a>> {
                 Box::pin(async move {
-                    let record = held_record_of_text(&self.id);
+                    let record = held_record_of_text(&self.text);
                     crate::held_apply::Decode {
                         template: self.template.as_ref(),
                         definition: &record.definition,
@@ -713,7 +738,7 @@ impl<R: Send + 'static> held_call_seal::Sealed for DeferredSignal<R> {
         applied: crate::held_apply::AppliedOrRefused,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
         Box::pin(async move {
-            let record = held_record_of_text(&self.id);
+            let record = held_record_of_text(&self.text);
             crate::held_apply::signal(applied, &record.pre_assigned)
         })
     }
@@ -733,7 +758,7 @@ impl<W: crate::held_apply::HeldRun, R: Send + 'static> held_call_seal::Sealed
         applied: crate::held_apply::AppliedOrRefused,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
         Box::pin(async move {
-            let record = held_record_of_text(&self.id);
+            let record = held_record_of_text(&self.text);
             crate::held_apply::Decode {
                 template: self.template.as_ref(),
                 definition: &record.definition,
@@ -797,6 +822,27 @@ pub enum DeferredCall {
 }
 
 impl DeferredCall {
+    /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call has
+    /// the same id.
+    pub fn id(&self) -> uuid::Uuid {
+        match self {
+            DeferredCall::Send(call) => call.id(),
+            DeferredCall::SendKeyed(call) => call.id(),
+            DeferredCall::SendBatch(call) => call.id(),
+            DeferredCall::SendBatchKeyed(call) => call.id(),
+            DeferredCall::Start(call) => call.id(),
+            DeferredCall::StartKeyed(call) => call.id(),
+            DeferredCall::StartBatch(call) => call.id(),
+            DeferredCall::StartBatchKeyed(call) => call.id(),
+            DeferredCall::Signal(call) => call.id(),
+            DeferredCall::SignalOrStart(call) => call.id(),
+            DeferredCall::RerunTask(call) => call.id(),
+            DeferredCall::RerunWorkflow(call) => call.id(),
+            DeferredCall::RerunKeyedTask(call) => call.id(),
+            DeferredCall::RerunKeyedWorkflow(call) => call.id(),
+        }
+    }
+
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
