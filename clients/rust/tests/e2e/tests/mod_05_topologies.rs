@@ -206,9 +206,13 @@ async fn scenario(mode: Mode) {
                 .extend(runs.keys().cloned());
             let live = app.ops().check_live().await.expect("the live check");
             let found: Vec<CheckProblemCode> = match &live {
-                LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
-                    problems.iter().map(|problem| problem.code).collect()
-                }
+                LiveCheckAnswer::LiveCheckReport {
+                    problems, findings, ..
+                } => problems
+                    .iter()
+                    .chain(findings.iter())
+                    .map(|problem| problem.code)
+                    .collect(),
                 LiveCheckAnswer::LiveCheckPassed { .. } => Vec::new(),
             };
             // guarantee: C4
@@ -243,9 +247,12 @@ async fn scenario(mode: Mode) {
             );
             let live = app.ops().check_live().await.expect("the live check");
             match &live {
-                LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
+                LiveCheckAnswer::LiveCheckReport {
+                    problems, findings, ..
+                } => {
                     let subjects: BTreeSet<&str> = problems
                         .iter()
+                        .chain(findings.iter())
                         .filter(|problem| {
                             problem.code == CheckProblemCode::WaitingWorkOnUnservedRoute
                         })

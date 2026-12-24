@@ -31,11 +31,11 @@ from horsies._outcomes import (
     MaybeSignaled,
     MaybeStarted,
     NotApplied,
-    NotCreated,
+    ScheduleNotCreated,
     NotFired,
     NotRead,
-    NotRegistered,
-    NotRemoved,
+    ReaderNotRegistered,
+    ReaderNotRemoved,
     NotRerun,
     NotSent,
     NotSignaled,
@@ -1956,7 +1956,7 @@ class Schedules:
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
     `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost
     reply says `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each write sets a state, so the same call again is
-    safe (see `MaybeCreated`, `MaybeApplied` and `MaybeFired`)."""
+    safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
 
 
     __slots__ = ('_core',)
@@ -1991,7 +1991,7 @@ class Schedules:
         if refused_name is None:
             refused_name = text_refusal(CallName.CREATE_SCHEDULE, 'reason', reason)
         if refused_name is not None:
-            return NotCreated(cast('Any', refused_name))
+            return ScheduleNotCreated(cast('Any', refused_name))
         return _run_sync(
             self._core,
             build_schedule_create_or_change_call(
@@ -2007,7 +2007,7 @@ class Schedules:
                 priority=priority,
                 deadline_after=deadline_after,
             ),
-            NotCreated,
+            ScheduleNotCreated,
             _decoder(decode_create_schedule_reply, name),
         )
 
@@ -2237,7 +2237,7 @@ class Feed:
         """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive, as `read(after=...)`."""
         refused_name = text_refusal(CallName.REGISTER_FEED_READER, 'name', name)
         if refused_name is not None:
-            return NotRegistered(cast('Any', refused_name))
+            return ReaderNotRegistered(cast('Any', refused_name))
         meta, values = build_register_feed_call(name, start=start, max_lag=max_lag)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_register_feed_reply(answered, ans_meta, ans_values)
@@ -2245,7 +2245,7 @@ class Feed:
     def unregister(self, name: str) -> FeedUnregisterOutcome:
         refused_name = text_refusal(CallName.UNREGISTER_FEED_READER, 'name', name)
         if refused_name is not None:
-            return NotRemoved(cast('Any', refused_name))
+            return ReaderNotRemoved(cast('Any', refused_name))
         meta, values = wo.encode_unregister_feed_reader(wo.UnregisterFeedReaderReq(name=name))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_unregister_feed_reply(answered, ans_meta, ans_values)

@@ -2562,11 +2562,12 @@ pub enum WorkflowRunEvent {
         reason: QuarantineReason,
         since: Timestamp,
     },
-    /// A command that changed no state was applied to workflow run `run`. `issued_by` is `None` for an operator.
+    /// A command that changed no state was applied to workflow run `run`. `issued_by` is `None` for an operator, and
+    /// `reason` is `None` when the command gave none.
     CommandApplied {
         run: WorkflowRunId,
         command: WorkflowCommand,
-        reason: String,
+        reason: Option<String>,
         issued_by: Option<RunId>,
     },
     EndRequested {

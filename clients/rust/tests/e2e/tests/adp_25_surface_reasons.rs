@@ -873,7 +873,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         )
         .await;
     assert!(
-        matches!(created, ScheduleCreateOutcome::Created { .. }),
+        matches!(created, ScheduleCreateOutcome::ScheduleCreated { .. }),
         "{created:?}"
     );
     let state = app
@@ -1685,12 +1685,13 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
     let live = app.ops().check_live().await.expect("the live check");
     let installation = match &live {
         LiveCheckAnswer::LiveCheckPassed { installation, .. } => installation,
-        LiveCheckAnswer::LiveCheckFoundProblems {
+        LiveCheckAnswer::LiveCheckReport {
             problems,
+            findings,
             installation,
             ..
         } => {
-            assert!(!problems.is_empty(), "{live:?}");
+            assert!(!(problems.is_empty() && findings.is_empty()), "{live:?}");
             installation
         }
     };
@@ -2815,7 +2816,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
             "cn",
         )
         .await;
-    let ScheduleCreateOutcome::NotCreated(reason) = created else {
+    let ScheduleCreateOutcome::ScheduleNotCreated(reason) = created else {
         panic!("schedules.create: {created:?}");
     };
     named(&reason, CallName::CreateSchedule);

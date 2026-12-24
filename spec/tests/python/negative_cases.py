@@ -213,6 +213,10 @@ def v2_retry_takes_declared_errors() -> Retry:
     return Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(ValueError,))  # pyright: ignore[reportArgumentType]  # NEG V2: Retry.on takes only declared errors and built-in codes
 
 
+def retry_names_a_code_that_horsies_writes() -> Retry:
+    return Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(BuiltInCode.WORKER_CRASHED,))  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownArgumentType]  # NEG removed code: BuiltInCode holds only the codes that horsies writes
+
+
 def v3_ignore_takes_outcomes() -> None:
     ignore(3)  # pyright: ignore[reportArgumentType]  # NEG V3: ignore() takes an outcome or a declared error
 
@@ -669,3 +673,11 @@ def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run
 
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)
+
+
+async def list_of_changes_needs_until(ctx: AsyncWorkflowContext, run: DurableRunRef[In, Out, Unavailable]) -> object:
+    return await ctx.wait_all_list([ChangeOf.end(run)])  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P57: a list with a `ChangeOf` member needs `until`
+
+
+async def early_signal_of_a_list_needs_until(ctx: AsyncWorkflowContext, steps: list[horsies.Pending[Out]]) -> object:
+    return await ctx.wait_all_list(steps, on_signal=[Ping.arrival()])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P58: an early signal needs `until`

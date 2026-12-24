@@ -132,25 +132,25 @@ codes = ["read_step"]
 [found_value.step_task]
 calls = ["app.step.durable", "app.step.graph"]
 definition = "Task or DatabaseStepTask"
-reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped"]
+reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped"]
 codes = ["node_end"]
 
 [found_value.step_durable_function]
 calls = ["app.step.durable", "app.step.graph"]
 definition = "DurableFunction"
-reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "ChildStepReleased"]
+reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "ChildStepReleased"]
 codes = ["child_end"]
 
 [found_value.step_graph]
 calls = ["app.step.durable", "app.step.graph"]
 definition = "Graph"
-reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet", "NodeSkipped", "ChildStepReleased"]
+reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet", "NodeSkipped", "ChildStepReleased"]
 codes = ["child_end"]
 
 [found_value.step_signal]
 calls = ["app.step.graph"]
 definition = "Signal"
-reasons = ["SystemFailure", "Cancelled", "NodeSkipped"]
+reasons = ["BuiltInFailure", "Cancelled", "NodeSkipped"]
 codes = ["signal_wait_end"]
 
 [[call]]
@@ -235,7 +235,7 @@ blocking = true
 inputs = [{ name = "run", type = "TaskRunRef[In, T, E]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = [
   "Completed", "@declared",
-  { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] },
+  { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] },
   "StillOpen",
   { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
 ]
@@ -252,7 +252,7 @@ blocking = true
 inputs = [{ name = "run", type = "DurableRunRef[In, T, E]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = [
   "Completed", "@declared",
-  { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] },
+  { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] },
   "StillOpen",
   { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
 ]
@@ -269,7 +269,7 @@ blocking = true
 inputs = [{ name = "run", type = "GraphRunRef[In, T]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = [
   "Completed",
-  { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] },
+  { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] },
   "StillOpen",
   { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
 ]

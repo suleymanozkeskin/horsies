@@ -50,9 +50,9 @@ the work after the recovery (a node, a step, a wake-up) needs on a loaded machin
 
 
 def is_lost_with_worker(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
-    """The outcome is `NotCompleted(SystemFailure(ATTEMPT_LOST_WITH_WORKER))`."""
+    """The outcome is `NotCompleted(BuiltInFailure(ATTEMPT_LOST_WITH_WORKER))`."""
     return (
-        isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.SystemFailure)
+        isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.BuiltInFailure)
         and outcome.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
     )
 

@@ -294,7 +294,7 @@ pub async fn read_all(
                 events.extend(window);
                 position = last_position;
             }
-            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeRead(_)) => {
+            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeAcknowledged(_)) => {
                 panic!("feed read of {name}: {other:?}")
             }
         }
@@ -344,7 +344,7 @@ pub async fn read_in_pages(
         let window_events = match window {
             FeedReadOutcome::FeedEmpty { .. } => return events,
             FeedReadOutcome::FeedWindow { events, .. } => events,
-            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeRead(_)) => {
+            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeAcknowledged(_)) => {
                 panic!("feed read of {name}: {other:?}")
             }
         };
@@ -661,8 +661,11 @@ fn check_row(problem: &ConfigProblem) -> CheckRow {
 pub fn server_problems(checked: &LiveCheckAnswer) -> Vec<CheckRow> {
     match checked {
         LiveCheckAnswer::LiveCheckPassed { .. } => Vec::new(),
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => problems
             .iter()
+            .chain(findings.iter())
             .filter(|problem| problem.subject.text == "server")
             .map(check_row)
             .collect(),
@@ -673,8 +676,11 @@ pub fn server_problems(checked: &LiveCheckAnswer) -> Vec<CheckRow> {
 pub fn program_problem_rows(checked: &LiveCheckAnswer) -> Vec<CheckRow> {
     match checked {
         LiveCheckAnswer::LiveCheckPassed { .. } => Vec::new(),
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => problems
             .iter()
+            .chain(findings.iter())
             .filter(|problem| problem.subject.text != "server")
             .map(check_row)
             .collect(),
@@ -684,8 +690,11 @@ pub fn program_problem_rows(checked: &LiveCheckAnswer) -> Vec<CheckRow> {
 /// The waiting-work-on-an-unserved-route problems by route subject (`queue default ISOLATED`).
 pub fn route_problems(checked: &LiveCheckAnswer) -> BTreeMap<String, ConfigProblem> {
     let mut found = BTreeMap::new();
-    if let LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } = checked {
-        for problem in problems {
+    if let LiveCheckAnswer::LiveCheckReport {
+        problems, findings, ..
+    } = checked
+    {
+        for problem in problems.iter().chain(findings) {
             if problem.subject.text != "server"
                 && problem.code == CheckProblemCode::WaitingWorkOnUnservedRoute
             {

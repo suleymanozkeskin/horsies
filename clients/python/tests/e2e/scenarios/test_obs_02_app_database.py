@@ -69,9 +69,9 @@ async def test_obs_02_the_installation_id_check_refuses_the_horsies_database_as_
         assert isinstance(installed.reason, horsies.DeployError) and installed.reason.code is horsies.DeployCode.APP_DATABASE_IS_HORSIES_DATABASE, installed
 
         checked = await app.ops.check_live()
-        assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+        assert isinstance(checked, horsies.LiveCheckReport), checked
         same_problems = [
-            problem for problem in checked.problems
+            problem for problem in (*checked.problems, *checked.findings)
             if problem.code is horsies.CheckProblemCode.APP_DATABASE_IS_HORSIES_DATABASE
         ]
         # guarantee: O03p
@@ -152,8 +152,8 @@ async def test_obs_02_the_horsies_database_under_another_url_is_refused_as_an_ap
         assert not _has_outbox_table(url)
 
         checked = await app.ops.check_live()
-        assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
-        same = [p.subject.text for p in checked.problems if p.code is horsies.CheckProblemCode.APP_DATABASE_IS_HORSIES_DATABASE]
+        assert isinstance(checked, horsies.LiveCheckReport), checked
+        same = [p.subject.text for p in (*checked.problems, *checked.findings) if p.code is horsies.CheckProblemCode.APP_DATABASE_IS_HORSIES_DATABASE]
         # guarantee: O03p
         assert same == [identity.APP_DATABASE_NAME], f'check_live with the horsies database under {other_url}: {checked}'
 

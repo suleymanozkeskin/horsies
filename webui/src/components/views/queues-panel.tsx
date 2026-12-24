@@ -47,6 +47,9 @@ export const WAIT_MARKS: Record<Wait, KeyItem> = {
   },
 };
 
+/** A yellow dot means the same here and at a worker that drains: no new work is taken. */
+const PAUSED: KeyItem = { label: 'paused', color: 'var(--warning)', shape: 'dot', hint: 'No worker claims from the queue. Its running work finishes.' };
+
 /** The words of a count: `22 wait for the cap`. */
 const WAIT_WORDS: Record<Wait, string> = { seat: 'wait for a seat', cap: 'wait for the cap', limit: 'wait for a limit place', later: 'not claimable yet' };
 
@@ -174,7 +177,7 @@ function QueueRow({ queue, most, canAct, choice, servedBy }: { queue: QueueLoad;
         {served !== null && <ServedWords served={served} />}
         {isPaused && (
           <span className="flex">
-            <Chip label="paused" color="var(--warning)" hint={`Paused since ${formatTime(pausedAt)}. No worker claims from it.`} />
+            <Chip label={PAUSED.label} color={PAUSED.color} hint={`Paused since ${formatTime(pausedAt)}. No worker claims from it.`} />
           </span>
         )}
       </span>
@@ -271,7 +274,7 @@ export function QueuesPanel(row: RowProps): ReactNode {
           </Button>
         )}
       </div>
-      <Key items={[HELD, CAP, ...WAITS.map(wait => WAIT_MARKS[wait])]} />
+      <Key items={[HELD, CAP, ...WAITS.map(wait => WAIT_MARKS[wait]), PAUSED]} />
       <ReadPart query={query}>{fleet => <QueueRows queues={queueLoads(fleet)} {...row} />}</ReadPart>
     </section>
   );

@@ -166,7 +166,7 @@ impl Child {
 fn describe_graph_run_end(reason: GraphRunEndReason) -> String {
     match reason {
         GraphRunEndReason::EndJoinNotMet(_) => "FAILED EndJoinNotMet".to_owned(),
-        GraphRunEndReason::SystemFailure(reason) => {
+        GraphRunEndReason::BuiltInFailure(reason) => {
             format!("FAILED {}", reason.code.text())
         }
         GraphRunEndReason::FailedOutcomeReturned(reason) => {
@@ -181,7 +181,7 @@ fn describe_graph_run_end(reason: GraphRunEndReason) -> String {
 
 fn describe_durable_run_end(reason: DurableRunEndReason) -> String {
     match reason {
-        DurableRunEndReason::SystemFailure(reason) => {
+        DurableRunEndReason::BuiltInFailure(reason) => {
             format!("FAILED {}", reason.code.text())
         }
         DurableRunEndReason::FailedOutcomeReturned(reason) => {
@@ -198,7 +198,7 @@ fn describe_graph_child_end(reason: GraphChildStepEndReason) -> String {
     match reason {
         GraphChildStepEndReason::EndJoinNotMet(_) => "FAILED EndJoinNotMet".to_owned(),
         GraphChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-        GraphChildStepEndReason::SystemFailure(reason) => {
+        GraphChildStepEndReason::BuiltInFailure(reason) => {
             format!("FAILED {}", reason.code.text())
         }
         GraphChildStepEndReason::FailedOutcomeReturned(reason) => {
@@ -219,7 +219,7 @@ fn describe_graph_child_end(reason: GraphChildStepEndReason) -> String {
 fn describe_child_step_end(reason: ChildStepEndReason) -> String {
     match reason {
         ChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-        ChildStepEndReason::SystemFailure(reason) => {
+        ChildStepEndReason::BuiltInFailure(reason) => {
             format!("FAILED {}", reason.code.text())
         }
         ChildStepEndReason::FailedOutcomeReturned(reason) => {

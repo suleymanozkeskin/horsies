@@ -218,7 +218,7 @@ async def run_monitoring_example(url: str) -> None:
         app = runtime.app
         sent = await app.send(checked_job, Job(n=-1))
         assert isinstance(sent, horsies.Sent)
-        horsies.ignore(await runtime.run_until_idle(max_steps=50))
+        horsies.ignore(await runtime.run_until_idle(max_items=50))
 
         failed = await app.ops.list_runs(RunFilter.not_completed_task_runs(), page_size=10)
         assert isinstance(failed, Found) and [summary.run for summary in failed.value.items] == [sent.run.id]

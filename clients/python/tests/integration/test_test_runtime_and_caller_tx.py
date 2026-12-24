@@ -387,7 +387,7 @@ async def _quarantine_detail(rt: horsies.TestRuntime, run: horsies.AnyWorkflowRu
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    res = await rt.run_until_idle(max_steps=500)
+    res = await rt.run_until_idle(max_items=500)
     assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
 
 
@@ -677,10 +677,10 @@ async def test_ops_queues_limits_schedules_and_feed(db_url: str) -> None:
             catch_up=1,
             reason='create-test',
         )
-        assert isinstance(sc, horsies.Created)
+        assert isinstance(sc, horsies.ScheduleCreated)
         assert isinstance(await rt.app.schedules.pause('dyn-sched', reason='hold'), horsies.Applied)
         assert isinstance(await rt.app.schedules.resume('dyn-sched', reason='go'), horsies.Applied)
-        fired = await rt.app.schedules.fire('dyn-sched', fire_time=sc.schedule.first_fire_at, reason='manual')
+        fired = await rt.app.schedules.fire('dyn-sched', fire_time=sc.first_fire_at, reason='manual')
         assert isinstance(fired, horsies.Fired)
         assert isinstance(await rt.app.schedules.remove('dyn-sched', reason='cleanup'), horsies.Applied)
 

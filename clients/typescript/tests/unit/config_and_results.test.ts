@@ -572,11 +572,11 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     const schedTaken = refusalFromRecord(domainRecord("SCHEDULE_NAME_TAKEN"));
     assert.equal(schedTaken.kind, "SCHEDULE_NAME_TAKEN");
 
-    const stepLimit = refusalFromRecord(domainRecord("STEP_LIMIT_REACHED", { steps: 1000 }));
-    assert.equal(stepLimit.kind, "STEP_LIMIT_REACHED");
+    const stepLimit = refusalFromRecord(domainRecord("ITEM_LIMIT_REACHED", { items: 1000 }));
+    assert.equal(stepLimit.kind, "ITEM_LIMIT_REACHED");
 
-    if (stepLimit.kind === "STEP_LIMIT_REACHED") {
-      assert.equal(stepLimit.steps, 1000);
+    if (stepLimit.kind === "ITEM_LIMIT_REACHED") {
+      assert.equal(stepLimit.items, 1000);
     }
 
     const rerunChild = refusalFromRecord(

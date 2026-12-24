@@ -19,7 +19,7 @@ use horsies_core::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
 use horsies_core::operations::wire::WIRE_META_MAXIMUM;
 use horsies_core::testing::wire::TEST_WIRE_META_MAXIMUM;
 use horsies_core::testing::{
-    DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM,
+    DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_ITEMS_MAXIMUM, RUN_UNTIL_IDLE_ITEMS_MINIMUM,
 };
 use horsies_core::values::{
     KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_VALUE_JSON_DEPTH,
@@ -255,12 +255,12 @@ fn core_bound_sections() -> Vec<String> {
             i128::from(DEFAULT_WAKE_UP_CRASH_LIMIT),
         ),
         int_const(
-            "RUN_UNTIL_IDLE_STEPS_MINIMUM",
-            i128::from(RUN_UNTIL_IDLE_STEPS_MINIMUM),
+            "RUN_UNTIL_IDLE_ITEMS_MINIMUM",
+            i128::from(RUN_UNTIL_IDLE_ITEMS_MINIMUM),
         ),
         int_const(
-            "RUN_UNTIL_IDLE_STEPS_MAXIMUM",
-            i128::from(RUN_UNTIL_IDLE_STEPS_MAXIMUM),
+            "RUN_UNTIL_IDLE_ITEMS_MAXIMUM",
+            i128::from(RUN_UNTIL_IDLE_ITEMS_MAXIMUM),
         ),
         int_const("EVENT_CONTRACT_VERSION", i128::from(EVENT_CONTRACT_VERSION)),
         int_const("PROTOCOL_VERSION", i128::from(PROTOCOL_VERSION)),
@@ -289,7 +289,7 @@ mod tests {
             "export const CLUSTER_STORED_VALUE_LIMIT_BYTES = 8_388_608;",
             "export const GRAPH_JOIN_TREE_MAX_DEPTH = 16;",
             "export const GRAPH_JOIN_TREE_MAX_NODES = 16_384;",
-            "export const EVENT_CONTRACT_VERSION = 25;",
+            "export const EVENT_CONTRACT_VERSION = 26;",
             "export const PROTOCOL_VERSION = 23;",
             "export const WIRE_META_MAXIMUM =",
             "export const CONTEXT_WIRE_META_MAXIMUM =",

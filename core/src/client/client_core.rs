@@ -23,14 +23,14 @@ use self::app_call::{BuiltOperation, CallTerms};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::catalog::{DeployCode, TransientCode};
-use crate::check::CheckedClient;
+use crate::check::{format_lost_worker_line, CheckedClient, LostWorkerLine};
 use crate::client::attempt::{AttemptApp, AttemptAppFacts};
 use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::{
     connected_for, name_capacity_of, value_codec_of, ClientShared, ClientStage, ConnectWait,
     NotConnected, StageCell,
 };
-use crate::client::connected::{Connected, OwnPoolsClosed};
+use crate::client::connected::{Connected, OwnPoolsClosed, SchemaCheckRefused};
 use crate::client::creating::{run_creation_of, RunCreation};
 use crate::client::give_up::{CallGiveUp, RepairCounts, RepairCountsSnapshot};
 use crate::client::guards::{check_call_guards, GuardFacts};
@@ -48,6 +48,7 @@ use crate::refusal::{
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
+use crate::worker::liveness::LostWorkerTimes;
 use crate::worker::served_app::{ServedApp, ServedDefinitions};
 use crate::worker_manifest::EventHandlers;
 
@@ -180,6 +181,22 @@ impl ClientCore {
     /// client name (`Telemetry.logs`).
     pub fn log_format(&self) -> crate::client::LogFormat {
         self.shared.checked.config().telemetry.logs
+    }
+
+    /// What `check` prints about a lost worker of this client. Does no I/O.
+    pub fn lost_worker_line(&self) -> LostWorkerLine {
+        match &self.shared.checked.config().worker {
+            CheckedWorker::NoWorker => LostWorkerLine::NoWorker,
+            CheckedWorker::Worker(manifest) => {
+                let recovery = manifest.recovery.to_config();
+                match LostWorkerTimes::from_recovery_config(&recovery) {
+                    Ok(times) => LostWorkerLine::Line(format_lost_worker_line(&times)),
+                    Err(refused) => {
+                        panic!("the check of the client passed these liveness times: {refused}")
+                    }
+                }
+            }
+        }
     }
 
     /// Whether `close` ran on this client.
@@ -380,6 +397,18 @@ impl ClientCore {
         self.connected(call, &subject, allowed, wait).await
     }
 
+    /// The connected client, after its first call connected it.
+    #[cfg(test)]
+    pub(crate) fn connected_in_test(&self) -> Arc<crate::client::Connected> {
+        use crate::client::connect_stage::ClientStage;
+        match &*self.shared.stage.lock() {
+            ClientStage::Connected(connected) => Arc::clone(connected),
+            ClientStage::NotConnected | ClientStage::Connecting(_) | ClientStage::Closed => {
+                panic!("the client is connected after its first call")
+            }
+        }
+    }
+
     /// The facts of this client that the builds of its calls read.
     fn build_facts(&self) -> BuildFacts {
         BuildFacts {
@@ -457,11 +486,22 @@ impl ClientCore {
             Err(NotConnected::AttemptFailed(failure) | NotConnected::NeverInstalled(failure)) => {
                 Err(refusal_of_failure(failure, subject.clone(), allowed))
             }
-            Err(NotConnected::SchemaStopped(stop)) => Err(refusal_of_failure(
-                schema_stop_failure(&stop),
-                subject.clone(),
-                allowed,
-            )),
+            Err(NotConnected::SchemaCheck(SchemaCheckRefused::Stopped(stop))) => Err(
+                refusal_of_failure(schema_stop_failure(&stop), subject.clone(), allowed),
+            ),
+            Err(NotConnected::SchemaCheck(SchemaCheckRefused::NoConnection { waited })) => {
+                Err(refusal_of_failure(
+                    Failure::refused(
+                        RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut),
+                        &format!(
+                            "no connection of the pool became free within {waited:?} for the \
+                             schema check of the call"
+                        ),
+                    ),
+                    subject.clone(),
+                    allowed,
+                ))
+            }
             Err(NotConnected::BoundPassed) => Err(refusal_of_failure(
                 Failure::refused(
                     RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut),

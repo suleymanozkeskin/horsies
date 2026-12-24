@@ -37,7 +37,7 @@ export function isLostWithWorker(outcome: unknown): boolean {
 
   return (
     value.kind === "NOT_COMPLETED"
-    && value.reason?.kind === "SYSTEM_FAILURE"
+    && value.reason?.kind === "BUILT_IN_FAILURE"
     && value.reason.code === "ATTEMPT_LOST_WITH_WORKER"
   );
 }

@@ -63,14 +63,13 @@ from horsies._outcomes import (
     AlreadyInTargetState,
     Applied,
     Completed,
-    Created,
     EarlierEndRequestKept,
     EndRequestRecorded,
     FeedEmpty,
     FeedWindow,
     Fired,
     Found,
-    LiveCheckFoundProblems,
+    LiveCheckReport,
     LiveCheckPassed,
     OutboxAlreadyCurrent,
     OutboxInstalled,
@@ -98,6 +97,7 @@ from horsies._outcomes import (
     ReplayFoundProblems,
     ReplayIncomplete,
     ReplyNotComing,
+    ScheduleCreated,
     ScheduleNameTaken,
     Seen,
     StillOpen,
@@ -1092,9 +1092,7 @@ def _decode_task_wait_end(
 
 def _failed_task_wait_end(end: wo.WaitTaskRunAnsEndedEnd, error_map: Mapping[str, type], return_encoded: bool) -> object:
     """The end of a task run that failed: its declared error, the failed outcome that its body returned, or the failure
-    of the system."""
-    if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataErased):
-        return _value_erased(CallName.WAIT)
+    of the system. The reason of a failure of the system needs no data, so it is the answer also when its data is erased."""
     match end.cause:
         case wo.WaitTaskRunAnsEndedEndCauseDeclaredError(error=error):
             code = error.code
@@ -1111,6 +1109,8 @@ def _failed_task_wait_end(end: wo.WaitTaskRunAnsEndedEnd, error_map: Mapping[str
             raise HorsiesDefect('wire.wait', f'core fact missing: the failed task run {end.task_run_id} has neither a declared error nor a built-in code')
         case _:
             assert_never(end.cause)
+    if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataErased):
+        return _value_erased(CallName.WAIT)
     return _outcome_or_unreadable(
         decode_error_outcome(
             code,
@@ -1503,8 +1503,6 @@ def build_schedule_create_or_change_call(
 
 
 def decode_create_schedule_reply(answered: bool, meta: bytes, values: bytes, name: str) -> ScheduleCreateOutcome:
-    from horsies._app import ScheduleCreated
-
     if not answered:
         refusal = decode_refusal(meta)
         if isinstance(refusal, ScheduleNameTakenWire):
@@ -1512,7 +1510,7 @@ def decode_create_schedule_reply(answered: bool, meta: bytes, values: bytes, nam
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('ScheduleCreateOutcome', failed_write(refusal, WriteVerb.CREATE_SCHEDULE, decoder=lambda r: r))
     ans = wo.decode_create_schedule_answer(meta, values)
-    return Created(ScheduleCreated(name=name, first_fire_at=ans.first_fire_at))
+    return ScheduleCreated(name=name, first_fire_at=ans.first_fire_at)
 
 
 def _fired_run_ref(ans: wo.FireScheduleAns) -> AnyRunRef:
@@ -2062,8 +2060,10 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
             )
             if not probs:
                 raise HorsiesDefect('ops.check_live', 'the core answered problems and listed none')
-            return LiveCheckFoundProblems(
-                problems=(probs[0], *probs[1:]), installation=installation, short_samples=short_samples_of(short)
+            return LiveCheckReport(
+                problems=tuple(p for p in probs if p.severity == 'PROBLEM'),
+                findings=tuple(p for p in probs if p.severity == 'FINDING'),
+                installation=installation, short_samples=short_samples_of(short)
             )
         case _:
             assert_never(ans)

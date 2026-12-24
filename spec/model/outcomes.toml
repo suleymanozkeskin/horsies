@@ -304,10 +304,10 @@ fact = "happened"
 fields = { max_open = "count", holders_above = "count" }
 meaning = "The live bound changed; holders_above runs hold places above it until they end."
 
-[outcome.Created]
+[outcome.ScheduleCreated]
 verb = "schedules.create"
 fact = "happened"
-fields = { schedule = "ScheduleCreated" }
+fields = { name = "text", first_fire_at = "time" }
 meaning = "The data schedule was created."
 
 [outcome.ScheduleNameTaken]
@@ -315,19 +315,19 @@ verb = "schedules.create"
 fact = "other"
 meaning = "A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule."
 
-[outcome.NotCreated]
+[outcome.ScheduleNotCreated]
 verb = "schedules.create"
 fact = "not"
 params = ["Reason"]
 fields = { reason = "Reason" }
 meaning = "No schedule was created."
 
-[outcome.MaybeCreated]
+[outcome.MaybeScheduleCreated]
 verb = "schedules.create"
 fact = "maybe"
 params = ["Reason"]
 fields = { reason = "LostReplyCallingAgain (LostReply with ONLY_AS_REPEAT; the same call again)" }
-meaning = "The create may have committed. app.repeat does not take it. The same call again is safe: it answers ScheduleNameTaken when the first create committed (another create of the name answers the same), and Created when it did not."
+meaning = "The create may have committed. app.repeat does not take it. The same call again is safe: it answers ScheduleNameTaken when the first create committed (another create of the name answers the same), and ScheduleCreated when it did not."
 
 [outcome.Fired]
 verb = "schedules.fire"
@@ -367,14 +367,14 @@ fact = "other"
 fields = { position = "FeedPosition" }
 meaning = "A reader had this name already; its position stays. A registered reader has its own outcome, not a boolean field."
 
-[outcome.NotRegistered]
+[outcome.ReaderNotRegistered]
 verb = "feed.register"
 fact = "not"
 params = ["Reason"]
 fields = { reason = "Reason" }
 meaning = "The reader was not registered."
 
-[outcome.MaybeRegistered]
+[outcome.MaybeReaderRegistered]
 verb = "feed.register"
 fact = "maybe"
 params = ["Reason"]
@@ -391,14 +391,14 @@ verb = "feed.unregister"
 fact = "other"
 meaning = "No reader had this name. An absent reader has its own outcome, not a boolean field."
 
-[outcome.NotRemoved]
+[outcome.ReaderNotRemoved]
 verb = "feed.unregister"
 fact = "not"
 params = ["Reason"]
 fields = { reason = "Reason" }
 meaning = "The reader was not removed."
 
-[outcome.MaybeRemoved]
+[outcome.MaybeReaderRemoved]
 verb = "feed.unregister"
 fact = "maybe"
 params = ["Reason"]
@@ -417,7 +417,7 @@ fact = "answer"
 fields = { position = "FeedPosition" }
 meaning = "No event came within max_wait."
 
-[outcome.MaybeRead]
+[outcome.MaybeAcknowledged]
 verb = "feed.read"
 fact = "maybe"
 params = ["Reason"]
@@ -576,11 +576,11 @@ fact = "happened"
 fields = { installation = "text", short_samples = "list of ShortSample" }
 meaning = "The live check found no problem. `installation` is the installation id line of the database. `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."
 
-[outcome.LiveCheckFoundProblems]
+[outcome.LiveCheckReport]
 verb = "check_live"
 fact = "other"
-fields = { problems = "non-empty list of ConfigProblem", installation = "text", short_samples = "list of ShortSample" }
-meaning = "The live check found problems or findings. `installation` is the installation id line of the database. `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding. The name matches ReplayFoundProblems."
+fields = { problems = "list of ConfigProblem", findings = "list of ConfigProblem", installation = "text", short_samples = "list of ShortSample" }
+meaning = "The live check found something. `problems` block a start, and `findings` do not; at least one of the two lists has an entry. `installation` is the installation id line of the database. `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."
 
 [outcome.NotChecked]
 verb = "check_live"
@@ -607,7 +607,7 @@ fields = { reason = "Reason" }
 meaning = "Nothing was installed, and the app database is unchanged."
 
 [outcome.TimeReached]
-verb = "ctx.wait_first, ctx.wait_all"
+verb = "ctx.wait, ctx.wait_first, ctx.wait_all"
 fact = "answer"
 fields = { reached_at = "time" }
 meaning = "The until bound of a durable wait came first."

@@ -210,7 +210,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
           reason: "scenario",
         });
 
-        assert.equal(created.kind, "CREATED", JSON.stringify(created));
+        assert.equal(created.kind, "SCHEDULE_CREATED", JSON.stringify(created));
 
         const taken = await app.schedules.create({
           name: "audit",
@@ -246,7 +246,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
           reason: "scenario",
         });
 
-        assert.equal(zero.kind, "NOT_CREATED", JSON.stringify(zero));
+        assert.equal(zero.kind, "SCHEDULE_NOT_CREATED", JSON.stringify(zero));
         await helpers_g.waitFires(app, "audit", 2);
 
         const changed = await app.schedules.change({

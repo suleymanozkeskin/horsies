@@ -260,7 +260,7 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
         lone_started = await when_range_open(lambda: app.start(prog.lone_flow, ret.RetIn(label='lone')))
         assert isinstance(lone_started, horsies.Started), lone_started
         lone_run = lone_started.run
-        idle = await rt.run_until_idle(max_steps=1_000)
+        idle = await rt.run_until_idle(max_items=1_000)
         assert isinstance(idle, horsies.Ok), idle
         assert await wait_for_end(app, lone_run, bound=STEP_BOUND) == horsies.Completed(ret.RetOut(label='lone'))
         assert await wait_for_end(app, keyed_run, bound=STEP_BOUND) == horsies.Completed(ret.RetOut(label='keyed'))
@@ -516,7 +516,7 @@ async def test_ret_01_each_record_lives_its_class_period_after_its_range_closes_
         started = await when_range_open(lambda: app.start(prog.month_flow, periods.PeriodIn(label='flow')))
         assert isinstance(started, horsies.Started), started
         flow_run = started.run
-        idle = await rt.run_until_idle(max_steps=1_000)
+        idle = await rt.run_until_idle(max_items=1_000)
         assert isinstance(idle, horsies.Ok), idle
         for task, run in zip(tasks, sent_runs, strict=True):
             end = await wait_for_end(app, run, bound=STEP_BOUND)

@@ -350,11 +350,11 @@ async fn the_test_runtime_operations_answer_their_client_forms_and_refusals() {
     assert_eq!(ran, json!(false));
     let _first = send_echo(&runtime, b"1").await;
     let _second = send_echo(&runtime, b"2").await;
-    let limit = refused(test_call(&runtime, "run_until_idle", json!({"max_steps": 1})).await);
-    assert_eq!(limit["class"], "StepLimitReached", "{limit}");
+    let limit = refused(test_call(&runtime, "run_until_idle", json!({"max_items": 1})).await);
+    assert_eq!(limit["class"], "ItemLimitReached", "{limit}");
     assert_eq!(limit["subject"]["call"], "TEST_RUNTIME", "{limit}");
     let (steps, _) =
-        answered(test_call(&runtime, "run_until_idle", json!({"max_steps": 100})).await);
+        answered(test_call(&runtime, "run_until_idle", json!({"max_items": 100})).await);
     assert!(steps.as_u64().expect("a count") >= 1);
     let old = runtime.registered_ids().await.worker_id;
     let (lost, _) = answered(test_call(&runtime, "lose_worker", json!({})).await);
@@ -377,8 +377,8 @@ async fn a_malformed_test_runtime_call_is_a_defect_of_the_client_library() {
     let database = TestDatabase::create_empty().await;
     let runtime = Arc::new(runtime_on(&database).await);
     let cases = [
-        wire("run_until_idle", &json!({"max_steps": 0})),
-        wire("run_until_idle", &json!({"max_steps": 1_000_001})),
+        wire("run_until_idle", &json!({"max_items": 0})),
+        wire("run_until_idle", &json!({"max_items": 1_000_001})),
         wire("crash_at", &json!({"point": "NOT_A_POINT"})),
         wire("lose_next_reply", &json!({"call": "NOT_A_CALL"})),
         wire("clock_advance", &json!({"by": -1})),

@@ -103,7 +103,7 @@ fn is_unhandled_exception<T, E>(outcome: &Result<T, StepError<E, NodeEndReason>>
         outcome,
         Err(StepError::NotCompleted(not_completed))
             if matches!(&not_completed.reason,
-                NodeEndReason::SystemFailure(reason) if reason.code.text() == "UNHANDLED_EXCEPTION")
+                NodeEndReason::BuiltInFailure(reason) if reason.code.text() == "UNHANDLED_EXCEPTION")
     )
 }
 

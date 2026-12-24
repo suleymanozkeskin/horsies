@@ -117,7 +117,9 @@ WORKER_PROXIES: Final[tuple[str, ...]] = ('worker-pg', 'worker-session-pg')
 PRODUCER_PROXIES: Final[tuple[str, ...]] = ('producer-pg',)
 
 COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'COMMIT'
-ENQUEUE_TASK_QUERY_SUBSTRING: Final = 'COMMIT'
+# Any text: the application name picks the sends. The producer writes nothing else, and a send waits for the
+# standby in its one statement, or in the `COMMIT` of its transaction (the first send of a client).
+ENQUEUE_TASK_QUERY_SUBSTRING: Final = ''
 L27_WORKER_APP_NAME: Final = 'fault_worker'
 L27_PRODUCER_APP_NAME: Final = 'fault_producer_proxy'
 L27_PROBE_TASK_NAME: Final = 'fault_echo'

@@ -3,7 +3,7 @@
 // the commands that need no addon (`get-docs`, `skills`, `--version`) have run.
 
 import { getAddon, unwrapSync } from "../engine/bridge.ts";
-import type { NativeCheckProblem } from "../engine/bridge.ts";
+import type { NativeCheckProblem, NativeCoreClient } from "../engine/bridge.ts";
 
 /** The variants of the core set that the command names by text. */
 type CheckExitName = "PASSED" | "APP_IMPORT_RAISED" | "USAGE_INVALID";
@@ -47,16 +47,23 @@ export interface RenderedCheckReport {
   readonly exitCode: number;
 }
 
-/** Renders a static check report through the core. */
+/** The line of the core about a lost worker of the app of `client`; `null` for an app with no worker. */
+export function lostWorkerLineOf(client: NativeCoreClient): string | null {
+  return unwrapSync("CoreClient.lostWorkerLine", () => client.lostWorkerLine());
+}
+
+/** Renders a static check report through the core. `lostWorkerLine`: the line of the core about a lost worker, `null` when
+ * nothing checked has a worker. */
 export function renderStaticCheckReport(
   ok: boolean,
   definitions: number,
   buildersRun: number,
   problems: readonly NativeCheckProblem[],
   defaults: readonly ReportDefault[],
+  lostWorkerLine: string | null,
 ): RenderedCheckReport {
   return unwrapSync("renderStaticCheckReport", () =>
-    getAddon().renderStaticCheckReport(ok, definitions, buildersRun, problems, defaults),
+    getAddon().renderStaticCheckReport(ok, definitions, buildersRun, problems, defaults, lostWorkerLine),
   );
 }
 

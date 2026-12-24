@@ -102,7 +102,7 @@ pub fn describe_graph_child(outcome: NodeOutcome<WorkDone, NoError, GraphNodeEnd
         NodeOutcome::Failed(never) => match never {},
         NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
             GraphNodeEndReason::EndJoinNotMet(_) => describe_failure("EndJoinNotMet"),
-            GraphNodeEndReason::SystemFailure(failure) => describe_failure(failure.code.text()),
+            GraphNodeEndReason::BuiltInFailure(failure) => describe_failure(failure.code.text()),
             GraphNodeEndReason::FailedOutcomeReturned(returned) => {
                 describe_failure(horsies::Reason::code(&returned).text())
             }
@@ -126,7 +126,7 @@ pub fn describe_durable_child(outcome: NodeOutcome<WorkDone, NoError, NodeEndRea
         NodeOutcome::Completed(_) => "COMPLETED".to_owned(),
         NodeOutcome::Failed(never) => match never {},
         NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
-            NodeEndReason::SystemFailure(failure) => describe_failure(failure.code.text()),
+            NodeEndReason::BuiltInFailure(failure) => describe_failure(failure.code.text()),
             NodeEndReason::FailedOutcomeReturned(returned) => {
                 describe_failure(horsies::Reason::code(&returned).text())
             }

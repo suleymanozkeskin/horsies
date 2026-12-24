@@ -1,4 +1,5 @@
-"""The worker app of the live tests of the preload process: one isolated child, and tasks that tell how it started."""
+"""The worker apps of the live tests of the preload process: one isolated child, and tasks that tell how it started. One
+app for each `ChildPreload`, and one whose import leaves a thread, which the worker cannot share."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import gc
 import os
 import pathlib
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
@@ -15,15 +17,18 @@ import horsies
 from tests import environment
 
 BODY_TIMEOUT: Final = timedelta(seconds=60)
+IMPORTED_BY_PID: Final = os.getpid()
+"""The process that ran the code of this module: the child itself, or the preload process that shares the app."""
 
 
 @dataclass(frozen=True)
 class ChildReport:
     """What a body sees in its child process. `frozen_objects` is above 0 only in a child that was forked from the
-    preload process. `own_kib` is the memory that no other process shares, 0 on a system without `/proc`."""
+    preload process. `app_imported_by` is the process that ran the import of the app. `own_kib` is the memory that no other process shares, 0 on a system without `/proc`."""
 
     pid: int
     parent_pid: int
+    app_imported_by: int
     frozen_objects: int
     library_modules: list[str]
     own_kib: int
@@ -44,6 +49,7 @@ def report(attempt: horsies.Attempt, label: str) -> horsies.TaskResult[ChildRepo
         ChildReport(
             pid=os.getpid(),
             parent_pid=os.getppid(),
+            app_imported_by=IMPORTED_BY_PID,
             frozen_objects=gc.get_freeze_count(),
             library_modules=sorted(name for name in sys.modules if name.split('.')[0] == 'horsies'),
             own_kib=_own_kib(),
@@ -63,11 +69,24 @@ def hold_the_gil(attempt: horsies.Attempt, pid_file: str) -> horsies.TaskResult[
 DEFINITIONS: Final = horsies.Definitions(tasks=(report, hold_the_gil), workflows=())
 
 
+PRELOAD_OF_APP: Final = {
+    'app': horsies.ChildPreload.LIBRARY,
+    'shared_app': horsies.ChildPreload.APP,
+    'app_with_a_thread': horsies.ChildPreload.APP,
+    'app_of_new_processes': horsies.ChildPreload.NO_PRELOAD,
+}
+"""The apps of this module by name."""
+
+
 def __getattr__(name: str) -> horsies.AsyncHorsies:
-    """The worker app `app`, made at its first use: only a worker process has a database in its environment."""
-    if name != 'app':
+    """One of the apps, made at its first use: only a worker process has a database in its environment."""
+    if name not in PRELOAD_OF_APP:
         raise AttributeError(name)
-    worker = horsies.Worker('preload', isolated=horsies.IsolatedProcesses(count=1))
+    if name == 'app_with_a_thread':
+        threading.Thread(target=threading.Event().wait, daemon=True).start()
+    worker = horsies.Worker(
+        'preload', isolated=horsies.IsolatedProcesses(count=1), child_preload=PRELOAD_OF_APP[name]
+    )
     created = horsies.AsyncHorsies.create(
         DEFINITIONS, database=horsies.Database(url=environment.app_database_url()), worker=worker
     )

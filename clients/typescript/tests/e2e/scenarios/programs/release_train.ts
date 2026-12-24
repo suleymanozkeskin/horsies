@@ -167,7 +167,7 @@ export function describe(outcome: unknown): string {
       return "SKIPPED";
     }
 
-    if (reason?.kind === "SYSTEM_FAILURE") {
+    if (reason?.kind === "BUILT_IN_FAILURE") {
       return `FAILED ${String(reason.code)}`;
     }
 

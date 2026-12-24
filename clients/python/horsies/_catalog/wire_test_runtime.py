@@ -80,8 +80,8 @@ def decode_test_step_answer(meta: bytes, values: bytes) -> bool:
     return WireDecoder(values).expect_bool(decode_answer_envelope(meta), 'step.answer')
 
 
-def encode_test_run_until_idle(max_steps: int) -> tuple[bytes, bytes]:
-    return WireEncoder().finish({'op': 'run_until_idle', 'args': {'max_steps': max_steps}})
+def encode_test_run_until_idle(max_items: int) -> tuple[bytes, bytes]:
+    return WireEncoder().finish({'op': 'run_until_idle', 'args': {'max_items': max_items}})
 
 
 def decode_test_run_until_idle_answer(meta: bytes, values: bytes) -> int:

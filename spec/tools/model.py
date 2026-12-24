@@ -24,10 +24,10 @@ CALL_FILES = (
     "calls-config.toml",
 )
 # The reason classes whose code is one of several catalog members; the profile of a call gives the exact set.
-CODED_REASONS = ("TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed")
+CODED_REASONS = ("TransientError", "DeployError", "InvalidCall", "BuiltInFailure", "Cancelled", "DeadlinePassed")
 # A coded reason that is a cause inside another reason: the key names the cause, not a reason of the call.
 CAUSE_KEYS = ("CallerTransactionFailed",)
-RUN_END_REASONS = ("SystemFailure", "Cancelled", "DeadlinePassed")
+RUN_END_REASONS = ("BuiltInFailure", "Cancelled", "DeadlinePassed")
 PROFILE_KEYS = CODED_REASONS + CAUSE_KEYS
 PSEUDO_OUTCOMES = ("@declared", "@held_answer", "@member_answers", "@signal_answers")
 LANGUAGES = ("python", "typescript", "rust")

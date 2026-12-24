@@ -458,7 +458,7 @@ def kinds_of_spec(call: str) -> frozenset[OutcomeKinds]:
     """The outcomes that the spec gives to `call`. A wait gives the answer of its member, which has outcomes of its
     own (`member_kinds_of_spec`); its own outcomes are the place of the member and the time."""
     spec_id = spec_id_of(call)
-    if spec_id.startswith(('workflow_context.wait_first', 'workflow_context.wait_all')):
+    if spec_id.startswith('workflow_context.wait'):
         return frozenset()
     return _kinds(_spec()[spec_id])
 

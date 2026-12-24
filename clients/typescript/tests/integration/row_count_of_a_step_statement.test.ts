@@ -99,7 +99,7 @@ describe("rowCount of a statement in a database step", () => {
 
         const { run } = assertKind(await rt.app.start(flow, null), "STARTED");
 
-        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
         const ended = assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "COMPLETED");
 

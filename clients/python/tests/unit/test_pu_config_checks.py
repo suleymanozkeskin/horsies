@@ -786,6 +786,17 @@ def test_a_parent_cpu_outside_its_enum_is_a_problem_of_its_setting_and_not_a_rai
     )
 
 
+def test_a_child_preload_outside_its_enum_is_a_problem_of_its_setting_and_not_a_raise() -> None:
+    # SAFETY: an untyped caller can pass a text in the place of the enum member; the test does the same.
+    given = cast('horsies.ChildPreload', 'app')
+    worker = horsies.Worker('w', isolated=horsies.IsolatedProcesses(count=1), child_preload=given)
+    assert _only_problem(_create_with({'worker': worker})) == (
+        horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+        'config worker.child_preload',
+        "child_preload is 'app'; it is one of LIBRARY, APP, NO_PRELOAD",
+    )
+
+
 def test_every_unreadable_setting_of_one_app_database_with_an_unreadable_name_is_listed() -> None:
     entry = horsies.AppDatabase(
         LONE_SURROGATE, url=LONE_SURROGATE, relay_wake=horsies.RelayWake.poll(timedelta(milliseconds=1)), schema=''

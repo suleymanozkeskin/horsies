@@ -58,7 +58,7 @@ async def test_live_worker_fencing_token_monotonic_and_task_timeout(db_url: str,
             slow = await send_ready(app, timeout_e2e_task, 10.0)
             assert isinstance(slow, horsies.Sent), slow
             ended = await app.wait(slow.run, max_wait=timedelta(seconds=15))
-            assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+            assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
             assert ended.reason.code is horsies.BuiltInCode.TASK_TIMEOUT
 
 

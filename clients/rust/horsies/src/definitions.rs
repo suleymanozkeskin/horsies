@@ -21,7 +21,7 @@ use crate::client::CallerTransaction;
 use crate::code_sets::*;
 use crate::context::{
     Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
-    SignalReceived, WaitMember, WorkflowContext,
+    SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
 use crate::outcomes::{MaybeSent, MaybeStarted};
@@ -315,40 +315,9 @@ pub enum BuiltInCode {
     /// the Rust compiler refuses such a body: every write that can end in a Maybe is a `#[must_use]` outcome enum).
     /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
     UnhandledMaybeOutcome,
-    TaskException,
-    WorkerCrashed,
-    DatabaseError,
     WorkerResolutionError,
     WorkerSerializationError,
-    ResultDeserializationError,
-    RunEnqueueFailed,
-    ChildGraphLoadFailed,
-    RunRecoveryLimitReached,
-    ChildGraphDepthLimitReached,
-    TaskBlockedLoop,
-    RunStartIncomplete,
-    StartRefused,
-    GraphContextMissingId,
-    NodeNotInContext,
-    NoTypeAvailable,
-    WaitTimeout,
-    TaskNotFound,
-    RunNotFound,
-    NodeNotFound,
-    ResultNotAvailable,
-    ResultNotReady,
-    AsyncContext,
-    InvalidInput,
-    WaitInsideTask,
-    UnknownCustomCode,
     TaskCancelled,
-    TaskExpired,
-    RunExpired,
-    RunFailed,
-    RunCancelled,
-    ChildRunFailed,
-    RunSuccessCaseNotMet,
-    RunOutputSkipped,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
 }
@@ -386,40 +355,9 @@ impl BuiltInCode {
         BuiltInCode::UnhandledFailedOutcome,
         BuiltInCode::FailedOutcomeReturned,
         BuiltInCode::UnhandledMaybeOutcome,
-        BuiltInCode::TaskException,
-        BuiltInCode::WorkerCrashed,
-        BuiltInCode::DatabaseError,
         BuiltInCode::WorkerResolutionError,
         BuiltInCode::WorkerSerializationError,
-        BuiltInCode::ResultDeserializationError,
-        BuiltInCode::RunEnqueueFailed,
-        BuiltInCode::ChildGraphLoadFailed,
-        BuiltInCode::RunRecoveryLimitReached,
-        BuiltInCode::ChildGraphDepthLimitReached,
-        BuiltInCode::TaskBlockedLoop,
-        BuiltInCode::RunStartIncomplete,
-        BuiltInCode::StartRefused,
-        BuiltInCode::GraphContextMissingId,
-        BuiltInCode::NodeNotInContext,
-        BuiltInCode::NoTypeAvailable,
-        BuiltInCode::WaitTimeout,
-        BuiltInCode::TaskNotFound,
-        BuiltInCode::RunNotFound,
-        BuiltInCode::NodeNotFound,
-        BuiltInCode::ResultNotAvailable,
-        BuiltInCode::ResultNotReady,
-        BuiltInCode::AsyncContext,
-        BuiltInCode::InvalidInput,
-        BuiltInCode::WaitInsideTask,
-        BuiltInCode::UnknownCustomCode,
         BuiltInCode::TaskCancelled,
-        BuiltInCode::TaskExpired,
-        BuiltInCode::RunExpired,
-        BuiltInCode::RunFailed,
-        BuiltInCode::RunCancelled,
-        BuiltInCode::ChildRunFailed,
-        BuiltInCode::RunSuccessCaseNotMet,
-        BuiltInCode::RunOutputSkipped,
         BuiltInCode::ValueTooLargeToRecord,
         BuiltInCode::ValueTooLargeToPublish,
     ];
@@ -868,12 +806,12 @@ impl<P, R> Signal<P, R> {
 
 impl<P: Value, R: 'static> Signal<P, R> {
     /// A wait member: the next signal of this name sent without a `match_key`.
-    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
-        WaitMember::of_signal(self.name, None)
+    pub fn arrival(&self) -> SignalArrival<SignalReceived<P, R>> {
+        SignalArrival::of_signal(self.name, None)
     }
     /// A wait member: the next signal of this name with this match key.
-    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
-        WaitMember::of_signal(self.name, Some(match_key.to_owned()))
+    pub fn arrival_matching(&self, match_key: &str) -> SignalArrival<SignalReceived<P, R>> {
+        SignalArrival::of_signal(self.name, Some(match_key.to_owned()))
     }
 }
 
@@ -941,8 +879,8 @@ impl<P, R> SignalCall<P, R, RepairByRepeat> {
 pub struct EndRequest;
 
 impl EndRequest {
-    pub fn arrival() -> WaitMember<EndRequested> {
-        WaitMember::of_end_request()
+    pub fn arrival() -> SignalArrival<EndRequested> {
+        SignalArrival::of_end_request()
     }
 }
 
@@ -3273,42 +3211,11 @@ mod tests {
             BuiltInCode::UnhandledFailedOutcome => 25,
             BuiltInCode::FailedOutcomeReturned => 26,
             BuiltInCode::UnhandledMaybeOutcome => 27,
-            BuiltInCode::TaskException => 28,
-            BuiltInCode::WorkerCrashed => 29,
-            BuiltInCode::DatabaseError => 30,
-            BuiltInCode::WorkerResolutionError => 31,
-            BuiltInCode::WorkerSerializationError => 32,
-            BuiltInCode::ResultDeserializationError => 33,
-            BuiltInCode::RunEnqueueFailed => 34,
-            BuiltInCode::ChildGraphLoadFailed => 35,
-            BuiltInCode::RunRecoveryLimitReached => 36,
-            BuiltInCode::ChildGraphDepthLimitReached => 37,
-            BuiltInCode::TaskBlockedLoop => 38,
-            BuiltInCode::RunStartIncomplete => 39,
-            BuiltInCode::StartRefused => 40,
-            BuiltInCode::GraphContextMissingId => 41,
-            BuiltInCode::NodeNotInContext => 42,
-            BuiltInCode::NoTypeAvailable => 43,
-            BuiltInCode::WaitTimeout => 44,
-            BuiltInCode::TaskNotFound => 45,
-            BuiltInCode::RunNotFound => 46,
-            BuiltInCode::NodeNotFound => 47,
-            BuiltInCode::ResultNotAvailable => 48,
-            BuiltInCode::ResultNotReady => 49,
-            BuiltInCode::AsyncContext => 50,
-            BuiltInCode::InvalidInput => 51,
-            BuiltInCode::WaitInsideTask => 52,
-            BuiltInCode::UnknownCustomCode => 53,
-            BuiltInCode::TaskCancelled => 54,
-            BuiltInCode::TaskExpired => 55,
-            BuiltInCode::RunExpired => 56,
-            BuiltInCode::RunFailed => 57,
-            BuiltInCode::RunCancelled => 58,
-            BuiltInCode::ChildRunFailed => 59,
-            BuiltInCode::RunSuccessCaseNotMet => 60,
-            BuiltInCode::RunOutputSkipped => 61,
-            BuiltInCode::ValueTooLargeToRecord => 62,
-            BuiltInCode::ValueTooLargeToPublish => 63,
+            BuiltInCode::WorkerResolutionError => 28,
+            BuiltInCode::WorkerSerializationError => 29,
+            BuiltInCode::TaskCancelled => 30,
+            BuiltInCode::ValueTooLargeToRecord => 31,
+            BuiltInCode::ValueTooLargeToPublish => 32,
         }
     }
 
@@ -3652,18 +3559,18 @@ mod tests {
         let any = PAID.arrival();
         assert!(matches!(
             any.kind,
-            crate::context::WaitMemberKind::Signal {
+            crate::context::SignalKind::Signal {
                 name: "paid",
                 match_key: None
             }
         ));
         let keyed = PAID.arrival_matching("order-7");
         assert!(
-            matches!(keyed.kind, crate::context::WaitMemberKind::Signal { name: "paid", match_key: Some(ref key) } if key == "order-7")
+            matches!(keyed.kind, crate::context::SignalKind::Signal { name: "paid", match_key: Some(ref key) } if key == "order-7")
         );
         assert!(matches!(
             EndRequest::arrival().kind,
-            crate::context::WaitMemberKind::EndRequest
+            crate::context::SignalKind::EndRequest
         ));
     }
 

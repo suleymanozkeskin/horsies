@@ -65,7 +65,7 @@ describe("the origin that the body of a rerun reads", () => {
           return;
         }
 
-        assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 200 }));
 
         const first = await rt.app.rerun(sent.run, { reason: "one" });
 
@@ -75,12 +75,12 @@ describe("the origin that the body of a rerun reads", () => {
           return;
         }
 
-        assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 200 }));
 
         const second = await rt.app.rerun(first.run, { reason: "two" });
 
         assert.equal(second.kind, "RERUN");
-        assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 200 }));
 
         const ofSent = `RERUN_OF:${sent.run.id.toText()}`;
         const ofFirst = `RERUN_OF:${first.run.id.toText()}`;

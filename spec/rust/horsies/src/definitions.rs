@@ -20,7 +20,7 @@ use crate::client::CallerTransaction;
 use crate::code_sets::*;
 use crate::context::{
     Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
-    SignalReceived, WaitMember, WorkflowContext,
+    SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
 use crate::outcomes::{MaybeSent, MaybeStarted};
@@ -254,40 +254,9 @@ pub enum BuiltInCode {
     /// the Rust compiler refuses such a body: every write that can end in a Maybe is a `#[must_use]` outcome enum).
     /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
     UnhandledMaybeOutcome,
-    TaskException,
-    WorkerCrashed,
-    DatabaseError,
     WorkerResolutionError,
     WorkerSerializationError,
-    ResultDeserializationError,
-    RunEnqueueFailed,
-    ChildGraphLoadFailed,
-    RunRecoveryLimitReached,
-    ChildGraphDepthLimitReached,
-    TaskBlockedLoop,
-    RunStartIncomplete,
-    StartRefused,
-    GraphContextMissingId,
-    NodeNotInContext,
-    NoTypeAvailable,
-    WaitTimeout,
-    TaskNotFound,
-    RunNotFound,
-    NodeNotFound,
-    ResultNotAvailable,
-    ResultNotReady,
-    AsyncContext,
-    InvalidInput,
-    WaitInsideTask,
-    UnknownCustomCode,
     TaskCancelled,
-    TaskExpired,
-    RunExpired,
-    RunFailed,
-    RunCancelled,
-    ChildRunFailed,
-    RunSuccessCaseNotMet,
-    RunOutputSkipped,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
 }
@@ -528,11 +497,11 @@ impl<P, R> Signal<P, R> {
         unimplemented!("API design crate")
     }
     /// A wait member: the next signal of this name sent without a `match_key`.
-    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
+    pub fn arrival(&self) -> SignalArrival<SignalReceived<P, R>> {
         unimplemented!("API design crate")
     }
     /// A wait member: the next signal of this name with this match key.
-    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
+    pub fn arrival_matching(&self, match_key: &str) -> SignalArrival<SignalReceived<P, R>> {
         unimplemented!("API design crate")
     }
 }
@@ -588,7 +557,7 @@ impl<P, R> SignalCall<P, R, RepairByRepeat> {
 pub struct EndRequest;
 
 impl EndRequest {
-    pub fn arrival() -> WaitMember<EndRequested> {
+    pub fn arrival() -> SignalArrival<EndRequested> {
         unimplemented!("API design crate")
     }
 }

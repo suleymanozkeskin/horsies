@@ -112,7 +112,7 @@ export function describe(outcome: unknown): string {
   if (value.kind === "NOT_COMPLETED" && typeof value.reason === "object" && value.reason !== null) {
     const reason = value.reason;
 
-    if (reason.kind === "SYSTEM_FAILURE") {
+    if (reason.kind === "BUILT_IN_FAILURE") {
       return `FAILED ${String(reason.code)}`;
     }
 

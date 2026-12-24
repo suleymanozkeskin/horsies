@@ -42,5 +42,5 @@ def test_an_answer_of_problems_that_lists_none_is_a_defect_and_not_a_passed_chec
 def test_a_listed_problem_is_read() -> None:
     answer: Json = {'kind': 'problems', 'problems': [_problem('NODE_ID_REPEATED')], 'installation': 'text', 'short_samples': []}
     found = _check_live(answer)
-    assert isinstance(found, horsies.LiveCheckFoundProblems), found
-    assert found.problems[0].code is horsies.CheckProblemCode.NODE_ID_REPEATED
+    assert isinstance(found, horsies.LiveCheckReport), found
+    assert (*found.problems, *found.findings)[0].code is horsies.CheckProblemCode.NODE_ID_REPEATED

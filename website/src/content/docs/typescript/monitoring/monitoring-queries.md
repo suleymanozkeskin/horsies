@@ -96,10 +96,10 @@ async function approve(
   const built = await ctx.runStep(buildReport, { name: input.name, seconds: 1 });
   if (built.kind !== "COMPLETED") return ok("not built");
   await ctx.publish(STAGE, "AWAITING_APPROVAL");
-  const arrival = await ctx.waitFirst([APPROVAL.arrival()], { until: Duration.minutes(30) });
+  const arrival = await ctx.wait(APPROVAL.arrival(), { until: Duration.minutes(30) });
   if (arrival.kind === "TIME_REACHED") return ok("not approved");
   await ctx.publish(STAGE, "APPROVED");
-  return ok(`${built.value} approved by ${arrival.value.payload.by}`);
+  return ok(`${built.value} approved by ${arrival.payload.by}`);
 }
 
 export const approveReportBody = implement(approveReport, approve);
@@ -282,7 +282,7 @@ The feed holds the events of every run in the order of the transactions. A reade
 
 A reader that saves the position of its last event and restarts from it loses no event and sees none twice. A reader that is behind by more than `maxLag` gets `FEED_GAP` from `read`. The check `FEED_READER_LAG` of `app.ops.health()` warns before that.
 
-`read` returns `FEED_WINDOW` (with `events` and `lastPosition`), `FEED_EMPTY`, `NOT_READ` or `MAYBE_READ`. The event kinds are listed on [Event Handlers](/horsies/typescript/monitoring/event-handlers/).
+`read` returns `FEED_WINDOW` (with `events` and `lastPosition`), `FEED_EMPTY`, `NOT_READ` or `MAYBE_ACKNOWLEDGED`. The event kinds are listed on [Event Handlers](/horsies/typescript/monitoring/event-handlers/).
 
 ## Operator Commands
 
@@ -389,7 +389,7 @@ resume:        APPLIED
 cancel graph:  APPLIED
 graph ended:   NOT_COMPLETED (CANCELLED CANCELLED_BY_OPERATOR)
 fail:          APPLIED
-first ended:   NOT_COMPLETED (SYSTEM_FAILURE FAILED_BY_OPERATOR)
+first ended:   NOT_COMPLETED (BUILT_IN_FAILURE FAILED_BY_OPERATOR)
 request end:   END_REQUEST_RECORDED
 second ended:  NOT_COMPLETED (CANCELLED END_WINDOW_PASSED)
 cancel task:   APPLIED
@@ -402,7 +402,7 @@ queue resume:  APPLIED
 
 - The second pause finds the run paused and answers `ALREADY_IN_TARGET_STATE`.
 - `cancel` of a graph run with `LET_RUNNING_STEPS_FINISH` ends the run `CANCELLED` after its running steps end.
-- `fail` of a durable run that waits for a signal ends it `FAILED` with the cause `FAILED_BY_OPERATOR`. The `kind` of the end reason is `SYSTEM_FAILURE`.
+- `fail` of a durable run that waits for a signal ends it `FAILED` with the cause `FAILED_BY_OPERATOR`. The `kind` of the end reason is `BUILT_IN_FAILURE`.
 - The durable body does not handle the end request, so the run ends cancelled with `END_WINDOW_PASSED` when the window of 3 seconds passes.
 - The second cancel of the task finds the cancel recorded and answers `ALREADY_IN_TARGET_STATE`. The body of the task checks `attempt.stopRequest()` and returns the stop request, so the run ends `CANCELLED`.
 

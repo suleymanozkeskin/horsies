@@ -36,8 +36,10 @@ pub async fn run_pre_deploy_checks(
         .map_err(|reason| to_ops_error(&reason))?
     {
         LiveCheckAnswer::LiveCheckPassed { .. } => {}
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => {
-            for problem in problems {
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => {
+            for problem in problems.into_iter().chain(findings) {
                 let text = format!(
                     "{:?} on {}: {}",
                     problem.code, problem.subject, problem.detail

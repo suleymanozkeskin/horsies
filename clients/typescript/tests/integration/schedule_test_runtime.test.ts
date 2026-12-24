@@ -72,7 +72,7 @@ describe("a step of the test runtime fires a due schedule", () => {
         const advanced = await rt.clock.advance(Duration.minutes(2));
 
         assert.equal(advanced.kind, "OK", JSON.stringify(advanced));
-        assert.equal((await rt.runUntilIdle({ maxSteps: 100 })).kind, "OK");
+        assert.equal((await rt.runUntilIdle({ maxItems: 100 })).kind, "OK");
 
         const after = await rt.app.schedules.fires("sched_rt_every_minute", { pageSize: 10 });
 
@@ -96,7 +96,7 @@ describe("a step of the test runtime fires a due schedule", () => {
         const advanced = await rt.clock.advance(Duration.days(7));
 
         assert.equal(advanced.kind, "OK", JSON.stringify(advanced));
-        assert.equal((await rt.runUntilIdle({ maxSteps: 100 })).kind, "OK");
+        assert.equal((await rt.runUntilIdle({ maxItems: 100 })).kind, "OK");
 
         const fires = await rt.app.schedules.fires("sched_rt_days_and_weekdays", { pageSize: 10 });
 

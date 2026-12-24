@@ -235,7 +235,7 @@ describe('the marks of the page', () => {
     show('/workers');
     await screen.findByRole('region', { name: 'Ended workers' });
     const labels = screen.getAllByRole('list', { name: 'Key' }).flatMap(key => within(key).getAllByRole('listitem').map(item => item.textContent));
-    expect(labels).toEqual(expect.arrayContaining(['live', 'draining', 'late', 'stopped', 'dead', 'all due work']));
+    expect(labels).toEqual(expect.arrayContaining(['live', 'draining', 'late', 'stopped', 'dead', 'paused', 'all due work']));
   });
 
   it('say how old the counts are', async () => {

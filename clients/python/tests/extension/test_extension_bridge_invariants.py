@@ -437,7 +437,7 @@ async def test_blocking_form_matches_async_form_outcome(
     async with rt_res.value as rt:
         started = await rt.app.start(_ext_flow, 10)
         assert isinstance(started, horsies.Started), started
-        idle = await rt.run_until_idle(max_steps=100)
+        idle = await rt.run_until_idle(max_items=100)
         assert isinstance(idle, horsies.Ok), idle
         wf_ref = started.run
 

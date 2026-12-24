@@ -573,9 +573,9 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
             assert len(health.value.workers) >= 1
 
             live_chk = await app.ops.check_live()
-            assert isinstance(live_chk, (horsies.LiveCheckPassed, horsies.LiveCheckFoundProblems)), live_chk
-            if isinstance(live_chk, horsies.LiveCheckFoundProblems):
-                assert all(p.subject.text == 'server' for p in live_chk.problems), live_chk
+            assert isinstance(live_chk, (horsies.LiveCheckPassed, horsies.LiveCheckReport)), live_chk
+            if isinstance(live_chk, horsies.LiveCheckReport):
+                assert all(p.subject.text == 'server' for p in (*live_chk.problems, *live_chk.findings)), live_chk
 
             # Run CLI static + live checks in a real subprocess.
             env = dict(os.environ)

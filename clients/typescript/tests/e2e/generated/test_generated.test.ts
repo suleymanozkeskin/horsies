@@ -118,7 +118,7 @@ describe("generated programs: canonical JSON and views", () => {
       class: "cancelled",
       cause: "parent_ended",
     });
-    assert.deepEqual(viewOfOutcome({ kind: "NOT_COMPLETED", reason: { kind: "SYSTEM_FAILURE", code: "UNHANDLED_EXCEPTION", detail: "" } }), {
+    assert.deepEqual(viewOfOutcome({ kind: "NOT_COMPLETED", reason: { kind: "BUILT_IN_FAILURE", code: "UNHANDLED_EXCEPTION", detail: "" } }), {
       class: "system_failure",
       code: "UNHANDLED_EXCEPTION",
     });

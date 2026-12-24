@@ -34,7 +34,7 @@ exit code, also for `check`.
 | Command | Does |
 |---|---|
 | `worker` | Serves the worker until a stop signal or a drain request. The config must have a `Worker`. |
-| `check` | Checks the definitions with no database. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, and three lines for each problem and finding on standard error. |
+| `check` | Checks the definitions with no database. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, then, for a config with a `Worker`, the time after which a lost worker is declared dead and the longest time until its running work is recovered (`[WORKER]`), and three lines for each problem and finding on standard error. |
 | `check --live` | Runs the static check; when it passes, runs the live check against the database. Warnings of the core go to standard error in the log format of `Telemetry`, unless the process has a global `tracing` subscriber of its own. |
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |
@@ -94,6 +94,6 @@ pub fn check_definitions() -> bool {
 }
 ```
 
-`app.ops().check_live().await` gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`.
+`app.ops().check_live().await` gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckReport { problems, findings, .. }`.
 `app.ops().replay_test(max_runs).await` replays the open durable-function runs and gives `ReplayClean`,
 `ReplayFoundProblems` or `ReplayIncomplete`. See [Testing](/horsies/rust/operations/testing/).

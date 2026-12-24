@@ -14,14 +14,14 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AppDatabase, Attempt, AttemptStop, BuiltInCode, CancelScope, ChangeOf, Client, Cluster,
-    CommandApplied, Config, Database, DatabaseStepSpec, DatabaseStepTask, Deadline, Definitions,
-    DurableFunction, DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph, GraphBuilder,
-    GraphEnd, GraphSpec, InvalidConfig, NoError, PublishedValue, Queue, Reason, RelayWake,
-    Retention, Retry, RunEndAnswer, RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, Signal, StepEndHookInput, StepEndReason, StepError,
-    StopCause, StopRequestAnswer, Task, TaskRunEndReason, TaskSpec, WhenFull, Worker,
-    WorkflowContext, WorkflowPolicy,
+    AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
+    ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
+    DatabaseStepTask, Deadline, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
+    Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, NoError,
+    PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer, RunEndHookInput,
+    RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Signal,
+    StepEndHookInput, StepEndReason, StepError, StopCause, StopRequestAnswer, Task,
+    TaskRunEndReason, TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -686,7 +686,7 @@ impl DurableFunction for InlineFlow {
             .await;
         match watched {
             Err(StepError::NotCompleted(not_completed))
-                if matches!(not_completed.reason, StepEndReason::SystemFailure(_)) =>
+                if matches!(not_completed.reason, StepEndReason::BuiltInFailure(_)) =>
             {
                 Ok(done(Reason::code(&not_completed.reason).text()))
             }
@@ -860,7 +860,7 @@ impl DurableFunction for CancelTaskByRunFlow {
             .wait_all_until((ChangeOf::end(&sent.run),), Duration::from_secs(30))
             .await;
         match ended {
-            FirstOf1::First((Ok(RunEndAnswer::Ended(Err(StepError::NotCompleted(
+            BoundedWaitAnswer::Member((Ok(RunEndAnswer::Ended(Err(StepError::NotCompleted(
                 not_completed,
             )))),))
                 if matches!(not_completed.reason, TaskRunEndReason::Cancelled(_)) =>

@@ -88,6 +88,7 @@ use super::transaction::TransactionCommand;
 use super::transaction::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
+use crate::broker::send_defaults_cache::SendDefaultsCache;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
@@ -846,6 +847,8 @@ pub struct CorePool {
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
     /// The retention classes that the connections of this pool read.
     retention_classes: Arc<RetentionClassCache>,
+    /// The registry facts that the sends of this pool remember.
+    send_defaults: SendDefaultsCache,
 }
 
 /// What [`CorePool::tap_feed`] did.
@@ -880,6 +883,21 @@ impl CorePool {
         bell: Arc<tokio::sync::Notify>,
     ) -> Result<(), Arc<tokio::sync::Notify>> {
         self.commit_bell.set(bell)
+    }
+
+    /// Whether the `COMMIT` of a transaction that the running call opens on this pool does
+    /// more than to commit: it checks the claim of the attempt that makes the call
+    /// ([`super::claim_of_call`]), keeps the feed events ([`Self::tap_feed`]) or rings a
+    /// bell ([`Self::ring_at_commits`]). Such a call may not write in autocommit.
+    pub(crate) fn commit_has_a_duty(&self) -> bool {
+        super::claim_of_call::claim_of_running_call().is_some()
+            || self.feed_tap.get().is_some()
+            || self.commit_bell.get().is_some()
+    }
+
+    /// The registry facts that the sends of this pool remember.
+    pub(crate) fn send_defaults(&self) -> &SendDefaultsCache {
+        &self.send_defaults
     }
 
     /// Builds a pool whose connections open and run on the process runtime
@@ -970,6 +988,7 @@ impl CorePool {
             #[cfg(test)]
             statements_sent: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             retention_classes: Arc::new(RetentionClassCache::default()),
+            send_defaults: SendDefaultsCache::default(),
         }
     }
 
@@ -1009,7 +1028,6 @@ impl CorePool {
     }
 
     /// The retention classes that the connections of this pool read.
-    #[cfg(test)]
     pub(crate) fn retention_class_cache(&self) -> &RetentionClassCache {
         &self.retention_classes
     }

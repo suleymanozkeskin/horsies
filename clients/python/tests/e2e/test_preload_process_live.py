@@ -24,6 +24,10 @@ from tests.e2e.test_task_processes_live import alive, sent, until
 pytestmark = [pytest.mark.e2e, pytest.mark.skipif(sys.platform != 'linux', reason='the preload process is for Linux')]
 
 APP: Final = 'tests.e2e.preload_apps:app'
+SHARED_APP: Final = 'tests.e2e.preload_apps:shared_app'
+APP_WITH_A_THREAD: Final = 'tests.e2e.preload_apps:app_with_a_thread'
+APP_OF_NEW_PROCESSES: Final = 'tests.e2e.preload_apps:app_of_new_processes'
+DEPLOYMENT_PROBLEM_EXIT_CODE: Final = 3
 WAIT: Final = timedelta(seconds=60)
 CHILD_EXIT_SECONDS: Final = 3.0
 """The longest time from the death of the worker to the end of its child, as for 0.8.2."""
@@ -50,7 +54,7 @@ async def _report_after_the_kill(app: horsies.AsyncHorsies) -> preload_apps.Chil
         case horsies.Completed():
             return ended.value
         case horsies.NotCompleted(
-            reason=horsies.SystemFailure(code=horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
+            reason=horsies.BuiltInFailure(code=horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
         ):
             return await _report(app)
         case _:
@@ -70,11 +74,47 @@ async def test_a_child_forks_from_the_preload_process_with_the_whole_library_and
         assert _preload_pid(worker.pid) != seen.pid
     assert seen.frozen_objects > 0, 'the child was started with exec'
     assert seen.parent_pid == worker.pid
+    assert seen.app_imported_by == seen.pid, 'each child imports the app itself'
     shared = await asyncio.to_thread(
         subprocess.check_output, [sys.executable, '-c', MODULES_OF_THE_PRELOAD_PROCESS], text=True, timeout=60
     )
     loaded_after_the_fork = set(seen.library_modules) - set(shared.split())
     assert loaded_after_the_fork == set(), 'each child has its own copy of these modules: add them to LIBRARY_MODULES'
+
+
+@pytest.mark.asyncio
+async def test_with_the_app_in_the_preload_process_the_children_share_its_import(db_url: str) -> None:
+    async with running_worker(SHARED_APP, db_url) as worker, producer(preload_apps.DEFINITIONS, db_url) as app:
+        await wait_for_live_worker(app)
+        seen = await _report(app)
+        preload_pid = _preload_pid(worker.pid)
+    assert seen.frozen_objects > 0, 'the child was started with exec'
+    assert (seen.app_imported_by, seen.parent_pid) == (preload_pid, worker.pid)
+
+
+@pytest.mark.asyncio
+async def test_with_no_preload_each_child_is_a_new_process_and_there_is_no_preload_process(db_url: str) -> None:
+    async with running_worker(APP_OF_NEW_PROCESSES, db_url) as worker, producer(preload_apps.DEFINITIONS, db_url) as app:
+        await wait_for_live_worker(app)
+        seen = await _report(app)
+        names = [child.name() for child in psutil.Process(worker.pid).children()]
+    assert (seen.frozen_objects, seen.app_imported_by) == (0, seen.pid)
+    assert PRELOAD_PROCESS_NAME not in names
+
+
+def test_an_app_that_leaves_a_thread_at_its_import_is_refused_at_the_start_with_its_cause(db_url: str) -> None:
+    ended = subprocess.run(
+        [sys.executable, '-m', 'horsies.core.cli', 'worker', APP_WITH_A_THREAD],
+        env={**os.environ, 'DATABASE_URL': db_url},
+        capture_output=True,
+        text=True,
+        timeout=WAIT.total_seconds(),
+        check=False,
+    )
+    output = ended.stdout + ended.stderr
+    assert ended.returncode == DEPLOYMENT_PROBLEM_EXIT_CODE, output
+    assert 'worker refused (APP_PRELOAD_REFUSED)' in output, output
+    assert 'thread' in output, output
 
 
 @pytest.mark.asyncio

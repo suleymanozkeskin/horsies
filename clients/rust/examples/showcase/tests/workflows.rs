@@ -232,7 +232,7 @@ async fn compressed_schedule_sends_a_due_task() {
         1,
     );
     match showcase.app.schedules().create(schedule, "test").await {
-        ScheduleCreateOutcome::Created { .. } => {}
+        ScheduleCreateOutcome::ScheduleCreated { .. } => {}
         other => panic!("the schedule was not created: {other:?}"),
     }
     let mut count = 0_i64;
