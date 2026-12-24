@@ -792,8 +792,7 @@ pub(crate) fn signaled_with_retention<R>(
             ..
         } => {
             let delivery = signal_delivery_of(delivery);
-            let buffered = matches!(delivery, SignalDelivery::Buffered).then_some(buffered);
-            Signaled::of_core(sent, delivery, buffered, retention)
+            Signaled::of_core(sent, delivery, Some(buffered), retention)
         }
         Core::AlreadyApplied {
             delivery,
@@ -881,10 +880,9 @@ fn signal_or_start_of<S: StartCall, R>(
             ..
         } => {
             let delivery = signal_delivery_of(delivery);
-            let buffered = matches!(delivery, SignalDelivery::Buffered).then_some(buffered);
             SignaledOrStarted::StartedWithSignal(StartedWithSignal {
                 run: run_of(workflow_run_id),
-                sent: Signaled::of_core(sent, delivery, buffered, retention.into()),
+                sent: Signaled::of_core(sent, delivery, Some(buffered), retention.into()),
             })
         }
         Core::SignaledOpenRun {

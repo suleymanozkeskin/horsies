@@ -33,7 +33,7 @@ use crate::operations::wire::families::{
     attempts, caller, commands, feed_ops, reads, repeat, sends,
 };
 use crate::operations::wire::match_key::MatchKeyWire;
-use crate::operations::wire::schema::{OperationSchema, RequestRewrite};
+use crate::operations::wire::schema::{OperationSchema, Rewrite};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType};
 
 /// How many choice counters one operation runs: each counter picks one branch
@@ -235,7 +235,7 @@ fn special_document(name: &str) -> Value {
 }
 
 /// Every rewrite of every family, by wire name.
-fn all_rewrites() -> Vec<(&'static str, RequestRewrite)> {
+fn all_rewrites() -> Vec<(&'static str, Rewrite)> {
     [
         sends::REWRITES,
         caller::REWRITES,
@@ -252,7 +252,7 @@ fn all_rewrites() -> Vec<(&'static str, RequestRewrite)> {
 
 /// The JSON of a sample with each slot replaced by its bytes, so that two
 /// samples compare by content and not by the offset of their slots.
-fn resolved(json: &Value, area: &[u8]) -> Value {
+pub(super) fn resolved(json: &Value, area: &[u8]) -> Value {
     match json {
         Value::Object(members) if is_slot(members) => {
             let offset = members["offset"].as_u64().expect("an offset") as usize;
@@ -282,7 +282,7 @@ fn is_slot(members: &Map<String, Value>) -> bool {
 /// carry back, as a sentence; the count of the samples that it ran.
 type Checked = Result<usize, String>;
 
-fn round_trip(schema: &OperationSchema, rewrite: RequestRewrite) -> Checked {
+fn round_trip(schema: &OperationSchema, rewrite: Rewrite) -> Checked {
     let mut seen = BTreeSet::new();
     for counter in 0..CHOICE_COUNTERS {
         let mut area = Area::default();

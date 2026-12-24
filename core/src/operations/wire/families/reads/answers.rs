@@ -35,7 +35,7 @@ use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
-use crate::{wire_answer, wire_answer_rw, wire_union, wire_union_rw};
+use crate::{wire_answer_rw, wire_union_rw};
 
 use super::arguments::{ChangeTokenWire, PageCursorWire};
 use super::codes::{
@@ -113,45 +113,45 @@ wire_union_rw!(StateChangeAnswer, "kind", {
     } => StateChangeAnswer::TimedOut { state: state.0 },
 });
 
-wire_union!(TaskPublishedWaitAnswer, "kind", {
+wire_union_rw!(TaskPublishedWaitAnswer, "kind", {
     TaskPublishedWaitAnswer::Published(seen) => "published" {
         value: PlainValue = PlainValue::clone(&seen.value),
         token: ChangeTokenWire = ChangeTokenWire(seen.token),
         skipped: UnsignedCount = unsigned(seen.skipped),
-    },
+    } => TaskPublishedWaitAnswer::Published(Seen { value, token: token.0, skipped: count_of(skipped) }),
     TaskPublishedWaitAnswer::NoMoreValues { end } => "no_more_values" {
         end: Code<RunEndKind> = Code(*end),
-    },
+    } => TaskPublishedWaitAnswer::NoMoreValues { end: end.0 },
     TaskPublishedWaitAnswer::TimedOut { last_state } => "timed_out" {
         last_state: Code<TaskRunStateCode> = Code(*last_state),
-    },
+    } => TaskPublishedWaitAnswer::TimedOut { last_state: last_state.0 },
 });
 
-wire_union!(WorkflowPublishedWaitAnswer, "kind", {
+wire_union_rw!(WorkflowPublishedWaitAnswer, "kind", {
     WorkflowPublishedWaitAnswer::Published(seen) => "published" {
         value: PlainValue = PlainValue::clone(&seen.value),
         token: ChangeTokenWire = ChangeTokenWire(seen.token),
         skipped: UnsignedCount = unsigned(seen.skipped),
-    },
+    } => WorkflowPublishedWaitAnswer::Published(Seen { value, token: token.0, skipped: count_of(skipped) }),
     WorkflowPublishedWaitAnswer::NoMoreValues { end } => "no_more_values" {
         end: Code<RunEndKind> = Code(*end),
-    },
+    } => WorkflowPublishedWaitAnswer::NoMoreValues { end: end.0 },
     WorkflowPublishedWaitAnswer::TimedOut { state } => "timed_out" {
         state: Code<WorkflowRunStateCode> = Code(*state),
-    },
+    } => WorkflowPublishedWaitAnswer::TimedOut { state: state.0 },
 });
 
-wire_union!(ReplyAnswer, "kind", {
+wire_union_rw!(ReplyAnswer, "kind", {
     ReplyAnswer::Replied(value) => "replied" {
         value: PlainValue = PlainValue::clone(value),
-    },
+    } => ReplyAnswer::Replied(value),
     ReplyAnswer::NotComing { cause, receiver_end } => "not_coming" {
         cause: Code<ReplyNotComingCause> = Code(*cause),
         receiver_end: Code<RunEndKind> = Code(*receiver_end),
-    },
+    } => ReplyAnswer::NotComing { cause: cause.0, receiver_end: receiver_end.0 },
     ReplyAnswer::TimedOut { receiver_state } => "timed_out" {
         receiver_state: Code<WorkflowRunStateCode> = Code(*receiver_state),
-    },
+    } => ReplyAnswer::TimedOut { receiver_state: receiver_state.0 },
 });
 
 wire_union_rw!(OutputWaitAnswer, "kind", {
@@ -184,11 +184,19 @@ fn hook_run_id(run: &HookRun) -> RunId {
     }
 }
 
-wire_union!(EndHooksAnswer, "kind", {
+/// The run of an end hook that a run id names.
+fn hook_run_of(run: RunId) -> HookRun {
+    match run {
+        RunId::Task(id) => HookRun::Task(id.uuid()),
+        RunId::Workflow(id) => HookRun::Workflow(id.uuid()),
+    }
+}
+
+wire_union_rw!(EndHooksAnswer, "kind", {
     EndHooksAnswer::Started(runs) => "started" {
         runs: Items<RunId, HOOKS_PER_SUBJECT_MAXIMUM> = Items(runs.iter().map(hook_run_id).collect()),
-    },
-    EndHooksAnswer::SubjectNotEnded => "subject_not_ended" {},
+    } => EndHooksAnswer::Started(runs.0.into_iter().map(hook_run_of).collect()),
+    EndHooksAnswer::SubjectNotEnded => "subject_not_ended" {} => EndHooksAnswer::SubjectNotEnded,
 });
 
 wire_answer_rw!(Page<PublicWorkflowStep> {
@@ -196,12 +204,12 @@ wire_answer_rw!(Page<PublicWorkflowStep> {
     next: Option<PageCursorWire> = |page| page.next.clone().map(PageCursorWire),
 } reads Page { items: items.0, next: next.map(|cursor| cursor.0) });
 
-wire_answer!(HistoryEventRead {
+wire_answer_rw!(HistoryEventRead {
     at: DateTime<Utc> = |event| event.at,
     notice: NoticeDocument = |event| NoticeDocument(event.notice.clone()),
-});
+} reads HistoryEventRead { at, notice: notice.0 });
 
-wire_answer!(Page<HistoryEventRead> {
+wire_answer_rw!(Page<HistoryEventRead> {
     items: Items<HistoryEventRead, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
     next: Option<PageCursorWire> = |page| page.next.clone().map(PageCursorWire),
-});
+} reads Page { items: items.0, next: next.map(|cursor| cursor.0) });

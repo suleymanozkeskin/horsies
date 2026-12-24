@@ -3,7 +3,9 @@
 //!
 //! - `shapes.json`: the shape of the answer of every operation and of every context call. Each distinct type is one
 //!   entry of `types`; a member names its type by the index of the entry. A client test makes samples from it, so each
-//!   variant, each code and each optional member that the core can write reaches the decoder of the client.
+//!   variant, each code and each optional member that the core can write reaches the decoder of the client. `texts`
+//!   holds a text of each member whose text has a form of the core, `remedies` the remedy of each check
+//!   code, and `lost_calls` the text of one lost call of each verb that a client repeats.
 //! - `refusals.json`: one refusal record of each class with each form of its payload, the refusal codes of each
 //!   operation, and the refusal codes that a held call of each verb stores. The field of an invalid call is an object
 //!   with the text of each client family; everything else in a record is the same for every client.
@@ -29,22 +31,32 @@ use std::path::PathBuf;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::lost_call_texts::lost_call_texts;
 use crate::broker::client_family::ClientFamily;
+use crate::broker::installation::{InstallationId, RecordedInstallation};
+use crate::broker::ops::limits::LimitRunsCursor;
+use crate::broker::ops::list_runs::RunListCursor;
 use crate::broker::outbox::DeferredVerb;
+use crate::broker::repeat::{FeedPositionText, FeedPositionWithin, WorkerIdText};
+use crate::broker::schedules::{FireCursorEntry, ScheduleFiresCursor};
+use crate::broker::workflow_waits::ChangeToken;
 use crate::catalog::{
     CodeEnum, DeployCode, InvalidCallCode, RunEndKind, TaskRunStateCode, TransientCode,
     WorkflowRunStateCode,
 };
+use crate::check::CheckProblemCode;
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::sends::keyed::call_answer::held_refusals;
 use crate::operations::wire::context::{
     ContextCallSchema, UnansweredReply, CONTEXT_CALL_SCHEMAS, NEW_SEGMENT_SCHEMA,
     SEGMENT_STEPS_LEFT_SCHEMA,
 };
+use crate::operations::wire::families::reads::ChangeTokenWire;
 use crate::operations::wire::operation::ReachedFrom;
 use crate::operations::wire::refusal_record::refusal_record;
 use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::shape::{Presence, ValueSlot, WireField, WireShape, WireType};
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
 use crate::refusal::tests::one_of_each_domain_class;
 use crate::refusal::{
@@ -179,7 +191,48 @@ fn shapes() -> Value {
         "operations": operations,
         "context_calls": context_calls,
         "context_unanswered": unanswered,
+        "texts": sample_texts(),
+        "remedies": remedies(),
+        "lost_calls": lost_call_texts(),
     })
+}
+
+/// A text of each answer member that holds an id, a token, a cursor or an installation, by the name of the member.
+fn sample_texts() -> Value {
+    let token = ChangeTokenWire(ChangeToken::of_state_change_seq(SAMPLE_WORKFLOW_RUN, 3));
+    let fires = ScheduleFiresCursor {
+        fire_time: at(),
+        entry: FireCursorEntry::Refused,
+    };
+    let runs = RunListCursor::RunId {
+        run_id: SAMPLE_TASK_RUN,
+        class: 1,
+    };
+    let position = FeedPositionText {
+        group: 1,
+        within: FeedPositionWithin::Event { index: 9 },
+    };
+    let installation = InstallationId::from_uuid(SAMPLE_TASK_RUN);
+    json!({
+        "token": token.write(&mut WireOut::new()),
+        "position": position.to_text().expect("a position has a text"),
+        "worker": WorkerIdText(3).to_text().expect("a worker id has a text"),
+        "next": LimitRunsCursor::sample().to_text().expect("a cursor has a text"),
+        "next_cursor": fires.to_text().expect("a cursor has a text"),
+        "next_page": runs.to_text().expect("a cursor has a text"),
+        "operation_key": SAMPLE_TASK_RUN.hyphenated().to_string(),
+        "trace_id": SAMPLE_TASK_RUN.simple().to_string(),
+        "installation": RecordedInstallation::Recorded(installation).to_string(),
+    })
+}
+
+/// The remedy of each check code, by the text of the code.
+fn remedies() -> Value {
+    let of_codes: Map<String, Value> = <CheckProblemCode as CodeEnum>::VARIANTS
+        .iter()
+        .map(|code| (code.wire_value().to_owned(), json!(code.remedy())))
+        .collect();
+    Value::Object(of_codes)
 }
 
 fn context_schemas() -> impl Iterator<Item = &'static ContextCallSchema> {
@@ -188,8 +241,9 @@ fn context_schemas() -> impl Iterator<Item = &'static ContextCallSchema> {
         .chain([&SEGMENT_STEPS_LEFT_SCHEMA, &NEW_SEGMENT_SCHEMA])
 }
 
-const SAMPLE_TASK_RUN: Uuid = Uuid::from_u128(0x0192_f6b0_0000_7000_8000_0000_0000_0001);
-const SAMPLE_WORKFLOW_RUN: Uuid = Uuid::from_u128(0x0192_f6b0_0000_7000_8000_0000_0000_0002);
+pub(super) const SAMPLE_TASK_RUN: Uuid = Uuid::from_u128(0x0192_f6b0_0000_7000_8000_0000_0000_0001);
+pub(super) const SAMPLE_WORKFLOW_RUN: Uuid =
+    Uuid::from_u128(0x0192_f6b0_0000_7000_8000_0000_0000_0002);
 /// An instant with a whole count of microseconds that is no whole count of milliseconds.
 const SAMPLE_INSTANT_MICROS: i64 = 1_700_000_000_123_456;
 
@@ -201,7 +255,7 @@ fn workflow_run() -> RunId {
     RunId::Workflow(WorkflowRunId::new(SAMPLE_WORKFLOW_RUN))
 }
 
-fn at() -> chrono::DateTime<chrono::Utc> {
+pub(super) fn at() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp_micros(SAMPLE_INSTANT_MICROS).expect("an instant in range")
 }
 
@@ -445,7 +499,7 @@ fn refusals() -> Value {
     })
 }
 
-fn fixture_path(file: &str) -> PathBuf {
+pub(super) fn fixture_path(file: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/wire_answers")
         .join(file)

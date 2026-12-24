@@ -430,6 +430,7 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     'read_step': {
         'app.step.durable': lambda s: s.app.step(FLOW_RUN, 1, sample_task),
         'app.step.graph': lambda s: s.app.step(GRAPH_RUN, 'node', sample_flow),
+        'app.step.graph (graph)': lambda s: s.app.step(GRAPH_RUN, 'node', sample_graph),
     },
     'read_run_end_hooks': {'app.end_hooks.run': lambda s: s.app.end_hooks(FLOW_RUN)},
     'read_step_end_hooks': {
