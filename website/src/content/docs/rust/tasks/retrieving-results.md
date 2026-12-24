@@ -87,7 +87,7 @@ That are not the end of a run:
 | `app.wait_change(&run, max_wait)` and `app.wait_change_after(&run, &token, max_wait)` | A change of the state of a workflow run. |
 | `app.wait_published(&run, VALUE, max_wait)` and `app.wait_published_after(..)` | A newer published value of the run. `NoNewValueYet { state }`: `max_wait` passed and the run is open, so wait again. `NoMoreValues { end }`: the run ended and published no newer value, so leave the loop. A value from before the end that you have not seen comes first, as `Seen`. |
 | `app.wait_reply(&signaled, max_wait)` | The reply of a signal that has a reply type. Gives `ReplyWaitAnswer::Replied(value)` or a wait answer. |
-| `app.wait_output(&run, after, max_wait)` | Live output chunks of a task after the given chunk pointer. |
+| `app.wait_output(&run, after, max_wait)` | Live output chunks of a task after the given chunk pointer. Chunks send no notice: a waiting call reads again each second and at the end of the task. |
 
 A pause never ends a wait. `Duration::ZERO` reads the current answer once.
 
