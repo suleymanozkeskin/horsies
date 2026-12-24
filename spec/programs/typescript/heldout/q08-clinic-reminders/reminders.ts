@@ -231,7 +231,7 @@ export async function readReminderResult(
       switch (waited.reason.kind) {
         case "DEADLINE_PASSED":
           return { kind: "EXPIRED", cause: waited.reason.code, expiredAt: waited.reason.endedAt };
-        case "SYSTEM_FAILURE":
+        case "BUILT_IN_FAILURE":
           return { kind: "FAILED", reason: `${waited.reason.code}: ${waited.reason.detail}` };
         case "CANCELLED":
           return { kind: "CANCELLED", cause: waited.reason.code };

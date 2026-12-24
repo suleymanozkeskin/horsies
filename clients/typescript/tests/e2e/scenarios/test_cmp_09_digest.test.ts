@@ -260,7 +260,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
             };
 
             assert.equal(failure.kind, "NOT_COMPLETED", JSON.stringify(failure));
-            assert.equal(failure.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(failure));
+            assert.equal(failure.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(failure));
             assert.ok(failure.reason?.detail?.includes("HorsiesDefect") === true, JSON.stringify(failure.reason));
           }
 

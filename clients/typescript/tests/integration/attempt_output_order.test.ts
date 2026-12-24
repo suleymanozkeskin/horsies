@@ -88,7 +88,7 @@ async function outputOf(
       const sent = await runtime.app.send(task, null);
 
       assert.ok(sent.kind === "SENT", JSON.stringify(sent));
-      assertOk(await runtime.runUntilIdle({ maxSteps: 50 }));
+      assertOk(await runtime.runUntilIdle({ maxItems: 50 }));
 
       const end = await runtime.app.wait(sent.run, { maxWait: Duration.seconds(5) });
       const read = await runtime.app.waitOutput(sent.run, { maxWait: Duration.seconds(5) });

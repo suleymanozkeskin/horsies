@@ -107,7 +107,7 @@ describe("the repeat of a lost call that its definition read from the text", () 
       const value = assertKind(await rt.app.repeat(assertOk(echo.parseLostSend(lostValue.toText()))), "SENT");
       const error = assertKind(await rt.app.repeat(assertOk(echo.parseLostSend(lostError.toText()))), "SENT");
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       assert.equal(value.run.id.toText(), lostValue.run.id.toText());
       assert.equal(value.run.taskName, "repeat_parsed_echo");
@@ -123,7 +123,7 @@ describe("the repeat of a lost call that its definition read from the text", () 
       const lost = assertKind(await rt.app.start(flow, accepted), "MAYBE_STARTED");
       const started = assertKind(await rt.app.repeat(assertOk(flow.parseLostStart(lost.toText()))), "STARTED");
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       assert.deepEqual(
         [started.run.workflowName, started.run.workflowVersion, started.run.form],
@@ -140,7 +140,7 @@ describe("the repeat of a lost call that its definition read from the text", () 
       const lost = assertKind(await rt.app.start(pipeline, accepted), "MAYBE_STARTED");
       const started = assertKind(await rt.app.repeat(assertOk(pipeline.parseLostStart(lost.toText()))), "STARTED");
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       assert.deepEqual(
         [started.run.workflowName, started.run.workflowVersion, started.run.form],
@@ -167,7 +167,7 @@ describe("the repeat of a parsed keyed call whose key another run has", () => {
       const holder = assertKind(await rt.app.sendKeyed(echo, accepted, { key }), "SENT").run;
       const repeated = assertKind(await rt.app.repeat(assertOk(echo.parseLostSend(text))), "SENT").run;
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       assert.deepEqual([repeated.id.toText(), repeated.taskName], [holder.id.toText(), "repeat_parsed_echo"]);
       assert.equal(assertKind(await rt.app.wait(repeated, soon), "COMPLETED").value.at.epochMicroseconds, NOON.epochMicroseconds);
@@ -186,7 +186,7 @@ describe("the repeat of a parsed keyed call whose key another run has", () => {
       const holder = assertKind(await rt.app.startKeyed(flow, accepted, { key }), "STARTED").run;
       const repeated = assertKind(await rt.app.repeat(assertOk(flow.parseLostStart(text))), "STARTED").run;
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       assert.deepEqual(
         [repeated.id.toText(), repeated.workflowName, repeated.workflowVersion, repeated.form],
@@ -209,7 +209,7 @@ describe("the repeat of a lost call that parseLostCall read from the text", () =
       const starts = assertKind(await rt.app.startBatch(pipeline, [{ input: accepted }]), "MAYBE_BATCH_STARTED");
       const source = assertKind(await rt.app.start(pipeline, refused), "STARTED").run;
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
       rt.loseReplyUntilGiveUp("RERUN");
 
       const rerun = assertKind(await rt.app.rerun(source, { reason: "again" }), "MAYBE_RERUN");

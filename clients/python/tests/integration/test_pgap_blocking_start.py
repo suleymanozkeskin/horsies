@@ -53,7 +53,7 @@ async def test_the_blocking_start_gives_started_and_the_run_reads_to_its_end_lik
         await asyncio.to_thread(blocking.close)
         assert isinstance(started_async, horsies.Started), started_async
         assert isinstance(started_blocking, horsies.Started), started_blocking
-        await runtime.run_until_idle(max_steps=5_000)
+        await runtime.run_until_idle(max_items=5_000)
         ended_async = await runtime.app.wait(started_async.run, max_wait=timedelta(seconds=5))
         ended_blocking = await runtime.app.wait(started_blocking.run, max_wait=timedelta(seconds=5))
     assert type(started_blocking) is type(started_async)

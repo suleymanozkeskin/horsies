@@ -42,7 +42,7 @@ describe("every value kind through the test runtime", () => {
     await withRuntime("kinds_rt_async", async (runtime) => {
       const sent = assertOk(await runtime.app.send(ECHO_ASYNC, SEED));
 
-      assertOk(await runtime.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await runtime.runUntilIdle({ maxItems: 200 }));
       assert.deepStrictEqual(present(assertOk(await runtime.app.wait(sent.run, WAIT))), present(change(SEED)));
     });
   });
@@ -51,7 +51,7 @@ describe("every value kind through the test runtime", () => {
     await withRuntime("kinds_rt_iso", async (runtime) => {
       const sent = assertOk(await runtime.app.send(ECHO_ISOLATED, SEED));
 
-      assertOk(await runtime.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await runtime.runUntilIdle({ maxItems: 200 }));
       assert.deepStrictEqual(present(assertOk(await runtime.app.wait(sent.run, WAIT))), present(change(SEED)));
     });
   });
@@ -60,7 +60,7 @@ describe("every value kind through the test runtime", () => {
     await withRuntime("kinds_rt_durable", async (runtime) => {
       const started = assertOk(await runtime.app.start(KINDS_DURABLE, SEED));
 
-      assertOk(await runtime.runUntilIdle({ maxSteps: 500 }));
+      assertOk(await runtime.runUntilIdle({ maxItems: 500 }));
       assert.deepStrictEqual(present(assertOk(await runtime.app.wait(started.run, WAIT))), present(change(change(SEED))));
     });
   });
@@ -69,7 +69,7 @@ describe("every value kind through the test runtime", () => {
     await withRuntime("kinds_rt_graph", async (runtime) => {
       const started = assertOk(await runtime.app.start(KINDS_GRAPH, { seed: SEED }));
 
-      assertOk(await runtime.runUntilIdle({ maxSteps: 500 }));
+      assertOk(await runtime.runUntilIdle({ maxItems: 500 }));
       const first = change(SEED);
       const second = change(first);
 
@@ -87,7 +87,7 @@ describe("every value kind through the test runtime", () => {
     await withRuntime("kinds_rt_error", async (runtime) => {
       const sent = assertOk(await runtime.app.send(FAIL_TASK, SEED));
 
-      assertOk(await runtime.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await runtime.runUntilIdle({ maxItems: 200 }));
       const ended = await runtime.app.wait(sent.run, WAIT);
 
       assert.equal(ended.kind, "KINDS_FAILED");
@@ -98,7 +98,7 @@ describe("every value kind through the test runtime", () => {
 
       const started = assertOk(await runtime.app.start(KINDS_DURABLE_ERROR, SEED));
 
-      assertOk(await runtime.runUntilIdle({ maxSteps: 500 }));
+      assertOk(await runtime.runUntilIdle({ maxItems: 500 }));
       assert.deepStrictEqual(assertOk(await runtime.app.wait(started.run, WAIT)), {
         big: SEED.big,
         at: SEED.at,

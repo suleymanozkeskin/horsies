@@ -183,8 +183,8 @@ async def _connection_problems(db_url: str, worker: horsies.Worker, *, pool_size
     assert isinstance(created, horsies.Ok), created
     async with created.value as app:
         outcome = await app.ops.check_live()
-    assert isinstance(outcome, horsies.LiveCheckFoundProblems), outcome
-    return [p for p in outcome.problems if p.code is horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT]
+    assert isinstance(outcome, horsies.LiveCheckReport), outcome
+    return [p for p in (*outcome.problems, *outcome.findings) if p.code is horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT]
 
 
 @pytest.mark.integration

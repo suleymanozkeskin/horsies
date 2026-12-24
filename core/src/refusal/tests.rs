@@ -169,8 +169,8 @@ fn domain_classes_2() -> Vec<ClassSample> {
             },
         ),
         (
-            "STEP_LIMIT_REACHED",
-            RefusalKind::StepLimitReached { steps: 3 },
+            "ITEM_LIMIT_REACHED",
+            RefusalKind::ItemLimitReached { items: 3 },
         ),
         (
             "RERUN_SOURCE_IS_CHILD",

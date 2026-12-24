@@ -36,7 +36,7 @@ A read answers `{ kind: "FOUND", value }` or `{ kind: "NOT_READ", reason }`. Swi
 
 A named reason has a `kind` that equals its `code`. `app.state` gives `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION`, `RUN_NOT_FOUND_MAY_STILL_COMMIT` and `RUN_OF_ANOTHER_DEFINITION`. A `switch` on `reason.kind` that has only the three classes does not compile with `satisfies never`.
 
-`checkLive` has its own outcome (`LIVE_CHECK_PASSED`, `LIVE_CHECK_FOUND_PROBLEMS`, `NOT_CHECKED`).
+`checkLive` has its own outcome (`LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT`, `NOT_CHECKED`).
 
 ## The Program
 
@@ -154,8 +154,8 @@ try {
     case "LIVE_CHECK_PASSED":
       console.log("live check passed");
       break;
-    case "LIVE_CHECK_FOUND_PROBLEMS":
-      for (const problem of live.problems) {
+    case "LIVE_CHECK_REPORT":
+      for (const problem of [...live.problems, ...live.findings]) {
         console.log(`live check ${problem.severity} ${problem.code}`);
       }
       break;
@@ -301,7 +301,7 @@ The call asks the worker to drain. `reason` is a text of 1 to 1,024 UTF-8 bytes.
 
 ## `app.ops.checkLive()`
 
-`checkLive` checks this build against the database: the schema, the server settings and the registered definitions. It returns `LIVE_CHECK_PASSED`, `LIVE_CHECK_FOUND_PROBLEMS` with a list of `problems`, or `NOT_CHECKED` with a `reason`. The command `horsies check app.ts --live` runs it. See [CLI Reference](/horsies/typescript/cli/).
+`checkLive` checks this build against the database: the schema, the server settings and the registered definitions. It returns `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` with a list of `problems`, or `NOT_CHECKED` with a `reason`. The command `horsies check app.ts --live` runs it. See [CLI Reference](/horsies/typescript/cli/).
 
 ## A Read That Did Not Read
 

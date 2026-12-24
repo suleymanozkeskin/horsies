@@ -170,7 +170,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         lost_step = await app.step(run, inline_numbers[0], prog.persist)
         assert isinstance(lost_step, horsies.Found), lost_step
         lost = lost_step.value.outcome
-        assert isinstance(lost, horsies.NotCompleted) and isinstance(lost.reason, horsies.SystemFailure), lost
+        assert isinstance(lost, horsies.NotCompleted) and isinstance(lost.reason, horsies.BuiltInFailure), lost
         assert lost.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, lost
         done_step = await app.step(run, inline_numbers[1], prog.persist)
         assert isinstance(done_step, horsies.Found) and isinstance(done_step.value.outcome, horsies.Completed), done_step

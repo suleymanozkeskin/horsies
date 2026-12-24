@@ -82,7 +82,7 @@ describe("a kept app called in a task body", () => {
           if (outcome.kind === "NOT_COMPLETED") {
             const reason = outcome.reason as unknown as { readonly kind: string; readonly code: string; readonly detail?: string };
 
-            assert.equal(reason.kind, "SYSTEM_FAILURE", JSON.stringify(outcome));
+            assert.equal(reason.kind, "BUILT_IN_FAILURE", JSON.stringify(outcome));
             assert.equal(reason.code, "UNHANDLED_EXCEPTION", JSON.stringify(outcome));
             assert.equal(reason.detail, `HorsiesDefect: WAIT: ${DEFECT_TEXT}`, JSON.stringify(outcome));
           }

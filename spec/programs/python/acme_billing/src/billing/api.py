@@ -8,7 +8,6 @@ from psycopg import AsyncConnection
 
 from horsies import (
     Completed,
-    Created,
     Deadline,
     DurableRunRef,
     EarlierEndRequestKept,
@@ -19,13 +18,13 @@ from horsies import (
     InvalidConfig,
     KeyConflict,
     MaybeApplied,
-    MaybeCreated,
+    MaybeScheduleCreated,
     MaybeSent,
     MaybeSignaled,
     MaybeStarted,
     NotApplied,
     NotCompleted,
-    NotCreated,
+    ScheduleNotCreated,
     NotPublishedYet,
     NotRead,
     NotSent,
@@ -41,6 +40,7 @@ from horsies import (
     RunEnded,
     RunLimitFull,
     RunNotFound,
+    ScheduleCreated,
     ScheduleNameTaken,
     Sent,
     SentOnCommit,
@@ -295,11 +295,11 @@ async def reconcile_now(tenant_id: str, account_ids: tuple[str, ...]) -> Reply:
 async def enable_nightly_reconcile(tenant_id: str, account_ids: tuple[str, ...]) -> Reply:
     """Gives one tenant its own nightly reconciliation schedule."""
     match await enable_tenant_reconcile(app, tenant_id, account_ids):
-        case Created(schedule):
-            return Reply(201, {"schedule": schedule.name})
+        case ScheduleCreated(name):
+            return Reply(201, {"schedule": name})
         case ScheduleNameTaken():
             return Reply(409, {"error": f"tenant {tenant_id} has a nightly reconciliation"})
-        case NotCreated(reason) | MaybeCreated(reason):
+        case ScheduleNotCreated(reason) | MaybeScheduleCreated(reason):
             return reply_for(reason)
 
 

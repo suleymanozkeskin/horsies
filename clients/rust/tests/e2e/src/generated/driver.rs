@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandOutcome, CrashPoint, KeyedSendOutcome, KeyedStartOutcome, Once, Reason, RunRef,
-    RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, TestRuntime, TestStep,
+    Client, CommandOutcome, CrashPoint, KeyedSendOutcome, KeyedStartOutcome, NextItem, Once,
+    Reason, RunRef, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, TestRuntime,
     VersionMoveOutcome, WorkerEntry, WorkerStateCode,
 };
 use serde_json::Value;
@@ -263,11 +263,11 @@ async fn run_to_idle(runtime: &TestRuntime, counter: &mut Counter) -> IdleResult
         if let Err(failure) = arm_due(runtime, counter).await {
             return IdleResult::Failure(failure);
         }
-        let stepped = match runtime.step().await {
+        let stepped = match runtime.run_next().await {
             Ok(step) => step,
             Err(reason) => {
                 return IdleResult::Failure(DriveFailure::engine(
-                    "test_runtime.step",
+                    "test_runtime.run_next",
                     format!("{reason:?}"),
                 ));
             }
@@ -277,8 +277,8 @@ async fn run_to_idle(runtime: &TestRuntime, counter: &mut Counter) -> IdleResult
             return IdleResult::Failure(failure);
         }
         match stepped {
-            TestStep::NothingDue => return IdleResult::Worked(worked),
-            TestStep::StepRan => worked += 1,
+            NextItem::NothingDue => return IdleResult::Worked(worked),
+            NextItem::ItemRan => worked += 1,
         }
     }
     IdleResult::StepCap

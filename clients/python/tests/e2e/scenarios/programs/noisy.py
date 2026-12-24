@@ -130,7 +130,7 @@ def inline_result(outcome: horsies.StepOutcome[Held, None]) -> Held | InlineLost
     match outcome:
         case horsies.Completed(held):
             return held
-        case horsies.NotCompleted(horsies.SystemFailure() as failure):
+        case horsies.NotCompleted(horsies.BuiltInFailure() as failure):
             return InlineLost(code=str(failure.code.value))
         case other:
             raise RuntimeError(f'the inline step ended with an unexpected outcome: {other}')

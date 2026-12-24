@@ -119,7 +119,7 @@ class RefusingCodec:
 
 # SAFETY: `outcome` is the answer of any send, start or schedule call; the function checks that it is a refusal before it reads the reason.
 def _deploy_refusal(outcome: object, code: horsies.DeployCode, what: str = 'deployment refusal:') -> horsies.DeployError:
-    assert isinstance(outcome, (horsies.NotSent, horsies.NotStarted, horsies.NotCreated)), outcome
+    assert isinstance(outcome, (horsies.NotSent, horsies.NotStarted, horsies.ScheduleNotCreated)), outcome
     reason: object = outcome.reason
     assert isinstance(reason, horsies.DeployError), (reason, outcome)
     assert reason.code is code, f'{what} {(reason, code)}'
@@ -266,7 +266,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
             priority=sc.SCHEDULE_PRIORITY,
             deadline_after=sc.SCHEDULE_DEADLINE_AFTER,
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         schedule_state = await app.schedules.state('surface_codes_options')
         assert isinstance(schedule_state, horsies.Found), schedule_state
         assert schedule_state.value.next_fire_at is not None, schedule_state.value
@@ -330,10 +330,10 @@ async def test_surface_codes_pool_acquire_timeout_and_cluster_settings(scenario:
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         checked = await app.ops.check_live()
-        assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+        assert isinstance(checked, horsies.LiveCheckReport), checked
         mismatch = [
             problem
-            for problem in checked.problems
+            for problem in (*checked.problems, *checked.findings)
             if problem.code is horsies.CheckProblemCode.WORKERS_DISAGREE_ON_CLUSTER_SETTINGS
         ]
         assert len(mismatch) == 1 and 'batches_at_once' in mismatch[0].detail, f'cluster settings disagreement: {mismatch}'
@@ -344,8 +344,8 @@ async def test_surface_codes_pool_acquire_timeout_and_cluster_settings(scenario:
     assert isinstance(checking, horsies.Ok), checking
     async with checking.value as cluster_app:
         checked = await cluster_app.ops.check_live()
-        assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
-        codes = {problem.code: problem for problem in checked.problems}
+        assert isinstance(checked, horsies.LiveCheckReport), checked
+        codes = {problem.code: problem for problem in (*checked.problems, *checked.findings)}
         assert horsies.CheckProblemCode.WORKERS_DISAGREE_ON_CLUSTER_SETTINGS not in codes, codes
         lock_small = codes.get(horsies.CheckProblemCode.SHARED_LOCK_TABLE_SMALL_FOR_BATCHES)
         assert lock_small is not None and 'margin for other apps 1000000' in lock_small.detail, codes
@@ -407,7 +407,7 @@ async def test_surface_codes_serialization_and_paused_timer_causes(scenario: Sce
         assert isinstance(resumed, horsies.Applied), resumed
         end = await wait_for_end(app, sent.run, bound=STEP_BOUND)
         assert isinstance(end, horsies.NotCompleted), end
-        assert isinstance(end.reason, horsies.SystemFailure), end
+        assert isinstance(end.reason, horsies.BuiltInFailure), end
         # guarantee: X4
         assert end.reason.code is horsies.BuiltInCode.WORKER_SERIALIZATION_ERROR, f'cause of the damaged stored options: {end}'
 
@@ -560,7 +560,7 @@ async def test_surface_codes_wake_up_time_limit_stops_inline_step(
         stopped = await app.step(started.run, inline_steps[1].number, prog.inline_probe)
         assert isinstance(stopped, horsies.Found), stopped
         assert isinstance(stopped.value.outcome, horsies.NotCompleted), stopped.value.outcome
-        assert isinstance(stopped.value.outcome.reason, horsies.SystemFailure), stopped.value.outcome
+        assert isinstance(stopped.value.outcome.reason, horsies.BuiltInFailure), stopped.value.outcome
         assert (
             stopped.value.outcome.reason.code is horsies.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT
         ), stopped.value.outcome
@@ -783,6 +783,6 @@ async def test_surface_codes_graph_published_value_and_reused_child_loss(scenari
 
         lost = await wait_for_end(app, victim.run, bound=STEP_BOUND)
         assert isinstance(lost, horsies.NotCompleted), lost
-        assert isinstance(lost.reason, horsies.SystemFailure), lost
+        assert isinstance(lost.reason, horsies.BuiltInFailure), lost
         assert lost.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED, f'end of the attempt in a dead reused child: {lost}'
         await inv.check_no_stuck_run(app)

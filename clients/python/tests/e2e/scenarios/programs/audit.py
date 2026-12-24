@@ -91,7 +91,7 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return 'COMPLETED'
         case horsies.NotCompleted(horsies.EndJoinNotMet()):
             return 'FAILED EndJoinNotMet'
-        case horsies.NotCompleted(horsies.SystemFailure(code=code)):
+        case horsies.NotCompleted(horsies.BuiltInFailure(code=code)):
             return f'FAILED {code.value}'
         case horsies.NotCompleted(horsies.FailedOutcomeReturned() as returned):
             return f'FAILED {returned.code.value}'

@@ -65,7 +65,7 @@ every writer stores as the characters, not as `\u` escapes:
 |---|---|
 | Task input | `str_unicode` |
 | Result envelope | `ok_str_unicode`, `err_user_code_with_data` |
-| Error data | `result_deserialization_error_non_ascii_task_name` (the message), `workflow_output_skipped_non_ascii_task_name` (the data) |
+| Error data | `worker_serialization_error_non_ascii_task_name_and_message` (the message and the data) |
 
 The task options hold no user text: an error code of `retry_for` is
 UPPER_SNAKE_CASE ASCII in both clients.
@@ -219,38 +219,19 @@ that it is stored: `stored_as` is `envelope` (the task or node result) or
 `error` (the error object of the workflow error column). `python_writer` and
 `core_writer` name the two writers; `inputs` holds the inputs of a writer that
 the tests call. The texts are Python's encoder output for the data of
-Python's writer. The Python writers of `TASK_TIMEOUT`, `WORKER_CRASHED`
-(killed child and stale), `RUN_START_INCOMPLETE` and
-`RUN_RECOVERY_LIMIT_REACHED` were removed in 0.8.0: their
-`python_writer` names the file that held the writer when the vector was
-made, and the core writer is the only writer.
+Python's writer. The Python writer of `TASK_TIMEOUT` was
+removed in 0.8.0: its `python_writer` names the file that held the writer when
+the vector was made, and the core writer is the only writer.
 
 | Code | `data` keys, in order | Python writer | Core writer |
 |---|---|---|---|
 | `TASK_TIMEOUT` (4 vectors: `cancel_end` `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE`, `KILLED_WITH_CHILD`, and none) | `task_id`, `timeout_ms`, `cancel_end` | removed in 0.8.0 | `core/src/worker/executor/slots/outcome.rs:243` (`timeout_write`) |
-| `WORKER_CRASHED`, killed child | `task_id`, `worker_id` | removed in 0.8.0 | `core/src/worker/executor/slots/outcome.rs:212` (`killed_child_write`) |
-| `WORKER_CRASHED`, stale | `stale_threshold_ms`, `stale_threshold_seconds`, `worker_pid`, `worker_hostname`, `worker_id`, `started_at`, `detected_at` | removed in 0.8.0 | `core/src/worker/recovery.rs:1450` (`stale_attempt_command`) |
-| `START_REFUSED`, a start refused for good | `task_id`, `worker_id` | none: the core is the only writer | `core/src/worker/executor/slots/outcome.rs` (`refused_start_write`) |
-| `RESULT_DESERIALIZATION_ERROR`, dependency without a result (2 vectors: an ASCII and a non-ASCII task name in the message) | `dependency_index` | `clients/python/horsies/core/workflows/engine.py:186-193` | `core/src/workflow_engine/args_merge.rs:345` |
-| `RUN_OUTPUT_SKIPPED` (2 vectors: an ASCII and a non-ASCII `output_task_name`) | `workflow_id`, `output_node_id`, `output_task_index`, `output_task_name` | `clients/python/horsies/core/workflows/engine.py:3398-3420` | SQL `horsies_run_output_error_data` (`core/baseline/0005_workflow_functions.sql:1309`) |
-| `RUN_ENQUEUE_FAILED`, `args_from` conflict | `workflow_id`, `task_index` | `clients/python/horsies/core/workflows/engine.py:545-551` | `core/src/workflow_engine/args_merge.rs:111` (`node_error`); SQL |
-| `CHILD_GRAPH_DEPTH_LIMIT_REACHED` | `workflow_id`, `task_index` | `clients/python/horsies/core/workflows/engine.py:1068-1078` | `core/src/workflow_engine/start.rs:193`; SQL |
-| `CHILD_GRAPH_LOAD_FAILED` | `definition_key` | `clients/python/horsies/core/workflows/engine.py:616-619` | `core/src/workflow_engine/start_statement.rs:707` |
-| `RUN_RECOVERY_LIMIT_REACHED` | `workflow_id`, `case`, `task_index`, `failed_passes`, `exception_type` | removed in 0.8.0 | `core/src/workflow_engine/recovery_limit.rs:526`; SQL (`0005_workflow_functions.sql:4099`) |
-| `RUN_START_INCOMPLETE` (error object) | `workflow_id`, `recovery` | removed in 0.8.0 | `core/src/workflow_engine/recovery.rs:1748` |
-| `RUN_EXPIRED` (error object) | `policy`, `older_than_seconds` | `clients/python/horsies/core/workflows/lifecycle.py:845-857` | `core/src/workflow_engine/lifecycle.rs:300` |
 | `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/horsies/core/task_decorator.py:2031-2036` | `core/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
-| `WORKER_SERIALIZATION_ERROR`, stored options that the worker cannot use (3 vectors: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/horsies/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
+| `WORKER_SERIALIZATION_ERROR`, stored options that the worker cannot use (4 vectors, one with a non-ASCII task name and message: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/horsies/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
 | `WORKER_SERIALIZATION_ERROR`, a result above the bound of a frame body (2 vectors: a value and an error) | `task_name`, `result_bytes_above`, `refused_outcome`; then `refused_error_code` for an error | the text of the core (`clients/python/horsies/core/worker/child_runner.py`, `over_bound_result`) | `core/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |
 
-The SQL writer is `horsies_task_error_envelope`
-(`core/baseline/0005_workflow_functions.sql:99`); a DB test
-calls it with the code, the message and the data text of each engine vector.
-The core's tests call `timeout_write`, `killed_child_write`, `refused_start_write`,
-`stale_attempt_command`, `missing_result_error`,
-`node_error` and `refusal_end`; the other core writers build their data
-with `json!` in the key order of the table, and the generic test pins the
-encoding of each vector.
+The core's tests call `refusal_end`; the generic test pins the encoding of each
+vector.
 The Rust client writes none of these errors; its test reads each envelope
 through `outcome_of_record`.
 

@@ -676,7 +676,7 @@ describe("VER-02 a changed stored outcome type is reported by checkLive and quar
 
             await helpersH.liveWorkerId(app, w2.pid);
             const live = await appChanged.ops.checkLive();
-            const problems = live.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? live.problems : [];
+            const problems = live.kind === "LIVE_CHECK_REPORT" ? [...live.problems, ...live.findings] : [];
             const changedProblem = problems.find((problem) => problem.code === "STORED_OUTCOME_TYPE_CHANGED");
 
             // guarantee: C19p

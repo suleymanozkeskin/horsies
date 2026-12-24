@@ -126,7 +126,7 @@ describe("MOD-05 worker topologies", () => {
             const live = await app.ops.checkLive();
 
             const found = new Set(
-              live.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? live.problems.map((problem) => problem.code) : [],
+              live.kind === "LIVE_CHECK_REPORT" ? [...live.problems, ...live.findings].map((problem) => problem.code) : [],
             );
 
             // guarantee: C4
@@ -156,10 +156,10 @@ describe("MOD-05 worker topologies", () => {
 
             const live = await app.ops.checkLive();
 
-            assert.equal(live.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(live));
+            assert.equal(live.kind, "LIVE_CHECK_REPORT", JSON.stringify(live));
 
-            if (live.kind === "LIVE_CHECK_FOUND_PROBLEMS") {
-              const subjects = live.problems
+            if (live.kind === "LIVE_CHECK_REPORT") {
+              const subjects = [...live.problems, ...live.findings]
                 .filter((problem) => problem.code === "WAITING_WORK_ON_UNSERVED_ROUTE")
                 .map((problem) => problem.subject.text);
 

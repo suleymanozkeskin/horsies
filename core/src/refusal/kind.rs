@@ -149,7 +149,7 @@ pub enum RefusalKind {
     /// The signal buffer of the run holds `buffer_limit` signals.
     SignalBufferFull { buffer_limit: u32 },
     /// The test runtime ran `steps` steps and work is still due.
-    StepLimitReached { steps: u32 },
+    ItemLimitReached { items: u32 },
     /// The caller transaction committed the deferred call and applying it was refused for `cause`.
     ApplyRefused { cause: ApplyRefusedCause },
     /// The reply was lost after the commit may have happened; `lost_call` repairs it through a repeat.
@@ -270,7 +270,7 @@ impl RefusalKind {
             Self::CommandNotAllowedInState { .. } => RefusalCode::CommandNotAllowedInState,
             Self::CancelRefusedTaskRunning => RefusalCode::CancelRefusedTaskRunning,
             Self::SignalBufferFull { .. } => RefusalCode::SignalBufferFull,
-            Self::StepLimitReached { .. } => RefusalCode::StepLimitReached,
+            Self::ItemLimitReached { .. } => RefusalCode::ItemLimitReached,
             Self::ApplyRefused { .. } => RefusalCode::ApplyRefused,
             Self::OutcomeUnknown { .. } => RefusalCode::OutcomeUnknown,
             Self::OutcomeUnknownCallAgain => RefusalCode::OutcomeUnknownCallAgain,
@@ -324,7 +324,7 @@ impl RefusalKind {
             | Self::TaskRunIsStepOfWorkflowRun { .. }
             | Self::SignalDedupKeyConflict { .. }
             | Self::ScheduleNameTaken
-            | Self::StepLimitReached { .. }
+            | Self::ItemLimitReached { .. }
             | Self::RerunSourceIsChild { .. }
             | Self::TokenOfAnotherRun
             | Self::WaitTargetRunsInsideWakeUp

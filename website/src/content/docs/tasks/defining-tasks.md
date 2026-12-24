@@ -138,7 +138,7 @@ from horsies import (
     Ok,
     Sent,
     StillOpen,
-    SystemFailure,
+    BuiltInFailure,
 )
 
 from tasks import DEFINITIONS, DivisionByZero, add, divide, explode, render_report, slugify
@@ -187,7 +187,7 @@ async def main() -> None:
         match await app.send(explode, "x"):
             case Sent(run):
                 match await app.wait(run, max_wait=WAIT):
-                    case NotCompleted(SystemFailure(code=code)):
+                    case NotCompleted(BuiltInFailure(code=code)):
                         print("explode: failed with", code.value)
                     case NotCompleted(Cancelled()) | StillOpen():
                         raise SystemExit("explode did not fail")

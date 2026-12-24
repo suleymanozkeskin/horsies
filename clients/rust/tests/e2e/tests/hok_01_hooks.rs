@@ -389,7 +389,7 @@ async fn scenario(mode: Mode) {
         match &failed {
             Err(WaitError::NotCompleted(failure)) => {
                 assert!(
-                    matches!(failure.reason, TaskRunEndReason::SystemFailure(_)),
+                    matches!(failure.reason, TaskRunEndReason::BuiltInFailure(_)),
                     "{:?}",
                     failure.reason
                 );

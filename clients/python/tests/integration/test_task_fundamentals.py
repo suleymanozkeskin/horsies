@@ -265,7 +265,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    res = await rt.run_until_idle(max_steps=500)
+    res = await rt.run_until_idle(max_items=500)
     assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
 
 
@@ -367,7 +367,7 @@ async def test_an_uncaught_exception_fails_the_task_as_unhandled_exception(db_ur
         await _idle(rt)
         out = await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
         attempts = await _attempts(rt, sent.run)
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     assert out.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
     assert out.reason.detail is not None
     assert 'ValueError' in out.reason.detail and 'bad value x' in out.reason.detail
@@ -381,7 +381,7 @@ async def test_an_uncaught_exception_fails_the_task_as_unhandled_exception(db_ur
 async def test_a_return_value_of_the_wrong_type_fails_as_return_type_mismatch(db_url: str) -> None:
     async with await _open(db_url) as rt:
         out = await _send_and_run(rt, _wrong_type, 'not an int')
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     assert out.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH
 
 
@@ -390,7 +390,7 @@ async def test_a_return_value_of_the_wrong_type_fails_as_return_type_mismatch(db
 async def test_a_return_value_that_cannot_be_encoded_fails_as_return_type_mismatch(db_url: str) -> None:
     async with await _open(db_url) as rt:
         out = await _send_and_run(rt, _unencodable, 'a')
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     assert out.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH
 
 
@@ -399,7 +399,7 @@ async def test_a_return_value_that_cannot_be_encoded_fails_as_return_type_mismat
 async def test_a_task_that_returns_none_fails_as_return_not_a_task_result(db_url: str) -> None:
     async with await _open(db_url) as rt:
         out = await _send_and_run(rt, _returns_none, 'a')
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     assert out.reason.code is horsies.BuiltInCode.RETURN_NOT_A_TASK_RESULT
 
 

@@ -291,7 +291,7 @@ async def test_a_task_that_a_child_graph_starts_takes_its_queue_and_priority_and
         assert isinstance(await runtime.app.queues.resume('ss1_serial', reason='go'), horsies.Applied)
         first_ended = None
         for _ in range(50):
-            stepped = await runtime.step()
+            stepped = await runtime.run_next()
             assert isinstance(stepped, horsies.Ok), stepped
             scrape_now = await _task_state(runtime, scrape_ref)
             direct_now = await _task_state(runtime, direct.run)

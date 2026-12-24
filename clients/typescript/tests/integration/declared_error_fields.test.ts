@@ -72,7 +72,7 @@ describe("the data of a declared error", () => {
           const sent = assertOk(await rt.app.send(declining, { which }));
           const started = assertOk(await rt.app.start(decliningFlow, { which }));
 
-          assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+          assertDone(await rt.runUntilIdle({ maxItems: 50 }));
 
           for (const end of [
             await rt.app.wait(sent.run, { maxWait: Duration.seconds(5) }),

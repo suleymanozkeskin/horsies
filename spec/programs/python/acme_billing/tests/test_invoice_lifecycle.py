@@ -99,7 +99,7 @@ async def open_runtime() -> TestRuntime:
 
 
 async def run_until_idle(rt: TestRuntime) -> None:
-    idle = await rt.run_until_idle(max_steps=MAX_STEPS)
+    idle = await rt.run_until_idle(max_items=MAX_STEPS)
     if not isinstance(idle, Ok):
         raise AssertionError(f"not idle: {idle.error.code}")
 

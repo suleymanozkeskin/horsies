@@ -119,7 +119,7 @@ describe("end of body", () => {
 
   it("a returned NOT_COMPLETED whose system failure has no detail names its reason code", () => {
     const ledger = new OutcomeLedger();
-    const reason = { kind: "SYSTEM_FAILURE", code: "UNHANDLED_EXCEPTION", retry: "NEVER", subject: {}, endedAt: new Date(0) };
+    const reason = { kind: "BUILT_IN_FAILURE", code: "UNHANDLED_EXCEPTION", retry: "NEVER", subject: {}, endedAt: new Date(0) };
     const outcome = makeOutcome("NOT_COMPLETED", { reason }, ledger, "ctx.runStep");
 
     assert.deepEqual(judgeBodyEnd(outcome, ledger), {

@@ -100,7 +100,7 @@ async def test_a_recorded_send_and_start_in_a_span_with_a_long_baggage_go_on(db_
     async with await _open(db_url) as rt:
         started = await rt.app.start(_sender, 'x')
         assert isinstance(started, horsies.Started), started
-        idle = await rt.run_until_idle(max_steps=500)
+        idle = await rt.run_until_idle(max_items=500)
         assert isinstance(idle, horsies.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         assert isinstance(ended, horsies.Completed), ended

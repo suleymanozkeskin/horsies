@@ -50,7 +50,7 @@ from horsies._reasons import (
     NodeSkipped,
     ReasonSubject,
     RunEndReason,
-    SystemFailure,
+    BuiltInFailure,
     ValueErased,
 )
 from horsies.core.end_kind import run_end_kind_of
@@ -647,7 +647,7 @@ _RUN_END_REASON_TYPES: Final = (
     Cancelled,
     DeadlinePassed,
     ChildStepReleased,
-    SystemFailure,
+    BuiltInFailure,
     EndJoinNotMet,
     FailedOutcomeReturned,
 )
@@ -703,7 +703,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
                 'released_at': released_at.value,
             }
         )
-    if isinstance(reason, SystemFailure):
+    if isinstance(reason, BuiltInFailure):
         ended_at = to_json_native(reason.ended_at, depth=depth)
         if isinstance(ended_at, Err):
             return ended_at
@@ -2524,9 +2524,9 @@ def deadline_passed_end(
 
 def system_failure_end(
     code: BuiltInCode | WorkflowFailureCause, detail: str | None, ended_at: datetime, *, subject: ReasonSubject = _END_SUBJECT
-) -> NotCompleted[SystemFailure]:
+) -> NotCompleted[BuiltInFailure]:
     return NotCompleted(
-        SystemFailure[BuiltInCode | WorkflowFailureCause](code=code, ended_at=ended_at, subject=subject, detail=detail)
+        BuiltInFailure[BuiltInCode | WorkflowFailureCause](code=code, ended_at=ended_at, subject=subject, detail=detail)
     )
 
 
@@ -3144,7 +3144,7 @@ _SCALAR_WIRE_TYPES: Final[tuple[object, ...]] = (
     TaskRunRef,
     DurableRunRef,
     GraphRunRef,
-    SystemFailure,
+    BuiltInFailure,
     FailedOutcomeReturned,
     Cancelled,
     DeadlinePassed,
@@ -3163,7 +3163,7 @@ def _is_scalar_wire_type(part: object) -> bool:
         return True
     if any(part == known for known in _SCALAR_WIRE_TYPES):
         return True
-    if get_origin(part) in (Literal, SystemFailure, Cancelled, DeadlinePassed):
+    if get_origin(part) in (Literal, BuiltInFailure, Cancelled, DeadlinePassed):
         return True
     return isinstance(part, type) and (issubclass(part, enum.Enum) or part in (list, tuple, dict, frozenset, set))
 

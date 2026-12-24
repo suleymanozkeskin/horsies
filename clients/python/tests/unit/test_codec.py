@@ -42,7 +42,7 @@ from horsies import (
     Signal,
     StepEndHookInput,
     StepEndKind,
-    SystemFailure,
+    BuiltInFailure,
     TaskResult,
     TaskRunId,
     TaskRunRef,
@@ -627,9 +627,9 @@ def test_codec_declared_errors_extraction_and_round_trip() -> None:
 @pytest.mark.parametrize(
     ('code', 'message', 'data', 'expected_cls'),
     [
-        pytest.param(BuiltInCode.TASK_TIMEOUT.value, 'timed out', None, SystemFailure, id='builtin_task_timeout'),
-        pytest.param(BuiltInCode.UNHANDLED_EXCEPTION.value, 'boom', None, SystemFailure, id='builtin_unhandled_exception'),
-        pytest.param(BuiltInCode.ATTEMPT_LOST_WITH_WORKER.value, 'lost', None, SystemFailure, id='builtin_worker_lost'),
+        pytest.param(BuiltInCode.TASK_TIMEOUT.value, 'timed out', None, BuiltInFailure, id='builtin_task_timeout'),
+        pytest.param(BuiltInCode.UNHANDLED_EXCEPTION.value, 'boom', None, BuiltInFailure, id='builtin_unhandled_exception'),
+        pytest.param(BuiltInCode.ATTEMPT_LOST_WITH_WORKER.value, 'lost', None, BuiltInFailure, id='builtin_worker_lost'),
         pytest.param(CancelCause.CANCELLED_BY_OPERATOR.value, None, None, Cancelled, id='cancel_by_operator'),
         pytest.param(CancelCause.CANCELLED_BY_RUN.value, None, None, Cancelled, id='cancel_by_run'),
         pytest.param(DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT.value, None, None, DeadlinePassed, id='deadline_before_attempt'),
@@ -1164,9 +1164,9 @@ def test_codec_graph_err_outcome_carries_ended_at() -> None:
         error_map={},
     )
     assert isinstance(outcome, NotCompleted)
-    # SAFETY: the decoded err node outcome is `NotCompleted` with a `SystemFailure` reason
-    outcome_not = cast('NotCompleted[SystemFailure[BuiltInCode]]', outcome)
-    assert isinstance(outcome_not.reason, SystemFailure)
+    # SAFETY: the decoded err node outcome is `NotCompleted` with a `BuiltInFailure` reason
+    outcome_not = cast('NotCompleted[BuiltInFailure[BuiltInCode]]', outcome)
+    assert isinstance(outcome_not.reason, BuiltInFailure)
     assert outcome_not.reason.code is BuiltInCode.TASK_TIMEOUT
     assert outcome_not.reason.detail == 'late'
     assert outcome_not.reason.ended_at == _ENDED_AT
@@ -1527,7 +1527,7 @@ def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form()
         ('cancelled', NotCompleted(Cancelled(code=CancelCause.CANCELLED_BY_OPERATOR, ended_at=ended, subject=subject, detail='op'))),
         ('deadline', NotCompleted(DeadlinePassed(code=DeadlineCause.DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE, ended_at=ended, subject=subject, detail='dl'))),
         ('released', NotCompleted(ChildStepReleased(child=child_id, released_at=ended, subject=subject, detail='rel'))),
-        ('system', NotCompleted(SystemFailure(code=BuiltInCode.UNHANDLED_EXCEPTION, ended_at=ended, subject=subject, detail='boom'))),
+        ('system', NotCompleted(BuiltInFailure(code=BuiltInCode.UNHANDLED_EXCEPTION, ended_at=ended, subject=subject, detail='boom'))),
         ('end_join', NotCompleted(EndJoinNotMet(not_completed=('a',), total=1, ended_at=ended, subject=subject, detail='unmet'))),
         (
             'returned',
