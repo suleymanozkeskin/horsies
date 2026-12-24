@@ -147,11 +147,11 @@ export const GRAPH_BUILD_STAGES = [
 ] as const;
 export type GraphBuildStage = (typeof GRAPH_BUILD_STAGES)[number];
 
-export const ENDING_TASK_POLICIES = [
-  'WAITING_OR_CLAIMED_ONLY',
-  'INCLUDE_RUNNING',
+export const RUNNING_STEPS = [
+  'LET_RUNNING_STEPS_FINISH',
+  'STOP_RUNNING_STEPS',
 ] as const;
-export type EndingTaskPolicy = (typeof ENDING_TASK_POLICIES)[number];
+export type RunningSteps = (typeof RUNNING_STEPS)[number];
 
 export const STEP_KINDS = [
   'QUEUED_TASK',

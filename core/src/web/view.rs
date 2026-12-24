@@ -30,8 +30,8 @@ use crate::broker::workflow_reads::{
     WorkflowRunFailureRead, WorkflowRunRecord, WorkflowStepKind, WorkflowStepState,
 };
 use crate::catalog::{
-    AttemptEndedBy, ChildProcessExitKind, EndingTaskPolicy, GraphBuildStage, LimitPlace,
-    PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand,
+    AttemptEndedBy, ChildProcessExitKind, GraphBuildStage, LimitPlace, PauseReason,
+    QuarantineReason, RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand,
     WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, PAGE_MAXIMUM};
@@ -47,6 +47,7 @@ use crate::workflow_engine::quarantine::detail::{render_quarantine_detail, Quara
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 use crate::workflow_engine::quarantine::live_call::{CodeAtStep, LiveCall, LiveCallNames};
 
+use super::commands::RunningSteps;
 use super::common::ApiError;
 use super::run_parts::{EndHookView, OpenWaitView, PublishedValueView, SignalView};
 use super::schedule_fires::next_fires as coming_fires;
@@ -672,7 +673,9 @@ pub(crate) struct WorkflowRunView {
     pub limit_place_warning: Option<String>,
     pub segment_fill_warning: Option<SegmentFillWarningView>,
     pub intended_end: Option<WorkflowRunState>,
-    pub ending_task_policy: Option<EndingTaskPolicy>,
+    /// What the ending of the run does to its running steps. `None`: the run
+    /// did not enter an ending.
+    pub running_steps: Option<RunningSteps>,
     pub pending_version_id: Option<i32>,
     pub run_limit_id: Option<i32>,
     pub trace_id: Option<Uuid>,
@@ -747,7 +750,7 @@ impl WorkflowRunView {
             limit_place_warning: limit_place_warning(run),
             segment_fill_warning: None,
             intended_end: run.intended_end,
-            ending_task_policy: run.ending_task_policy,
+            running_steps: run.ending_task_policy.map(RunningSteps::from),
             pending_version_id: run.pending_version_id,
             run_limit_id: run.run_limit_id,
             trace_id: run.trace_id,

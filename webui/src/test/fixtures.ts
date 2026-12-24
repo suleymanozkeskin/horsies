@@ -180,7 +180,7 @@ export const workflowDetail: WorkflowDetail = {
     limit_place_warning: null,
     segment_fill_warning: null,
     intended_end: null,
-    ending_task_policy: null,
+    running_steps: null,
     pending_version_id: null,
     run_limit_id: null,
     trace_id: null,

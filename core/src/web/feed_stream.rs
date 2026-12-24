@@ -217,7 +217,7 @@ impl From<&PackedEvent> for EventView {
 fn window_error(error: &FeedReadError) -> ApiError {
     match error {
         FeedReadError::PositionAheadOfFeed { .. } | FeedReadError::PositionPastGroupEnd { .. } => {
-            ApiError::conflict(ApiCode::FeedPositionAhead, error.to_string())
+            ApiError::conflict(ApiCode::FeedPositionAheadOfReader, error.to_string())
         }
         FeedReadError::Gap { .. } => ApiError::conflict(ApiCode::FeedGap, error.to_string()),
         FeedReadError::Statement(failure) => {
