@@ -67,7 +67,7 @@ source = "the Rust projection form of this call, as its kind and text state"
 [[form]]
 call = "task_run_id.parse"
 kind = "feature"
-text = "FromStr on every opaque id: `text.parse::<TaskRunId>()`"
+text = "FromStr on every opaque id and on the trace link: `text.parse::<TaskRunId>()`"
 source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]

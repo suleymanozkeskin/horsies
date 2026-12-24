@@ -46,7 +46,12 @@ from horsies.core.codec import (
     extract_declared_error_payload,
 )
 from horsies.core.retry_wire import retry_declaration, td_us
-from horsies.core.worker.child_entry import child_launch_arguments
+from horsies.core.worker.child_entry import (
+    LOCATOR_KIND,
+    PRELOAD_MODULE,
+    child_launch_arguments,
+    preload_launch_arguments,
+)
 from horsies.core.worker.child_loop import wrap_those_of_the_start_hook
 from horsies.core.worker.rerun_entry import interpreter_options, read_worker_entry
 from horsies.core.settings import app_locator_of_this_process
@@ -955,6 +960,21 @@ def compile_database_config(db: Database) -> BridgeDict:
     }
 
 
+def _child_launch(child_args: list[str], preload_args: list[str] | None) -> BridgeDict:
+    """The launch of the children: their own command, and the command of the preload process that forks them on Linux.
+    The core starts no preload process on another platform."""
+    preload = (
+        None
+        if preload_args is None
+        else {'imports': 'LIBRARY', 'command': {'program': sys.executable, 'args': preload_args}}
+    )
+    return {
+        'command': {'program': sys.executable, 'args': child_args},
+        'preload': preload,
+        'log_level': 'INFO',
+    }
+
+
 def _default_child_launch() -> BridgeDict:
     """A worker started by `horsies worker <app>` (it keeps the locator) starts children of the locator. Any other
     worker starts each child as its own command line again (`child_entry`). An entry that cannot be run again gets the
@@ -962,15 +982,15 @@ def _default_child_launch() -> BridgeDict:
     app_locator = app_locator_of_this_process()
     if app_locator:
         options = list(interpreter_options(list(sys.orig_argv)))
-        locator_args = [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator]
-        return {'command': {'program': sys.executable, 'args': locator_args}, 'log_level': 'INFO'}
+        return _child_launch(
+            [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator],
+            [*options, '-m', PRELOAD_MODULE, LOCATOR_KIND, app_locator],
+        )
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
     rerun_args = child_launch_arguments(entry)
-    child_args = rerun_args if rerun_args is not None else ['-m', 'horsies.core.worker.child_main']
-    return {
-        'command': {'program': sys.executable, 'args': child_args},
-        'log_level': 'INFO',
-    }
+    if rerun_args is None:
+        return _child_launch(['-m', 'horsies.core.worker.child_main'], None)
+    return _child_launch(rerun_args, preload_launch_arguments(entry))
 
 
 def compile_client_config(

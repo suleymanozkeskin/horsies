@@ -36,6 +36,8 @@ import type {
   DurableRunRefApi,
   PageCursor as PageCursorType,
   PageCursorApi,
+  TraceLink as TraceLinkType,
+  TraceLinkApi,
   QuarantineId as QuarantineIdType,
   QuarantineIdApi,
   TaskRunId as TaskRunIdType,
@@ -874,6 +876,23 @@ export const PageCursor: PageCursorApi = Object.freeze({
   },
 });
 
+export const TraceLink: TraceLinkApi = Object.freeze({
+  parse(text: string): Ok<TraceLinkType> | Err<InvalidCall<ParseInvalid>> {
+    const res = unwrapSync("parseTraceLink", () => getAddon().parseTraceLink(text));
+
+    if (!res.ok || typeof res.value !== "string") {
+      return invalidTextCall(PARSE_CODES, res);
+    }
+
+    return ok(
+      Object.freeze({
+        [brand]: "TraceLink" as const,
+        ...textForm(res.value),
+      }),
+    );
+  },
+});
+
 export const TaskRunRef: TaskRunRefApi = Object.freeze({
   ofId(id: TaskRunIdType): TaskRunRefType<EncodedValue, EncodedValue, EncodedError> {
     return makeTaskRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true);
@@ -1079,6 +1098,8 @@ export type PageCursor = PageCursorType;
 export type QuarantineId = QuarantineIdType;
 
 export type TaskRunId = TaskRunIdType;
+
+export type TraceLink = TraceLinkType;
 
 export type TaskRunRef<I, O, E> = TaskRunRefType<I, O, E>;
 

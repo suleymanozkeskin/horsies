@@ -95,6 +95,10 @@ python = { plain = "ChangeToken" }
 [surface.page_cursor]
 python = { plain = "PageCursor" }
 
+[surface.trace_link]
+meaning = "The template of the link of a trace id in the web UI."
+python = { plain = "TraceLink" }
+
 [surface.deferred_call]
 python = { plain = "DeferredCall" }
 

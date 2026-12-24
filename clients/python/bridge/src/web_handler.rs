@@ -16,9 +16,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use horsies_core::catalog::InvalidCallCode;
 use horsies_core::web::{
     AccessGrant as CoreGrant, AccessNeed, Bytes, Method, RequestParts, ResponseParts,
-    RouteAccess as CoreRouteAccess, Verdict, WebHandler as CoreWebHandler, MAX_REQUEST_BODY_BYTES,
+    RouteAccess as CoreRouteAccess, TraceLink, TraceLinkRefusal, TraceLinkTemplate, Verdict,
+    WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -202,6 +204,22 @@ fn parse_segment_limits(value: &Bound<'_, PyAny>) -> PyResult<BTreeMap<(String, 
     Ok(limits)
 }
 
+/// The error of a text that is no trace link template: `CODE|detail`, as of each other text form.
+fn trace_link_error(refused: &TraceLinkRefusal) -> PyErr {
+    let code = InvalidCallCode::TextFormMalformed.as_str();
+    PyValueError::new_err(format!("{code}|{refused}"))
+}
+
+fn template_of(text: &str) -> PyResult<TraceLinkTemplate> {
+    TraceLinkTemplate::parse(text).map_err(|refused| trace_link_error(&refused))
+}
+
+/// The template of `text`, or a `ValueError` with the code and the rule that does not hold.
+#[pyfunction]
+pub fn parse_trace_link(text: &str) -> PyResult<String> {
+    template_of(text).map(|template| template.as_str().to_owned())
+}
+
 /// Framework-neutral web UI handler backed by one `CoreClient`.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct WebHandler {
@@ -211,20 +229,32 @@ pub struct WebHandler {
 #[pymethods]
 impl WebHandler {
     #[new]
-    #[pyo3(signature = (client, *, allow_commands, segment_limits=None))]
+    #[pyo3(signature = (
+        client, *, allow_commands, trace_link=None, style_sheet_url=None, segment_limits=None
+    ))]
     fn new(
         client: &Bound<'_, CoreClient>,
         allow_commands: bool,
+        trace_link: Option<&str>,
+        style_sheet_url: Option<String>,
         segment_limits: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let limits = match segment_limits {
             None => BTreeMap::new(),
             Some(value) => parse_segment_limits(value)?,
         };
+        let page = WebUiConfig {
+            custom_css_url: style_sheet_url,
+            trace_link: match trace_link {
+                None => TraceLink::Text,
+                Some(text) => TraceLink::Template(template_of(text)?),
+            },
+        };
         Ok(Self {
-            inner: Arc::new(CoreWebHandler::from_client_with_segment_limits(
+            inner: Arc::new(CoreWebHandler::from_client_with_options(
                 client.get().client(),
                 allow_commands,
+                page,
                 limits,
             )),
         })

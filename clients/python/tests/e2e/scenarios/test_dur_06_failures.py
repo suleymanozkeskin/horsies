@@ -190,7 +190,7 @@ async def test_dur_06_an_unhandled_maybe_outcome_in_a_step_body_ends_the_step_an
         started = await app.start(prog.failure_catalogue, CatalogueIn(names=('drops_maybe',)))
         assert isinstance(started, horsies.Started), started
         run = started.run
-        rt.lose_next_reply(horsies.CallName.SEND)
+        rt.lose_reply_until_give_up(horsies.CallName.SEND)
         idle = await rt.run_until_idle(max_steps=500)
         assert isinstance(idle, horsies.Ok), idle
         end = await app.wait(run, max_wait=timedelta(seconds=5))

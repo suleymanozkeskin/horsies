@@ -58,6 +58,25 @@ async def _meta(asgi: horsies.AsgiApp) -> dict[str, Any]:  # SAFETY: the ASGI pr
     return json.loads(body)
 
 
+# --- the options ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_page_has_the_style_sheet_and_the_meta_route_the_trace_link_of_the_app(db_url: str) -> None:
+    template = 'https://traces.example.com/t/{trace_id}'
+    parsed = horsies.TraceLink.parse(template)
+    assert isinstance(parsed, horsies.Ok), parsed
+    async with await _open(db_url):
+        app, _ = await _web(db_url, allow_commands=False)
+        async with app:
+            asgi = app.ops.web_ui(allow_commands=False, trace_link=parsed.value, style_sheet_url='/brand.css')
+            meta = await _meta(asgi)
+            status, _headers, page = await _asgi_get(asgi, '/ops/', root_path='/ops')
+    assert meta['trace_link_template'] == template
+    assert status == 200 and b'href="/brand.css"' in page and b'href="/ops/"' in page, page
+
+
 # --- /api/meta -----------------------------------------------------------------------------------------------------
 
 

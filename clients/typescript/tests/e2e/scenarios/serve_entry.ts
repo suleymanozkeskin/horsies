@@ -60,6 +60,11 @@ import { program as dockProgram, workerName as dockWorkerName, workerProfile as 
 import { program as meterProgram, RAISED_GREEDY_SEGMENT_STEPS, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
 import { program as bodyGuardsProgram, workerName as bodyGuardsWorkerName, workerProfile as bodyGuardsWorkerProfile } from "./programs/body_guards.ts";
 import { program as endingPoisonProgram, worker as endingPoisonWorker } from "./programs/ending_poison.ts";
+import {
+  BUILDS as SCHEDULE_SET_BUILDS,
+  definitionsOf as scheduleSetDefinitions,
+  worker as scheduleSetWorker,
+} from "./programs/schedule_sets.ts";
 import { program as deployRefusalsProgram, worker as deployRefusalsWorker } from "./programs/deploy_refusals.ts";
 import { program as retentionProgram, worker as retentionWorker } from "./programs/retention.ts";
 import { program as retentionPeriodsProgram, worker as retentionPeriodsWorker } from "./programs/retention_periods.ts";
@@ -220,6 +225,13 @@ function build(locator: string): Built {
 
   if (factsCase !== undefined) {
     return { definitions: workerFactsDefinitions(factsCase), worker: workerFactsWorker(factsCase) };
+  }
+
+  // The builds of the schedule set scenario differ only in their schedule set, and give no scheduler option.
+  const scheduleSetBuild = SCHEDULE_SET_BUILDS.find((known) => name === `schedule_sets_${known}`);
+
+  if (scheduleSetBuild !== undefined) {
+    return { definitions: scheduleSetDefinitions(scheduleSetBuild), worker: scheduleSetWorker() };
   }
 
   switch (name) {

@@ -42,6 +42,6 @@ async fn test_health_report_lists_both_live_workers_and_web_ui_serves() {
     );
 
     let web = suite.app.ops().web_ui(false);
-    let (status, _body) = web.handle("GET", "/").await;
-    assert_eq!(status, 200);
+    let answer = web.handle(horsies::WebUiRequest::get("/")).await;
+    assert_eq!(answer.status, 200);
 }

@@ -429,6 +429,14 @@ class PageCursor:
     def parse(text: str) -> Ok[PageCursor] | Err[InvalidCall[ParseInvalid]]: ...
 
 @final
+class TraceLink:
+    """The link of a trace id in a task detail of the web UI: an `http` or `https` URL with one `{trace_id}`, such as
+    `https://traces.example.com/trace/{trace_id}`. Another text refuses `TEXT_FORM_MALFORMED`."""
+    def to_text(self) -> str: ...
+    @staticmethod
+    def parse(text: str) -> Ok[TraceLink] | Err[InvalidCall[ParseInvalid]]: ...
+
+@final
 class Page[T]:
     """One page of a list (up to `page_size` items, 1 to 1,000). `next_page` is `None` on the last page."""
     @property

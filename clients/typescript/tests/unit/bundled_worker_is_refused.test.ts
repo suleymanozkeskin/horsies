@@ -11,6 +11,9 @@ import { test } from "node:test";
 
 const SOURCE = join(import.meta.dirname, "../../horsies/src");
 
+/** Bun makes the bundle, for the runtime that runs this test. On Node, `bun` stands on the path (`ci/unit.sh`). */
+const BUNDLER = process.versions["bun"] === undefined ? { command: "bun", target: "node" } : { command: process.execPath, target: "bun" };
+
 const PROGRAM = `
 import { requireDevAddon } from ${JSON.stringify(join(SOURCE, "native/dev-addon.ts"))};
 import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(join(SOURCE, "index.ts"))};
@@ -38,17 +41,17 @@ test("serve refuses a program that holds the package in its own bundle, and name
 
   try {
     const program = join(folder, "program.ts");
-    const bundle = join(folder, "bundle.js");
+    const bundle = join(folder, "bundle.mjs");
 
     writeFileSync(program, PROGRAM);
 
-    const built = spawnSync(process.execPath, ["build", program, "--target=bun", "--external", "@horsies/*", "--external", "@opentelemetry/*", "--outfile", bundle], { encoding: "utf8" });
+    const built = spawnSync(BUNDLER.command, ["build", program, `--target=${BUNDLER.target}`, "--external", "@horsies/*", "--external", "@opentelemetry/*", "--outfile", bundle], { encoding: "utf8" });
 
     assert.equal(built.status, 0, built.stderr);
 
-    // The preload of the tests stands in `BUN_OPTIONS`. It loads the addon from the source, and the bundle holds a loader
-    // of its own, so the program starts without the preload.
-    const { BUN_OPTIONS: _preload, ...env } = process.env;
+    // The preload of the tests stands in `BUN_OPTIONS` and `NODE_OPTIONS`. It loads the addon from the source, and the
+    // bundle holds a loader of its own, so the program starts without the preload.
+    const { BUN_OPTIONS: _bun, NODE_OPTIONS: _node, ...env } = process.env;
     const ran = spawnSync(process.execPath, [bundle], { cwd: join(import.meta.dirname, "../.."), encoding: "utf8", env, timeout: 50_000 });
 
     assert.match(ran.stdout, /^WORKER_ENTRY_NOT_RERUNNABLE BUNDLED_WITH_HORSIES: .*keep the package out of the bundle\n$/u, ran.stderr);

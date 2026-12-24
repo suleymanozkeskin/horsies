@@ -106,6 +106,34 @@ opaque_id! {
     FeedPosition: FeedPositionText;
 }
 
+/// The link of a trace id in a task detail of the web UI: `"https://traces.example.com/{trace_id}".parse::<TraceLink>()`.
+/// The template is an `http` or `https` URL with one `{trace_id}`; another text refuses `TextFormMalformed`. `Display`
+/// writes the template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceLink {
+    pub(crate) template: horsies_core::web::TraceLinkTemplate,
+}
+
+impl FromStr for TraceLink {
+    type Err = InvalidCall<ParseInvalid>;
+    /// Refuses `TextFormMalformed`; the detail names the rule that does not hold.
+    fn from_str(text: &str) -> Result<TraceLink, InvalidCall<ParseInvalid>> {
+        match horsies_core::web::TraceLinkTemplate::parse(text) {
+            Ok(template) => Ok(TraceLink { template }),
+            Err(refused) => Err(crate::link::refused_parse(
+                horsies_core::catalog::InvalidCallCode::TextFormMalformed,
+                refused.to_string(),
+            )),
+        }
+    }
+}
+
+impl fmt::Display for TraceLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.template.as_str())
+    }
+}
+
 impl TaskRunId {
     pub(crate) fn of_core(id: horsies_core::refusal::TaskRunId) -> TaskRunId {
         TaskRunId::of_text_form(TaskRunIdText(id.uuid()))
@@ -2714,6 +2742,24 @@ mod id_tests {
         TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
             uuid::Uuid::from_u128(7),
         ))
+    }
+
+    #[test]
+    fn a_trace_link_reads_back_and_a_text_that_is_no_template_names_its_rule() {
+        let text = "https://traces.example.com/t/{trace_id}";
+        let link: TraceLink = text.parse().expect("a template");
+        assert_eq!(link.to_string(), text);
+        for (text, rule) in [
+            ("", "bytes"),
+            ("https://traces.example.com/t", "0 times"),
+            ("ftp://traces.example.com/{trace_id}", "https:// or http://"),
+            ("https:///{trace_id}", "no host"),
+        ] {
+            let refused = text.parse::<TraceLink>().expect_err("no template");
+            assert_eq!(refused.code, ParseInvalid::TextFormMalformed);
+            assert_eq!(refused.field, "text");
+            assert!(refused.detail.contains(rule), "{refused:?}");
+        }
     }
 
     #[test]

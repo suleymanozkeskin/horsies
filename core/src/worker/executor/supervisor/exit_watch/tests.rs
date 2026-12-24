@@ -37,7 +37,7 @@ fn a_pidfd_is_not_inherited_and_reports_the_exit_of_its_process() {
     let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
     assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
     let running = watch
-        .wait(std::iter::once((pid, &child_watch)), Duration::ZERO)
+        .wait(std::iter::once((pid, &child_watch)), None, Duration::ZERO)
         .unwrap();
     assert!(running.exited.is_empty());
 
@@ -46,7 +46,7 @@ fn a_pidfd_is_not_inherited_and_reports_the_exit_of_its_process() {
     let mut exited = Vec::new();
     while exited.is_empty() && Instant::now() < deadline {
         exited = watch
-            .wait(std::iter::once((pid, &child_watch)), TEST_WAIT)
+            .wait(std::iter::once((pid, &child_watch)), None, TEST_WAIT)
             .unwrap()
             .exited;
     }

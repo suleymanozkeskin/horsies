@@ -1,82 +1,103 @@
 ---
 title: Web UI Mount
-summary: Serve the read-only web UI from a Rust process - get a WebUi with ops().web_ui(false), answer a method and a path with ui.handle, and put the routing, the content types and the authentication in your own HTTP server.
+summary: Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and put the authentication in your own server.
 related: [health-reads, monitoring-queries, ../configuration/app-config, ../../monitoring/web-ui-overview]
-tags: [rust, monitoring, web ui, WebUi, allow_commands, axum]
+tags: [rust, monitoring, web ui, WebUi, WebUiRequest, allow_commands, base_path, trace_link, axum]
 ---
 
 # Web UI Mount
 
-`app.ops().web_ui(allow_commands)` gives a `WebUi` of the client. `ui.handle(method, path).await` takes a method and
-a path with its query, and answers `(status, body)` as `(u16, String)`. The Rust client has no router of its own: call
-`handle` from a route of your HTTP server, and put authentication in front of that route.
+`app.ops().web_ui(allow_commands)` gives a `WebUi` of the client. It is not a server: `web.handle(request).await` takes one HTTP request as a `WebUiRequest` and gives one `WebUiResponse`. Call it from a route of your HTTP server, and put authentication in front of that route.
 
 ## Read the Meta Endpoint
 
 ```rust
-use horsies::Client;
+use horsies::{WebUi, WebUiRequest, WebUiResponse};
 
-pub async fn read_web_meta(app: &Client) -> (u16, String) {
-    let ui = app.ops().web_ui(false);
-    ui.handle("GET", "/api/meta").await
+pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
+    web.handle(WebUiRequest::get("/api/meta")).await
 }
 ```
 
+- Make one `WebUi` at the start of the process and keep it. It keeps its last readings of the cluster and the counts of the Workers page: a new `WebUi` for each request starts with none.
+- `WebUiRequest` has the public fields `method`, `path` (with its query), `headers`, `body` and `base_path`. `WebUiRequest::get(path)` fills them for a `GET` at the root.
+- `WebUiResponse` has `status`, `headers` and `body`. The body is bytes: send it as it is.
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages and lists take `size=` and `after=`.
-- Call `web_ui(false)`. `handle` takes no request header and no request body, so it serves no command route: with `web_ui(true)` a command route answers 403 `INTENT_HEADER_MISSING`, and the page shows buttons that do not work.
-- For an action, write a route of your server that calls the matching client command, such as `app.cancel`, `app.pause`, `app.resume` or `app.unblock`, after your own authorization.
-- `handle` gives no response header. Name the content type in your route, as the example below does.
-- `handle` takes no mount path. The page calls its API at `/api`, so serve the handler at the root of a host or a port.
-- Put authentication in front of your route: the handler has none.
-- `handle` only reads and renders; it runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/horsies/rust/configuration/app-config/#install-at-startup).
+- With `web_ui(false)` a command route answers 403 `NOT_AUTHORIZED`. With `web_ui(true)` it runs for every request that has the header `X-Horsies-Intent: action`: give the headers and the body of the request to `handle`.
+- The handler has no authentication. Every request that reaches it may read.
+- `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/horsies/rust/configuration/app-config/#install-at-startup).
 
 ## Mount in an HTTP Server
+
+This router serves the web UI under `/ops`. The page and its API calls use the path of `base_path`.
 
 ```rust
 use std::sync::Arc;
 
 use axum::{
+    body::{Body, Bytes},
     extract::State,
-    http::{header, HeaderName, StatusCode, Uri},
-    routing::get,
+    http::{HeaderMap, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::any,
     Router,
 };
-use horsies::Client;
+use horsies::{Client, WebUi, WebUiRequest};
 
-fn content_type_of(path: &str) -> &'static str {
-    match path {
-        "/api/events" => "text/event-stream; charset=utf-8",
-        "/metrics" => "text/plain; charset=utf-8",
-        path if path.starts_with("/api/") => "application/json",
-        path if path.ends_with(".js") => "text/javascript",
-        path if path.ends_with(".css") => "text/css",
-        path if path.ends_with(".svg") => "image/svg+xml",
-        _ => "text/html; charset=utf-8",
-    }
-}
+const MOUNT: &str = "/ops";
 
-pub async fn read_web(
-    State(app): State<Arc<Client>>,
+pub async fn serve_web(
+    State(web): State<Arc<WebUi>>,
+    method: Method,
     uri: Uri,
-) -> (StatusCode, [(HeaderName, &'static str); 1], String) {
-    let ui = app.ops().web_ui(false);
-    let path = uri.path_and_query().map_or("/", |text| text.as_str());
-    let (status, body) = ui.handle("GET", path).await;
-    (
-        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        [(header::CONTENT_TYPE, content_type_of(uri.path()))],
-        body,
-    )
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let text_header = |(name, value): (&axum::http::HeaderName, &axum::http::HeaderValue)| {
+        Some((name.to_string(), value.to_str().ok()?.to_owned()))
+    };
+    let answer = web
+        .handle(WebUiRequest {
+            method: method.to_string(),
+            path: uri.path_and_query().map_or("/", |text| text.as_str()).to_owned(),
+            headers: headers.iter().filter_map(text_header).collect(),
+            body: body.to_vec(),
+            base_path: MOUNT.to_owned(),
+        })
+        .await;
+    let mut response = Response::builder().status(answer.status);
+    for (name, value) in answer.headers {
+        response = response.header(name, value);
+    }
+    response
+        .body(Body::from(answer.body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// The routes of a host or a port that serves only the web UI.
-pub fn router(app: Arc<Client>) -> Router {
+/// The web UI of `app` under `/ops`, read only.
+pub fn router(app: &Client) -> Router {
     Router::new()
-        .route("/", get(read_web))
-        .route("/{*rest}", get(read_web))
-        .with_state(app)
+        .route(MOUNT, any(serve_web))
+        .route("/ops/{*rest}", any(serve_web))
+        .with_state(Arc::new(app.ops().web_ui(false)))
 }
 ```
+
+`path` may have the mount path or not. A server that removes it before your route gives the path below it, and `base_path` stays `/ops`.
+
+## Options of the Page
+
+```rust
+use horsies::{Client, InvalidCall, ParseInvalid, TraceLink, WebUi};
+
+pub fn branded_web_ui(app: &Client, template: &str) -> Result<WebUi, InvalidCall<ParseInvalid>> {
+    let link: TraceLink = template.parse()?;
+    Ok(app.ops().web_ui(false).trace_link(&link).style_sheet_url("/brand.css"))
+}
+```
+
+- `trace_link` links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. Another text refuses `InvalidCall` with the code `TextFormMalformed` and the rule that does not hold. With no link the page shows the trace id as text.
+- `style_sheet_url` adds a style sheet to the page, after its own.
 
 The shared [Web UI Overview](/horsies/monitoring/web-ui-overview/) describes the pages. The commands of the client and
 the states that allow them are on [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).

@@ -288,7 +288,16 @@ run: NOT_COMPLETED
 | `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs`, `/api/events` | View. |
 | `POST /api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{name}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | Act, with the intent header. |
 
-The handler reports `base_path` `/` in `GET /api/meta`: serve it at the root of its origin.
+## Mount Under a Path
+
+Give `basePath` in the request to serve the web UI under a path of your site, such as `/ops`: `handle({ method, path, headers, body, basePath: "/ops" })`. The page and its API calls use that path. `path` may have the mount path or not: `/ops/api/meta` and `/api/meta` give the same answer. Without `basePath` the web UI is at the root of its origin.
+
+## Options of the Page
+
+| Option of `webUi` | Effect |
+|-------------------|--------|
+| `traceLink` | A `TraceLink`: it links the trace id in a task detail. `TraceLink.parse(text)` reads the template, an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. It gives `OK` with the link, or `ERR` with an `INVALID_CALL` of the code `TEXT_FORM_MALFORMED` and the rule that does not hold. With no link the page shows the trace id as text. |
+| `styleSheetUrl` | Adds the style sheet at this URL to the page, after its own. |
 
 A request body is limited. A larger body gets 413.
 

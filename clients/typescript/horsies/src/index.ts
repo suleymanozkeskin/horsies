@@ -38,6 +38,7 @@ export {
   TaskRunId,
   TaskRunRef,
   TestRuntime,
+  TraceLink,
   WorkerId,
   WorkflowRunId,
   check,

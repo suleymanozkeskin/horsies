@@ -1,4 +1,4 @@
-"""The entry points of a worker child process."""
+"""The entry points of a worker child process and of the preload process of a Linux worker."""
 
 from __future__ import annotations
 
