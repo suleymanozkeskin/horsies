@@ -180,6 +180,36 @@ A delay and a relative deadline of a held call count from the time of the call. 
 
 When the apply refuses a held call, horsies writes a `HELD_CALL_REFUSED_EVENT` in the transaction that writes the answer. The [feed](/horsies/typescript/monitoring/event-handlers/) holds it, and an `onNotice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
 
+`call.id` is the id of a held call. It is a UUID text, it is read-only, and a call that `DeferredCall.parse` read back has the same id. The event of a refusal has it as `callId`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
+
+<!-- ts-check: skip partial -- uses app, client, db, charge and invoices -->
+```ts
+const held = await app.inTransaction(client, async (tx) => {
+  const batch = await tx.afterCommit.sendBatchKeyed(
+    charge,
+    invoices.map((invoice) => ({ input: invoice, key: Once(invoice.id, { keep: Duration.days(7) }) })),
+  );
+
+  if (batch.kind === "SEND_BATCH_HELD") {
+    await client.query("UPDATE invoices SET charge_call = $1 WHERE id = ANY($2)", [
+      batch.call.id,
+      invoices.map((invoice) => invoice.id),
+    ]);
+  }
+
+  return batch;
+});
+
+// In the module of the worker, before `app.serve()`:
+app.ops.onNotice(async (event) => {
+  if (event.kind === "HELD_CALL_REFUSED_EVENT") {
+    await db.query("UPDATE invoices SET charge_refused = $2 WHERE charge_call = $1", [event.callId, event.code]);
+  }
+});
+```
+
+`onNotice` can drop an event. When each refusal must reach your row, read the same event from the [feed](/horsies/typescript/monitoring/event-handlers/).
+
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `ID_RANGE_CLOSED`, and the run is not made.
 
 ## A Separate Application Database

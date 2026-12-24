@@ -227,6 +227,47 @@ A delay and a relative deadline of a held call count from the time of the call. 
 
 When the apply refuses a held call, horsies writes a `HeldCallRefusedEvent` in the transaction that writes the answer. The [feed](/horsies/observability/events/) holds it, and an `on_notice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
 
+### Find the Held Call of a Refusal
+
+`call.id` is the id of a held call. It is a `UUID`, it is read-only, and a call that `DeferredCall.parse` read back has the same id. The event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
+
+<!-- check: skip partial -- uses app, charge, Invoice and DATABASE_URL -->
+```python
+from datetime import timedelta
+
+import psycopg
+from horsies import FeedEvent, HeldCallRefusedEvent, KeyedSendItem, NotSent, Once, SendBatchHeld
+
+
+async def charge_invoices(conn: psycopg.AsyncConnection, invoices: list[Invoice]) -> None:
+    async with conn.transaction():
+        held = await app.transaction(conn).after_commit.send_batch_keyed(
+            charge, [KeyedSendItem(invoice, key=Once(invoice.id, keep=timedelta(days=7))) for invoice in invoices]
+        )
+        match held:
+            case SendBatchHeld(call=call):
+                await conn.execute(
+                    "UPDATE invoices SET charge_call = %s WHERE id = ANY(%s)", (call.id, [i.id for i in invoices])
+                )
+            case NotSent(reason):
+                raise RuntimeError(f"the batch was not held: {reason.code}")
+
+
+def mark_refused(event: FeedEvent) -> None:
+    match event:
+        case HeldCallRefusedEvent(call_id=call_id, code=code):
+            code_text = code if isinstance(code, str) else code.value
+            with psycopg.connect(DATABASE_URL) as conn:
+                conn.execute("UPDATE invoices SET charge_refused = %s WHERE charge_call = %s", (code_text, call_id))
+        case _:
+            pass
+
+
+app.ops.on_notice(mark_refused)
+```
+
+`on_notice` can drop an event. When each refusal must reach your row, read the same event from the [feed](/horsies/observability/events/).
+
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `IdRangeClosed`, for example `NotSent(IdRangeClosed)`, and the run is not made.
 
 ## The Outbox on a Separate App Database
