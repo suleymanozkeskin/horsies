@@ -36,8 +36,7 @@ use super::{
     validate_rerun, RerunKey, RerunSource, WorkflowRerunError, WorkflowRerunRefusal,
     WorkflowRerunRequest,
 };
-use crate::broker::core_rows::{checkout_batch, query_in, query_on, StatementLog};
-use crate::broker::error::BrokerError;
+use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{
     encode_workflow_rerun_payload, hold_starts_in_caller, write_outbox_row_in_caller,
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldCallOrigin,
@@ -48,33 +47,16 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::core::value_codec::ValueCodec;
-use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::db::CorePool;
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::workflow_engine::start_statement::inline::{
     apply_start_inline_in_caller, InlineStartError,
 };
+use crate::workflow_engine::start_statement::route_pairs::ensure_start_route_pairs;
 use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartLineage, StartWorkflowItemOutcome,
 };
-
-/// Writes the route priority pair of the new run's wake-ups (its version's
-/// route with the version's wake-up priority), before the caller's
-/// statements. A pair once written is never deleted.
-static ENSURE_RERUN_ROUTE_PRIORITY: TypedStatement = TypedStatement::new(
-    "workflow_rerun_in_ensure_route_priority",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
-     SELECT r.route_id, wv.wake_up_priority \
-     FROM horsies.horsies_workflows w \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
-     JOIN horsies.horsies_claim_routes r \
-       ON r.kind = 2 \
-      AND r.workflow_version_id = wv.workflow_version_id \
-      AND r.execution_mode = wv.execution_mode \
-     WHERE w.name = $1 AND wv.version = $2 \
-     ON CONFLICT (route_id, priority) DO NOTHING",
-    &[ParameterType::Text, ParameterType::Int2],
-);
 
 /// What a workflow rerun in a caller's transaction wrote. All hold until the
 /// caller commits.
@@ -133,7 +115,8 @@ pub(crate) async fn prepare_workflow_rerun_in_caller(
     let command = rerun_command(request, &source, &plain_input, codec)?;
     match (database, &request.key) {
         (CallerDatabase::Horsies, RerunKey::Unkeyed) => {
-            ensure_route_priority(horsies_pool, log, &command).await?;
+            ensure_start_route_pairs(horsies_pool, log, std::slice::from_ref(&command.start))
+                .await?;
         }
         (CallerDatabase::Horsies, RerunKey::Keyed(_)) | (CallerDatabase::App(_), _) => {}
     }
@@ -327,60 +310,4 @@ async fn write_inline_rerun<T: CallerTransaction>(
         },
         owed,
     ))
-}
-
-/// Writes the route priority pair of the new run's version in an autocommit
-/// statement of its own.
-async fn ensure_route_priority(
-    horsies_pool: &CorePool,
-    log: StatementLog,
-    command: &WorkflowRerunCommand,
-) -> Result<(), WorkflowRerunError> {
-    let version = version_of(command);
-    let deadline = horsies_pool.caller_work_deadline();
-    let mut conn = checkout_batch(horsies_pool, &ENSURE_RERUN_ROUTE_PRIORITY, deadline).await?;
-    let statement = ENSURE_RERUN_ROUTE_PRIORITY
-        .bind()
-        .value(&command.start.workflow_name)
-        .value(&version)
-        .finish();
-    let _no_rows = query_on(&mut conn, log, &statement, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    Ok(())
-}
-
-/// Writes the route priority pair of the new run's version in the open
-/// transaction `tx` of a database step, as its sends do. A pair that exists is
-/// not written.
-pub(super) async fn ensure_route_priority_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    command: &WorkflowRerunCommand,
-    deadline: WorkDeadline,
-) -> Result<(), WorkflowRerunError> {
-    let version = version_of(command);
-    let statement = ENSURE_RERUN_ROUTE_PRIORITY
-        .bind()
-        .value(&command.start.workflow_name)
-        .value(&version)
-        .finish();
-    let _no_rows = query_in(tx, log, &statement, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    Ok(())
-}
-
-/// The version of the new run of the rerun `command`. Pure.
-///
-/// Panics (a defect) on a start with no version: a rerun runs the version of
-/// its source.
-fn version_of(command: &WorkflowRerunCommand) -> i16 {
-    match command.start.version {
-        Some(version) => version,
-        None => panic!(
-            "the rerun {} prepared a start with no version: a rerun runs its source's version",
-            command.start.workflow_run_id
-        ),
-    }
 }

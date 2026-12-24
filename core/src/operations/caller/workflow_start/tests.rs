@@ -1,7 +1,7 @@
 //! Tests of the workflow start, start batch and rerun in the caller's
 //! transaction: each operation through a driver adapter on a connection of its
 //! own and through the core's own transaction, with the same rows; the held
-//! start; the outbox; the refusals; a statement that conflicts; and a prelude
+//! keyed start; the outbox; the refusals; a statement that conflicts; and a prelude
 //! that cannot reach the database.
 
 #![deny(
@@ -37,6 +37,7 @@ use crate::core::history::rerun::{
     CallerResult, CallerStatement, CallerTransaction, CallerWorkflowRerunOutcome, RerunKey,
     SqlStateCode, SqlStateOf,
 };
+use crate::core::task::SendOnce;
 use crate::core::value_codec::NoValueCodec;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::operations::caller::database::CallerDatabase;
@@ -61,13 +62,13 @@ use crate::workflow_engine::start_statement::OWE_START_NOTICES;
 static CHECKOUT: TypedStatement =
     TypedStatement::new("workflow_start_in_caller_test_checkout", "SELECT 1", &[]);
 
-fn main_database() -> AppDatabaseName {
+pub(super) fn main_database() -> AppDatabaseName {
     AppDatabaseName::parse("main").expect("a database name")
 }
 
 /// Runs `op` on a driver adapter with its own connection, then commits or
 /// rolls back as the caller does.
-async fn run_driver<O: CallerOperation>(
+pub(super) async fn run_driver<O: CallerOperation>(
     h: &GraphTestHarness,
     on: &Connected,
     op: O,
@@ -494,10 +495,10 @@ async fn a_prelude_that_cannot_reach_the_database_answers_caller_transaction_fai
 }
 
 #[tokio::test]
-async fn a_start_is_held_on_the_caller_transaction_and_the_relay_starts_the_run() {
+async fn a_keyed_start_is_held_on_the_caller_transaction_and_the_relay_starts_the_run() {
     let h = harness().await;
     let on = connected(&h).await;
-    let prepared = prepared_start(&h, "{\"held\":1}");
+    let prepared = prepared_keyed_start(&h, "{\"held\":1}", "k-held");
     let run = prepared.workflow_run_id;
     let op = StartWorkflowInCaller::new(
         prepared.clone(),
@@ -505,7 +506,7 @@ async fn a_start_is_held_on_the_caller_transaction_and_the_relay_starts_the_run(
         main_database(),
     );
     let answer = run_driver(&h, &on, op, true).await.expect("held");
-    let HeldCallAnswer::SameDatabase { call, .. } = answer else {
+    let CallerStartAnswer::Held(HeldCallAnswer::SameDatabase { call, .. }) = answer else {
         panic!("the horsies database holds the row");
     };
     assert_eq!(lineage(&h, run).await, None);
@@ -523,7 +524,7 @@ async fn a_start_is_held_on_the_caller_transaction_and_the_relay_starts_the_run(
 }
 
 #[tokio::test]
-async fn a_start_writes_the_same_row_through_the_adapter_and_through_the_core_transaction() {
+async fn a_keyed_start_writes_the_same_row_through_the_adapter_and_through_the_core_transaction() {
     let h = harness().await;
     let on = connected(&h).await;
     for (commit_through, input) in [(true, "{\"x\":1}"), (false, "{\"x\":2}")] {
@@ -538,24 +539,29 @@ async fn a_start_writes_the_same_row_through_the_adapter_and_through_the_core_tr
             true => run_driver(&h, &on, op, true).await,
             false => run_own(&h, &on, op, true).await,
         };
-        assert!(matches!(answer, Ok(HeldCallAnswer::SameDatabase { .. })));
+        assert!(matches!(
+            answer,
+            Ok(CallerStartAnswer::Held(HeldCallAnswer::SameDatabase { .. }))
+        ));
     }
     assert_eq!(row_count(&h, "horsies_caller_commands").await, 2);
     h.teardown().await;
 }
 
 #[tokio::test]
-async fn a_batch_of_a_thousand_starts_is_held_as_one_row_and_the_relay_starts_every_run() {
+async fn a_batch_of_a_thousand_keyed_starts_is_held_as_one_row_and_the_relay_starts_every_run() {
     let h = harness().await;
     let on = connected(&h).await;
     let items: Vec<WorkflowStartItem> = (0..1000)
         .map(|n| {
-            WorkflowStartItem::new(
+            let mut item = WorkflowStartItem::new(
                 super::super::super::sends::workflow_start::fixture::GRAPH,
                 Some(1),
                 h.workflow_class_id,
                 format!("{{\"n\":{n}}}").into_bytes(),
-            )
+            );
+            item.once = Some(SendOnce::new(&format!("k-{n}"), 3_600).expect("a key"));
+            item
         })
         .collect();
     let prepared: PreparedWorkflowStartBatch = prepare_workflow_start_batch(
@@ -569,7 +575,10 @@ async fn a_batch_of_a_thousand_starts_is_held_as_one_row_and_the_relay_starts_ev
         main_database(),
     );
     let answer = run_driver(&h, &on, op, true).await.expect("held");
-    assert!(matches!(answer, HeldCallAnswer::SameDatabase { .. }));
+    assert!(matches!(
+        answer,
+        CallerStartBatchAnswer::Held(HeldCallAnswer::SameDatabase { .. })
+    ));
     assert_eq!(row_count(&h, "horsies_caller_commands").await, 1);
     let before = row_count(&h, "horsies_workflow_runs").await;
     let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
@@ -620,7 +629,7 @@ async fn a_start_on_a_separate_app_database_is_deferred_into_its_outbox() {
         decode_held_workflow_payload(HeldWorkflowKind::Start, &stored).is_err(),
         "the held decoder refuses an outbox row"
     );
-    let HeldCallAnswer::AppOutbox { call } = answer else {
+    let CallerStartAnswer::Held(HeldCallAnswer::AppOutbox { call }) = answer else {
         panic!("an app database defers its calls");
     };
     let state = call_answer_outbox(&h.pool, &app_pool, StatementLog::Off, &outbox, &call)
@@ -664,7 +673,7 @@ async fn a_start_with_an_old_run_id_is_refused_for_its_clock_skew_and_writes_not
     let refusal = run_driver(&h, &on, op, true).await.expect_err("too old");
     assert_eq!(refusal.code(), RefusalCode::ClientClockSkewTooLarge);
     assert_eq!(refusal.subject.call, crate::operations::CallName::Start);
-    assert_eq!(row_count(&h, "horsies_caller_commands").await, 0);
+    assert_eq!(row_count(&h, "horsies_workflow_runs").await, 0);
     h.teardown().await;
 }
 

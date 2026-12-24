@@ -1,11 +1,16 @@
 //! The operations `StartWorkflowInCaller` and `StartWorkflowBatchInCaller`:
 //! a start in the caller's transaction.
 //!
-//! A start takes the root start id lock and a key row that other writers can
-//! name, so it never runs in the caller's transaction: it is held as one row
-//! on the horsies database, or deferred into the outbox of a separate app
-//! database. The relay applies it after the caller's commit. The operations
-//! never commit and never roll back the caller's transaction.
+//! - Unkeyed on the horsies database: the runs are written inline in the
+//!   caller's transaction, so they exist when, and only when, it commits. A
+//!   refusal comes before the commit. The own-pool prelude writes the route
+//!   priority pairs first; a failure there leaves the caller's transaction
+//!   untouched.
+//! - Keyed on the horsies database: the call is held as one row, because other
+//!   writers wait for a key row. The relay applies it after the caller's commit.
+//! - On a separate app database: the call is one outbox row there.
+//!
+//! The operations never commit and never roll back the caller's transaction.
 //!
 //! Each row has one form, by where it is written: a held row on the horsies
 //! database has the prepared form ([`encode_start_payload`],
@@ -23,6 +28,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::{
     batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_in_caller,
@@ -31,17 +37,27 @@ use crate::broker::outbox::{
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::core::history::rerun::caller::{OwedAtCommit, OwnTransaction};
 use crate::core::history::rerun::{CallerCommit, CallerTransaction};
+use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::runner::CallerRun;
+use crate::operations::caller::task_send::send::prelude_site;
 use crate::operations::caller::workflow_start::answer::{
-    held_failure, transaction_site, HeldCallAnswer,
+    held_failure, inline_failure, transaction_site, CallerStartAnswer, CallerStartBatchAnswer,
+    HeldCallAnswer, WrittenStart,
 };
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::{sealed, CallName, CallerOperation, OperationFuture};
-use crate::refusal::{RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::refusal::{Failure, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
 use crate::refusal_set;
 use crate::workflow_engine::start::{PreparedWorkflowStart, PreparedWorkflowStartBatch};
+use crate::workflow_engine::start_statement::inline::{
+    apply_start_batch_inline_in_caller, InlineStartError,
+};
+use crate::workflow_engine::start_statement::route_pairs::{
+    ensure_start_route_pairs, ensure_start_route_pairs_in,
+};
+use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
 use uuid::Uuid;
 
 /// Writes `items` as the held row `held` on the horsies database, with what
@@ -71,14 +87,88 @@ async fn hold_on_horsies<T: CallerTransaction>(
     ))
 }
 
+/// Writes the unkeyed runs `items` inline in the caller's transaction, with the
+/// lineage of `origin`. Gives the runs in item order and the routes that owe a
+/// notice, with what the caller's transaction owes at its commit.
+async fn write_inline<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    items: &[PreparedWorkflowStart],
+    origin: HeldCallOrigin,
+) -> Result<CallerCommit<(Vec<WrittenStart>, Vec<i32>)>, InlineStartError> {
+    let applied = apply_start_batch_inline_in_caller(run, items, origin.start_lineage()).await?;
+    Ok(applied.map(|applied| {
+        let starts = applied.answer.items.into_iter().map(written_start);
+        (starts.collect(), applied.notice_routes)
+    }))
+}
+
+/// The one run of a start. Pure.
+///
+/// Panics (a defect) with no run: a start that is not refused writes its run.
+fn one_start(starts: &[WrittenStart]) -> WrittenStart {
+    match starts {
+        [start] => *start,
+        _ => panic!("one start wrote {} runs", starts.len()),
+    }
+}
+
+/// Writes the outbox row `row` on a separate app database. The caller's
+/// transaction owes no notice in `horsies_notice_outbox`.
+async fn defer<T: CallerTransaction>(
+    row: OutboxRow,
+    run: &mut CallerRun<'_, T>,
+) -> Result<CallerCommit<HeldCallAnswer>, HeldWriteError> {
+    let call = row.write(run).await?;
+    Ok(CallerCommit::new(
+        HeldCallAnswer::AppOutbox { call },
+        OwedAtCommit::Nothing,
+    ))
+}
+
+/// The run of the inline start `outcome`. Pure.
+///
+/// Panics (a defect) on a replayed run: an unkeyed start finds no earlier run.
+fn written_start(outcome: StartWorkflowItemOutcome) -> WrittenStart {
+    match outcome {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id,
+            due_at,
+            limit,
+            ..
+        } => WrittenStart {
+            workflow_run_id,
+            due_at,
+            limit,
+        },
+        StartWorkflowItemOutcome::Replayed {
+            workflow_run_id, ..
+        } => panic!("an unkeyed start answered the earlier run {workflow_run_id}"),
+    }
+}
+
+/// Writes the route priority pairs of the unkeyed starts `items` on the pool of
+/// the client `on`, before the caller's statements.
+async fn write_route_pairs(
+    on: &Connected,
+    call: CallName,
+    items: &[PreparedWorkflowStart],
+) -> Result<(), Failure> {
+    let prelude = prelude_site(call);
+    let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
+    ensure_start_route_pairs(pools.main(), on.statement_log(), items)
+        .await
+        .map_err(|error| error.failure(&prelude))
+}
+
 /// A start of one root workflow run in the caller's transaction (v9: Python
 /// `transaction.start`, TypeScript `transaction.start`, Rust
 /// `CallerTransaction::start`, `start_keyed` and the `OutboxTransaction`
 /// forms).
 #[derive(Debug, Clone)]
 enum StartSource {
-    /// The start is held on the horsies database in the prepared form;
-    /// `main_database` is the name that the deferred call record holds.
+    /// A start on the horsies database: written inline when it is unkeyed, held
+    /// in the prepared form when it is keyed. `main_database` is the name that
+    /// the deferred call record holds.
     Prepared {
         prepared: PreparedWorkflowStart,
         definition: RunDefinition,
@@ -127,48 +217,76 @@ impl StartWorkflowInCaller {
         self
     }
 
-    /// Runs this call on the transaction of `run`.
-    pub(crate) async fn apply_on_caller<T: CallerTransaction>(
+    /// The start that this call writes inline: unkeyed, on the horsies
+    /// database. Pure.
+    fn inline_item(&self) -> Option<&PreparedWorkflowStart> {
+        match &self.source {
+            StartSource::Prepared { prepared, .. } if prepared.once.is_none() => Some(prepared),
+            StartSource::Prepared { .. } | StartSource::Outbox(_) => None,
+        }
+    }
+
+    /// Runs this start on the open transaction `tx` of a database step, with no
+    /// other connection.
+    pub(crate) async fn apply_in_tx(
+        self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<CallerCommit<CallerStartAnswer>, Failure> {
+        if let Some(item) = self.inline_item() {
+            let site = transaction_site(Self::CALL);
+            ensure_start_route_pairs_in(tx, log, std::slice::from_ref(item), deadline)
+                .await
+                .map_err(|error| error.failure(&site))?;
+        }
+        let mut own = OwnTransaction::new(tx, deadline);
+        self.apply_on_caller(CallerRun::new(&mut own)).await
+    }
+
+    /// Runs this call on the transaction of `run`. The route priority pairs of
+    /// an inline start exist.
+    async fn apply_on_caller<T: CallerTransaction>(
         self,
         mut run: CallerRun<'_, T>,
-    ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<CallerStartAnswer>, Failure> {
         let site = transaction_site(Self::CALL);
         let origin = self.origin;
-        let (prepared, definition, main_database) = match self.source {
+        if let Some(item) = self.inline_item() {
+            return write_inline(&mut run, std::slice::from_ref(item), origin)
+                .await
+                .map(|written| {
+                    written.map(|(starts, notice_routes)| CallerStartAnswer::Written {
+                        start: one_start(&starts),
+                        notice_routes,
+                    })
+                })
+                .map_err(|error| inline_failure(error, &site));
+        }
+        let held = match self.source {
             StartSource::Prepared {
                 prepared,
                 definition,
                 main_database,
-            } => (prepared, definition, main_database),
-            StartSource::Outbox(row) => {
-                return row
-                    .write(&mut run)
-                    .await
-                    .map(|call| {
-                        CallerCommit::new(HeldCallAnswer::AppOutbox { call }, OwedAtCommit::Nothing)
-                    })
-                    .map_err(|error| held_failure(error, &site));
+            } => {
+                let payload = encode_start_payload(&prepared, origin)
+                    .map_err(|error| error.failure(&site))?;
+                let held = HeldWrite {
+                    command_id: prepared.workflow_run_id,
+                    verb: DeferredVerb::of(
+                        CallerCommandKind::WorkflowStart,
+                        Keying::of_once(&prepared.once),
+                    ),
+                    payload: &payload,
+                    definition,
+                };
+                let items = std::slice::from_ref(&prepared);
+                hold_on_horsies(&mut run, &main_database, &held, items).await
             }
+            StartSource::Outbox(row) => defer(row, &mut run).await,
         };
-        let payload =
-            encode_start_payload(&prepared, origin).map_err(|error| error.failure(&site))?;
-        let held = HeldWrite {
-            command_id: prepared.workflow_run_id,
-            verb: DeferredVerb::of(
-                CallerCommandKind::WorkflowStart,
-                Keying::of_once(&prepared.once),
-            ),
-            payload: &payload,
-            definition,
-        };
-        hold_on_horsies(
-            &mut run,
-            &main_database,
-            &held,
-            std::slice::from_ref(&prepared),
-        )
-        .await
-        .map_err(|error| held_failure(error, &site))
+        held.map(|commit| commit.map(CallerStartAnswer::Held))
+            .map_err(|error| held_failure(error, &site))
     }
 }
 
@@ -182,7 +300,7 @@ impl CallerOperation for StartWorkflowInCaller {
         DEPLOY_CODES,
         TRANSIENT_CODES,
     ];
-    type Answer = HeldCallAnswer;
+    type Answer = CallerStartAnswer;
 
     fn target(&self) -> SubjectTarget {
         let run_id = match &self.source {
@@ -201,7 +319,12 @@ impl CallerOperation for StartWorkflowInCaller {
         on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, CallerCommit<Self::Answer>> {
-        Box::pin(self.apply_on_caller(CallerRun::of_client(caller, on)))
+        Box::pin(async move {
+            if let Some(item) = self.inline_item() {
+                write_route_pairs(on, Self::CALL, std::slice::from_ref(item)).await?;
+            }
+            self.apply_on_caller(CallerRun::of_client(caller, on)).await
+        })
     }
 }
 
@@ -209,7 +332,8 @@ impl CallerOperation for StartWorkflowInCaller {
 /// transaction (v9: `transaction.start_batch`).
 #[derive(Debug, Clone)]
 enum StartBatchSource {
-    /// The batch is held on the horsies database in the prepared form;
+    /// A batch on the horsies database: written inline when every item is
+    /// unkeyed, held in the prepared form when any item is keyed.
     /// `main_database` is the name that the deferred call record holds.
     Prepared {
         prepared: PreparedWorkflowStartBatch,
@@ -259,42 +383,78 @@ impl StartWorkflowBatchInCaller {
         self
     }
 
-    /// Runs this call on the transaction of `run`.
-    pub(crate) async fn apply_on_caller<T: CallerTransaction>(
+    /// The starts that this call writes inline: every one unkeyed, on the
+    /// horsies database. Pure.
+    fn inline_items(&self) -> Option<&[PreparedWorkflowStart]> {
+        match &self.source {
+            StartBatchSource::Prepared { prepared, .. }
+                if prepared.items.iter().all(|item| item.once.is_none()) =>
+            {
+                Some(&prepared.items)
+            }
+            StartBatchSource::Prepared { .. } | StartBatchSource::Outbox(_) => None,
+        }
+    }
+
+    /// Runs this batch on the open transaction `tx` of a database step, with no
+    /// other connection.
+    pub(crate) async fn apply_in_tx(
+        self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<CallerCommit<CallerStartBatchAnswer>, Failure> {
+        if let Some(items) = self.inline_items() {
+            let site = transaction_site(Self::CALL);
+            ensure_start_route_pairs_in(tx, log, items, deadline)
+                .await
+                .map_err(|error| error.failure(&site))?;
+        }
+        let mut own = OwnTransaction::new(tx, deadline);
+        self.apply_on_caller(CallerRun::new(&mut own)).await
+    }
+
+    /// Runs this call on the transaction of `run`. The route priority pairs of
+    /// inline starts exist.
+    async fn apply_on_caller<T: CallerTransaction>(
         self,
         mut run: CallerRun<'_, T>,
-    ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<CallerStartBatchAnswer>, Failure> {
         let site = transaction_site(Self::CALL);
         let origin = self.origin;
-        let (prepared, definition, main_database) = match self.source {
+        if let Some(items) = self.inline_items() {
+            return write_inline(&mut run, items, origin)
+                .await
+                .map(|written| {
+                    written.map(|(starts, notice_routes)| CallerStartBatchAnswer::Written {
+                        starts,
+                        notice_routes,
+                    })
+                })
+                .map_err(|error| inline_failure(error, &site));
+        }
+        let held = match self.source {
             StartBatchSource::Prepared {
                 prepared,
                 definition,
                 main_database,
-            } => (prepared, definition, main_database),
-            StartBatchSource::Outbox(row) => {
-                return row
-                    .write(&mut run)
-                    .await
-                    .map(|call| {
-                        CallerCommit::new(HeldCallAnswer::AppOutbox { call }, OwedAtCommit::Nothing)
-                    })
-                    .map_err(|error| held_failure(error, &site));
+            } => {
+                let payload = encode_start_batch_payload(&prepared, origin)
+                    .map_err(|error| error.failure(&site))?;
+                let held = HeldWrite {
+                    command_id: Self::command_id(&prepared),
+                    verb: DeferredVerb::of(
+                        CallerCommandKind::WorkflowStartBatch,
+                        batch_keying(&prepared.items),
+                    ),
+                    payload: &payload,
+                    definition,
+                };
+                hold_on_horsies(&mut run, &main_database, &held, &prepared.items).await
             }
+            StartBatchSource::Outbox(row) => defer(row, &mut run).await,
         };
-        let payload =
-            encode_start_batch_payload(&prepared, origin).map_err(|error| error.failure(&site))?;
-        let held = HeldWrite {
-            command_id: Self::command_id(&prepared),
-            verb: DeferredVerb::of(
-                CallerCommandKind::WorkflowStartBatch,
-                batch_keying(&prepared.items),
-            ),
-            payload: &payload,
-            definition,
-        };
-        hold_on_horsies(&mut run, &main_database, &held, &prepared.items)
-            .await
+        held.map(|commit| commit.map(CallerStartBatchAnswer::Held))
             .map_err(|error| held_failure(error, &site))
     }
 
@@ -320,7 +480,7 @@ impl CallerOperation for StartWorkflowBatchInCaller {
         DEPLOY_CODES,
         TRANSIENT_CODES,
     ];
-    type Answer = HeldCallAnswer;
+    type Answer = CallerStartBatchAnswer;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::NoTarget
@@ -335,6 +495,11 @@ impl CallerOperation for StartWorkflowBatchInCaller {
         on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, CallerCommit<Self::Answer>> {
-        Box::pin(self.apply_on_caller(CallerRun::of_client(caller, on)))
+        Box::pin(async move {
+            if let Some(items) = self.inline_items() {
+                write_route_pairs(on, Self::CALL, items).await?;
+            }
+            self.apply_on_caller(CallerRun::of_client(caller, on)).await
+        })
     }
 }

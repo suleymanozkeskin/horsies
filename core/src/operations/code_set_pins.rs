@@ -145,7 +145,7 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
     (
         "start_workflow_in_caller",
         &[
-            "calls_after_commit.start",
+            "calls_now.start",
             "calls_after_commit.start_keyed",
             "outbox_calls_after_commit.start",
             "outbox_calls_after_commit.start_keyed",
@@ -154,7 +154,7 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
     (
         "start_workflow_batch_in_caller",
         &[
-            "calls_after_commit.start_batch",
+            "calls_now.start_batch",
             "calls_after_commit.start_batch_keyed",
             "outbox_calls_after_commit.start_batch",
             "outbox_calls_after_commit.start_batch_keyed",

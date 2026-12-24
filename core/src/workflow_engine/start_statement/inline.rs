@@ -1,7 +1,10 @@
 //! The inline path of a root workflow start in a caller's transaction.
 //!
 //! [`apply_start_inline_in_caller`] writes one unkeyed run in the caller's open
-//! transaction on the horsies database: the rerun of a workflow run. It takes
+//! transaction on the horsies database: a start, or the rerun of a workflow
+//! run. [`apply_start_batch_inline_in_caller`] writes a batch of them with the
+//! same statements, all or none. Nothing of the workflow runs here: a worker
+//! builds the graph and runs the first wake-up after the commit. The path takes
 //! no root start id lock (its id is fresh and has no resend), no limit key
 //! lock (a limited run arrives when due, in state 7), writes no route priority
 //! (the client wrote the pair before the caller's statements) and no key row
@@ -29,6 +32,7 @@ use super::resolve::{
     registered_limit_of, resolve_items, resolve_timings, stored_limit_of, ClassKinds,
     PreparedInsertRow, RegisteredVersionMeta, ResolvedWorkflowItem, VersionRow,
 };
+use super::route_pairs::one_version_of;
 use super::{
     AppliedStartBatch, StartLineage, StartMode, StartWorkflowBatchAnswer, StartWorkflowError,
     ADMIT_ID_RANGES, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSION, RESOLVE_PERIOD_RANGES,
@@ -93,49 +97,64 @@ const VERSION_COLUMNS: &[CallerColumn] = &[
 ];
 const ADMIT_COLUMNS: &[CallerColumn] = &[column("not_open", CallerType::Int4Array)];
 
-/// The bound of a statement that gives at most one row.
-fn one_row_bound() -> RowShape {
-    match RowBound::new(1) {
+/// The bound of a statement that gives at most one row for each of `count`
+/// entries. Pure.
+///
+/// Panics (a defect) for 0 entries or more than a batch holds: the check of the
+/// batch refuses them before.
+fn at_most(count: usize) -> RowShape {
+    match RowBound::new(count) {
         Ok(bound) => RowShape::AtMost(bound),
-        Err(refused) => panic!("one row is a row bound: {refused}"),
+        Err(refused) => panic!("the entries of a start batch are a row bound: {refused}"),
     }
 }
 
-/// Writes the unkeyed run `item` in the caller's transaction, started by
-/// `lineage`, and gives its answer and the routes that owe a notice at the
-/// caller's commit, with what the caller's transaction owes then.
-///
-/// `item` must be unkeyed and must name its version: a keyed call is held, and
-/// a start with no version reads every version of its workflow, which the
-/// caller contract does not bound. A call with such an item panics.
-///
-/// Errors: [`InlineStartError::Start`] for a refusal of the start (nothing is
-/// written); [`InlineStartError::Statement`] for a failed statement of the
-/// caller's transaction (the caller rolls back).
+/// Writes the unkeyed run `item` in the caller's transaction, as
+/// [`apply_start_batch_inline_in_caller`] writes a batch of one.
 pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     item: &PreparedWorkflowStart,
     lineage: StartLineage,
 ) -> Result<CallerCommit<AppliedStartBatch>, InlineStartError> {
+    apply_start_batch_inline_in_caller(run, std::slice::from_ref(item), lineage).await
+}
+
+/// Writes the unkeyed runs `items` in the caller's transaction, started by
+/// `lineage`, all or none, with one statement for all of them. Gives their
+/// answers in item order and the routes that owe a notice at the caller's
+/// commit, with what the caller's transaction owes then.
+///
+/// `items` are 1 to `BATCH_ITEM_MAXIMUM` unkeyed runs of one version: a keyed
+/// call is held, and a start with no version reads every version of its
+/// workflow, which the caller contract does not bound. A call with other items
+/// panics.
+///
+/// Errors: [`InlineStartError::Start`] for a refusal of a start (nothing is
+/// written, and no statement failed); [`InlineStartError::Statement`] for a
+/// failed statement of the caller's transaction (the caller rolls back).
+pub(crate) async fn apply_start_batch_inline_in_caller<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    items: &[PreparedWorkflowStart],
+    lineage: StartLineage,
+) -> Result<CallerCommit<AppliedStartBatch>, InlineStartError> {
+    let (workflow_name, version) = one_version_of(items);
     assert!(
-        item.once.is_none() && item.version.is_some(),
-        "the start of workflow run {} reached the inline form of a caller's transaction with a \
-         key or with no version",
-        item.workflow_run_id
+        items.iter().all(|item| item.once.is_none()),
+        "a keyed start of the workflow {workflow_name} reached the inline form of a caller's \
+         transaction"
     );
-    let items = std::slice::from_ref(item);
     let clock = run.read_clock().await?;
     let db_now = clock.now;
     let limit = stored_limit_of(clock.stored_value_limit)?;
     let timings = resolve_timings(items, db_now, limit, StartMode::Fresh)?;
-    let (classes, unopened) = read_classes(run, item).await?;
+    let (classes, unopened) = read_classes(run, items).await?;
     let entries = period_entries(items, &classes)?;
     refuse_unopened_classes(items, &unopened)?;
     let ranges = match entries.indexes.is_empty() {
         true => range_assignments(items, &[])?,
         false => read_ranges(run, items, &entries).await?,
     };
-    let versions = read_version(run, item).await?;
+    let versions = read_version(run, workflow_name, version).await?;
     let resolved = resolve_items(items, versions, timings)?;
     admit_ranges(run, items, &ranges).await?;
     let rows = inline_rows(&resolved, db_now.transaction_start);
@@ -143,6 +162,8 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
         .iter()
         .filter(|row| row.state == 1)
         .map(|row| resolved[row.item_index].route_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
     let to_arrive = RunsToArrive::among(rows.iter().filter(|row| row.state == 7));
     let notices = StartNotices::of(&routes, to_arrive);
@@ -163,20 +184,27 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
     ))
 }
 
-/// The class of `item`, and the forever classes whose partitions do not exist
-/// yet (that class, or none).
+/// The classes of `items`, and the forever classes among them whose partitions
+/// do not exist yet.
 async fn read_classes<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    item: &PreparedWorkflowStart,
+    items: &[PreparedWorkflowStart],
 ) -> Result<(ClassKinds, BTreeSet<i16>), InlineStartError> {
+    let classes: Vec<i16> = items
+        .iter()
+        .map(|item| item.retention_class_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let shape = at_most(classes.len());
     let tables = crate::core::history::partitions::forever::fact_table_names(
         crate::broker::registries::RetentionFamily::Workflow,
     );
     let statement = CallerStatement::with_shape(
         &LOAD_RETENTION_CLASSES,
-        vec![param(vec![item.retention_class_id]), param(tables)],
+        vec![param(classes), param(tables)],
         CLASS_COLUMNS,
-        one_row_bound(),
+        shape,
     )
     .map_err(CallerTxError::from)?;
     let rows = run.rows(&statement).await?;
@@ -208,7 +236,7 @@ async fn read_ranges<T: CallerTransaction>(
             StatementValue::UuidArray(entries.ids.clone()),
         ],
         RANGE_COLUMNS,
-        one_row_bound(),
+        at_most(entries.indexes.len()),
     )
     .map_err(CallerTxError::from)?;
     let rows = run.rows(&statement).await?;
@@ -227,16 +255,14 @@ async fn read_ranges<T: CallerTransaction>(
 
 async fn read_version<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    item: &PreparedWorkflowStart,
+    workflow_name: &str,
+    version: i16,
 ) -> Result<Vec<VersionRow>, InlineStartError> {
-    let Some(version) = item.version else {
-        return Ok(Vec::new());
-    };
     let statement = CallerStatement::with_shape(
         &LOAD_WORKFLOW_VERSION,
-        vec![param(item.workflow_name.clone()), param(version)],
+        vec![param(workflow_name.to_owned()), param(version)],
         VERSION_COLUMNS,
-        one_row_bound(),
+        at_most(1),
     )
     .map_err(CallerTxError::from)?;
     let rows = run.rows(&statement).await?;
@@ -322,7 +348,7 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     ]
 }
 
-/// The row of the run: free when it has no run limit, state 7 (arrives when
+/// The row of each run: free when it has no run limit, state 7 (arrives when
 /// due) when it has one.
 fn inline_rows(resolved: &[ResolvedWorkflowItem], db_now: DateTime<Utc>) -> Vec<PreparedInsertRow> {
     resolved
@@ -334,10 +360,10 @@ fn inline_rows(resolved: &[ResolvedWorkflowItem], db_now: DateTime<Utc>) -> Vec<
         .collect()
 }
 
-/// Writes the run, its feed event and its wake-up entry in one statement, then
-/// owes `notices`: the doorbell of the route of the run, or the notice of its
-/// arrival at its run limit. Gives what the caller's transaction owes at its
-/// commit.
+/// Writes the runs, their feed events and their wake-up entries in one
+/// statement, then owes `notices`: the doorbell of the route of the runs, or the
+/// notice of the arrivals at their run limit. Gives what the caller's
+/// transaction owes at its commit.
 async fn write_rows<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     items: &[PreparedWorkflowStart],

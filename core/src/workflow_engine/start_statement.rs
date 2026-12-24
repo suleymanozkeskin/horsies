@@ -885,6 +885,7 @@ mod engine;
 pub(crate) mod inline;
 mod insert;
 mod resolve;
+pub(crate) mod route_pairs;
 
 pub(crate) use engine::{
     apply_locked_start_items_on_tx, broken_run_deadline, lock_start_items_on_tx, LockedStarts,

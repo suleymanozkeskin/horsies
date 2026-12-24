@@ -31,7 +31,7 @@ use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverE
 use crate::operations::caller::workflow_start::{RerunWorkflowRunInCaller, StartWorkflowInCaller};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::sends::workflow_start::fixture::{
-    connected, failed_run, harness, prepared_start, rerun_request, DURABLE,
+    connected, failed_run, harness, prepared_keyed_start, prepared_start, rerun_request, DURABLE,
 };
 use crate::operations::{dispatch_caller, CallerOperation};
 use crate::refusal::RefusalKind;
@@ -60,6 +60,12 @@ fn send(h: &GraphTestHarness, once: Option<SendOnce>) -> SendTaskInCaller {
 
 fn start(h: &GraphTestHarness) -> StartWorkflowInCaller {
     let prepared = prepared_start(h, "{}");
+    let definition = test_definition_of(std::slice::from_ref(&prepared));
+    StartWorkflowInCaller::new(prepared, definition, main_database())
+}
+
+fn keyed_start(h: &GraphTestHarness) -> StartWorkflowInCaller {
+    let prepared = prepared_keyed_start(h, "{}", "order-1");
     let definition = test_definition_of(std::slice::from_ref(&prepared));
     StartWorkflowInCaller::new(prepared, definition, main_database())
 }
@@ -287,7 +293,7 @@ async fn the_check_of_a_right_call_sends_no_statement_of_its_own() {
     let pools = on.open_pools().expect("the pools of the client");
     let sent = pools.main().statements_sent();
 
-    let answer = dispatch_caller(&on, start(&h), &mut caller, &FaultSeam::Production).await;
+    let answer = dispatch_caller(&on, keyed_start(&h), &mut caller, &FaultSeam::Production).await;
 
     assert_eq!(pools.main().statements_sent(), sent, "on the client's pool");
     assert!(answer.is_ok(), "{answer:?}");
