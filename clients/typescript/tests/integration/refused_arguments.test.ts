@@ -253,9 +253,9 @@ describe("an argument that the wire cannot carry", () => {
         drainWorker: [() => app.ops.drainWorker(worker, { reason: LONE }), "NOT_APPLIED", "TEXT_NOT_UTF8", "reason"],
         installOutbox: [() => app.ops.installOutbox(LONE), "OUTBOX_NOT_INSTALLED", "TEXT_NOT_UTF8", "database"],
         "listRuns, a task": [() => app.ops.listRuns(RunFilter.taskRuns({ task: LONE }), { pageSize }), ...filter],
-        "listRuns, live": [() => app.ops.listRuns(RunFilter.liveTaskRuns({ task: LONE }), { pageSize }), ...filter],
+        "listRuns, live": [() => app.ops.listRuns(RunFilter.openTaskRuns({ task: LONE, states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize }), ...filter],
         "listRuns, a workflow": [() => app.ops.listRuns(RunFilter.workflowRuns({ workflow: LONE }), { pageSize }), ...filter],
-        "listRuns, quarantined": [() => app.ops.listRuns(RunFilter.quarantined({ workflow: LONE }), { pageSize }), ...filter],
+        "listRuns, quarantined": [() => app.ops.listRuns(RunFilter.quarantinedWorkflowRuns({ workflow: LONE }), { pageSize }), ...filter],
       });
 
       for (const count of NOT_COUNTS) {

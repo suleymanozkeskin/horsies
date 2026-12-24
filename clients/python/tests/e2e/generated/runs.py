@@ -344,11 +344,11 @@ async def open_run_count(app: horsies.AsyncHorsies) -> int | EngineFailure:
         if not isinstance(found, horsies.Found):
             return EngineFailure('ops.list_runs', repr(found))
         count += len(found.value.items)
-    live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=PAGE_SIZE)
+    live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=PAGE_SIZE)
     if not isinstance(live, horsies.Found):
         return EngineFailure('ops.list_runs', repr(live))
     waiting = await app.ops.list_runs(
-        horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=PAGE_SIZE
+        horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=PAGE_SIZE
     )
     if not isinstance(waiting, horsies.Found):
         return EngineFailure('ops.list_runs', repr(waiting))

@@ -459,19 +459,19 @@ def test_a_run_list_by_state_and_by_end_at_once_is_a_defect() -> None:
 
 
 def _filter_quarantined(now: datetime) -> RunFilter:
-    return RunFilter.quarantined(workflow='order', reasons=frozenset({QuarantineReason.WORKFLOW_CODE_RAISED}), before=now)
+    return RunFilter.quarantined_workflow_runs(workflow='order', reasons=frozenset({QuarantineReason.WORKFLOW_CODE_RAISED}), before=now)
 
 
 def _filter_not_completed_task_runs(_now: datetime) -> RunFilter:
-    return RunFilter.not_completed_task_runs(task='pay')
+    return RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task='pay')
 
 
 def _filter_not_completed_workflow_runs(_now: datetime) -> RunFilter:
-    return RunFilter.not_completed_workflow_runs(workflow='order')
+    return RunFilter.ended_workflow_runs(children=horsies.ChildRuns.LEFT_OUT, ends=horsies.NOT_COMPLETED_ENDS, workflow='order')
 
 
 def _filter_live_task_runs(_now: datetime) -> RunFilter:
-    return RunFilter.live_task_runs()
+    return RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}))
 
 
 @pytest.mark.parametrize(

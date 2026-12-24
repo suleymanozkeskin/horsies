@@ -467,7 +467,7 @@ async fn scenario(mode: Mode) {
     let not_completed = app
         .ops()
         .list_runs(
-            RunFilter::not_completed_task_runs(),
+            RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await
@@ -519,7 +519,7 @@ async fn scenario(mode: Mode) {
     let refused_tasks = app
         .ops()
         .list_runs(
-            RunFilter::not_completed_task_runs().definition(program::call_definition()),
+            RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS).definition(program::call_definition()),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await

@@ -18,6 +18,7 @@ import {
   Queue,
   Retention,
   Retry,
+  NOT_COMPLETED_ENDS,
   RunFilter,
   TaskRunId,
   TaskRunRef,
@@ -931,15 +932,15 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
     const f2 = RunFilter.workflowRuns({ workflow: sampleWorkflow, state: "ACTIVE", before });
     const f2b = RunFilter.workflowRuns({ workflow: "sample_wf", end: "COMPLETED" });
 
-    const f3 = RunFilter.quarantined({
+    const f3 = RunFilter.quarantinedWorkflowRuns({
       workflow: sampleWorkflow,
       reasons: ["WORKFLOW_CODE_RAISED", "JOURNAL_MISMATCH"],
       before,
     });
 
-    const f4 = RunFilter.notCompletedTaskRuns({ task: sampleTask, before });
-    const f5 = RunFilter.notCompletedWorkflowRuns({ workflow: sampleWorkflow, before });
-    const f6 = RunFilter.liveTaskRuns({ task: sampleTask });
+    const f4 = RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS, task: sampleTask, before });
+    const f5 = RunFilter.endedWorkflowRuns({ children: "LEFT_OUT", ends: NOT_COMPLETED_ENDS, workflow: sampleWorkflow, before });
+    const f6 = RunFilter.openTaskRuns({ task: sampleTask, states: ["CLAIMED", "RUNNING", "CANCELLING"] });
     const f7 = RunFilter.childrenOf(wfRef);
     const f8 = RunFilter.stepsOf(wfRef);
     const f9Task = RunFilter.rerunsOf(taskRef);

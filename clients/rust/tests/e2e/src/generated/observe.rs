@@ -504,8 +504,8 @@ pub async fn open_run_count(app: &Client) -> Result<usize, ObserveFailure> {
         count += found.items.len();
     }
     for filter in [
-        RunFilter::live_task_runs(),
-        RunFilter::task_runs().task_state(TaskRunStateCode::Waiting),
+        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]),
+        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Waiting]),
     ] {
         let found = app
             .ops()

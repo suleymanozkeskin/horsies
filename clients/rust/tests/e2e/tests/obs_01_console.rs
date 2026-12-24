@@ -438,8 +438,8 @@ async fn scenario(_mode: Mode) {
     wait_body_keys(&url, "pack", &["o2:d", "o2:e"], 1).await;
     let mut live_packs: Vec<Vec<TaskRunId>> = Vec::new();
     for filter in [
-        RunFilter::live_task_runs(),
-        RunFilter::live_task_runs().definition(fulfilment::pack_item_definition()),
+        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]),
+        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]).definition(fulfilment::pack_item_definition()),
     ] {
         live_packs.push(task_row_ids(
             &listed(&app, filter, invariants::PAGE_SIZE).await,
@@ -447,7 +447,7 @@ async fn scenario(_mode: Mode) {
     }
     let other = listed(
         &app,
-        RunFilter::live_task_runs().name("cmp01_seal_box"),
+        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]).name("cmp01_seal_box"),
         invariants::PAGE_SIZE,
     )
     .await;
@@ -837,7 +837,7 @@ async fn scenario(_mode: Mode) {
         workflow_id_set(
             &listed(
                 &app,
-                RunFilter::not_completed_workflow_runs(),
+                RunFilter::ended_workflow_runs(horsies::ChildRuns::LeftOut).ends(horsies::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -848,7 +848,7 @@ async fn scenario(_mode: Mode) {
         task_row_ids(
             &listed(
                 &app,
-                RunFilter::not_completed_task_runs(),
+                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -861,7 +861,7 @@ async fn scenario(_mode: Mode) {
         task_row_ids(
             &listed(
                 &app,
-                RunFilter::not_completed_task_runs().definition(fulfilment::pack_item_definition()),
+                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS).definition(fulfilment::pack_item_definition()),
                 invariants::PAGE_SIZE,
             )
             .await
@@ -873,7 +873,7 @@ async fn scenario(_mode: Mode) {
     assert!(
         listed(
             &app,
-            RunFilter::not_completed_task_runs().name("cmp01_seal_box"),
+            RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS).name("cmp01_seal_box"),
             invariants::PAGE_SIZE,
         )
         .await
@@ -883,7 +883,7 @@ async fn scenario(_mode: Mode) {
         !task_row_ids(
             &listed(
                 &app,
-                RunFilter::not_completed_task_runs(),
+                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -898,12 +898,12 @@ async fn scenario(_mode: Mode) {
         [top_task.id().clone()].into_iter().collect::<HashSet<_>>()
     );
     assert!(
-        listed(&app, RunFilter::live_task_runs(), invariants::PAGE_SIZE)
+        listed(&app, RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]), invariants::PAGE_SIZE)
             .await
             .is_empty()
     );
     assert!(
-        listed(&app, RunFilter::quarantined(), invariants::PAGE_SIZE)
+        listed(&app, RunFilter::quarantined_workflow_runs(), invariants::PAGE_SIZE)
             .await
             .is_empty()
     );
@@ -992,7 +992,7 @@ async fn scenario(_mode: Mode) {
     assert_eq!(older, batch_ids, "run list before a time");
     let older_failed = listed(
         &app,
-        RunFilter::not_completed_task_runs().before(between_the_groups),
+        RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS).before(between_the_groups),
         invariants::PAGE_SIZE,
     )
     .await;
@@ -1016,7 +1016,7 @@ async fn scenario(_mode: Mode) {
     );
     let all_failed = listed(
         &app,
-        RunFilter::not_completed_task_runs().before(later),
+        RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS).before(later),
         invariants::PAGE_SIZE,
     )
     .await;

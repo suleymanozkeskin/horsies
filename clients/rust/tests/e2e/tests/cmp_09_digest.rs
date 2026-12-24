@@ -488,7 +488,7 @@ async fn sent_run_untouched(mode: Mode) {
     // The digest did not wait for its rollup, and the rollup starts a clean-up that nobody waits for: both end alone.
     wait_until(
         async || {
-            let open = RunFilter::workflow_runs().workflow_state(WorkflowRunStateCode::Active);
+            let open = RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]);
             list_runs(&app, open).await.is_empty().then_some(())
         },
         STEP_BOUND,

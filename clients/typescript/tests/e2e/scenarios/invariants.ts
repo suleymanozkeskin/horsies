@@ -618,7 +618,7 @@ export async function openWakeUpCount(app: H.Horsies): Promise<number> {
 }
 
 export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
-  const live = await everyRunPage(app, H.RunFilter.liveTaskRuns(), "live task runs");
+  const live = await everyRunPage(app, H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), "live task runs");
 
   assert.equal(live.length, 0, `task runs still claimed or running: ${JSON.stringify(live)}`);
 

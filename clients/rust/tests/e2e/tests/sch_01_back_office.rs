@@ -365,7 +365,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
             let live = app
                 .ops()
                 .list_runs(
-                    RunFilter::live_task_runs(),
+                    RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await
@@ -373,7 +373,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
             let waiting = app
                 .ops()
                 .list_runs(
-                    RunFilter::task_runs().task_state(TaskRunStateCode::Waiting),
+                    RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Waiting]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await

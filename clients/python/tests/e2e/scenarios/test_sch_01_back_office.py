@@ -159,9 +159,9 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
                 assert isinstance(found, horsies.Found), found
                 if found.value.items:
                     return None
-            live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=inv.PAGE_SIZE)
+            live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=inv.PAGE_SIZE)
             waiting = await app.ops.list_runs(
-                horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=inv.PAGE_SIZE
+                horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=inv.PAGE_SIZE
             )
             # guarantee: R27p
             assert isinstance(live, horsies.Found) and isinstance(waiting, horsies.Found)

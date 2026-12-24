@@ -55,12 +55,12 @@ async function waitRunsEnded(app: H.Horsies): Promise<void> {
         }
       }
 
-      const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: invariants.PAGE_SIZE });
+      const live = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize: invariants.PAGE_SIZE });
 
       // guarantee: T06p
       assert.equal(live.kind, "FOUND", JSON.stringify(live));
 
-      const waiting = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "WAITING" }), {
+      const waiting = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["WAITING"] }), {
         pageSize: invariants.PAGE_SIZE,
       });
 

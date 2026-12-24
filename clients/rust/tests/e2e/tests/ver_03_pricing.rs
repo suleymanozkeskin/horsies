@@ -560,7 +560,7 @@ async fn scenario() {
     let open_runs = app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().workflow_state(WorkflowRunStateCode::Active),
+            RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await

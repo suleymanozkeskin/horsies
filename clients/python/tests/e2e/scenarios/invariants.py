@@ -379,7 +379,7 @@ async def open_wake_up_count(app: horsies.AsyncHorsies) -> int:
 async def check_no_stuck_run(app: horsies.AsyncHorsies) -> None:
     """no_stuck_run: no task run is claimed or running, no task run waits for a workflow run, no workflow run is open
     (in any open or quarantine state), and no wake-up is open on a live worker."""
-    live = await _list_runs_every_page(app, horsies.RunFilter.live_task_runs(), subject='live task runs')
+    live = await _list_runs_every_page(app, horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), subject='live task runs')
     assert live == [], f'task runs still claimed or running: {live}'
     for code in (
         horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING, horsies.WorkflowRunStateCode.PAUSED,

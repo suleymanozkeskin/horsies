@@ -343,7 +343,7 @@ class Measure:
             while self.open_wake_ups() > 0:
                 await asyncio.sleep(0.2)
         await asyncio.sleep(QUIET_SECONDS)
-        active = horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE)
+        active = horsies.RunFilter.open_workflow_runs(states=frozenset({horsies.WorkflowRunStateCode.ACTIVE}))
         every = horsies.RunFilter.workflow_runs()
         for name, wanted in {'list_active_runs': active, 'list_runs': every}.items():
             async def ten(wanted: horsies.RunFilter = wanted) -> None:

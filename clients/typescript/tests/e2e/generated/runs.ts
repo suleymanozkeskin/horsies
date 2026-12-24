@@ -480,13 +480,13 @@ export async function openRunCount(app: any): Promise<number | EngineFailure> {
     count += (asRecord(asRecord(found).value).items as unknown[]).length;
   }
 
-  const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: PAGE_SIZE });
+  const live = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize: PAGE_SIZE });
 
   if (asRecord(live).kind !== "FOUND") {
     return { call: "ops.list_runs", detail: JSON.stringify(live) };
   }
 
-  const waiting = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "WAITING" }), { pageSize: PAGE_SIZE });
+  const waiting = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["WAITING"] }), { pageSize: PAGE_SIZE });
 
   if (asRecord(waiting).kind !== "FOUND") {
     return { call: "ops.list_runs", detail: JSON.stringify(waiting) };

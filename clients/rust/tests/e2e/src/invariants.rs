@@ -667,7 +667,7 @@ pub async fn check_no_stuck_run(app: &Client) {
         }
         panic!("list {subject}: more than {PAGE_BOUND} pages")
     }
-    let live = every_page(app, RunFilter::live_task_runs(), "the live task runs").await;
+    let live = every_page(app, RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]), "the live task runs").await;
     assert!(
         live.is_empty(),
         "task runs still claimed or running: {live:?}"

@@ -634,8 +634,8 @@ impl RelayScenario {
         wait_effect_keys(url, "email", cart_ids).await;
         let ended = async || {
             for open_runs in [
-                RunFilter::workflow_runs().workflow_state(WorkflowRunStateCode::Active),
-                RunFilter::live_task_runs(),
+                RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]),
+                RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]),
             ] {
                 let listed = app
                     .ops()

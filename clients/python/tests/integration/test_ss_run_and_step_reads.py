@@ -328,9 +328,9 @@ async def test_a_workflow_list_filtered_to_a_state_that_no_run_has_is_an_empty_p
         _ = await start_graph(runtime, _by_sign, Num(n=1))
         await run_idle(runtime)
         quarantined = await runtime.app.ops.list_runs(
-            horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.QUARANTINED), page_size=10
+            horsies.RunFilter.quarantined_workflow_runs(), page_size=10
         )
-        ended = await _run_list(runtime, horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ENDED))
+        ended = await _run_list(runtime, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED))
     assert isinstance(quarantined, horsies.Found), quarantined
     assert quarantined.value.items == () and quarantined.value.next_page is None
     assert len(ended) == 1

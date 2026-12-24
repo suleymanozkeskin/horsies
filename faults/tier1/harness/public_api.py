@@ -865,7 +865,7 @@ async def count_live_tasks(app: AsyncHorsies) -> int:
     after: PageCursor | None = None
     for _ in range(10_000):
         found = await app.ops.list_runs(
-            horsies.RunFilter.live_task_runs(),
+            horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})),
             page_size=TASK_LIST_PAGE_LIMIT,
             after=after,
         )

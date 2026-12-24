@@ -1073,13 +1073,13 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
         RunFilter::workflow_runs()
             .definition(Fulfill::definition())
             .workflow_state(WorkflowRunStateCode::Paused),
-        RunFilter::quarantined()
+        RunFilter::quarantined_workflow_runs()
             .name("fulfill")
             .reasons(&[QuarantineReason::WorkflowCodeRaised])
             .before(at),
-        RunFilter::not_completed_task_runs(),
-        RunFilter::not_completed_workflow_runs().definition(Batch::definition()),
-        RunFilter::live_task_runs(),
+        RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::LeftOut).ends(horsies::NOT_COMPLETED_ENDS).definition(Batch::definition()),
+        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]),
     ];
     for filter in filters {
         if let Ok(page) = ops.list_runs(filter, PageRequest::first(100)).await {
