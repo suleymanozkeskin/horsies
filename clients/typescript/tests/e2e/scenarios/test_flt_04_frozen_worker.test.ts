@@ -45,9 +45,6 @@ import { microsText } from "./time.ts";
 
 const REAPER_PASS_INTERVAL_MS = harness.REAPER_PASS_INTERVAL_MS;
 
-/** The default `check_interval` of a worker's recovery pass (`core/src/core/config/recovery.rs`, 30 s). */
-const DEATH_SPAN_MS_PROFILE = DEATH_SPAN_MS;
-
 /** From the last beat of W1 to the first retry of its attempts at the earliest: the death span and the settle span. */
 const RECOVERY_SPAN_MS = DEATH_SPAN_MS + SETTLE_SPAN_MS;
 

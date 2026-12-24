@@ -1,4 +1,5 @@
-// Scenario FLT-02: a cancelled graph whose running node is still draining loses its worker.
+// Scenario FLT-02: a cancelled graph whose running node is still draining loses its worker. The node ends failed, also
+// when its retry policy names the loss: an ending run starts no attempt.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -21,16 +22,6 @@ function isCancelledByOperator(outcome: unknown): boolean {
     value.kind === "NOT_COMPLETED"
     && value.reason?.kind === "CANCELLED"
     && value.reason.code === "CANCELLED_BY_OPERATOR"
-  );
-}
-
-function isCancelledByEnding(outcome: unknown): boolean {
-  const value = outcome as { readonly kind?: string; readonly reason?: { readonly kind?: string; readonly code?: string } };
-
-  return (
-    value.kind === "NOT_COMPLETED"
-    && value.reason?.kind === "CANCELLED"
-    && value.reason.code === "CANCELLED_BY_WORKFLOW_ENDING"
   );
 }
 
@@ -124,18 +115,13 @@ describe("FLT-02 draining nodes", () => {
           const defaultRead = await helpersI.nodeRead(app, fallback, "node", prog.defaultNode);
 
           // guarantee: R32p
-          assert.ok(isCancelledByEnding(retriedRead.outcome), JSON.stringify(retriedRead));
-          assert.equal(retriedRead.facts.state, "ENDED", JSON.stringify(retriedRead.facts));
+          for (const read of [retriedRead, defaultRead]) {
+            assert.ok(helpersI.isLostWithWorker(read.outcome), JSON.stringify(read));
+            assert.equal(read.facts.state, "ENDED", JSON.stringify(read.facts));
 
-          if (retriedRead.facts.state === "ENDED") {
-            assert.equal(retriedRead.facts.end, "CANCELLED", JSON.stringify(retriedRead.facts));
-          }
-
-          assert.ok(helpersI.isLostWithWorker(defaultRead.outcome), JSON.stringify(defaultRead));
-          assert.equal(defaultRead.facts.state, "ENDED", JSON.stringify(defaultRead.facts));
-
-          if (defaultRead.facts.state === "ENDED") {
-            assert.equal(defaultRead.facts.end, "FAILED", JSON.stringify(defaultRead.facts));
+            if (read.facts.state === "ENDED") {
+              assert.equal(read.facts.end, "FAILED", JSON.stringify(read.facts));
+            }
           }
 
           for (const run of [retried, fallback]) {

@@ -343,6 +343,7 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
 async fn connect_plain(url: &str) -> Connected {
     let settings = crate::client::DatabaseSettings {
         pool_size: 4,
+        log_statements: true,
         ..crate::client::DatabaseSettings::with_defaults(crate::manifest::core_database_url(url))
     };
     let inputs =
@@ -531,12 +532,15 @@ async fn a_typed_workflow_wait_on_a_live_run_stays_within_its_ceiling() {
     h.teardown().await;
 }
 
-/// A pause of a run of its own, as a call on a ref of `expected`.
-async fn counted_pause(
+/// How often a pause of a run of its own, as a call on a ref of `expected`, looks for
+/// its run. Each look reads the row of the run once, with or without its definition.
+/// The round trips of a pause are no measure for this: the drain of its notices runs
+/// beside it on the same pool.
+async fn looks_of_a_pause(
     h: &GraphTestHarness,
     on: &Connected,
     expected: ExpectedDefinition,
-) -> RoundTrips {
+) -> usize {
     let run = WorkflowRunId::new(start_item(h).await);
     let reason = OperatorReason::new("a counted pause".to_owned()).expect("a reason");
     let facts = WorkflowCommandFacts {
@@ -546,7 +550,20 @@ async fn counted_pause(
         command_id: CommandId::mint().expect("a command id"),
         reason,
     };
-    counted_call(on, PauseWorkflowRun { facts }).await.0
+    let pools = on.open_pools().expect("the pools of the client");
+    let pause = PauseWorkflowRun { facts };
+    let call = dispatch(on, pause, CallMode::FIRST_FROM_APP, &FaultSeam::Production);
+    let (_count, statements, answer) = counted_named(pools.main(), call).await;
+    let _paused = answer.expect("the call answers");
+    statements
+        .iter()
+        .filter(|name| {
+            matches!(
+                name.as_str(),
+                "workflow_reads_locate_by_id" | "workflow_reads_definition_by_id"
+            )
+        })
+        .count()
 }
 
 /// The check that a run is a run of the definition that the ref names also finds the
@@ -566,11 +583,9 @@ async fn a_call_on_a_typed_workflow_ref_looks_for_its_run_once() {
     let (typed, _) = counted_call(&on, hooks(ExpectedDefinition::Named(named("wf.main")))).await;
     assert_eq!(typed, untyped, "the read of the end hooks");
 
-    let _warm = counted_pause(&h, &on, ExpectedDefinition::Any).await;
-    let untyped = counted_pause(&h, &on, ExpectedDefinition::Any).await;
-    let typed = counted_pause(&h, &on, ExpectedDefinition::Named(named("wf.main"))).await;
-    // The drain of the notices of a command can end inside its count or after it.
-    assert!(typed <= untyped + 1, "{typed} and {untyped} round trips");
+    let untyped = looks_of_a_pause(&h, &on, ExpectedDefinition::Any).await;
+    let typed = looks_of_a_pause(&h, &on, ExpectedDefinition::Named(named("wf.main"))).await;
+    assert_eq!((untyped, typed), (1, 1), "the looks of a pause");
     h.teardown().await;
 }
 

@@ -2,7 +2,7 @@
 // (HORSIES_NATIVE_ADDON_PATH); no database is opened.
 
 import assert from "node:assert/strict";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { codecRootOfText } from "../../horsies/src/engine/codec_root.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid, taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/engine/ids.ts";

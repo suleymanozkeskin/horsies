@@ -53,7 +53,9 @@ fn rerun<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     }
 }
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
+#[path = "support/psql.rs"]
+mod psql;
+
 const Q: Queue = Queue::new("e2e_q", 1);
 const STAGE: PublishedValue<String> = PublishedValue::new("stage");
 
@@ -85,7 +87,7 @@ impl ScratchDatabase {
     }
 
     fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
+        let status = psql::psql()
             .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
             .status()
             .expect("psql starts");
@@ -224,10 +226,11 @@ where
 async fn assert_the_web_ui_under_a_mount(app: &horsies::Client) {
     use horsies::{WebUiRequest, WebUiResponse};
     const TEMPLATE: &str = "https://traces.example.com/t/{trace_id}";
+    let link: horsies::TraceLink = TEMPLATE.parse().expect("a trace link");
     let web = app
         .ops()
         .web_ui(true)
-        .trace_link(TEMPLATE)
+        .trace_link(&link)
         .style_sheet_url("/brand.css");
     let get = |path: &str| WebUiRequest {
         base_path: "/ops".to_owned(),

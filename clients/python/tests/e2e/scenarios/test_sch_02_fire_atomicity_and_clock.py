@@ -38,6 +38,8 @@ async def test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write(scen
         blocker = psycopg.connect(url, autocommit=False)
         try:
             blocker.execute('BEGIN')
+            # The holder waits for the next fire for longer than a scenario database lets a transaction stand idle.
+            blocker.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
             blocker.execute('LOCK TABLE horsies.horsies_schedule_state IN SHARE MODE')
             blocker_pid_row = blocker.execute('SELECT pg_backend_pid()').fetchone()
             assert blocker_pid_row is not None

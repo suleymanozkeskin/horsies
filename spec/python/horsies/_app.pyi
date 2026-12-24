@@ -57,7 +57,7 @@ from ._reasons import (
 from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
-    LimitPlace, OutputPosition, PageCursor, QuarantineId, QuarantineReason, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId,
+    LimitPlace, OutputPosition, PageCursor, QuarantineId, QuarantineReason, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TraceLink,
     TaskRunRef, TaskRunState, TaskRunStateCode, WorkerId, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
 )
 
@@ -1022,11 +1022,10 @@ class AsyncOps:
         """A best-effort local callback for the events of this worker process (use `feed` for durable delivery). At
         most 32 handlers; a call with no `Worker`, after `serve()`, or past the 32nd handler is a `HorsiesDefect`."""
     def web_ui(
-        self, *, allow_commands: bool, trace_link: str | None = None, style_sheet_url: str | None = None,
+        self, *, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
     ) -> AsgiApp:
         """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
-        task detail: an `http` or `https` URL with one `{trace_id}`; another text is a `HorsiesDefect`. The page adds the
-        style sheet at `style_sheet_url` after its own."""
+        task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
 
 # --- The apps
 

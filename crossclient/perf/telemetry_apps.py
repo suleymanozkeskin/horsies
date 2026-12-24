@@ -17,7 +17,6 @@ cost of a network export.
 """
 
 from __future__ import annotations
-from datetime import timedelta
 
 from collections.abc import Sequence
 from functools import cache
@@ -33,7 +32,6 @@ from opentelemetry.sdk.trace.export import (
     SpanExportResult,
 )
 
-from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import AppConfig, Horsies, OtelTracing, WorkerEndedSpans
 from horsies.telemetry import AttemptEnded
 
@@ -131,8 +129,6 @@ def telemetry_drain_app(dsn: str, app_telemetry: AppTelemetry) -> DrainApp:
     providers in each child. No I/O."""
     app = Horsies(
         AppConfig(
-            database_outage_tolerance=OutageTolerance.none(),
-            idempotency_key_horizon=timedelta(days=1),
             database=drain_broker(dsn),
             worker_profiles=DRAIN_WORKER_PROFILES,
             tracing=tracing_setting(app_telemetry),
@@ -156,8 +152,6 @@ def telemetry_public_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
     install_discarding_providers()
     return Horsies(
         AppConfig(
-            database_outage_tolerance=OutageTolerance.none(),
-            idempotency_key_horizon=timedelta(days=1),
             database=public_call_broker(dsn),
             tracing=tracing_setting(app_telemetry),
         ),
