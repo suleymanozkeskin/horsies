@@ -22,15 +22,13 @@ import {
   parseLostCall,
 } from "../../horsies/src/index.ts";
 import type { Horsies as HorsiesApp, Repeatable } from "../../horsies/src/index.ts";
+import { DEFAULT_GIVE_UP_SETTINGS, LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
+import type { GiveUpSettings } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertDone } from "../support/outcomes.ts";
 
 const QUEUE = Queue("lost_parse_q", { priority: 50 });
 const Boom = defineError("LOST_PARSE_BOOM");
-
-/** The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
- * loses every reply commits at its first try, and ends when the bound passes. */
-const SHORT_GIVE_UP = Duration.milliseconds(300);
 
 const echo = defineTask({
   name: "lost_parse_echo",
@@ -99,13 +97,10 @@ const DEFINITIONS = Definitions({
   workflows: [flowBody, otherFlowBody],
 });
 
-/** The settings of a test runtime that a test chooses. With no `giveUpAfter` the default bound applies. */
-type RuntimeSettings = { readonly giveUpAfter?: Duration };
-
 async function withApp(
   label: string,
   body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>,
-  settings: RuntimeSettings = { giveUpAfter: SHORT_GIVE_UP },
+  settings: GiveUpSettings = { giveUpAfter: LOST_REPLY_GIVE_UP },
 ): Promise<void> {
   await withTempDatabase(label, async (url) => {
     const created = await TestRuntime.create(DEFINITIONS, { url, ...settings });
@@ -384,7 +379,7 @@ describe("a lost call read back from its text", () => {
     await withApp("fault_met", async (app, rt) => {
       rt.loseNextReply("SEND");
       assert.equal((await app.send(echo, { text: "a" })).kind, "SENT");
-    }, {});
+    }, DEFAULT_GIVE_UP_SETTINGS);
   });
 
   test("a text of an older format version is malformed, of a newer one is from a newer format", async () => {

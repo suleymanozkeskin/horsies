@@ -24,15 +24,12 @@ import {
   parseLostCall,
 } from "../../horsies/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
+import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const QUEUE = Queue("repeat_parsed_q", { priority: 50 });
 const Refused = defineError("REPEAT_PARSED_REFUSED", h.object({ at: h.instant() }));
 const NOON = Instant.fromDate(new Date("2026-12-22T12:00:00Z"));
-
-/** The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
- * loses every reply commits at its first try, and ends when the bound passes. */
-const SHORT_GIVE_UP = Duration.milliseconds(300);
 
 const echo = defineTask({
   name: "repeat_parsed_echo",
@@ -84,7 +81,7 @@ const DEFINITIONS = Definitions({
 
 async function withRuntime(body: (rt: TestRuntime) => Promise<void>): Promise<void> {
   await withTempDatabase("repeat_parsed", async (url) => {
-    const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url, giveUpAfter: SHORT_GIVE_UP }));
+    const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url, giveUpAfter: LOST_REPLY_GIVE_UP }));
 
     try {
       await body(rt);

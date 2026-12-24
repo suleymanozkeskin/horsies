@@ -27,20 +27,13 @@ import { failedCommand } from "../../horsies/src/api/write_outcomes.ts";
 import { makeLostReply } from "../../horsies/src/engine/results.ts";
 import { failedOutcome } from "../../horsies/src/engine/subsurfaces.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
+import { LOST_REPLY_GIVE_UP, REPAIR_GIVE_UP } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();
 
 /** The hourly pattern of the test fires at the start of an hour: the start of the current hour is a fire time in an open id range. */
 const MILLISECONDS_PER_HOUR = 3_600_000;
-
-/** The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
- * loses every reply commits at its first try, and ends when the bound passes. */
-const SHORT_GIVE_UP = Duration.milliseconds(300);
-
-/** For a runtime that also repairs a reply that is lost once: the repair runs only when the first try ends inside the
- * bound. */
-const REPAIR_GIVE_UP = Duration.seconds(1);
 
 const QUEUE = Queue("lr_ts_queue", { priority: 10 });
 const LIMIT = RunLimit("lr_ts_limit", { initialMaxOpen: 1, whenFull: "REFUSE" });
@@ -121,7 +114,7 @@ describe("lost reply retry reasons", () => {
     await withTempDatabase("lr_reasons", async (url) => {
       const created = await TestRuntime.create(
         Definitions({ tasks: [taskBody], workflows: [wfBody] }),
-        { url, giveUpAfter: SHORT_GIVE_UP },
+        { url, giveUpAfter: LOST_REPLY_GIVE_UP },
       );
 
       assert.equal(created.kind, "OK");
