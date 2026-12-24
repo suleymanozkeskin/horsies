@@ -275,14 +275,15 @@ impl ProxiedWorker {
 
 /// Marks the waiting wake-up entry of `run` claimed by `worker_id`, as a
 /// claim that committed and whose reply the worker never read: no seat of
-/// the worker holds it.
+/// the worker holds it. The claim is dated one hour ahead, so its lease does not
+/// end within a test: only a reconcile of the worker releases it.
 async fn claim_with_a_lost_reply(database: &TestDatabase, run: Uuid, worker_id: i32) {
     let claimed = database
         .client()
         .execute(
             "UPDATE horsies.horsies_wake_up_queue \
              SET state = 2, worker_id = $2, claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now() \
+                 claimed_at = horsies.horsies_now() + interval '1 hour' \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run, &worker_id],
         )
