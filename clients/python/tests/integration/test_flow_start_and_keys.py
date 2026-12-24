@@ -298,7 +298,7 @@ async def test_a_start_through_a_handle_that_cannot_reach_the_database_is_not_st
         rows = await table_count(db_url, 'horsies_workflow_runs')
     assert isinstance(outcome, horsies.NotStarted) and isinstance(outcome.reason, horsies.TransientError), outcome
     assert outcome.reason.code is horsies.TransientCode.DATABASE_UNREACHABLE, outcome
-    assert outcome.reason.retry is horsies.RetryCondition.AFTER_CALL_CHANGE or outcome.reason.retry is not None
+    assert outcome.reason.retry is horsies.RetryCondition.LATER, outcome
     assert rows == 0
 
 
