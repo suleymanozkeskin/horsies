@@ -51,8 +51,10 @@ pub fn feed_leaf_name(lower_position: i64) -> Result<SqlIdentifier, ContractBrea
     )
 }
 
-/// The three DDL statements that create and non-blockingly attach one period
-/// leaf partition.
+/// The four DDL statements that create and non-blockingly attach one period
+/// leaf partition. The range CHECK (`add_check`) lets the attach skip its
+/// scan of the leaf; `drop_check` drops it after the attach, when the
+/// partition bound holds the range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeafAttachPlan {
     pub class_partition: SqlIdentifier,
@@ -61,6 +63,7 @@ pub struct LeafAttachPlan {
     pub create_plain: PartitionDdl,
     pub add_check: PartitionDdl,
     pub attach: PartitionDdl,
+    pub drop_check: PartitionDdl,
 }
 
 /// Builds the non-blocking leaf creation plan for `(spec, class_id, [lower_date, upper_date))`.
@@ -108,6 +111,10 @@ pub fn build_leaf_attach_plan(
         lower_id,
         upper_id,
     };
+    let drop_check = PartitionDdl::DropLeafRangeCheck {
+        leaf: leaf.clone(),
+        constraint_name: constraint_name.clone(),
+    };
 
     Ok(LeafAttachPlan {
         class_partition,
@@ -116,6 +123,7 @@ pub fn build_leaf_attach_plan(
         create_plain,
         add_check,
         attach,
+        drop_check,
     })
 }
 
@@ -164,6 +172,11 @@ mod tests {
             "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
              ATTACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207"
         ));
+        assert_eq!(
+            plan.drop_check.sql(),
+            "ALTER TABLE horsies.horsies_workflow_run_steps_c3_20261207 \
+             DROP CONSTRAINT horsies_workflow_run_steps_c3_20261207_range"
+        );
     }
 
     #[test]
