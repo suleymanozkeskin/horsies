@@ -21,7 +21,6 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::claim_release_tests::row_of;
 use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
 #[cfg(feature = "metrics-endpoint")]
 use super::metrics_scrape::free_port;
@@ -361,10 +360,28 @@ async fn a_claimed_wake_up_that_no_seat_holds_is_released_when_the_listener_reco
     worker.stop().await;
 }
 
-/// The bytes of the reply of the replaced-wake-up probe for `run`, which began
-/// no wake-up: the run, then the length of an empty column (-1).
-fn first_probe_reply_of(run: Uuid) -> &'static [u8] {
-    row_of(run, -1)
+/// The bytes of the row that the read of the replaced wake-ups gives for `run`,
+/// which has begun no wake-up: a row of four columns, which are the run, and no
+/// value for its last begun wake-up, for the wake-ups of its records and for
+/// their seat ends.
+///
+/// Only this reply has them. The claim of the wake-up gives the run in a row of
+/// more columns, and a due time follows the run and its limit key. A column name
+/// is no mark of a reply: the server sends the names of a prepared statement
+/// once for each connection. Leaked: a fault rule keeps its needle.
+fn first_wake_up_row_of(run: Uuid) -> &'static [u8] {
+    const COLUMNS: i16 = 4;
+    /// The length that the server sends for a column with no value.
+    const NO_VALUE: i32 = -1;
+    let id = run.as_bytes();
+    let id_length = i32::try_from(id.len()).expect("the length of an id fits i32");
+    let mut bytes = COLUMNS.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&id_length.to_be_bytes());
+    bytes.extend_from_slice(id);
+    for _column in 1..COLUMNS {
+        bytes.extend_from_slice(&NO_VALUE.to_be_bytes());
+    }
+    Box::leak(bytes.into_boxed_slice())
 }
 
 /// A wake-up claim whose replaced-wake-up probe loses its reply after the
@@ -387,15 +404,15 @@ async fn a_transient_probe_failure_after_a_wake_up_claim_does_not_strand_the_wak
     pause_the_default_queue(&worker.database, true).await;
     let run = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
     worker.proxy.arm(WireFaultRule::ResetOnNextReplyContaining(
-        first_probe_reply_of(run),
+        first_wake_up_row_of(run),
     ));
     pause_the_default_queue(&worker.database, false).await;
 
     let detail = tokio::time::timeout(Duration::from_secs(10), ended_workflow_run(&pool, run))
         .await
         .expect("a transient probe failure after a wake-up claim does not strand the run");
-    assert_eq!(worker.proxy.fired().0, 1, "one probe lost its reply");
     assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert_eq!(worker.proxy.fired().0, 1, "one probe lost its reply");
     pool.close();
     worker.stop().await;
 }
