@@ -1,4 +1,5 @@
-//! Scenario FLT-02: a cancelled graph whose running node is still draining loses its worker.
+//! Scenario FLT-02: a cancelled graph whose running node is still draining loses its worker. The node ends failed,
+//! also when its retry policy names the loss: an ending run starts no attempt.
 
 use std::collections::BTreeMap;
 
@@ -39,15 +40,6 @@ fn waited_is_cancelled_by_operator(waited: &Waited<DrainRef>) -> bool {
             Reason::code(&not_completed.reason) == ReasonCode::CancelledByOperator
         }
         Ok(_) | Err(WaitError::Failed(_)) | Err(WaitError::NotRead(_)) => false,
-    }
-}
-
-fn is_cancelled_by_ending<T, E, N: Reason>(outcome: &Result<T, horsies::StepError<E, N>>) -> bool {
-    match outcome {
-        Err(horsies::StepError::NotCompleted(not_completed)) => {
-            Reason::code(&not_completed.reason) == ReasonCode::CancelledByWorkflowEnding
-        }
-        Ok(_) | Err(horsies::StepError::Failed(_)) => false,
     }
 }
 
@@ -168,7 +160,7 @@ async fn scenario(mode: Mode) {
             // guarantee: G4
             // guarantee: R32p
             assert!(
-                is_cancelled_by_ending(outcome),
+                is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
                 "{}: {retried_read:?}",
                 retried.id()
             )
@@ -178,7 +170,7 @@ async fn scenario(mode: Mode) {
     match &retried_read.facts {
         StepFacts::Ended(ended) => {
             // guarantee: R10
-            assert_eq!(ended.end, RunEndKind::Cancelled, "{ended:?}")
+            assert_eq!(ended.end, RunEndKind::Failed, "{ended:?}")
         }
         other => panic!("{other}"),
     }

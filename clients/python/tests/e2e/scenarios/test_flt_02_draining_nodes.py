@@ -20,9 +20,9 @@ from tests.e2e.scenarios.programs.gated import Label
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
 
-# The specification of FLT-02 (catalog entry): both graphs end CANCELLED by the operator; the node of the retried graph
-# ends cancelled by the ending graph (its retry is not begun); the node of the default graph ends failed, lost with the
-# worker. No effect is applied (the gates stay closed); each body starts once.
+# The specification of FLT-02: both graphs end CANCELLED by the operator; each node ends failed, lost with the worker,
+# also the one whose retry policy names the loss: an ending run starts no attempt, so the failure ends the step. No
+# effect is applied (the gates stay closed); each body starts once.
 EXPECTED_BODY_STARTS: Final = {('drain', RETRIED_LABEL): 1, ('drain', DEFAULT_LABEL): 1}
 
 
@@ -30,13 +30,6 @@ def is_cancelled_by_operator(outcome: object) -> bool:  # SAFETY: `outcome` is a
     return (
         isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled)
         and outcome.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
-    )
-
-
-def is_cancelled_by_ending(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
-    return (
-        isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled)
-        and outcome.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING
     )
 
 
@@ -87,15 +80,14 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
             assert is_cancelled_by_operator(ends[subject]), f'{subject}: {ends[subject]}: {await describe_run(app, run)}'
             await inv.check_end_reads(app, run, horsies.RunEndKind.CANCELLED, is_cancelled_by_operator, subject=subject)
 
-        # The nodes: the retried node ends cancelled (its retry is not begun), the default node ends failed as lost.
+        # The nodes: both end failed as lost; the retry policy starts no attempt in an ending run.
         retried_read = await node_read(app, retried, 'node', prog.retried_node)
         default_read = await node_read(app, default, 'node', prog.default_node)
         # guarantee: R31p
         # guarantee: R32p
-        assert is_cancelled_by_ending(retried_read.outcome), retried_read
-        assert isinstance(retried_read.facts, horsies.StepEnded) and retried_read.facts.end is horsies.RunEndKind.CANCELLED
-        assert is_lost_with_worker(default_read.outcome), default_read
-        assert isinstance(default_read.facts, horsies.StepEnded) and default_read.facts.end is horsies.RunEndKind.FAILED
+        for read in (retried_read, default_read):
+            assert is_lost_with_worker(read.outcome), read
+            assert isinstance(read.facts, horsies.StepEnded) and read.facts.end is horsies.RunEndKind.FAILED
         for run in (retried, default):
             facts = [s for s in await inv.steps(app, run)]
             assert len(facts) == 1 and not isinstance(facts[0], horsies.StepOpen), f'{run.id}: {facts}'

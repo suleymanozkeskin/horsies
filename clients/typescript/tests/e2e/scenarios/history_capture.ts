@@ -219,6 +219,13 @@ async function readRuns(url: string): Promise<{
   let taskIds: readonly string[] = [];
 
   try {
+    const schema = await admin.query("SELECT to_regclass('horsies.horsies_workflow_runs') IS NOT NULL AS stands");
+
+    // A test that deploys nothing leaves a database with no horsies tables, so there are no runs to read.
+    if (schema.rows[0]?.stands !== true) {
+      return { workflowRuns: {}, taskRuns: {} };
+    }
+
     const workflowRows = await admin.query("SELECT id::text AS id, form FROM horsies.horsies_workflow_runs ORDER BY id");
     const taskRows = await admin.query("SELECT id::text AS id FROM horsies.horsies_task_runs ORDER BY id");
 

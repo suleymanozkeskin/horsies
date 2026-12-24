@@ -451,6 +451,18 @@ async fn read_workflow_runs(
     let db = ledger::connect(url)
         .await
         .map_err(|error| error.to_string())?;
+    let schema_stands: bool = db
+        .query_one(
+            "SELECT to_regclass('horsies.horsies_workflow_runs') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map_err(|error| format!("query the horsies tables: {error}"))?
+        .get(0);
+    // A test that deploys nothing leaves a database with no horsies tables, so there are no runs to read.
+    if !schema_stands {
+        return Ok((serde_json::Map::new(), serde_json::Map::new()));
+    }
     let workflow_rows = db
         .query(
             "SELECT id FROM horsies.horsies_workflow_runs ORDER BY id",

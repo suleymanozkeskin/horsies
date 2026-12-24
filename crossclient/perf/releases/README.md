@@ -7,6 +7,10 @@ its harness. Each folder here holds one patch for the `tests/perf` folder of
 one released tag. The patch makes that harness run on the schema of that
 release. The patch changes the harness only. It changes no product code.
 
+The harness in `crossclient/perf/` is the one of `v0.8.2`. It runs on that
+release from the package index (`crossclient/perf/requirements.txt`), not on
+the client of this checkout, which has another API and another schema.
+
 The package of the harnesses is `tests` in `v0.7.0` and `crossclient` in the
 current checkout. A path or a module name of the v0.7.0 checkout starts with
 `tests` (`tests/perf/`, `tests.perf`); one of the current checkout starts with
