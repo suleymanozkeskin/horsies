@@ -5,6 +5,7 @@ import { checkSubject } from "../api/invalid_config.ts";
 import { decodeEvent, isEventDecodeError } from "../_catalog/events.ts";
 import type { EventWireValue } from "../_catalog/events.ts";
 import type { WireJson } from "../_catalog/wire_common.ts";
+import { parseExactJson } from "../_catalog/wire_common.ts";
 import {
   decodeChangeScheduleAnswer,
   decodeCheckLiveAnswer,
@@ -329,7 +330,7 @@ export function decodeFeedEventJson(rawJson: string): FeedEvent {
   let parsed: WireJson;
 
   try {
-    parsed = /* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ JSON.parse(rawJson) as WireJson;
+    parsed = parseExactJson(rawJson);
   } catch (err) {
     throw new HorsiesDefect(
       "events.decode",
