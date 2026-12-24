@@ -76,6 +76,7 @@ from horsies import (
     Schedule,
     SchedulePattern,
     ScheduleSet,
+    Scheduler,
     SharedAsyncProcesses,
     Worker,
     WorkflowPolicy,
@@ -123,6 +124,7 @@ def build_app() -> AsyncHorsies:
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
+        scheduler=Scheduler(),
     ):
         case Ok(app):
             return app
@@ -196,9 +198,11 @@ Two services on one database have two set names. A worker that starts deletes on
 Scheduler(*, check_interval=timedelta(seconds=1))
 ```
 
-`check_interval` is 1 to 60 seconds. A worker whose `Definitions` has a schedule runs the scheduler with the default interval, so most apps give no `Scheduler`. Give `AsyncHorsies.create(..., scheduler=Scheduler(...))` together with a `Worker` in two cases: to set another interval, or when the app has no code schedule and its worker must fire the data schedules of the database. `app.serve()` and `horsies worker` run the scheduler loop in that worker. Any number of workers can run a scheduler. Each fire time still makes one run.
+`check_interval` is 1 to 60 seconds. `AsyncHorsies.create(..., scheduler=Scheduler())` with a `Worker` is the only switch that makes a worker fire schedules: the code schedules of its definitions and the data schedules of the database. `app.serve()` and `horsies worker` run the scheduler loop in that worker. Any number of workers can run a scheduler. Each fire time still makes one run.
 
-An app with no `Worker` runs no scheduler, but it can still read and change schedules. A worker with no code schedule and no `Scheduler` fires nothing.
+A worker with no `Scheduler` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
+
+An app with no `Worker` fires nothing, but it can still read and change schedules.
 
 ## Read a Schedule
 
