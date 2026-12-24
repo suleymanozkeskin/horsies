@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use crate::broker::enqueue_task::{NoticeDrain, SendMode, SendTaskBatchAnswer, SendTaskLineage};
 use crate::broker::send_defaults_cache::TaskSendDefaults;
 use crate::broker::send_in_one_statement::{
-    send_in_one_statement, OneStatementRequest, OneStatementSend,
+    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
 use crate::client::Connected;
 use crate::core::history::enqueue::{OptionSource, PreparedTaskSend, TaskSendItem};
@@ -135,6 +135,7 @@ pub(super) async fn first_try<'a>(
         made_with: made_with.map(|made_with| &made_with.defaults),
         lineage,
         mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
     };
     let drain = NoticeDrain::Pump(&pools);
     let sent = send_in_one_statement(pools.main(), on.statement_log(), drain, request)

@@ -457,6 +457,7 @@ export interface NativeCoreClient {
     name: string,
     handler: (callId: bigint, arg: NativeNoticeInvocation) => void,
   ): NativeEnvelope<undefined>;
+  lostWorkerLine(): NativeEnvelope<string | null>;
   serve(stopSignal: NativeCoreStopSignal): Promise<NativeEnvelope<NativeServeOutcome>>;
   close(): Promise<NativeEnvelope<string>>;
 }
@@ -629,6 +630,7 @@ export interface BridgeAddon {
     buildersRun: number,
     problems: readonly NativeCheckProblem[],
     defaults: ReadonlyArray<{ readonly subject: string; readonly option: string; readonly value: string }>,
+    lostWorkerLine: string | null,
   ): NativeEnvelope<{
     readonly lines: ReadonlyArray<{ readonly stream: string; readonly text: string }>;
     readonly exitCode: number;

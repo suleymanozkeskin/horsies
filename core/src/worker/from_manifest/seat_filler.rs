@@ -32,7 +32,9 @@ use crate::worker::held_ends::ClaimGate;
 /// The begins that run at once. Engine tuning: with one, the places that get free
 /// during a begin wait for its commit; with more, a begin holds fewer attempts
 /// and the database commits more often. The end batches of the worker run as many
-/// at once. Any value begins each attempt once.
+/// at once. With 8 isolated children and empty bodies, 4 gave as many runs per
+/// second as 2 and 9 percent more server CPU per run. Any value begins each
+/// attempt once.
 const BEGINS_AT_ONCE: usize = 2;
 
 /// The begins in flight. A begin that committed must reach its child, so a begin

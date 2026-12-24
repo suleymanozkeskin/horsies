@@ -48,7 +48,7 @@ A frozen client also holds its open transaction and its locks. Set `idle_in_tran
 
 ## The Reaper
 
-Every worker runs the reaper in a background loop. A pass runs at the shortest of 30 s, `claim_lease` and `beat_interval`. So a shorter `claim_lease` or `beat_interval` makes recovery faster and gives the database more work. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span of that worker apart on its own monotonic clock, and the counter did not change.
+Every worker runs the reaper in a background loop. A pass, one recovery turn, runs at the shortest of 30 s, `claim_lease` and `beat_interval`. So a shorter `claim_lease` or `beat_interval` makes recovery faster and gives the database more work. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span of that worker apart on its own monotonic clock, and the counter did not change.
 
 ```text
 death span = self_stop_after + beat_interval + 5 s + liveness_margin
@@ -73,7 +73,19 @@ Then the reaper settles the work of the dead worker:
 settle span = beat_interval + 5 s
 ```
 
-A worker that stood still, for example in a paused virtual machine, can wake up after it was declared dead. The settle span is the time that this worker needs to learn it at its next beat and to end its child processes. So the retry of a lost attempt does not begin beside the earlier attempt. The worker writes the span into its row when it starts. With the defaults it is 35 s, so the running work of a dead worker is recovered 220 s after its last beat, plus up to about two beat intervals.
+A worker that stood still, for example in a paused virtual machine, can wake up after it was declared dead. The settle span is the time that this worker needs to learn it at its next beat and to end its child processes. So the retry of a lost attempt does not begin beside the earlier attempt. The worker writes the span into its row when it starts. With the defaults it is 35 s.
+
+The running work of a lost worker is recovered at most this long after its last beat:
+
+```text
+recovered within = death span + settle span + 3 recovery turns
+```
+
+With the defaults this is 310 s (185 s + 35 s + 3 × 30 s). `horsies check` prints the death span and this time for the `Worker` of an app.
+
+- The first turn passes until a reaper reads the last beat, and the second one until it declares the death.
+- The third turn is the time that the turns themselves take. The bound holds while one turn takes at most a third of its interval, 10 s with the defaults.
+- Another worker with the same settings must run and reach the database. When no worker runs, the work is recovered after the next one starts.
 
 A machine that stood still longer than both spans, and whose clocks did not show it, can still run the earlier attempt up to its next beat: the [fencing token](/horsies/concepts/fencing-token/) then protects your store.
 
@@ -271,7 +283,7 @@ attempt 1: ENDED BY_HORSIES ATTEMPT_LOST_WITH_WORKER
 attempt 2: ENDED COMPLETED
 ```
 
-Worker 2 declares worker 1 dead within about one death span plus a few beats after the kill. The death span of this worker is 10 s (`3 + 1 + 5 + 1`), and `beat_interval` is 1 s, so the declaration comes after about 10 s. The reaper reads the beat counter at every beat interval, and it declares the death at the first read that is a death span later. The settle span is 6 s (`1 + 5`). After it, attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
+Worker 2 declares worker 1 dead after one death span and at most two recovery turns. The death span of this worker is 10 s (`3 + 1 + 5 + 1`), and `beat_interval` is 1 s, so the declaration comes after about 10 s. The reaper reads the beat counter at every beat interval, and it declares the death at the first read that is a death span later. The settle span is 6 s (`1 + 5`). After it, attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
 
 ## Next Steps
 
