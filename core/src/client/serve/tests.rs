@@ -111,7 +111,7 @@ fn client_from_with_exit(
         // The check builds the worker of the settings; this test gives the
         // manifest of the checked worker itself.
         worker: WorkerChoice::NoWorker,
-        scheduler: crate::client::SchedulerSettings::NotDeclared,
+        scheduler: crate::client::SchedulerSettings::NoScheduler,
         telemetry: crate::client::TelemetrySettings {
             logs: crate::client::LogFormat::Text,
             metrics: crate::client::MetricsPort::Off,
@@ -586,4 +586,35 @@ fn a_lost_reply_of_the_worker_registration_is_a_transient_refusal_and_no_defect(
         ),
         Failure::Defect(defect) => panic!("a defect was raised: {defect:?}"),
     }
+}
+
+#[test]
+fn a_worker_logs_each_finding_of_its_config_as_one_warning_with_its_remedy() {
+    use crate::check::{
+        CheckProblem, CheckProblemCode, CheckSeverity, NoSourceCause, ProblemLocation,
+    };
+    let finding = CheckProblem::new(
+        CheckProblemCode::WorkerHasNoScheduler,
+        CheckSeverity::Finding,
+        "worker profile w",
+        "the detail",
+        ProblemLocation::no_source(NoSourceCause::NotCaptured),
+    );
+    let capture = crate::test_support::LogCapture::new();
+    let _default = capture.set_default();
+
+    warn_of_findings(&[]);
+    assert!(capture.events().is_empty());
+    warn_of_findings(std::slice::from_ref(&finding));
+
+    let [event]: [crate::test_support::CapturedEvent; 1] =
+        capture.events().try_into().expect("one warning");
+    assert_eq!(event.level, tracing::Level::WARN);
+    assert_eq!(
+        event.message,
+        format!(
+            "[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile w): the detail. Fix: {}",
+            finding.remedy()
+        )
+    );
 }

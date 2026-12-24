@@ -101,6 +101,16 @@ pub fn format_problem_line(problem: &CheckProblem) -> String {
     )
 }
 
+/// The text of one log line about a problem or finding: the line of the problem
+/// and its remedy. Pure.
+pub(crate) fn format_warning_line(problem: &CheckProblem) -> String {
+    format!(
+        "{}. Fix: {}",
+        format_problem_line(problem),
+        problem.remedy()
+    )
+}
+
 /// The text of the source-location line of a problem:
 /// `  --> file:line:column` or `  --> no source: <cause>`. Pure.
 pub fn format_problem_location_line(problem: &CheckProblem) -> String {

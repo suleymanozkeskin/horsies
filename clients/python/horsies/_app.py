@@ -438,9 +438,9 @@ class Worker:
 @final
 class Scheduler:
     """In-process schedule runner; multiple schedulers never fire the same slot twice. `check_interval`: whole seconds,
-    1 to 60 (default 1 s). A worker whose `Definitions.schedules` has a schedule runs the scheduler with no
-    `scheduler=`. Give `scheduler=` to set the interval, or when the only schedules are the data schedules of the
-    database (`schedules.create`)."""
+    1 to 60 (default 1 s). A worker fires schedules, the ones of `Definitions.schedules` and the data schedules of the
+    database (`schedules.create`), only when its app has `scheduler=`. `horsies check` gives the finding
+    `WORKER_HAS_NO_SCHEDULER` for a worker that lists schedules and has none."""
 
     __slots__ = ('_check_interval', '_site')
     _check_interval: timedelta

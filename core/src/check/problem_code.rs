@@ -641,6 +641,11 @@ pub enum CheckProblemCode {
         remedy = "Remove `database_step_connections=0` from the group, or give the group 1 connection or more."
     )]
     WorkerHasNoDatabaseStepConnections,
+    /// The definitions list a schedule, and the app has a worker and no scheduler: a finding, because another worker can fire the schedules.
+    #[code_catalog(
+        remedy = "Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. If another worker fires them, nothing is wrong."
+    )]
+    WorkerHasNoScheduler,
     /// The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it).
     #[code_catalog(
         remedy = "Use an IANA time zone name in its exact form, such as `Europe/Istanbul`."
