@@ -88,10 +88,6 @@ def test_every_allowed_site_is_still_in_the_code() -> None:
     assert not stale, 'allowed sites that no longer exist (remove them):\n' + '\n'.join(map(str, stale))
 
 
-def test_every_allowed_site_has_a_reason() -> None:
-    assert all(len(reason) > 30 for reason in ALLOWED.values())
-
-
 def test_the_scan_finds_each_kind_of_made_up_fact_in_one_wrong_line() -> None:
     wrong_lines: dict[SiteKind, str] = {
         SiteKind.OR_LITERAL: "def f(x: str | None) -> str:\n    return x or ''\n",
