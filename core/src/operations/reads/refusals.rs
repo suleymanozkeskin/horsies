@@ -138,7 +138,8 @@ pub(super) const ABSENT_RUN_CODES: [RefusalCode; 3] = [
 /// it is a run of another definition, the name of the expected definition is
 /// no name (`NAME_INVALID`) or has a NUL character (`TEXT_HAS_NUL`), or the
 /// database could not serve the call.
-pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 2 + 30 + 73] = join_codes(&[
+pub(super) const READ_REFUSAL_CODES: [RefusalCode;
+    3 + 1 + 2 + TRANSIENT_CODES.len() + DEPLOY_CODES.len()] = join_codes(&[
     &ABSENT_RUN_CODES as &[RefusalCode],
     &[RefusalCode::RunOfAnotherDefinition] as &[RefusalCode],
     &[RefusalCode::NameInvalid, RefusalCode::TextHasNul] as &[RefusalCode],
