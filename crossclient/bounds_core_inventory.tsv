@@ -694,6 +694,9 @@ core/src/test_support/allocator.rs	HELD_BYTES	Cell<isize>	const { Cell::new(0) }
 core/src/test_support/allocator.rs	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/database.rs	MAX_PREFIX_BYTES	usize	24	no
 core/src/test_support/database.rs	TERMINATE_WAIT_MS	i64	10_000	no
+core/src/test_support/listening.rs	LISTEN_WAIT	Duration	Duration::from_secs(20)	no
+core/src/test_support/listening.rs	POLL	Duration	Duration::from_millis(10)	no
+core/src/test_support/listening.rs	READ_AFTER_LISTEN	Duration	Duration::from_millis(150)	no
 core/src/test_support/log_capture.rs	MAX_CAPTURED_EVENTS	usize	10_000	no
 core/src/test_support/mod.rs	MIGRATED_POOL_CONNECTIONS	u32	5	no
 core/src/test_support/mod.rs	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
