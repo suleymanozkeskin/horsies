@@ -265,8 +265,8 @@ impl<
     }
 }
 
-/// A node of a graph that is being built. `Output` is the value the graph completes with when this node is the
-/// output of `GraphBuilder::end`: the task's value, the signal's payload, or `()` for a node that holds no value.
+/// A node of a graph that is being built. `Output` is the value of the node: the value of the task or the child, the
+/// payload of the signal, or `()` for a sleep and a join, which have no value.
 pub trait Node: Sealed + crate::sealed::NodeRef {
     type Output;
     fn id(&self) -> &str;
@@ -408,6 +408,13 @@ impl Node for JoinNode {
         &self.id
     }
 }
+
+/// A node with a value: a task, a child workflow or a signal wait. It can be the output of a graph
+/// (`GraphBuilder::end`). A sleep and a join have no value.
+pub trait ValueNode: Node {}
+
+impl<T, E, N> ValueNode for WorkNode<T, E, N> {}
+impl<P> ValueNode for SignalWaitNode<P> {}
 
 /// A node whose outcome a later node can bind as a field of its input (`outcomes_of`).
 pub trait OutcomeNode: Node {
@@ -770,10 +777,9 @@ impl GraphBuilder {
         );
     }
     /// The run completes with `output`'s value when `completes_when` holds; else it ends `EndJoinNotMet`. `output`
-    /// may be any node: a work node or signal wait gives its value (`GraphEnd<T>`), and a sleep or join node, which
-    /// has no value, gives `GraphEnd<()>` (the core refuses such an end rule).
+    /// is a node with a value: a task, a child workflow or a signal wait.
     #[track_caller]
-    pub fn end<N: Node>(
+    pub fn end<N: ValueNode>(
         &mut self,
         output: &N,
         completes_when: impl Into<Join>,

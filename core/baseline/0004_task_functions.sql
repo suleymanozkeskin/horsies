@@ -852,7 +852,8 @@ CREATE FUNCTION horsies_end_task_run_batch(
     write_status text,
     ended_at timestamptz,
     next_attempt smallint,
-    retry_due_at timestamptz
+    retry_due_at timestamptz,
+    missing_leaf text
 )
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
@@ -861,7 +862,7 @@ AS $horsies$
 DECLARE
     v_n integer := coalesce(cardinality(p_task_run_ids), 0);
     v_now timestamptz;
-    v_xact_id bigint := pg_current_xact_id()::text::bigint;
+    v_xact_id bigint;
     v_i integer;
     v_lock_key integer;
     v_has_any_retry boolean := false;
@@ -970,10 +971,23 @@ DECLARE
     v_out_ended_ats timestamptz[];
     v_out_next_attempts smallint[];
     v_out_retry_due_ats timestamptz[];
+    v_out_missing_leaves text[];
 BEGIN
     IF v_n = 0 THEN
         RETURN;
     END IF;
+
+    -- The function reads rows after it waited for a lock, and only READ COMMITTED gives such a read a new snapshot. A
+    -- caller that sends the end in autocommit has the level of its session, and the session setting of the core does
+    -- not hold behind PgBouncer in transaction mode. So at another level the function takes no lock and writes
+    -- nothing, and the caller sends the end again in a READ COMMITTED transaction of its own.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RETURN QUERY
+        SELECT u.tid, 'NEEDS_TRANSACTION'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz, NULL::text
+        FROM unnest(p_task_run_ids) AS u(tid);
+        RETURN;
+    END IF;
+    v_xact_id := pg_current_xact_id()::text::bigint;
 
     v_max_attempts_arr := array_fill(NULL::smallint, ARRAY[v_n]);
     v_run_states := array_fill(NULL::smallint, ARRAY[v_n]);
@@ -983,6 +997,7 @@ BEGIN
     v_out_ended_ats := array_fill(NULL::timestamptz, ARRAY[v_n]);
     v_out_next_attempts := array_fill(NULL::smallint, ARRAY[v_n]);
     v_out_retry_due_ats := array_fill(NULL::timestamptz, ARRAY[v_n]);
+    v_out_missing_leaves := array_fill(NULL::text, ARRAY[v_n]);
 
     FOR v_i IN 1..v_n LOOP
         IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 9 THEN
@@ -1031,6 +1046,47 @@ BEGIN
     LOOP
         PERFORM pg_advisory_xact_lock(1213354828, v_lock_key);
     END LOOP;
+
+    -- An insert into a missing leaf fails the whole batch. So an entry whose leaf is missing is not ended: its item
+    -- answers MISSING_LEAF with the name of the leaf, and the other items of the batch are written.
+    FOR v_i, v_leaf IN
+        SELECT DISTINCT ON (u.ord) u.ord::integer, leaf.leaf_name
+        FROM unnest(p_task_run_ids, p_retention_class_ids)
+             WITH ORDINALITY AS u(task_run_id, retention_class_id, ord)
+        JOIN horsies_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
+        CROSS JOIN LATERAL (
+            SELECT 1 AS place,
+                   horsies_task_fact_leaf_name(
+                       'horsies_task_run_ends', u.retention_class_id, u.task_run_id
+                   ) AS leaf_name
+            UNION ALL
+            SELECT 2,
+                   horsies_task_fact_leaf_name(
+                       'horsies_task_run_superseded_attempts', u.retention_class_id, u.task_run_id
+                   )
+            WHERE p_retries IS NOT NULL AND p_retries[u.ord] IS TRUE
+        ) leaf
+        WHERE leaf.leaf_name IS NOT NULL
+          AND to_regclass(format('horsies.%I', leaf.leaf_name)) IS NULL
+        ORDER BY u.ord, leaf.place
+    LOOP
+        v_out_statuses[v_i] := 'MISSING_LEAF';
+        v_out_missing_leaves[v_i] := v_leaf;
+    END LOOP;
+
+    -- The pairs of the retries come before the queue rows, in ascending order: two batches that retry into the same
+    -- new pairs wait for each other here, and neither holds a queue row that the other one needs.
+    IF v_has_any_retry THEN
+        INSERT INTO horsies_route_priorities (route_id, priority)
+        SELECT DISTINCT coalesce(CASE WHEN p_retry_route_ids IS NOT NULL THEN p_retry_route_ids[u.ord] END, q.route_id),
+               q.priority
+        FROM unnest(p_task_run_ids) WITH ORDINALITY AS u(task_run_id, ord)
+        JOIN horsies_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
+        WHERE p_retries[u.ord] IS TRUE
+        ORDER BY 1, 2
+        ON CONFLICT (route_id, priority) DO NOTHING;
+    END IF;
+
     -- A direct step attempt ends in the transaction of its wake-up, which holds the lock of the run.
     v_now := CASE
         WHEN p_run_locked_at IS NOT NULL THEN p_run_locked_at
@@ -1090,6 +1146,9 @@ BEGIN
     -- and the state of the workflow run only for items requesting retry.
     IF v_has_any_retry OR v_needs_code_check THEN
         FOR v_i IN 1..v_n LOOP
+            IF v_out_statuses[v_i] IS NOT NULL THEN
+                CONTINUE;
+            END IF;
             IF (p_outcomes[v_i] <> 1 OR (p_retries IS NOT NULL AND p_retries[v_i] IS TRUE))
                AND v_error_code_ids[v_i] IS NULL THEN
                 IF v_direct_admitted[v_i] IS TRUE OR EXISTS (
@@ -1197,6 +1256,7 @@ BEGIN
             v_direct_admitted[u.ord] AS direct_admitted
         FROM unnest(p_task_run_ids, p_retention_class_ids, p_ended_bys, p_outcomes)
              WITH ORDINALITY AS u(task_run_id, retention_class_id, ended_by, outcome, ord)
+        WHERE v_out_statuses[u.ord] IS NULL
     ),
     del AS (
         DELETE FROM horsies_attempt_queue q
@@ -2207,24 +2267,33 @@ BEGIN
         END LOOP;
     END IF;
 
+    -- The caller learns of an end that an earlier call wrote: this commit waits until the standbys have it.
+    IF 'ALREADY_APPLIED' = ANY(v_out_statuses) THEN
+        PERFORM horsies_commit_waits_for_replication();
+    END IF;
+
     RETURN QUERY
     SELECT
         u.tid,
         u.st,
         u.eat,
         u.natt,
-        u.rdat
+        u.rdat,
+        u.leaf
     FROM unnest(
         p_task_run_ids,
         v_out_statuses,
         v_out_ended_ats,
         v_out_next_attempts,
-        v_out_retry_due_ats
-    ) AS u(tid, st, eat, natt, rdat);
+        v_out_retry_due_ats,
+        v_out_missing_leaves
+    ) AS u(tid, st, eat, natt, rdat, leaf);
 END;
 $horsies$;
 
--- Single-item delegator preserving the scalar signature over `horsies_end_task_run_batch`.
+-- The end of one item over `horsies_end_task_run_batch`, for the SQL functions and the statements that end one run.
+-- It raises where the batch answers MISSING_LEAF or NEEDS_TRANSACTION: these callers have written rows of the same
+-- transaction or do not read the answer, and an end that was not written must undo them.
 CREATE FUNCTION horsies_end_task_run(
     p_task_run_id uuid,
     p_retention_class_id smallint,
@@ -2251,10 +2320,15 @@ CREATE FUNCTION horsies_end_task_run(
     next_attempt smallint,
     retry_due_at timestamptz
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
-    SELECT b.write_status, b.ended_at, b.next_attempt, b.retry_due_at
+#variable_conflict use_column
+DECLARE
+    v_end record;
+BEGIN
+    SELECT b.write_status, b.ended_at, b.next_attempt, b.retry_due_at, b.missing_leaf
+    INTO v_end
     FROM horsies_end_task_run_batch(
         p_task_run_ids => ARRAY[p_task_run_id],
         p_retention_class_ids => ARRAY[p_retention_class_id],
@@ -2282,6 +2356,19 @@ AS $horsies$
         p_key_digests => ARRAY[p_key_digest],
         p_lookup_key_digests => ARRAY[p_key_digest IS NULL]
     ) b;
+
+    IF v_end.write_status = 'MISSING_LEAF' THEN
+        RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, its leaf % is missing',
+            p_task_run_id, v_end.missing_leaf
+            USING ERRCODE = 'check_violation';
+    ELSIF v_end.write_status = 'NEEDS_TRANSACTION' THEN
+        RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, the transaction is not READ COMMITTED',
+            p_task_run_id
+            USING ERRCODE = 'invalid_transaction_state';
+    END IF;
+
+    RETURN QUERY SELECT v_end.write_status, v_end.ended_at, v_end.next_attempt, v_end.retry_due_at;
+END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
