@@ -688,7 +688,7 @@ SET lock_timeout = '1s'
 AS $horsies$
 DECLARE
     v_now timestamptz;
-    v_xact_id bigint := pg_current_xact_id()::text::bigint;
+    v_xact_id bigint;
     v_run_leaf text;
     v_wake_leaf text;
     v_event_leaf text;
@@ -709,6 +709,21 @@ DECLARE
     v_began_at timestamptz;
     v_wake_up_span_id bigint;
 BEGIN
+    -- The function reads the waiters and the inbox of the run after it waited for the lock of the run, and only READ
+    -- COMMITTED gives such a read a new snapshot. A caller that sends the begin in autocommit has the level of its
+    -- session, and the session setting of the core does not hold behind PgBouncer in transaction mode. So at another
+    -- level the function takes no lock and writes nothing, and the caller sends the begin again in a READ COMMITTED
+    -- transaction of its own.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RETURN QUERY SELECT
+            'NEEDS_TRANSACTION'::text, NULL::timestamptz, NULL::smallint, NULL::integer,
+            NULL::integer, NULL::smallint, NULL::smallint, NULL::smallint,
+            NULL::smallint, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
+            false, NULL::uuid, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+    v_xact_id := pg_current_xact_id()::text::bigint;
+
     v_run_leaf := horsies_workflow_fact_leaf_name(
         'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
