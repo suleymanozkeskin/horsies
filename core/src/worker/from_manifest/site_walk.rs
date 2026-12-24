@@ -49,10 +49,11 @@ use self::run::{run_once, RunReport};
 use self::scenarios::Scenario;
 use self::sites::{orders_of, Order};
 
-/// The longest that the work of a run takes to its end. A lost notice costs
-/// one safety poll (5 s); a stranded claim waits for its lease (60 s) or for
-/// ever, so it passes this bound.
-const END_BOUND: Duration = Duration::from_secs(40);
+/// The longest that the work of a run takes to its end. A claim whose reply
+/// was lost costs its lease ([`run`], 20 s), then the time to the next recovery
+/// pass (one each lease), then a safety poll (5 s): 45 s, and the work itself.
+/// A stranded claim waits for ever, so it passes this bound.
+const END_BOUND: Duration = Duration::from_secs(60);
 /// A run that takes this much longer than the run with no act is reported:
 /// longer than a hold, shorter than the safety poll of a lost notice.
 const SLOW_BY: Duration = Duration::from_secs(3);

@@ -588,6 +588,7 @@ impl Stepper<'_> {
             || !turn.ends_before_launch.is_empty()
             || turn.moved_to_isolated_route > 0
             || !turn.codec_refused_task_run_ids.is_empty()
+            || !turn.unreadable_task_run_ids.is_empty()
             || turn.settled_without_dispatch > 0;
         for attempt in begun {
             Box::pin(self.run_attempt(attempt)).await?;

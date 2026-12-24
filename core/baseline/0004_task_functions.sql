@@ -913,6 +913,8 @@ DECLARE
     v_del_deadlines timestamptz[];
     v_del_next_routes integer[];
     v_del_next_suspects smallint[];
+    v_del_failed_begins smallint[];
+    v_del_ended_bys smallint[];
     v_del_outcomes smallint[];
     v_del_key_digests uuid[];
     v_del_lookup_keys boolean[];
@@ -983,7 +985,7 @@ BEGIN
     v_out_retry_due_ats := array_fill(NULL::timestamptz, ARRAY[v_n]);
 
     FOR v_i IN 1..v_n LOOP
-        IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 8 THEN
+        IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 9 THEN
             RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[v_i];
         END IF;
         IF p_direct_invocations IS NOT NULL AND p_direct_invocations[v_i] IS NOT NULL THEN
@@ -1223,6 +1225,10 @@ BEGIN
                   AND q.state IN (1, 4, 6, 7))
               OR (inp.ended_by = 8
                   AND q.state = 7)
+              OR (inp.ended_by = 9
+                  AND q.worker_id = inp.worker_id
+                  AND q.claim_generation = inp.claim_generation
+                  AND q.state = 2)
           )
         RETURNING
             q.task_run_id,
@@ -1242,6 +1248,7 @@ BEGIN
             q.claims,
             q.origin,
             q.suspect_count,
+            q.failed_begins,
             q.stop_cause,
             q.retention_class_id,
             q.queue_stripe,
@@ -1266,6 +1273,7 @@ BEGIN
             d.claims,
             d.origin,
             d.suspect_count,
+            d.failed_begins,
             d.stop_cause,
             d.retention_class_id,
             d.queue_stripe,
@@ -1286,7 +1294,8 @@ BEGIN
             coalesce(inp.next_suspect_count, d.suspect_count) AS next_suspect_count,
             inp.key_digest AS req_key_digest,
             -- the origins that may hold an idempotency key (horsies_task_runs_key_by_origin)
-            (inp.lookup_key_digest AND d.origin IN (1, 3, 7, 8)) AS lookup_key_digest,
+            -- An end for an unreadable record (9) gives its key: the record is not read here.
+            (inp.lookup_key_digest AND d.origin IN (1, 3, 7, 8) AND inp.ended_by <> 9) AS lookup_key_digest,
             (d.state IN (3, 5)) AS has_attempt,
             CASE WHEN d.state IN (3, 5) THEN greatest(v_now, d.begun_at) ELSE v_now END AS final_ended_at,
             (
@@ -1325,6 +1334,7 @@ BEGIN
             1::smallint AS claims,
             4::smallint AS origin,
             0::smallint AS suspect_count,
+            0::smallint AS failed_begins,
             NULL::smallint AS stop_cause,
             inp.retention_class_id,
             NULL::smallint AS queue_stripe,
@@ -1501,6 +1511,8 @@ BEGIN
         array_agg(c.deadline ORDER BY c.task_run_id),
         array_agg(c.next_route_id ORDER BY c.task_run_id),
         array_agg(c.next_suspect_count ORDER BY c.task_run_id),
+        array_agg(c.failed_begins ORDER BY c.task_run_id),
+        array_agg(c.final_ended_by ORDER BY c.task_run_id),
         array_agg(c.final_outcome ORDER BY c.task_run_id),
         array_agg(c.req_key_digest ORDER BY c.task_run_id),
         array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
@@ -1551,6 +1563,8 @@ BEGIN
         v_del_deadlines,
         v_del_next_routes,
         v_del_next_suspects,
+        v_del_failed_begins,
+        v_del_ended_bys,
         v_del_outcomes,
         v_del_key_digests,
         v_del_lookup_keys,
@@ -1637,7 +1651,7 @@ BEGIN
                 lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq,
                 begun_at, stop_requested_at, deadline, route_id, worker_id,
                 task_name_id, run_limit_id, priority, state, attempt, claims,
-                origin, suspect_count, stop_cause, retention_class_id,
+                origin, suspect_count, failed_begins, stop_cause, retention_class_id,
                 queue_stripe, cluster_stripe
             )
             SELECT
@@ -1664,6 +1678,7 @@ BEGIN
                 0::smallint,
                 u.orig,
                 u.next_susp,
+                u.failed_begins,
                 NULL,
                 u.cls,
                 NULL,
@@ -1672,11 +1687,11 @@ BEGIN
                 v_del_will_retry, v_del_is_direct, v_del_ids, v_del_wf_ids, v_del_limit_keys,
                 v_del_retry_due_ats, v_del_deadlines, v_del_next_routes,
                 v_del_task_name_ids, v_del_limit_ids, v_del_priorities,
-                v_del_next_attempts, v_del_origins, v_del_next_suspects, v_del_classes,
+                v_del_next_attempts, v_del_origins, v_del_next_suspects, v_del_failed_begins, v_del_classes,
                 v_retry_parked
             ) AS u(
                 will_retry, is_direct, tid, wf_id, lkey, due_at, dl, next_route,
-                tname_id, lim_id, prio, next_att, orig, next_susp, cls,
+                tname_id, lim_id, prio, next_att, orig, next_susp, failed_begins, cls,
                 parked
             )
             WHERE u.will_retry AND NOT u.is_direct
@@ -1703,16 +1718,28 @@ BEGIN
                 END IF;
 
                 v_step_seq := NULL;
-                v_leaf := horsies_task_fact_leaf_name(
-                    'horsies_task_runs', v_del_classes[v_i], v_del_ids[v_i]
-                );
+                IF v_del_ended_bys[v_i] = 9 THEN
+                    -- The record of the task run could not be read: its step row names the step.
+                    v_leaf := horsies_workflow_fact_leaf_name(
+                        'horsies_workflow_run_steps', v_del_classes[v_i], v_del_wf_ids[v_i]
+                    );
+                ELSE
+                    v_leaf := horsies_task_fact_leaf_name(
+                        'horsies_task_runs', v_del_classes[v_i], v_del_ids[v_i]
+                    );
+                END IF;
                 IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
                     EXECUTE format(
-                        'SELECT step_seq FROM %I WHERE id = $1 AND retention_class_id = $2',
+                        CASE
+                            WHEN v_del_ended_bys[v_i] = 9 THEN
+                                'SELECT step_seq FROM %I WHERE task_run_id = $1 AND retention_class_id = $2
+                                 AND workflow_run_id = $3 AND kind = 1'
+                            ELSE 'SELECT step_seq FROM %I WHERE id = $1 AND retention_class_id = $2'
+                        END,
                         v_leaf
                     )
                     INTO v_step_seq
-                    USING v_del_ids[v_i], v_del_classes[v_i];
+                    USING v_del_ids[v_i], v_del_classes[v_i], v_del_wf_ids[v_i];
                     GET DIAGNOSTICS v_rowcount = ROW_COUNT;
                     IF v_rowcount = 0 THEN
                         v_step_seq := NULL;
@@ -2052,7 +2079,7 @@ BEGIN
                         END IF;
                     END IF;
                     v_out_statuses[v_i] := 'LOST_CLAIM';
-                ELSIF v_eb = 5 AND v_gen IS NOT NULL THEN
+                ELSIF v_eb IN (5, 9) AND v_gen IS NOT NULL THEN
                     IF v_live.worker_id = v_wid AND v_live.claim_generation = v_gen THEN
                         v_out_statuses[v_i] := 'SOURCE_STATE_CONFLICT';
                     ELSE
@@ -2133,7 +2160,7 @@ BEGIN
                     END IF;
                 ELSIF v_end.ended_by = v_eb THEN
                     v_out_statuses[v_i] := 'ALREADY_APPLIED';
-                ELSIF v_eb = 5 AND v_gen IS NOT NULL THEN
+                ELSIF v_eb IN (5, 9) AND v_gen IS NOT NULL THEN
                     v_out_statuses[v_i] := 'LOST_CLAIM';
                 ELSE
                     v_out_statuses[v_i] := 'SOURCE_STATE_CONFLICT';
@@ -2153,7 +2180,7 @@ BEGIN
             END IF;
 
             IF v_exists THEN
-                IF v_eb IN (1, 2) OR (v_eb = 5 AND v_gen IS NOT NULL) THEN
+                IF v_eb IN (1, 2) OR (v_eb IN (5, 9) AND v_gen IS NOT NULL) THEN
                     v_out_statuses[v_i] := 'LOST_CLAIM';
                 ELSE
                     v_out_statuses[v_i] := 'SOURCE_STATE_CONFLICT';
@@ -2374,6 +2401,110 @@ BEGIN
 
     PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.task_run_id::text);
     RETURN 'RELEASED';
+END;
+$horsies$;
+
+-- Counts one begin that failed because the stored record of the claimed task run could not be read, under fence, and
+-- settles the claim (state 2):
+--   - below the max_attempts of the run: the attempt goes back to waiting as horsies_release_attempt puts it, not
+--     due before p_delay. The answer is RELEASED;
+--   - at the max_attempts: the task run ends failed (ended_by 9) with p_error_code and p_error_message. The end names
+--     no attempt, because none began. The answer is ENDED;
+--   - on a database that holds a schema version above p_schema_version, the version of the caller's build: a newer
+--     build can have written the record in a form that the caller does not know. The attempt goes back to waiting and
+--     nothing is counted. The answer is NOT_COUNTED.
+-- A claim that is not held answers as horsies_release_attempt does (LOST_CLAIM, TASK_ABSENT, SOURCE_STATE_CONFLICT)
+-- and changes nothing.
+-- Of the broken record it reads max_attempts and key_digest alone. When the server cannot give them, the run has one
+-- attempt, and the key comes from the row of the key.
+-- Lock order: only the holder of the claim changes the count of a claimed entry, so the count is read with no row lock.
+-- The end then takes its locks in its own order: the workflow run, the limit key, the entry.
+CREATE FUNCTION horsies_count_failed_begin(
+    p_task_run_id uuid,
+    p_worker_id integer,
+    p_generation bigint,
+    p_schema_version bigint,
+    p_error_code text,
+    p_error_message text,
+    p_delay interval
+) RETURNS text
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_entry horsies_attempt_queue%ROWTYPE;
+    v_leaf text;
+    v_failed_begins integer;
+    v_max_attempts smallint;
+    v_key_digest uuid;
+    v_record_read boolean := false;
+    v_status text;
+BEGIN
+    SELECT * INTO v_entry
+    FROM horsies_attempt_queue
+    WHERE task_run_id = p_task_run_id
+      AND worker_id = p_worker_id
+      AND claim_generation = p_generation
+      AND state = 2;
+
+    IF NOT FOUND THEN
+        RETURN horsies_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM horsies_migrations m WHERE m.version > p_schema_version) THEN
+        v_status := horsies_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
+        RETURN CASE WHEN v_status = 'RELEASED' THEN 'NOT_COUNTED' ELSE v_status END;
+    END IF;
+
+    v_leaf := horsies_task_fact_leaf_name('horsies_task_runs', v_entry.retention_class_id, p_task_run_id);
+    IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+        BEGIN
+            EXECUTE format(
+                'SELECT true, max_attempts, key_digest FROM %I WHERE id = $1 AND retention_class_id = $2',
+                v_leaf
+            )
+            INTO v_record_read, v_max_attempts, v_key_digest
+            USING p_task_run_id, v_entry.retention_class_id;
+        EXCEPTION WHEN data_corrupted THEN
+            v_record_read := false;
+            v_max_attempts := NULL;
+            v_key_digest := NULL;
+        END;
+    END IF;
+
+    v_failed_begins := v_entry.failed_begins + 1;
+    IF v_failed_begins < coalesce(v_max_attempts, 1) THEN
+        UPDATE horsies_attempt_queue
+        SET failed_begins = v_failed_begins
+        WHERE task_run_id = p_task_run_id
+          AND worker_id = p_worker_id
+          AND claim_generation = p_generation
+          AND state = 2;
+        RETURN horsies_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
+    END IF;
+
+    -- The key of a run whose record gives none. No index serves this read: it runs one time for such a run.
+    IF v_record_read IS NOT TRUE AND v_entry.origin IN (1, 3, 7, 8) THEN
+        SELECT k.key_digest INTO v_key_digest
+        FROM horsies_idempotency_keys k
+        WHERE k.subject_id = p_task_run_id
+          AND k.subject_kind = 1
+          AND k.state = 1;
+    END IF;
+
+    SELECT e.write_status INTO v_status
+    FROM horsies_end_task_run(
+        p_task_run_id => p_task_run_id,
+        p_retention_class_id => v_entry.retention_class_id,
+        p_ended_by => 9::smallint,
+        p_outcome => 2::smallint,
+        p_worker_id => p_worker_id,
+        p_claim_generation => p_generation,
+        p_error_code => p_error_code,
+        p_error_message => p_error_message,
+        p_key_digest => v_key_digest
+    ) e;
+    RETURN CASE WHEN v_status = 'APPLIED' THEN 'ENDED' ELSE v_status END;
 END;
 $horsies$;
 
