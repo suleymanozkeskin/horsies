@@ -32,7 +32,7 @@ use crate::runs::{
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
     RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef,
-    TaskRunStateCode, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    TaskRunStateCode, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
     WorkflowRunStateCode,
 };
 
