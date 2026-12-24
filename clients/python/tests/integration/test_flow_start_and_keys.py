@@ -23,6 +23,7 @@ from tests.flow_support import (
     start_graph,
     table_count,
 )
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 MINUTE = timedelta(minutes=1)
 
@@ -291,14 +292,18 @@ async def test_a_start_through_a_handle_that_cannot_reach_the_database_is_not_st
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/x'))
+        created = horsies.AsyncHorsies.create(
+            DEFINITIONS,
+            database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/x'),
+            give_up_after=CLOSED_PORT_GIVE_UP,
+        )
         assert isinstance(created, horsies.Ok), created
         async with created.value as app:
             outcome = await app.start(_two_nodes, Num(n=1))
         rows = await table_count(db_url, 'horsies_workflow_runs')
     assert isinstance(outcome, horsies.NotStarted) and isinstance(outcome.reason, horsies.TransientError), outcome
     assert outcome.reason.code is horsies.TransientCode.DATABASE_UNREACHABLE, outcome
-    assert outcome.reason.retry is horsies.RetryCondition.AFTER_CALL_CHANGE or outcome.reason.retry is not None
+    assert outcome.reason.retry is horsies.RetryCondition.LATER, outcome
     assert rows == 0
 
 

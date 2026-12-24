@@ -16,6 +16,7 @@ import { describe, it } from "bun:test";
 import { pathToFileURL } from "node:url";
 
 import { Duration, Horsies } from "../../horsies/src/index.ts";
+import { CLOSED_PORT_GIVE_UP } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import {
   DEFINITIONS,
@@ -170,7 +171,10 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
       assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
       assert.deepEqual(end.value, { n: 7 });
 
-      const dark = Horsies.create(DEFINITIONS, { database: { url: UNREACHABLE_URL } });
+      const dark = Horsies.create(DEFINITIONS, {
+        database: { url: UNREACHABLE_URL },
+        giveUpAfter: CLOSED_PORT_GIVE_UP,
+      });
 
       assert.equal(dark.kind, "OK", JSON.stringify(dark));
 

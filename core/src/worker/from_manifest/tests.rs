@@ -589,6 +589,7 @@ fn a_claim_of_a_workflow_node_names_its_workflow_run_step_number_and_tree_root()
         workflow_run_id: Some(workflow_id),
         step_seq: Some(4),
         tree_root: crate::core::value_codec::CodecRoot::workflow_run(root_id),
+        key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
 
@@ -612,6 +613,7 @@ fn a_claim_of_a_node_of_a_child_workflow_names_the_root_of_the_tree() {
         workflow_run_id: Some(child_workflow),
         step_seq: Some(1),
         tree_root: crate::core::value_codec::CodecRoot::workflow_run(root_id),
+        key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
 
@@ -647,6 +649,7 @@ fn a_claim_with_a_workflow_run_and_no_step_number_is_a_defect() {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),
         step_seq: None,
         tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
     let _workflow = claimed_workflow_of(&attempt);
@@ -670,6 +673,7 @@ fn a_claim_of_a_workflow_node_with_a_task_run_as_tree_root_is_a_defect() {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),
         step_seq: Some(2),
         tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
+        key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
     let _workflow = claimed_workflow_of(&attempt);
@@ -683,6 +687,7 @@ fn a_claim_of_a_workflow_node_with_step_number_zero_is_a_defect() {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),
         step_seq: Some(0),
         tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
     let _workflow = claimed_workflow_of(&attempt);
@@ -695,6 +700,7 @@ fn a_claim_of_a_workflow_node_with_a_negative_step_number_is_a_defect() {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),
         step_seq: Some(-1),
         tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        key: crate::broker::terminalization::RunKey::NotRead,
         ..begun_attempt()
     };
     let _workflow = claimed_workflow_of(&attempt);
@@ -896,6 +902,7 @@ fn begun_attempt() -> PreparedBegunAttempt {
         rerun_root_task_run_id: None,
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
+        key: crate::broker::terminalization::RunKey::NotRead,
         decoded_input: Some(b"{}".to_vec()),
         options_encoded: br#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000}"#.to_vec(),
         stop_requested_before_launch: None,

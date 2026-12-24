@@ -40,6 +40,7 @@ from tests.e2e.scenarios.programs.surface_reasons import (
     gate_name,
     program,
 )
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.surface_reasons:app'
 CRASH_ONE_LOCATOR: Final = 'tests.e2e.scenarios.programs.surface_reasons:app_crash_one'
@@ -1046,6 +1047,7 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
     unreachable = horsies.AsyncHorsies.create(
         prog.definitions,
         database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/surface_unreachable'),
+        give_up_after=CLOSED_PORT_GIVE_UP,
     )
     assert isinstance(unreachable, horsies.Ok), unreachable
     try:
@@ -1681,6 +1683,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
     unreachable = horsies.AsyncHorsies.create(
         prog.definitions,
         database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/surface_call_names'),
+        give_up_after=CLOSED_PORT_GIVE_UP,
     )
     assert isinstance(unreachable, horsies.Ok), unreachable
     try:

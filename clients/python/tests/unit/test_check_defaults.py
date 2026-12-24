@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 import types
 from datetime import timedelta
+from pathlib import Path
 from typing import Final, cast
 from zoneinfo import ZoneInfo
 
@@ -397,7 +398,9 @@ def test_the_check_of_an_app_names_a_worker_that_lists_schedules_and_has_no_sche
         '[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile lost_worker_line): the schedule set billing lists 1 '
         'schedule(s), and the app has no scheduler: they do not fire on this worker'
     )
-    assert place.startswith(f'  --> {__file__}:'), place
+    # The command names a file below its working folder by the short path.
+    file, _line, _column = place.removeprefix('  --> ').rsplit(':', 2)
+    assert Path(file).resolve() == Path(__file__).resolve(), place
     assert fix == (
         '  = fix: Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. '
         'If another worker fires them, nothing is wrong.'
