@@ -18,8 +18,9 @@ use super::kit::{
     tagged_request, StoredVersion,
 };
 use crate::broker::ops::list_runs::{
-    NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunPageScan,
-    RunSubject, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
+    NotCompletedEnd, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor, RunListRequest,
+    RunPageScan, RunSubject, RunsBefore, TaskRunScope, TaskTarget, WantedStates, WorkflowRunScope,
+    WorkflowTarget,
 };
 use crate::catalog::{
     InvalidCallCode, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
@@ -85,6 +86,48 @@ closed_choice!(
 );
 
 closed_choice!(
+    /// An open state of a workflow run that is not quarantined, as v9
+    /// `WorkflowRunStateCode` names it.
+    OpenWorkflowStateWire(OpenWorkflowState) {
+        OpenWorkflowState::Active => "ACTIVE",
+        OpenWorkflowState::Paused => "PAUSED",
+        OpenWorkflowState::Ending => "ENDING",
+    }
+);
+
+/// The states of an open list on the wire: a list of at least one state, each
+/// state once at most. An empty list is refused with `COUNT_OUT_OF_RANGE`.
+macro_rules! wanted_states_wire {
+    ($state:ty, $wire:ident) => {
+        impl WireShape for WantedStates<$state> {
+            const SHAPE: WireType = <Items<$wire, { <$state>::ALL.len() }> as WireShape>::SHAPE;
+        }
+
+        impl ReadWire for WantedStates<$state> {
+            fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+                let states = Items::<$wire, { <$state>::ALL.len() }>::read(from)?;
+                WantedStates::new(states.0.into_iter().map(|state| state.0).collect()).map_err(
+                    |error| from.refuse(InvalidCallCode::CountOutOfRange, error.to_string()),
+                )
+            }
+        }
+
+        impl WriteWire for WantedStates<$state> {
+            fn write(&self, out: &mut WireOut) -> Value {
+                Value::Array(
+                    self.as_slice()
+                        .iter()
+                        .map(|state| $wire(*state).write(out))
+                        .collect(),
+                )
+            }
+        }
+    };
+}
+wanted_states_wire!(OpenTaskState, OpenTaskStateWire);
+wanted_states_wire!(OpenWorkflowState, OpenWorkflowStateWire);
+
+closed_choice!(
     /// An end that is not completed, as v9 `RunEndKind` names it.
     NotCompletedEndWire(NotCompletedEnd) {
         NotCompletedEnd::Failed => "FAILED",
@@ -143,6 +186,24 @@ request_union!(WorkflowRunScope, CallField::Filter, {
 const QUARANTINE_REASONS_MAXIMUM: usize = QuarantineReason::ALL.len();
 
 request_union!(RunFilter, CallField::Filter, {
+    "open_task_runs" {
+        target: TaskTarget,
+        states: Option<WantedStates<OpenTaskState>>,
+        before: Option<DateTime<Utc>>,
+    } => RunFilter::OpenTaskRuns {
+        target,
+        states: states.unwrap_or_else(WantedStates::every_open_task_state),
+        before: before_of(before),
+    },
+    "open_workflow_runs" {
+        target: WorkflowTarget,
+        states: Option<WantedStates<OpenWorkflowState>>,
+        before: Option<DateTime<Utc>>,
+    } => RunFilter::OpenWorkflowRuns {
+        target,
+        states: states.unwrap_or_else(WantedStates::every_open_workflow_state),
+        before: before_of(before),
+    },
     "task_runs" {
         target: TaskTarget,
         scope: TaskRunScope,
@@ -268,6 +329,22 @@ impl WriteWire for WorkflowRunScope {
 impl WriteWire for RunFilter {
     fn write(&self, out: &mut WireOut) -> Value {
         match self {
+            RunFilter::OpenTaskRuns {
+                target,
+                states,
+                before,
+            } => {
+                let members = vec![("target", target.write(out)), ("states", states.write(out))];
+                tagged_request("open_task_runs", with_before(members, before, out))
+            }
+            RunFilter::OpenWorkflowRuns {
+                target,
+                states,
+                before,
+            } => {
+                let members = vec![("target", target.write(out)), ("states", states.write(out))];
+                tagged_request("open_workflow_runs", with_before(members, before, out))
+            }
             RunFilter::TaskRuns {
                 target,
                 scope,

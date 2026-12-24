@@ -14,12 +14,14 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::filter::{
-    NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunSubject,
-    RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
+    NotCompletedEnd, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor, RunListRequest,
+    RunSubject, RunsBefore, TaskRunScope, TaskTarget, WantedStates, WorkflowRunScope,
+    WorkflowTarget,
 };
 use super::statements::{
-    CHILDREN_OF, HELD_TASK_RUNS, LIVE_TASK_RUNS, NOT_COMPLETED_WORKFLOW_RUNS, OPEN_WORKFLOW_RUNS,
-    STEPS_OF, STOPPED_WORKFLOW_RUNS, TASK_RERUNS, TASK_RUNS, WORKFLOW_RERUNS, WORKFLOW_RUNS,
+    CHILDREN_OF, HELD_TASK_RUNS, LIVE_TASK_RUNS, NOT_COMPLETED_WORKFLOW_RUNS,
+    OPEN_RUNS_OF_WORKFLOWS, OPEN_TASK_RUNS, OPEN_WORKFLOW_RUNS, STEPS_OF, STOPPED_WORKFLOW_RUNS,
+    TASK_RERUNS, TASK_RUNS, WORKFLOW_RERUNS, WORKFLOW_RUNS,
 };
 use super::summary::{decode_summary, RunForm, RunState, RunSummary};
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
@@ -93,6 +95,16 @@ pub async fn list_runs(
     request: &RunListRequest,
 ) -> Result<RunPage, ListRunsError> {
     match &request.filter {
+        RunFilter::OpenTaskRuns {
+            target,
+            states,
+            before,
+        } => open_task_runs(pool, log, request, target, states, *before).await,
+        RunFilter::OpenWorkflowRuns {
+            target,
+            states,
+            before,
+        } => open_workflow_runs(pool, log, request, target, states, *before).await,
         RunFilter::TaskRuns {
             target,
             scope,
@@ -305,6 +317,116 @@ fn queue_states_of(state: OpenTaskState) -> Vec<i16> {
         .filter(|queue_state| queue_state.public_state_code() == wanted)
         .map(|queue_state| queue_state.to_db_code())
         .collect()
+}
+
+/// The place below which a page of an open list starts: after its cursor, and
+/// before its time bound.
+///
+/// Errors: a cursor of another list.
+fn open_place(after: Option<RunListCursor>, before: RunsBefore) -> Result<RunPlace, ListRunsError> {
+    let (run, class) = id_cursor_parts(after)?;
+    let after = run.zip(class).unwrap_or(ABOVE_EVERY_RUN);
+    Ok(after.min(place_before(before)))
+}
+
+/// The stored queue states of the wanted open states, by the index that holds
+/// them.
+struct WantedEntries {
+    waiting: Vec<i16>,
+    parked: Vec<i16>,
+    held: Vec<i16>,
+}
+
+/// Pure.
+fn wanted_entries(states: &WantedStates<OpenTaskState>) -> WantedEntries {
+    let mut wanted = WantedEntries {
+        waiting: Vec::new(),
+        parked: Vec::new(),
+        held: Vec::new(),
+    };
+    for state in states.as_slice() {
+        let part = match state {
+            OpenTaskState::Waiting => &mut wanted.waiting,
+            OpenTaskState::WaitsForWorkflowRun => &mut wanted.parked,
+            OpenTaskState::Claimed | OpenTaskState::Running | OpenTaskState::Cancelling => {
+                &mut wanted.held
+            }
+        };
+        part.extend(queue_states_of(*state));
+    }
+    wanted
+}
+
+async fn open_task_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &RunListRequest,
+    target: &TaskTarget,
+    states: &WantedStates<OpenTaskState>,
+    before: RunsBefore,
+) -> Result<RunPage, ListRunsError> {
+    let (run, class) = open_place(request.after, before)?;
+    let wanted = wanted_entries(states);
+    let (name, limit) = (name_of_task(target), fetch_rows(request));
+    let bound = OPEN_TASK_RUNS
+        .bind()
+        .value(&name)
+        .value(&wanted.waiting)
+        .value(&wanted.parked)
+        .value(&wanted.held)
+        .value(&run)
+        .value(&class)
+        .value(&limit)
+        .finish();
+    let rows = fetch(pool, log, &OPEN_TASK_RUNS, bound).await?;
+    let (page, more) = split_page(rows.rows, request.size());
+    let next = next_cursor(&page, more, after_id);
+    Ok(finish_page(
+        rows.position,
+        page,
+        next,
+        RunPageScan::Complete,
+    ))
+}
+
+async fn open_workflow_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &RunListRequest,
+    target: &WorkflowTarget,
+    states: &WantedStates<OpenWorkflowState>,
+    before: RunsBefore,
+) -> Result<RunPage, ListRunsError> {
+    let (run, class) = open_place(request.after, before)?;
+    let (mut not_stopped, mut paused) = (Vec::new(), Vec::new());
+    for state in states.as_slice() {
+        match state {
+            OpenWorkflowState::Active => not_stopped.push(WorkflowRunState::Active.to_db_code()),
+            OpenWorkflowState::Ending => not_stopped.push(WorkflowRunState::Ending.to_db_code()),
+            OpenWorkflowState::Paused => paused.push(WorkflowRunState::Paused.to_db_code()),
+        }
+    }
+    let (name, version) = name_of_workflow(target);
+    let limit = fetch_rows(request);
+    let bound = OPEN_RUNS_OF_WORKFLOWS
+        .bind()
+        .value(&name)
+        .value(&version)
+        .value(&not_stopped)
+        .value(&paused)
+        .value(&run)
+        .value(&class)
+        .value(&limit)
+        .finish();
+    let rows = fetch(pool, log, &OPEN_RUNS_OF_WORKFLOWS, bound).await?;
+    let (page, more) = split_page(rows.rows, request.size());
+    let next = next_cursor(&page, more, after_id);
+    Ok(finish_page(
+        rows.position,
+        page,
+        next,
+        RunPageScan::Complete,
+    ))
 }
 
 /// Where a page of the task run list starts: in its open runs, and in its ended

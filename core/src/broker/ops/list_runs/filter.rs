@@ -70,6 +70,69 @@ pub enum OpenTaskState {
     Cancelling,
 }
 
+impl OpenTaskState {
+    /// Every open state of a task run.
+    pub const ALL: [Self; 5] = [
+        Self::Waiting,
+        Self::WaitsForWorkflowRun,
+        Self::Claimed,
+        Self::Running,
+        Self::Cancelling,
+    ];
+}
+
+/// An open state of a workflow run that is not quarantined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenWorkflowState {
+    Active,
+    Paused,
+    Ending,
+}
+
+impl OpenWorkflowState {
+    /// Every open state of a workflow run that is not quarantined.
+    pub const ALL: [Self; 3] = [Self::Active, Self::Paused, Self::Ending];
+}
+
+/// The states that a list wants: at least one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WantedStates<T>(Vec<T>);
+
+/// A list was asked for no state at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the set of states is empty: name at least one, or leave the set out for every state")]
+pub struct NoStateWanted;
+
+impl<T> WantedStates<T> {
+    /// The states `states`.
+    ///
+    /// Errors: [`NoStateWanted`] for an empty list.
+    pub fn new(states: Vec<T>) -> Result<Self, NoStateWanted> {
+        match states.is_empty() {
+            true => Err(NoStateWanted),
+            false => Ok(Self(states)),
+        }
+    }
+
+    pub fn as_slice(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl WantedStates<OpenTaskState> {
+    /// Every open state of a task run.
+    pub fn every_open_task_state() -> Self {
+        Self(OpenTaskState::ALL.to_vec())
+    }
+}
+
+impl WantedStates<OpenWorkflowState> {
+    /// Every open state of a workflow run that is not quarantined.
+    pub fn every_open_workflow_state() -> Self {
+        Self(OpenWorkflowState::ALL.to_vec())
+    }
+}
+
 /// The ends of a run that a command can act on again: not completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotCompletedEnd {
@@ -118,6 +181,20 @@ pub enum RunSubject {
 /// The closed filter of `list_runs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunFilter {
+    /// The task runs that did not end, newest first, the runs of steps
+    /// included.
+    OpenTaskRuns {
+        target: TaskTarget,
+        states: WantedStates<OpenTaskState>,
+        before: RunsBefore,
+    },
+    /// The workflow runs that did not end and are not quarantined, newest
+    /// first, child runs included.
+    OpenWorkflowRuns {
+        target: WorkflowTarget,
+        states: WantedStates<OpenWorkflowState>,
+        before: RunsBefore,
+    },
     TaskRuns {
         target: TaskTarget,
         scope: TaskRunScope,
@@ -169,10 +246,11 @@ impl RunFilter {
     /// Errors: [`RunFilterError`].
     pub fn validate(&self) -> Result<(), RunFilterError> {
         match self {
-            Self::TaskRuns { target, .. } | Self::LiveTaskRuns { target, .. } => {
-                validate_task_target(target)
-            }
-            Self::WorkflowRuns { target, .. }
+            Self::OpenTaskRuns { target, .. }
+            | Self::TaskRuns { target, .. }
+            | Self::LiveTaskRuns { target, .. } => validate_task_target(target),
+            Self::OpenWorkflowRuns { target, .. }
+            | Self::WorkflowRuns { target, .. }
             | Self::Quarantined { target, .. }
             | Self::NotCompletedWorkflowRuns { target, .. } => validate_workflow_target(target),
             Self::ChildrenOf { .. } | Self::StepsOf { .. } | Self::RerunsOf { .. } => Ok(()),

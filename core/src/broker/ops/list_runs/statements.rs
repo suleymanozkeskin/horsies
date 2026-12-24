@@ -170,6 +170,69 @@ pub(super) static HELD_TASK_RUNS: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// The open entries of one part of the open task runs. `$predicate` is the
+/// predicate of the partial index that holds the part, and `$states` the
+/// parameter with the wanted stored states of the part. A part with no wanted
+/// state reads no row.
+macro_rules! open_entries {
+    ($predicate:literal, $states:literal) => {
+        concat!(
+            "(SELECT q.task_run_id AS run_id, q.retention_class_id AS class \
+              FROM horsies.horsies_attempt_queue q \
+              WHERE cardinality(",
+            $states,
+            "::smallint[]) > 0 AND ",
+            $predicate,
+            " AND q.state = ANY (",
+            $states,
+            ") AND ($1::text IS NULL OR q.task_name_id = \
+                     (SELECT n.task_name_id FROM horsies.horsies_task_names n WHERE n.name = $1)) \
+                AND (q.task_run_id, q.retention_class_id) < ($5::uuid, $6::smallint) \
+              ORDER BY q.task_run_id DESC, q.retention_class_id DESC \
+              LIMIT $7::bigint)"
+        )
+    };
+}
+
+/// The open task runs, newest first. Each part reads the index of its states:
+/// the waiting entries by run id, the parked ones by
+/// `horsies_attempt_queue_parked`, the held ones by
+/// `horsies_attempt_queue_lease`. `$1` name, `$2` waiting states, `$3` parked
+/// states, `$4` held states (stored codes; empty: not wanted), `$5` and `$6` the
+/// run and the class below which the page starts, `$7` rows. No index holds the
+/// entries of one task, so the list of a rare task reads the entries of the
+/// other tasks too.
+pub(super) static OPEN_TASK_RUNS: TypedStatement = TypedStatement::new(
+    "ops_list_runs_open_task_runs",
+    concat!(
+        position!(),
+        "d AS ( \
+           SELECT NULL::smallint AS phase, u.run_id, u.class, NULL::bigint AS key_xact, \
+                  NULL::integer AS key_seq \
+           FROM (",
+        open_entries!("true", "$2"),
+        " UNION ALL ",
+        open_entries!("q.parked_at IS NOT NULL", "$3"),
+        " UNION ALL ",
+        open_entries!("q.claimed_at IS NOT NULL", "$4"),
+        ") u \
+           ORDER BY u.run_id DESC, u.class DESC \
+           LIMIT $7::bigint \
+         )",
+        task_tail!(),
+        finish!()
+    ),
+    &[
+        ParameterType::Text,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
+
 /// The live task run list: claimed, begun and stop-requested entries among
 /// the next `$5` open entries. `$1` name, `$2` before, `$3` cursor run, `$4`
 /// cursor class, `$5` scan bound, `$6` rows. Besides the page columns, every
@@ -327,6 +390,70 @@ pub(super) static WORKFLOW_RERUNS: TypedStatement = TypedStatement::new(
     ),
     &[
         ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
+
+/// The open runs of one workflow version in one part of the open workflow
+/// runs, as [`open_entries!`] for task runs.
+macro_rules! open_runs_of_version {
+    ($predicate:literal, $states:literal) => {
+        concat!(
+            "(SELECT w.id, w.retention_class_id \
+              FROM horsies.horsies_workflow_runs w \
+              WHERE cardinality(",
+            $states,
+            "::smallint[]) > 0 AND w.workflow_version_id = v.workflow_version_id AND (",
+            $predicate,
+            ") AND w.state = ANY (",
+            $states,
+            ") AND (w.id, w.retention_class_id) < ($5::uuid, $6::smallint) \
+              ORDER BY w.id DESC, w.retention_class_id DESC \
+              LIMIT $7::bigint)"
+        )
+    };
+}
+
+/// The open workflow runs that are not quarantined, newest first. The active
+/// and the ending runs come from the index of the open runs, the paused ones
+/// from the index of the stopped runs. `$1` name, `$2` version, `$3` states that
+/// are not stopped, `$4` paused states (stored codes; empty: not wanted), `$5`
+/// and `$6` the run and the class below which the page starts, `$7` rows. The
+/// index of the open runs holds the stopped runs too, so the list reads the
+/// newer stopped runs of a version beside its active ones.
+pub(super) static OPEN_RUNS_OF_WORKFLOWS: TypedStatement = TypedStatement::new(
+    "ops_list_runs_open_runs_of_workflows",
+    concat!(
+        position!(),
+        "d AS ( \
+           SELECT NULL::smallint AS phase, newest.id AS run_id, \
+                  newest.retention_class_id AS class, NULL::bigint AS key_xact, \
+                  NULL::integer AS key_seq \
+           FROM horsies.horsies_workflow_versions v \
+           JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+           CROSS JOIN LATERAL (",
+        open_runs_of_version!("w.ended_at IS NULL", "$3"),
+        " UNION ALL ",
+        open_runs_of_version!(
+            "w.pause_reason IS NOT NULL OR w.quarantine_reason IS NOT NULL",
+            "$4"
+        ),
+        ") newest \
+           WHERE ($1::text IS NULL OR f.name = $1) \
+             AND ($2::smallint IS NULL OR v.version = $2) \
+           ORDER BY newest.id DESC, newest.retention_class_id DESC \
+           LIMIT $7::bigint \
+         )",
+        workflow_tail!(),
+        finish!()
+    ),
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int8,
