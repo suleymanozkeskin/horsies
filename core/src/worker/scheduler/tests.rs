@@ -621,14 +621,6 @@ async fn a_failing_schedule_fire_is_isolated_in_failures_while_other_due_schedul
 #[tokio::test]
 async fn a_schedule_pattern_with_no_computable_next_fire_is_refused() {
     let fx = TaskSendFixture::new().await;
-    let svc = SchedulerService::new(
-        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
-        StatementLog::Off,
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
-        SchedulerConfig::default(),
-        SchedulerStop::new(),
-    )
-    .expect("service");
     let uncomputable = CodeScheduleDeclaration::test_of_task(
         "sched.never",
         "plain_task",

@@ -26,7 +26,9 @@ use crate::broker::claims::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
-use crate::broker::registries::refresh::{do_registry_duty, RegistryDuty};
+use crate::broker::registries::refresh::{
+    do_registry_duty, RefreshDone, ScheduleSetWrite, WrittenRows,
+};
 use crate::broker::registries::tests::{cap_of, empty_request, simple_version, simple_workflow};
 use crate::broker::registries::{
     register_worker, ExecutionMode, QueueDeclaration, RegisteredIds, WorkflowForm,
@@ -313,11 +315,26 @@ async fn a_registry_that_a_worker_with_no_cluster_cap_writes_again_has_no_cluste
     let no_cap = empty_request("no-cap");
     assert_eq!(no_cap.cluster_settings.cluster_cap, None);
 
-    let written = do_registry_duty(&mut client, fx.ids.worker_id, &no_cap, None)
-        .await
-        .expect("the refresh");
+    let done = do_registry_duty(
+        &mut client,
+        Duration::from_secs(30),
+        fx.ids.worker_id,
+        &no_cap,
+        None,
+    )
+    .await
+    .expect("the refresh");
 
-    assert_eq!(written, RegistryDuty::WholeDeclaration);
+    assert!(
+        matches!(
+            done,
+            RefreshDone::Done {
+                rows: WrittenRows::WholeDeclaration,
+                schedule_set: ScheduleSetWrite::NotOwed,
+            }
+        ),
+        "got {done:?}"
+    );
     assert_eq!(pool_permits(&client, Bounded::Cluster).await, None);
 }
 
