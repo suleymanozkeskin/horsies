@@ -59,8 +59,12 @@ async fn sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write() {
     // A SHARE lock on the schedule state table stops the last write of the next fire: its run is written and not
     // committed. The row lock that the fire takes first is not in conflict with this lock.
     let blocker = ledger::connect(&url).await.expect("the blocker connection");
+    // The holder waits for the next fire for longer than a scenario database lets a transaction stand idle.
     blocker
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_schedule_state IN SHARE MODE")
+        .batch_execute(
+            "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '0'; \
+             LOCK TABLE horsies.horsies_schedule_state IN SHARE MODE",
+        )
         .await
         .expect("the lock");
     wait_until(

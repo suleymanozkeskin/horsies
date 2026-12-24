@@ -378,7 +378,7 @@ def _compute_l44_bounds(
     """Compute named bounds for one L44 subcase (child kill, exit, doc window, wait)."""
     _ = server_keepalive_enabled
     self_stop_s = env.timing.self_stop_after_s
-    death_span_s = env.timing.death_span_s
+    lost_attempt_end_span_s = env.timing.lost_attempt_end_span_s
     tick_s = env.timing.recovery_tick_s
     liveness_path_reachable = env.timing.liveness_fail_closed_isolated
 
@@ -387,14 +387,14 @@ def _compute_l44_bounds(
         WORKER_EXIT_MARGIN_DEFAULT_S if liveness_path_reachable else WORKER_EXIT_MARGIN_FAST_S
     )
 
-    # Redesigned peer death window: declaration waits for an unchanged beat_count
-    # across death_span, and the death watch wakes every recovery tick:
-    # [death_span - beat_interval, death_span + 2 * tick].
+    # The declaration waits for an unchanged beat_count across death_span, the running
+    # attempts end settle_span later, and the death watch wakes every recovery tick:
+    # [death_span + settle_span - beat_interval, death_span + settle_span + 2 * tick].
     doc_recovery_lower_bound_s = max(
         1.0,
-        death_span_s - env.timing.runner_heartbeat_s,
+        lost_attempt_end_span_s - env.timing.runner_heartbeat_s,
     )
-    doc_recovery_upper_bound_s = death_span_s + 2.0 * tick_s
+    doc_recovery_upper_bound_s = lost_attempt_end_span_s + 2.0 * tick_s
 
     recovery_wait_s = max(
         RECOVERY_WAIT_MIN_S,

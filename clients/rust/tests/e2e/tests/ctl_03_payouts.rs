@@ -183,7 +183,8 @@ async fn ctl_03_the_deadline_of_a_delayed_start_counts_from_its_due_time() {
         .state(&run)
         .await
         .unwrap_or_else(|reason| panic!("the delayed run: {reason}"));
-    assert_eq!(facts.due_at, facts.started_at + START_DELAY, "{facts:?}");
+    // A run starts at the start of its transaction, and its delay counts from the time of the call, a moment later.
+    assert!(facts.due_at >= facts.started_at + START_DELAY, "{facts:?}");
     let deadline = facts.due_at + DEADLINE_OF_THE_DELAYED_RUN;
     // guarantee: R52p
     assert_eq!(

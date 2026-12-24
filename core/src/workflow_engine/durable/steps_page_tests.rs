@@ -30,9 +30,26 @@ const PAGE_STEPS: usize = 10;
 /// its outcome pass each node on their way up.
 const PLAN_ROWS_FOR_ONE_STEP: f64 = 10.0;
 
+/// Turns autovacuum off for the leaves of the steps and of their outcomes. Its
+/// `ANALYZE` in the middle of a test would change the plan: a scan of a whole leaf is
+/// cheaper once the planner knows how few pages the leaf has.
+const KEEP_THE_LEAVES_UNANALYZED: &str = "DO $$ DECLARE leaf regclass; BEGIN \
+     FOR leaf IN SELECT t.relid \
+         FROM unnest(ARRAY['horsies.horsies_workflow_run_steps', \
+                           'horsies.horsies_workflow_run_step_outcomes']) AS root(name), \
+              pg_partition_tree(root.name::regclass) t \
+         WHERE t.isleaf \
+     LOOP EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', leaf); \
+     END LOOP; END $$";
+
 /// A run that recorded [`LONG_RUN_STEPS`] values. No `ANALYZE` has seen its leaves.
 async fn long_run(fx: &DurableFixture) -> Uuid {
     let run = fx.start_parent(b"{}").await;
+    fx.db
+        .client()
+        .batch_execute(KEEP_THE_LEAVES_UNANALYZED)
+        .await
+        .expect("keep the leaves unanalyzed");
     let options = DurableRunOptions::for_test_url(fx.db.url());
     let outcome = turn(fx, &options, |ctx| {
         Box::pin(async move {
