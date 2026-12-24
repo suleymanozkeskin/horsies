@@ -4,7 +4,7 @@
 use uuid::Uuid;
 
 use super::super::{
-    ChildRuns, RunFilter, RunListCursor, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
+    ChildRuns, RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
 };
 use super::{
     claimed_waiting_and_cancelled, four_runs, ids, ids_page_by_page, page_of, send_plain, tick,
@@ -75,6 +75,9 @@ async fn the_ended_task_runs_are_the_runs_of_the_wanted_ends() {
         let of_end = ended_tasks(only(end), RunsBefore::NoBound);
         assert_eq!(ids(&page_of(pool, of_end, 10).await), expected, "{end:?}");
     }
+    let source = RunSubject::TaskRun(cancelled);
+    let reruns = page_of(pool, RunFilter::RerunsOf { source }, 10).await;
+    assert!(reruns.items.is_empty());
     let older = ended_tasks(Wanted::every_end(), RunsBefore::Before(completed_at));
     assert_eq!(ids(&page_of(pool, older, 10).await), [cancelled]);
 }

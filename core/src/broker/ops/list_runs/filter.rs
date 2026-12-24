@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
-use crate::catalog::{QuarantineReason, RunEndKind, WorkflowRunStateCode};
+use crate::catalog::{QuarantineReason, RunEndKind};
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::core::history::reads::pages::{validate_page_size, PageRequestError};
 use crate::workflow_engine::quarantine::list::QuarantinedRunCursor;
@@ -53,10 +53,9 @@ pub enum WorkflowTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunsBefore {
     NoBound,
-    /// Only runs whose ordered time is before this time. The ordered time of
-    /// a list is the id time of the run (open task runs, workflow runs, live
-    /// task runs, reruns), the end time (not-completed lists), or the
-    /// quarantine time (quarantined runs).
+    /// Only runs whose time in the list is before this time: the id time of an
+    /// open run, the end time of an ended run, the quarantine time of a
+    /// quarantined run.
     Before(DateTime<Utc>),
 }
 
@@ -94,7 +93,7 @@ impl OpenWorkflowState {
     pub const ALL: [Self; 3] = [Self::Active, Self::Paused, Self::Ending];
 }
 
-/// The states or the ends that a list wants: at least one.
+/// The states, the ends or the reasons that a list wants: at least one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted<T>(Vec<T>);
 
@@ -126,6 +125,13 @@ impl Wanted<OpenTaskState> {
     }
 }
 
+impl Wanted<QuarantineReason> {
+    /// Every reason of a quarantine.
+    pub fn every_reason() -> Self {
+        Self(QuarantineReason::ALL.to_vec())
+    }
+}
+
 impl Wanted<RunEndKind> {
     /// Every end of a run.
     pub fn every_end() -> Self {
@@ -145,44 +151,6 @@ impl Wanted<OpenWorkflowState> {
     pub fn every_open_workflow_state() -> Self {
         Self(OpenWorkflowState::ALL.to_vec())
     }
-}
-
-/// The ends of a run that a command can act on again: not completed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotCompletedEnd {
-    Failed,
-    Cancelled,
-    DeadlinePassed,
-}
-
-impl NotCompletedEnd {
-    /// The stored outcome codes of `end`, or of all three ends when none.
-    pub fn outcome_codes(end: Option<Self>) -> Vec<i16> {
-        match end {
-            None => vec![2, 3, 4],
-            Some(Self::Failed) => vec![2],
-            Some(Self::Cancelled) => vec![3],
-            Some(Self::DeadlinePassed) => vec![4],
-        }
-    }
-}
-
-/// What the task run list reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskRunScope {
-    /// Open task runs, then ended not-completed task runs.
-    OpenAndNotCompleted,
-    OpenInState(OpenTaskState),
-    /// Ended task runs that are not completed and not steps.
-    NotCompleted(Option<NotCompletedEnd>),
-}
-
-/// What the workflow run list reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkflowRunScope {
-    EveryRun,
-    InState(WorkflowRunStateCode),
-    EndedAs(RunEndKind),
 }
 
 /// A task run or a workflow run, by id.
@@ -223,32 +191,11 @@ pub enum RunFilter {
         children: ChildRuns,
         before: RunsBefore,
     },
-    TaskRuns {
-        target: TaskTarget,
-        scope: TaskRunScope,
-        before: RunsBefore,
-    },
-    WorkflowRuns {
+    /// The quarantined workflow runs, also the paused and the ending ones,
+    /// child runs included.
+    QuarantinedWorkflowRuns {
         target: WorkflowTarget,
-        scope: WorkflowRunScope,
-        before: RunsBefore,
-    },
-    /// Quarantined workflow runs of every version. An empty `reasons` reads
-    /// every reason.
-    Quarantined {
-        target: WorkflowTarget,
-        reasons: Vec<QuarantineReason>,
-        before: RunsBefore,
-    },
-    /// Ended not-completed workflow runs (roots and end hook runs).
-    NotCompletedWorkflowRuns {
-        target: WorkflowTarget,
-        end: Option<NotCompletedEnd>,
-        before: RunsBefore,
-    },
-    /// Claimed and running task runs, from a bounded scan of the open entries.
-    LiveTaskRuns {
-        target: TaskTarget,
+        reasons: Wanted<QuarantineReason>,
         before: RunsBefore,
     },
     /// The child workflow runs of a workflow run, in step order.
@@ -274,15 +221,12 @@ impl RunFilter {
     /// Errors: [`RunFilterError`].
     pub fn validate(&self) -> Result<(), RunFilterError> {
         match self {
-            Self::OpenTaskRuns { target, .. }
-            | Self::EndedTaskRuns { target, .. }
-            | Self::TaskRuns { target, .. }
-            | Self::LiveTaskRuns { target, .. } => validate_task_target(target),
+            Self::OpenTaskRuns { target, .. } | Self::EndedTaskRuns { target, .. } => {
+                validate_task_target(target)
+            }
             Self::OpenWorkflowRuns { target, .. }
             | Self::EndedWorkflowRuns { target, .. }
-            | Self::WorkflowRuns { target, .. }
-            | Self::Quarantined { target, .. }
-            | Self::NotCompletedWorkflowRuns { target, .. } => validate_workflow_target(target),
+            | Self::QuarantinedWorkflowRuns { target, .. } => validate_workflow_target(target),
             Self::ChildrenOf { .. } | Self::StepsOf { .. } | Self::RerunsOf { .. } => Ok(()),
         }
     }
@@ -323,10 +267,7 @@ fn validate_workflow_target(target: &WorkflowTarget) -> Result<(), RunFilterErro
 pub enum RunListCursor {
     /// After a run of an id-ordered list.
     RunId { run_id: Uuid, class: i16 },
-    /// After an open task run (phase 1) of the task run list.
-    OpenTask { run_id: Uuid, class: i16 },
-    /// After an ended task run of the task run list, or a run of a
-    /// not-completed list: by end position.
+    /// After a run of a list of ended runs: by end position.
     EndedRun {
         end_position: i64,
         run_id: Uuid,
@@ -342,7 +283,6 @@ pub enum RunListCursor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CursorTag {
     Id = 20,
-    OpenTask = 21,
     End = 22,
     Step = 23,
 }
@@ -355,9 +295,6 @@ impl RunListCursor {
         let mut payload = vec![RUN_LIST_CURSOR_VERSION];
         match self {
             Self::RunId { run_id, class } => push_id(&mut payload, CursorTag::Id, run_id, class),
-            Self::OpenTask { run_id, class } => {
-                push_id(&mut payload, CursorTag::OpenTask, run_id, class);
-            }
             Self::EndedRun {
                 end_position,
                 run_id,
@@ -403,10 +340,6 @@ impl RunListCursor {
         }
         let cursor = match reader.read_u8()? {
             tag if tag == CursorTag::Id as u8 => Self::RunId {
-                run_id: reader.read_uuid()?,
-                class: reader.read_i16()?,
-            },
-            tag if tag == CursorTag::OpenTask as u8 => Self::OpenTask {
                 run_id: reader.read_uuid()?,
                 class: reader.read_i16()?,
             },

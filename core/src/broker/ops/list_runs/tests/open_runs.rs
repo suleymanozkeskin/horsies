@@ -3,7 +3,7 @@
 
 use uuid::Uuid;
 
-use super::super::statements::{OPEN_RUNS_OF_WORKFLOWS, OPEN_TASK_RUNS};
+use super::super::statements::{OPEN_TASK_RUNS, OPEN_WORKFLOW_RUNS};
 use super::super::{
     NothingWanted, OpenTaskState, OpenWorkflowState, RunFilter, RunState, RunsBefore, TaskTarget,
     Wanted, WorkflowTarget,
@@ -168,6 +168,20 @@ async fn a_list_of_few_open_task_runs_does_not_read_the_waiting_entries() {
     let every = format!("NULL, '{{1,6,7}}', '{{4}}', '{{2,3,5}}', {TOP}, 11");
     let left_out = rows_left_out(&client, &OPEN_TASK_RUNS, &every).await;
     assert!(left_out <= FEW, "every state: {left_out}");
+
+    let near_the_end: Uuid = client
+        .query_one(
+            "SELECT task_run_id FROM horsies.horsies_attempt_queue ORDER BY task_run_id \
+             OFFSET 2 LIMIT 1",
+            &[],
+        )
+        .await
+        .expect("an open run near the end of the list")
+        .get(0);
+    let last_page =
+        format!("NULL, '{{1,6,7}}', '{{4}}', '{{2,3,5}}', '{near_the_end}', 32767::int2, 11");
+    let left_out = rows_left_out(&client, &OPEN_TASK_RUNS, &last_page).await;
+    assert!(left_out <= FEW, "the last page: {left_out}");
 }
 
 /// The open workflow runs are found beside many ended ones, in each state and
@@ -177,7 +191,7 @@ async fn a_set_of_open_workflow_states_does_not_read_the_ended_runs() {
     let (h, client) = few_open_runs_below_many_ended_ones().await;
     for (not_stopped, paused) in [("{1}", "{}"), ("{}", "{2}"), ("{1,4}", "{2}")] {
         let values = format!("NULL, NULL, '{not_stopped}', '{paused}', {TOP}, 11");
-        let left_out = rows_left_out(&client, &OPEN_RUNS_OF_WORKFLOWS, &values).await;
+        let left_out = rows_left_out(&client, &OPEN_WORKFLOW_RUNS, &values).await;
         assert!(
             left_out <= FEW,
             "not stopped {not_stopped}, paused {paused}: {left_out} rows read in vain"

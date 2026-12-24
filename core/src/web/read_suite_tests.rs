@@ -338,12 +338,12 @@ async fn every_run_list_answers_a_page_with_the_feed_position() {
     let handler = handler_on(fx.pool.url());
     let id = fx.mint_id_at_db_now().await;
     let lists = [
-        "list=TASK_RUNS".to_owned(),
-        "list=TASK_RUNS&scope=NOT_COMPLETED&end=FAILED".to_owned(),
-        "list=WORKFLOW_RUNS&state=ACTIVE".to_owned(),
-        "list=QUARANTINED".to_owned(),
-        "list=NOT_COMPLETED_WORKFLOW_RUNS".to_owned(),
-        "list=LIVE_TASK_RUNS".to_owned(),
+        "list=OPEN_TASK_RUNS".to_owned(),
+        "list=OPEN_TASK_RUNS&state=CLAIMED,RUNNING".to_owned(),
+        "list=ENDED_TASK_RUNS&end=FAILED".to_owned(),
+        "list=OPEN_WORKFLOW_RUNS&state=ACTIVE".to_owned(),
+        "list=ENDED_WORKFLOW_RUNS&children=LEFT_OUT".to_owned(),
+        "list=QUARANTINED_WORKFLOW_RUNS".to_owned(),
         format!("list=CHILDREN_OF&of={id}"),
         format!("list=STEPS_OF&of={id}"),
         format!("list=RERUNS_OF&of={id}&of_kind=TASK_RUN"),
@@ -363,7 +363,11 @@ async fn the_task_run_list_shows_a_sent_run_by_its_name_and_state() {
     let handler = handler_on(fx.pool.url());
     let id = send_plain_task(&fx).await;
 
-    let (status, body) = get(&handler, "/api/runs?list=TASK_RUNS&task_name=plain_task").await;
+    let (status, body) = get(
+        &handler,
+        "/api/runs?list=OPEN_TASK_RUNS&task_name=plain_task",
+    )
+    .await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
     let run = &body["entries"][0];
@@ -384,9 +388,9 @@ async fn a_run_list_refuses_a_parameter_of_another_list_and_a_cursor_of_another_
     let handler = handler_on(fx.pool.url());
     let _id = send_plain_task(&fx).await;
 
-    let (foreign, foreign_body) = get(&handler, "/api/runs?list=LIVE_TASK_RUNS&state=ACTIVE").await;
+    let (foreign, foreign_body) = get(&handler, "/api/runs?list=OPEN_TASK_RUNS&end=FAILED").await;
     let (no_list, _) = get(&handler, "/api/runs").await;
-    let (bad_cursor, _) = get(&handler, "/api/runs?list=TASK_RUNS&after=nonsense").await;
+    let (bad_cursor, _) = get(&handler, "/api/runs?list=OPEN_TASK_RUNS&after=nonsense").await;
 
     assert_eq!(foreign, StatusCode::BAD_REQUEST, "{foreign_body}");
     assert_eq!(foreign_body["code"], "INVALID_INPUT");

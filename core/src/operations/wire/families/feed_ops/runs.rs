@@ -18,9 +18,8 @@ use super::kit::{
     tagged_request, StoredVersion,
 };
 use crate::broker::ops::list_runs::{
-    ChildRuns, NotCompletedEnd, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor,
-    RunListRequest, RunPageScan, RunSubject, RunsBefore, TaskRunScope, TaskTarget, Wanted,
-    WorkflowRunScope, WorkflowTarget,
+    ChildRuns, OpenTaskState, OpenWorkflowState, RunFilter, RunListCursor, RunListRequest,
+    RunPageScan, RunSubject, RunsBefore, TaskTarget, Wanted, WorkflowTarget,
 };
 use crate::catalog::{
     InvalidCallCode, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
@@ -66,10 +65,6 @@ catalog_choice!(
     TaskStateWire(TaskRunStateCode)
 );
 catalog_choice!(
-    /// A workflow run state on the wire.
-    WorkflowStateWire(WorkflowRunStateCode)
-);
-catalog_choice!(
     /// A quarantine reason on the wire.
     QuarantineReasonWire(QuarantineReason)
 );
@@ -95,7 +90,7 @@ closed_choice!(
     }
 );
 
-/// The states or the ends that a list wants, on the wire: at least one, and not
+/// The states, the ends or the reasons that a list wants, on the wire: at least one, and not
 /// more than there are. An empty list is refused with `COUNT_OUT_OF_RANGE`.
 macro_rules! wanted_wire {
     ($state:ty, $wire:ident) => {
@@ -127,21 +122,13 @@ macro_rules! wanted_wire {
 wanted_wire!(OpenTaskState, OpenTaskStateWire);
 wanted_wire!(OpenWorkflowState, OpenWorkflowStateWire);
 wanted_wire!(RunEndKind, EndWire);
+wanted_wire!(QuarantineReason, QuarantineReasonWire);
 
 closed_choice!(
     /// Whether a list of ended workflow runs holds the child runs too.
     ChildRunsWire(ChildRuns) {
         ChildRuns::Included => "INCLUDED",
         ChildRuns::LeftOut => "LEFT_OUT",
-    }
-);
-
-closed_choice!(
-    /// An end that is not completed, as v9 `RunEndKind` names it.
-    NotCompletedEndWire(NotCompletedEnd) {
-        NotCompletedEnd::Failed => "FAILED",
-        NotCompletedEnd::Cancelled => "CANCELLED",
-        NotCompletedEnd::DeadlinePassed => "DEADLINE_PASSED",
     }
 );
 
@@ -177,94 +164,54 @@ request_union!(WorkflowTarget, CallField::Filter, {
     },
 });
 
-request_union!(TaskRunScope, CallField::Filter, {
-    "open_and_not_completed" {} => TaskRunScope::OpenAndNotCompleted,
-    "open_in_state" { state: OpenTaskStateWire } => TaskRunScope::OpenInState(state.0),
-    "not_completed" { end: Option<NotCompletedEndWire> } => {
-        TaskRunScope::NotCompleted(end.map(|end| end.0))
-    },
-});
-
-request_union!(WorkflowRunScope, CallField::Filter, {
-    "every_run" {} => WorkflowRunScope::EveryRun,
-    "in_state" { state: WorkflowStateWire } => WorkflowRunScope::InState(state.0),
-    "ended_as" { end: EndWire } => WorkflowRunScope::EndedAs(end.0),
-});
-
-/// The most quarantine reasons that a filter names: each reason once.
-const QUARANTINE_REASONS_MAXIMUM: usize = QuarantineReason::ALL.len();
-
 request_union!(RunFilter, CallField::Filter, {
     "open_task_runs" {
         target: TaskTarget,
-        states: Option<Wanted<OpenTaskState>>,
+        states: Wanted<OpenTaskState>,
         before: Option<DateTime<Utc>>,
     } => RunFilter::OpenTaskRuns {
         target,
-        states: states.unwrap_or_else(Wanted::every_open_task_state),
+        states,
         before: before_of(before),
     },
     "ended_task_runs" {
         target: TaskTarget,
-        ends: Option<Wanted<RunEndKind>>,
+        ends: Wanted<RunEndKind>,
         before: Option<DateTime<Utc>>,
     } => RunFilter::EndedTaskRuns {
         target,
-        ends: ends.unwrap_or_else(Wanted::every_end),
+        ends,
         before: before_of(before),
     },
     "ended_workflow_runs" {
         target: WorkflowTarget,
-        ends: Option<Wanted<RunEndKind>>,
+        ends: Wanted<RunEndKind>,
         children: ChildRunsWire,
         before: Option<DateTime<Utc>>,
     } => RunFilter::EndedWorkflowRuns {
         target,
-        ends: ends.unwrap_or_else(Wanted::every_end),
+        ends,
         children: children.0,
         before: before_of(before),
     },
     "open_workflow_runs" {
         target: WorkflowTarget,
-        states: Option<Wanted<OpenWorkflowState>>,
+        states: Wanted<OpenWorkflowState>,
         before: Option<DateTime<Utc>>,
     } => RunFilter::OpenWorkflowRuns {
         target,
-        states: states.unwrap_or_else(Wanted::every_open_workflow_state),
+        states,
         before: before_of(before),
     },
-    "task_runs" {
-        target: TaskTarget,
-        scope: TaskRunScope,
-        before: Option<DateTime<Utc>>,
-    } => RunFilter::TaskRuns { target, scope, before: before_of(before) },
-    "workflow_runs" {
+    "quarantined_workflow_runs" {
         target: WorkflowTarget,
-        scope: WorkflowRunScope,
+        reasons: Wanted<QuarantineReason>,
         before: Option<DateTime<Utc>>,
-    } => RunFilter::WorkflowRuns { target, scope, before: before_of(before) },
-    "quarantined" {
-        target: WorkflowTarget,
-        reasons: Items<QuarantineReasonWire, QUARANTINE_REASONS_MAXIMUM>,
-        before: Option<DateTime<Utc>>,
-    } => RunFilter::Quarantined {
+    } => RunFilter::QuarantinedWorkflowRuns {
         target,
-        reasons: reasons.0.into_iter().map(|reason| reason.0).collect(),
+        reasons,
         before: before_of(before),
     },
-    "not_completed_workflow_runs" {
-        target: WorkflowTarget,
-        end: Option<NotCompletedEndWire>,
-        before: Option<DateTime<Utc>>,
-    } => RunFilter::NotCompletedWorkflowRuns {
-        target,
-        end: end.map(|end| end.0),
-        before: before_of(before),
-    },
-    "live_task_runs" {
-        target: TaskTarget,
-        before: Option<DateTime<Utc>>,
-    } => RunFilter::LiveTaskRuns { target, before: before_of(before) },
     "children_of" { parent: WorkflowRunId } => RunFilter::ChildrenOf { parent: parent.uuid() },
     "steps_of" { run: WorkflowRunId } => RunFilter::StepsOf { run: run.uuid() },
     "reruns_of" { source: RunId } => RunFilter::RerunsOf { source: subject_of(source) },
@@ -320,41 +267,6 @@ impl WriteWire for WorkflowTarget {
     }
 }
 
-impl WriteWire for TaskRunScope {
-    fn write(&self, out: &mut WireOut) -> Value {
-        match self {
-            TaskRunScope::OpenAndNotCompleted => {
-                tagged_request("open_and_not_completed", Vec::new())
-            }
-            TaskRunScope::OpenInState(state) => tagged_request(
-                "open_in_state",
-                vec![("state", OpenTaskStateWire(*state).write(out))],
-            ),
-            TaskRunScope::NotCompleted(end) => tagged_request(
-                "not_completed",
-                end.map(|end| ("end", NotCompletedEndWire(end).write(out)))
-                    .into_iter()
-                    .collect(),
-            ),
-        }
-    }
-}
-
-impl WriteWire for WorkflowRunScope {
-    fn write(&self, out: &mut WireOut) -> Value {
-        match self {
-            WorkflowRunScope::EveryRun => tagged_request("every_run", Vec::new()),
-            WorkflowRunScope::InState(state) => tagged_request(
-                "in_state",
-                vec![("state", WorkflowStateWire(*state).write(out))],
-            ),
-            WorkflowRunScope::EndedAs(end) => {
-                tagged_request("ended_as", vec![("end", EndWire(*end).write(out))])
-            }
-        }
-    }
-}
-
 impl WriteWire for RunFilter {
     fn write(&self, out: &mut WireOut) -> Value {
         match self {
@@ -395,56 +307,19 @@ impl WriteWire for RunFilter {
                 let members = vec![("target", target.write(out)), ("states", states.write(out))];
                 tagged_request("open_workflow_runs", with_before(members, before, out))
             }
-            RunFilter::TaskRuns {
-                target,
-                scope,
-                before,
-            } => {
-                let members = vec![("target", target.write(out)), ("scope", scope.write(out))];
-                tagged_request("task_runs", with_before(members, before, out))
-            }
-            RunFilter::WorkflowRuns {
-                target,
-                scope,
-                before,
-            } => {
-                let members = vec![("target", target.write(out)), ("scope", scope.write(out))];
-                tagged_request("workflow_runs", with_before(members, before, out))
-            }
-            RunFilter::Quarantined {
+            RunFilter::QuarantinedWorkflowRuns {
                 target,
                 reasons,
                 before,
             } => {
-                let reasons = Items::<QuarantineReasonWire, QUARANTINE_REASONS_MAXIMUM>(
-                    reasons
-                        .iter()
-                        .map(|reason| QuarantineReasonWire(*reason))
-                        .collect(),
-                );
                 let members = vec![
                     ("target", target.write(out)),
                     ("reasons", reasons.write(out)),
                 ];
-                tagged_request("quarantined", with_before(members, before, out))
-            }
-            RunFilter::NotCompletedWorkflowRuns {
-                target,
-                end,
-                before,
-            } => {
-                let mut members = vec![("target", target.write(out))];
-                if let Some(end) = end {
-                    members.push(("end", NotCompletedEndWire(*end).write(out)));
-                }
                 tagged_request(
-                    "not_completed_workflow_runs",
+                    "quarantined_workflow_runs",
                     with_before(members, before, out),
                 )
-            }
-            RunFilter::LiveTaskRuns { target, before } => {
-                let members = vec![("target", target.write(out))];
-                tagged_request("live_task_runs", with_before(members, before, out))
             }
             RunFilter::ChildrenOf { parent } => tagged_request(
                 "children_of",
