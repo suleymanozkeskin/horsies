@@ -2712,8 +2712,7 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
                 ), f'{path.name} must never query rows of {token!r}'
                 continue
             if token == 'horsies_idempotency_keys' and path.name == 'db.py':
-                # Allowed only in TRUNCATE and ONLINE_DDL_LOCK_TARGET_TABLE (LOCK TABLE ...
-                # IN ACCESS SHARE MODE via pg_locks to_regclass for L22); zero row reads/writes.
+                # Allowed only in the TRUNCATE list; zero row reads/writes.
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
                 assert token not in non_truncate, f'{path.name} must not query {token!r}'
                 assert not re.search(
@@ -2721,9 +2720,9 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
                     text,
                     re.IGNORECASE,
                 ), f'{path.name} must never query rows of {token!r}'
-                assert text.count(token) == 2, (
-                    f'{path.name} may reference {token!r} only in ONLINE_DDL_LOCK_TARGET_TABLE '
-                    f'and truncate_all (found {text.count(token)} occurrences)'
+                assert text.count(token) == 1, (
+                    f'{path.name} may reference {token!r} only in '
+                    f'truncate_all (found {text.count(token)} occurrences)'
                 )
                 continue
             assert token not in text, f'{path.relative_to(REPO_ROOT)} must not use {token!r}'
@@ -2737,7 +2736,7 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
         )
 
 
-def test_l37_verdict_and_client_mode_marker_helpers() -> None:
+def test_l37_client_mode_marker_helpers() -> None:
     import re
     import struct
 
@@ -2745,22 +2744,11 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
     from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
     from faults.tier1.harness.docker_ctl import _demux_docker_streams
     from faults.tier1.harness.invariants import evaluate_client_inv2_details
-    from faults.tier1.harness.report import DOC_LIMIT_REF_RE
     from faults.tier1.harness.verdicts import (
-        L2_DOC_LIMIT_REF,
-        L5_DOC_LIMIT_REF,
         RUST_SEAT_THREAD_NAME,
-        L2Observation,
-        L3Observation,
-        L3StartReplyObservation,
-        L5Observation,
-        L5SubcaseObservation,
         L37Client,
-        L37ClientSuiteObservation,
-        L37Observation,
         TaskExecutionKind,
         client_execution_mode_matches_marker,
-        decide_l37_verdict,
     )
 
     # Docker stream demux separates stdout (1) and stderr (2) cleanly.
@@ -2949,128 +2937,6 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
         },
     )
     assert len(inv2_bad) == 5
-
-    # L37 verdict aggregation across clients and L2/L3/L3-start/L5.
-    assert decide_l37_verdict(L37Observation(suites=())).verdict is Verdict.NOT_EXERCISED
-
-    l2_amber = L2Observation(
-        once_hit_before_commit=True,
-        retry_hit_before_commit=True,
-        once_kill_exit_code=137,
-        retry_kill_exit_code=137,
-        once_status='FAILED',
-        once_error_code='ATTEMPT_LOST_WITH_WORKER',
-        retry_status='COMPLETED',
-        retry_attempts=(1, 2),
-        retry_fenced_commits=1,
-    )
-    l3_green = L3Observation(
-        total_tasks=20,
-        completed_tasks=20,
-        worker_running=True,
-        reset_toxic_proven=True,
-        orphaned_claimed_count=4,
-        multi_claim_reclaim_count=4,
-        min_reclaim_delay_s=4.2,
-        reclaim_floor_s=3.5,
-        unstarted_crashed_count=0,
-        dropped_backend_count=2,
-    )
-    l3_red = replace(l3_green, completed_tasks=18, unstarted_crashed_count=2)
-    l3_not_ex = replace(l3_green, orphaned_claimed_count=0, multi_claim_reclaim_count=0)
-    l3_start_green = L3StartReplyObservation(
-        total_tasks=20,
-        completed_tasks=20,
-        worker_running=True,
-        reset_toxic_proven=True,
-        dropped_backend_count=2,
-        metrics_scraped=True,
-        unstarted_released_from_running_delta=2,
-        unstarted_released_from_claimed_delta=0,
-        multi_claim_completed_count=2,
-        extra_claims_on_completed_tasks=2,
-        single_attempt_completed_count=20,
-        unstarted_crashed_count=0,
-        double_body_run_count=0,
-    )
-    l3_start_red = replace(
-        l3_start_green,
-        completed_tasks=18,
-        unstarted_released_from_running_delta=0,
-        unstarted_crashed_count=2,
-    )
-    l5_sub_amber = L5SubcaseObservation(
-        case_id='isolated_retryable',
-        execution_mode=TaskExecutionKind.ISOLATED,
-        retryable=True,
-        mode_proven=True,
-        child_running_while_stopped=True,
-        attempt2_entry_seen=True,
-        attempt2_distinct_host=True,
-        attempt2_token_strictly_greater=True,
-        status='COMPLETED',
-        error_code=None,
-        post_sigcont_status='COMPLETED',
-        post_sigcont_attempts=(1, 2),
-        attempts=(1, 2),
-        committed_attempts=(2,),
-        refused_attempts=(1,),
-        unfenced_attempts=(2, 1),
-        attempt1_finished_while_parent_stopped=True,
-        attempt1_resumed_while_parent_stopped=True,
-    )
-    l5_amber = L5Observation(
-        parent_stopped_proven=True,
-        post_sigcont_worker_running=False,
-        post_sigcont_worker_exit_code=5,
-        subcases=(l5_sub_amber,),
-    )
-
-    rust_ok = L37ClientSuiteObservation(
-        client=L37Client.RUST,
-        l2=l2_amber,
-        l3=l3_green,
-        l3_start=l3_start_green,
-        l5=l5_amber,
-    )
-    ts_ok = L37ClientSuiteObservation(
-        client=L37Client.TYPESCRIPT,
-        l2=l2_amber,
-        l3=l3_green,
-        l3_start=l3_start_green,
-        l5=l5_amber,
-    )
-
-    # All AMBER + GREEN -> AMBER preserving BOTH L2 and L5 doc_limit_refs.
-    dec_amber = decide_l37_verdict(L37Observation(suites=(rust_ok, ts_ok)))
-    assert dec_amber.verdict is Verdict.AMBER
-    assert dec_amber.fault_proof is not None and 'rust_l2=AMBER' in dec_amber.fault_proof
-    assert dec_amber.doc_limit_ref is not None and DOC_LIMIT_REF_RE.fullmatch(dec_amber.doc_limit_ref)
-    assert dec_amber.all_doc_limit_refs == (L2_DOC_LIMIT_REF, L5_DOC_LIMIT_REF)
-
-    # Any RED overrides AMBER/GREEN and also overrides INCONCLUSIVE (RED wins).
-    ts_red = replace(ts_ok, l3=l3_red)
-    dec_red = decide_l37_verdict(L37Observation(suites=(rust_ok, ts_red)))
-    assert dec_red.verdict is Verdict.RED
-    assert dec_red.fault_proof is not None and 'typescript_l3_claim=RED' in dec_red.fault_proof
-
-    ts_start_red = replace(ts_ok, l3_start=l3_start_red)
-    assert decide_l37_verdict(L37Observation(suites=(rust_ok, ts_start_red))).verdict is Verdict.RED
-
-    rust_inc = replace(rust_ok, l2=replace(l2_amber, once_hit_before_commit=False))
-    assert decide_l37_verdict(L37Observation(suites=(rust_inc, ts_red))).verdict is Verdict.RED
-
-    # SETUP_FAILED beats INCONCLUSIVE and AMBER, loses to RED.
-    rust_setup = replace(rust_ok, setup_failed=True)
-    assert decide_l37_verdict(L37Observation(suites=(rust_setup, ts_ok))).verdict is Verdict.SETUP_FAILED
-    assert decide_l37_verdict(L37Observation(suites=(rust_setup, ts_red))).verdict is Verdict.RED
-
-    # INCONCLUSIVE without RED or SETUP_FAILED -> INCONCLUSIVE.
-    assert decide_l37_verdict(L37Observation(suites=(rust_inc, ts_ok))).verdict is Verdict.INCONCLUSIVE
-
-    # Sub-verdict NOT_EXERCISED without RED/SETUP_FAILED/INCONCLUSIVE -> NOT_EXERCISED.
-    rust_not_ex = replace(rust_ok, l3=l3_not_ex)
-    assert decide_l37_verdict(L37Observation(suites=(rust_not_ex, ts_ok))).verdict is Verdict.NOT_EXERCISED
 
     # Fast-profile and shared-timeout parity across Python, Rust, and TypeScript clients.
     rust_src = (REPO_ROOT / 'faults' / 'tier1' / 'clients' / 'rust' / 'src' / 'lib.rs').read_text(
@@ -5417,14 +5283,13 @@ def test_count_live_tasks_passes_task_status_enums() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# L22 & L23: Below-tolerance lock/pause and online migration DDL behind reader
+# L22: Below-tolerance lock/pause
 # --------------------------------------------------------------------------- #
 
 
-def test_analyze_cancelled_beat_waiters_and_ddl_episode_helpers() -> None:
+def test_analyze_cancelled_beat_waiters() -> None:
     from faults.tier1.harness.verdicts import (
         CancelledBeatWaiter,
-        DdlWaitEpisode,
         analyze_cancelled_beat_waiters,
     )
 
@@ -5447,27 +5312,6 @@ def test_analyze_cancelled_beat_waiters_and_ddl_episode_helpers() -> None:
     assert stats.max_lifetime_s == 1.12
     assert stats.min_cancel_to_reply_s == 0.045
     assert stats.max_cancel_to_reply_s == 0.12
-
-    ep_with_q = DdlWaitEpisode(
-        pid=201,
-        xact_start_epoch=1000.0,
-        query_start_epoch=1000.01,
-        first_seen_epoch=1000.04,
-        last_seen_epoch=1008.00,
-        gone_epoch=1008.05,
-    )
-    assert ep_with_q.duration_s == 8.04
-    assert ep_with_q.observed_span_s == 7.96
-
-    ep_fallback = DdlWaitEpisode(
-        pid=202,
-        xact_start_epoch=1000.0,
-        query_start_epoch=None,
-        first_seen_epoch=1000.05,
-        last_seen_epoch=1008.00,
-        gone_epoch=1008.06,
-    )
-    assert ep_fallback.duration_s == 8.01
 
 
 def test_l22_align_before_next_beat_if_needed_helper(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5559,18 +5403,6 @@ def test_l22_l23_constants_pinned_to_core() -> None:
     assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in liveness_rs
 
     migrations_rs = (core_src / 'broker' / 'migrations.rs').read_text(encoding='utf-8')
-    assert f'pub const INSTALL_MAX_ATTEMPTS: u32 = {cfg.MIGRATION_INSTALL_MAX_ATTEMPTS};' in migrations_rs
-    assert (
-        f'const LOCK_WAIT_FLOOR: Duration = Duration::from_millis({cfg.MIGRATION_LOCK_WAIT_FLOOR_MS});'
-        in migrations_rs
-    )
-    assert f'0..={cfg.MIGRATION_RETRY_JITTER_MAX_MS}_u64' in migrations_rs
-    assert (
-        f'Duration::from_millis({cfg.MIGRATION_RETRY_BASE_BACKOFF_MS}_u64.saturating_add(jitter_ms))'
-        in migrations_rs
-    )
-    assert cfg.MIGRATION_EXHAUSTED_MIN_BACKOFF_S == 0.2
-    assert cfg.MIGRATION_EXHAUSTED_MAX_BACKOFF_S == 3.2
     assert '"migration_1_baseline_compact"' in migrations_rs
 
     # The fault app keeps the profile outage tolerance without an obsolete env override.
@@ -5758,105 +5590,6 @@ def test_decide_l22_verdict_all_paths(
         assert 'below_tolerance:' in dec.fault_proof
 
 
-def _sample_l23_base() -> tuple[Any, Any]:
-    from faults.tier1.harness.verdicts import (
-        L23ExhaustedSubcaseObservation,
-        L23RetrySubcaseObservation,
-    )
-
-    exhausted_ok = L23ExhaustedSubcaseObservation(
-        expected_lock_wait_s=3.0,
-        install_max_attempts=5,
-        elapsed_lower_bound_s=13.7,
-        elapsed_upper_bound_s=21.2,
-        elapsed_s=17.3,
-        installed_through_version=1013,
-        expected_installed_through_version=1013,
-        online_migration_version=1014,
-        reader_lock_granted=True,
-        ddl_wait_episodes_observed=5,
-        ddl_episode_durations_s=(3.02, 3.05, 3.01, 3.03, 3.04),
-        episode_duration_lower_bound_s=2.5,
-        episode_duration_upper_bound_s=4.5,
-        upgrade_outcome='LOCK_WAIT_EXHAUSTED',
-        upgrade_report_text=(
-            'horsies upgrade: LOCK_WAIT_EXHAUSTED: schema migration 1014 waited for a lock longer than '
-            '3000 ms on every run of the install: statement `migration_1014_key_horizon` was refused: '
-            'ERROR 55P03: canceling statement due to lock timeout; run horsies upgrade again'
-        ),
-        migrations_max_version_after=1013,
-    )
-    retry_ok = L23RetrySubcaseObservation(
-        installed_through_version=1013,
-        expected_installed_through_version=1013,
-        reader_lock_granted=True,
-        first_wait_episode_completed_before_release=True,
-        upgrade_outcome='SETTLED',
-        upgrade_report_text='horsies upgrade: SETTLED: the database advanced from release line 2 to 3',
-        migrations_max_version_after=1037,
-        expected_final_version=1037,
-    )
-    return exhausted_ok, retry_ok
-
-
-@pytest.mark.parametrize(
-    ('case_id', 'ex_patch', 'ret_patch', 'expected'),
-    [
-        ('green', {}, {}, Verdict.GREEN),
-        ('all_none_setup_failed', None, None, Verdict.SETUP_FAILED),
-        ('retry_none_setup_failed', {}, None, Verdict.SETUP_FAILED),
-        ('ex_install_through_failed', {'installed_through_version': 1020}, {}, Verdict.INCONCLUSIVE),
-        ('ex_reader_not_granted', {'reader_lock_granted': False}, {}, Verdict.INCONCLUSIVE),
-        ('ex_zero_wait_episodes', {'ddl_wait_episodes_observed': 0}, {}, Verdict.INCONCLUSIVE),
-        ('ret_first_wait_not_done', {}, {'first_wait_episode_completed_before_release': False}, Verdict.INCONCLUSIVE),
-        ('ex_red_wrong_outcome', {'upgrade_outcome': 'SETTLED'}, {}, Verdict.RED),
-        ('ex_red_report_without_sqlstate', {'upgrade_report_text': 'schema migration 1014 waited for a lock'}, {}, Verdict.RED),
-        ('ex_red_report_names_other_migration', {'online_migration_version': 1015}, {}, Verdict.RED),
-        ('ex_red_too_few_episodes', {'ddl_wait_episodes_observed': 3}, {}, Verdict.RED),
-        ('ex_red_too_many_episodes', {'ddl_wait_episodes_observed': 6}, {}, Verdict.RED),
-        ('ex_red_episode_duration_below_lower', {'ddl_episode_durations_s': (1.0, 3.0, 3.0, 3.0, 3.0)}, {}, Verdict.RED),
-        ('ex_red_episode_duration_above_upper', {'ddl_episode_durations_s': (3.0, 3.0, 6.0, 3.0, 3.0)}, {}, Verdict.RED),
-        ('ex_red_episode_duration_count_mismatch', {'ddl_episode_durations_s': (3.0, 3.0, 3.0, 3.0)}, {}, Verdict.RED),
-        ('ex_red_elapsed_below_lower', {'elapsed_s': 5.0}, {}, Verdict.RED),
-        ('ex_red_elapsed_above_upper', {'elapsed_s': 60.0}, {}, Verdict.RED),
-        ('ex_red_migration_applied', {'migrations_max_version_after': 1014}, {}, Verdict.RED),
-        ('ret_red_not_settled', {}, {'upgrade_outcome': 'LOCK_WAIT_EXHAUSTED'}, Verdict.RED),
-        ('ret_red_wrong_final_version', {}, {'migrations_max_version_after': 1013}, Verdict.RED),
-    ],
-    ids=lambda val: val if isinstance(val, str) else '',
-)
-def test_decide_l23_verdict_all_paths(
-    case_id: str,
-    ex_patch: dict[str, Any] | None,
-    ret_patch: dict[str, Any] | None,
-    expected: Verdict,
-) -> None:
-    from faults.tier1.harness.verdicts import L23Observation, decide_l23_verdict
-
-    ex_ok, ret_ok = _sample_l23_base()
-    dec = decide_l23_verdict(
-        L23Observation(
-            exhausted_case=None if ex_patch is None else replace(ex_ok, **ex_patch),
-            retry_case=None if ret_patch is None else replace(ret_ok, **ret_patch),
-        ),
-    )
-    assert dec.verdict is expected, f'{case_id}: got {dec}'
-    if expected in (Verdict.GREEN, Verdict.RED):
-        assert dec.fault_proof is not None
-        assert 'ddl_behind_reader:' in dec.fault_proof
-
-
-def test_l23_chain_version_before_reads_the_chain() -> None:
-    from faults.tier1.harness.db import chain_version_before
-
-    chain = (1011, 1012, 1013, 1014, 1015)
-    assert chain_version_before(chain, version=1014) == 1013
-    assert chain_version_before(reversed(chain), version=1014) == 1013
-    assert chain_version_before((1010, 1012, 1014), version=1014) == 1012
-    with pytest.raises(ValueError, match='no migration before 1011'):
-        chain_version_before(chain, version=1011)
-
-
 def test_l22_l23_manifest_entries_registered() -> None:
     import tomllib
     from pathlib import Path
@@ -5874,12 +5607,10 @@ def test_l22_l23_manifest_entries_registered() -> None:
     assert 'L23' not in by_id, 'L23 is retired in 0.9.0'
 
 
-def test_l22_and_l23_post_fault_operational_errors_map_to_inconclusive() -> None:
+def test_l22_post_fault_operational_errors_map_to_inconclusive() -> None:
     from faults.tier1.harness.verdicts import (
         L22Observation,
-        L23Observation,
         decide_l22_verdict,
-        decide_l23_verdict,
     )
 
     lock_ok, pause_ok = _sample_l22_base()
@@ -5905,30 +5636,6 @@ def test_l22_and_l23_post_fault_operational_errors_map_to_inconclusive() -> None
             lock_case=replace(lock_ok, worker_running_throughout=False, worker_exit_code=77),
             pause_case=None,
             pause_post_fault_error='RuntimeError',
-        ),
-    ).verdict is Verdict.RED
-
-    ex_ok, ret_ok = _sample_l23_base()
-    assert decide_l23_verdict(
-        L23Observation(
-            exhausted_case=None,
-            retry_case=ret_ok,
-            exhausted_post_fault_error='RuntimeError: pg clock',
-        ),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l23_verdict(
-        L23Observation(
-            exhausted_case=ex_ok,
-            retry_case=None,
-            retry_post_fault_error='psycopg.OperationalError: dropped',
-        ),
-    ).verdict is Verdict.INCONCLUSIVE
-    # Sibling RED still beats post-fault INCONCLUSIVE.
-    assert decide_l23_verdict(
-        L23Observation(
-            exhausted_case=replace(ex_ok, upgrade_outcome='SETTLED'),
-            retry_case=None,
-            retry_post_fault_error='RuntimeError',
         ),
     ).verdict is Verdict.RED
 
@@ -7494,328 +7201,6 @@ def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
     assert _extract_error_code_str(err_enum) == 'ATTEMPT_LOST_WITH_WORKER'
     err_str = TaskError(code='CUSTOM_CODE', message='custom')
     assert _extract_error_code_str(err_str) == 'CUSTOM_CODE'
-
-
-def test_l18_observations_have_zero_defaults() -> None:
-    from dataclasses import MISSING, fields
-
-    from faults.tier1.harness.verdicts import L18GraceObservation, L18ImmediateObservation
-
-    for cls in (L18ImmediateObservation, L18GraceObservation):
-        for f in fields(cls):
-            assert f.default is MISSING, f'{cls.__name__}.{f.name} must not have a default'
-            assert f.default_factory is MISSING, f'{cls.__name__}.{f.name} must not have a default_factory'
-
-
-def _clean_l18_immediate_obs() -> Any:
-    from faults.tier1.harness.verdicts import HttpProbeOutcome, L18ImmediateObservation
-
-    return L18ImmediateObservation(
-        owner_hostname='owner-host',
-        peer_hostname='peer-host',
-        owner_and_peer_distinct_hosts=True,
-        both_tasks_isolated_proven=True,
-        owner_beats_blocked_on_lock=True,
-        lock_held_s=45.2,
-        peer_stale_threshold_s=40.0,
-        owner_fail_closed_deadline_from_lock_s=59.5,
-        unlock_db_epoch=1045.2,
-        peer_running_throughout=True,
-        peer_running_after=True,
-        peer_restart_count=0,
-        peer_recovery_metrics_ok=True,
-        peer_recovery_tasks_delta=1,
-        owner_running_throughout=True,
-        owner_running_after=True,
-        owner_restart_count=0,
-        owner_container_pid_unchanged=True,
-        owner_exit_code=None,
-        owner_livez_ok_count=6,
-        owner_livez_non_200_count=0,
-        owner_livez_probe_failed_count=0,
-        min_owner_livez_samples=6,
-        owner_livez_head_ok=True,
-        owner_livez_tail_ok=True,
-        owner_livez_after=HttpProbeOutcome.OK,
-        owner_readyz_after=HttpProbeOutcome.OK,
-        owner_followup_echo_ok=True,
-        immediate_recovered_during_lock=True,
-        immediate_child_state_after=ChildProcState.GONE,
-        immediate_attempt1_finished=False,
-        immediate_kill_after_unlock_s=1.1,
-        immediate_kill_upper_bound_s=22.1,
-        immediate_status='FAILED',
-        immediate_error_code='WORKER_CRASHED',
-        immediate_attempts=(1,),
-        immediate_history_unchanged_after_unlock=True,
-        setup_failed=False,
-        post_fault_error=None,
-    )
-
-
-def _clean_l18_grace_obs() -> Any:
-    from faults.tier1.harness.verdicts import (
-        Attempt2ClaimedByPeer,
-        HttpProbeOutcome,
-        L18GraceObservation,
-    )
-
-    return L18GraceObservation(
-        owner_hostname='owner-host',
-        peer_hostname='peer-host',
-        owner_and_peer_distinct_hosts=True,
-        both_tasks_isolated_proven=True,
-        owner_beats_blocked_on_lock=True,
-        lock_held_s=45.2,
-        peer_stale_threshold_s=40.0,
-        owner_fail_closed_deadline_from_lock_s=59.5,
-        unlock_db_epoch=1045.2,
-        peer_running_throughout=True,
-        peer_running_after=True,
-        peer_restart_count=0,
-        peer_recovery_metrics_ok=True,
-        peer_recovery_tasks_delta=1,
-        owner_running_throughout=True,
-        owner_running_after=True,
-        owner_restart_count=0,
-        owner_container_pid_unchanged=True,
-        owner_exit_code=None,
-        owner_livez_ok_count=6,
-        owner_livez_non_200_count=0,
-        owner_livez_probe_failed_count=0,
-        min_owner_livez_samples=6,
-        owner_livez_head_ok=True,
-        owner_livez_tail_ok=True,
-        owner_livez_after=HttpProbeOutcome.OK,
-        owner_readyz_after=HttpProbeOutcome.OK,
-        owner_followup_echo_ok=True,
-        grace_recovered_during_lock=True,
-        attempt1_stale_db_epoch=1040.5,
-        attempt2_claim=Attempt2ClaimedByPeer(
-            at_db_epoch=1041.0,
-            worker_id='peer-id',
-            worker_hostname='peer-host',
-            status='RUNNING',
-        ),
-        attempt1_worker_hostname='owner-host',
-        attempt2_worker_hostname='peer-host',
-        attempt2_started_db_epoch=1041.2,
-        grace_old_child_alive_at_attempt2_start=True,
-        grace_child_state_after=ChildProcState.GONE,
-        grace_first_gone_db_epoch=1048.4,
-        grace_overlap_upper_bound_s=21.0,
-        grace_attempt1_finished=False,
-        grace_cancel_seen=True,
-        grace_cancel_cause='CLAIM_LOST',
-        grace_cancel_db_epoch=1046.3,
-        grace_kill_after_unlock_s=3.2,
-        grace_kill_after_unlock_upper_bound_s=24.1,
-        grace_kill_after_cancel_s=2.1,
-        grace_kill_after_cancel_lower_bound_s=1.75,
-        grace_kill_after_cancel_upper_bound_s=3.0,
-        grace_final_status='COMPLETED',
-        grace_attempts=(1, 2),
-        grace_committed_attempts=(2,),
-        grace_refused_attempts=(),
-        grace_unfenced_attempts=(2,),
-        setup_failed=False,
-        post_fault_error=None,
-    )
-
-
-@pytest.mark.parametrize(
-    ('overrides', 'expected_verdict', 'expected_reason'),
-    [
-        ({}, Verdict.GREEN, 'all_checks_passed'),
-        ({'setup_failed': True}, Verdict.SETUP_FAILED, 'setup_failed'),
-        ({'post_fault_error': 'TimeoutError: lock lost'}, Verdict.INCONCLUSIVE, 'post_fault_harness_error'),
-        ({'owner_and_peer_distinct_hosts': False}, Verdict.INCONCLUSIVE, 'topology_or_mode_not_proven'),
-        ({'both_tasks_isolated_proven': False}, Verdict.INCONCLUSIVE, 'topology_or_mode_not_proven'),
-        ({'owner_beats_blocked_on_lock': False}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
-        ({'lock_held_s': 39.9}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
-        ({'lock_held_s': 60.0}, Verdict.INCONCLUSIVE, 'lock_held_past_owner_deadline'),
-        # Owner fail-closed MUST produce RED even when /livez, /readyz, and child probes fail.
-        (
-            {
-                'owner_running_after': False,
-                'owner_exit_code': 77,
-                'owner_livez_probe_failed_count': 3,
-                'owner_livez_after': 'PROBE_FAILED',
-                'owner_readyz_after': 'PROBE_FAILED',
-                'immediate_child_state_after': ChildProcState.PROBE_FAILED,
-            },
-            Verdict.RED,
-            'owner_failed_closed',
-        ),
-        ({'owner_running_throughout': False}, Verdict.RED, 'owner_failed_closed'),
-        ({'owner_restart_count': 1}, Verdict.RED, 'owner_failed_closed'),
-        ({'owner_container_pid_unchanged': False}, Verdict.RED, 'owner_failed_closed'),
-        ({'peer_running_throughout': False}, Verdict.INCONCLUSIVE, 'peer_failed_closed'),
-        ({'peer_running_after': False}, Verdict.INCONCLUSIVE, 'peer_failed_closed'),
-        ({'peer_restart_count': 1}, Verdict.INCONCLUSIVE, 'peer_failed_closed'),
-        ({'peer_recovery_metrics_ok': False}, Verdict.INCONCLUSIVE, 'peer_pass_not_proven'),
-        ({'peer_recovery_tasks_delta': 0}, Verdict.INCONCLUSIVE, 'peer_pass_not_proven'),
-        ({'owner_livez_probe_failed_count': 1}, Verdict.INCONCLUSIVE, 'owner_probe_failed'),
-        ({'owner_livez_after': 'PROBE_FAILED'}, Verdict.INCONCLUSIVE, 'owner_probe_failed'),
-        ({'owner_readyz_after': 'NOT_SAMPLED'}, Verdict.INCONCLUSIVE, 'owner_probe_failed'),
-        ({'owner_livez_ok_count': 2}, Verdict.INCONCLUSIVE, 'owner_livez_insufficient'),
-        ({'owner_livez_head_ok': False}, Verdict.INCONCLUSIVE, 'owner_livez_insufficient'),
-        ({'owner_livez_tail_ok': False}, Verdict.INCONCLUSIVE, 'owner_livez_insufficient'),
-        ({'immediate_recovered_during_lock': False}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
-        ({'unlock_db_epoch': None}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
-        ({'immediate_child_state_after': ChildProcState.PROBE_FAILED}, Verdict.INCONCLUSIVE, 'child_probe_failed'),
-        ({'immediate_child_state_after': ChildProcState.NOT_SAMPLED}, Verdict.INCONCLUSIVE, 'child_probe_failed'),
-        ({'immediate_history_unchanged_after_unlock': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
-        ({'immediate_kill_after_unlock_s': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
-        ({'owner_livez_non_200_count': 1}, Verdict.RED, 'product_defect'),
-        ({'owner_livez_after': 'NOT_OK_STATUS'}, Verdict.RED, 'product_defect'),
-        ({'owner_readyz_after': 'NOT_OK_STATUS'}, Verdict.RED, 'product_defect'),
-        ({'owner_followup_echo_ok': False}, Verdict.RED, 'product_defect'),
-        ({'immediate_child_state_after': ChildProcState.RUNNING, 'immediate_kill_after_unlock_s': None}, Verdict.RED, 'product_defect'),
-        ({'immediate_child_state_after': ChildProcState.STOPPED_OR_ZOMBIE, 'immediate_kill_after_unlock_s': None}, Verdict.RED, 'product_defect'),
-        ({'immediate_attempt1_finished': True}, Verdict.RED, 'product_defect'),
-        ({'immediate_kill_after_unlock_s': 25.0}, Verdict.RED, 'product_defect'),
-        ({'immediate_status': 'COMPLETED'}, Verdict.RED, 'product_defect'),
-        ({'immediate_attempts': (1, 2)}, Verdict.RED, 'product_defect'),
-        ({'immediate_history_unchanged_after_unlock': False}, Verdict.RED, 'product_defect'),
-    ],
-)
-def test_decide_l18_immediate_verdict_paths(
-    overrides: dict[str, Any],
-    expected_verdict: Verdict,
-    expected_reason: str,
-) -> None:
-    from faults.tier1.harness.verdicts import HttpProbeOutcome, decide_l18_immediate_verdict
-
-    resolved = dict(overrides)
-    for k in ('owner_livez_after', 'owner_readyz_after'):
-        if isinstance(resolved.get(k), str):
-            resolved[k] = HttpProbeOutcome[resolved[k]]
-    obs = replace(_clean_l18_immediate_obs(), **resolved)
-    res = decide_l18_immediate_verdict(obs)
-    assert res.verdict is expected_verdict
-    assert res.reason == expected_reason
-    if expected_verdict in (Verdict.GREEN, Verdict.RED):
-        assert res.fault_proof is not None and 'peer_threshold_lock' in res.fault_proof
-    else:
-        assert res.fault_proof is None
-
-
-@pytest.mark.parametrize(
-    ('overrides', 'expected_verdict', 'expected_reason'),
-    [
-        ({}, Verdict.GREEN, 'all_checks_passed'),
-        ({'setup_failed': True}, Verdict.SETUP_FAILED, 'setup_failed'),
-        ({'post_fault_error': 'OSError: broken'}, Verdict.INCONCLUSIVE, 'post_fault_harness_error'),
-        ({'lock_held_s': 60.0}, Verdict.INCONCLUSIVE, 'lock_held_past_owner_deadline'),
-        # Owner fail-closed MUST produce RED even when probes fail and attempt 2 is unclaimed.
-        (
-            {
-                'owner_running_after': False,
-                'owner_exit_code': 77,
-                'owner_livez_probe_failed_count': 2,
-                'owner_livez_after': 'PROBE_FAILED',
-                'owner_readyz_after': 'PROBE_FAILED',
-                'grace_child_state_after': ChildProcState.PROBE_FAILED,
-                'attempt2_claim': 'NOT_CLAIMED',
-            },
-            Verdict.RED,
-            'owner_failed_closed',
-        ),
-        ({'peer_running_after': False}, Verdict.INCONCLUSIVE, 'peer_failed_closed'),
-        ({'peer_recovery_tasks_delta': 0}, Verdict.INCONCLUSIVE, 'peer_pass_not_proven'),
-        ({'grace_recovered_during_lock': False}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
-        # Owner over-claim -> RED even if later reclaimed by peer (tested via reduce below too).
-        ({'attempt2_claim': 'OWNER'}, Verdict.RED, 'owner_overclaimed_attempt_2'),
-        # Slow peer / unclaimed attempt 2 at unlock -> INCONCLUSIVE (not RED).
-        ({'attempt2_claim': 'NOT_CLAIMED'}, Verdict.INCONCLUSIVE, 'attempt_2_unclaimed_at_unlock'),
-        ({'attempt1_stale_db_epoch': None}, Verdict.INCONCLUSIVE, 'attempt_2_timing_unproven'),
-        ({'attempt2_claim': 'PEER_BEFORE_STALE'}, Verdict.INCONCLUSIVE, 'attempt_2_timing_unproven'),
-        ({'attempt2_claim': 'PEER_AFTER_UNLOCK'}, Verdict.INCONCLUSIVE, 'attempt_2_timing_unproven'),
-        ({'grace_child_state_after': ChildProcState.PROBE_FAILED}, Verdict.INCONCLUSIVE, 'child_probe_failed'),
-        ({'grace_old_child_alive_at_attempt2_start': False}, Verdict.INCONCLUSIVE, 'old_child_not_alive_at_attempt_2_start'),
-        ({'attempt2_started_db_epoch': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
-        ({'grace_first_gone_db_epoch': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
-        ({'grace_cancel_db_epoch': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
-        # Overlap ceiling D + cancel_grace exceeded -> RED (overlap_exceeded_bound).
-        ({'grace_first_gone_db_epoch': 1063.0}, Verdict.RED, 'overlap_exceeded_bound'),
-        ({'grace_first_gone_db_epoch': 1040.0}, Verdict.RED, 'overlap_exceeded_bound'),
-        # STOPPED_OR_ZOMBIE is never treated as GONE -> RED.
-        (
-            {'grace_child_state_after': ChildProcState.STOPPED_OR_ZOMBIE, 'grace_first_gone_db_epoch': None, 'grace_kill_after_unlock_s': None},
-            Verdict.RED,
-            'product_defect',
-        ),
-        (
-            {'grace_child_state_after': ChildProcState.RUNNING, 'grace_first_gone_db_epoch': None, 'grace_kill_after_unlock_s': None},
-            Verdict.RED,
-            'product_defect',
-        ),
-        ({'grace_attempt1_finished': True}, Verdict.RED, 'product_defect'),
-        ({'grace_cancel_seen': False, 'grace_cancel_cause': None, 'grace_cancel_db_epoch': None, 'grace_kill_after_cancel_s': None}, Verdict.RED, 'product_defect'),
-        ({'grace_cancel_cause': 'OPERATOR'}, Verdict.RED, 'product_defect'),
-        ({'grace_kill_after_cancel_s': 1.5}, Verdict.RED, 'product_defect'),
-        ({'grace_kill_after_cancel_s': 3.5}, Verdict.RED, 'product_defect'),
-        ({'grace_kill_after_unlock_s': 25.0}, Verdict.RED, 'product_defect'),
-        ({'attempt2_worker_hostname': 'owner-host'}, Verdict.RED, 'product_defect'),
-        ({'attempt2_worker_hostname': None}, Verdict.RED, 'product_defect'),
-        ({'grace_committed_attempts': (1, 2)}, Verdict.RED, 'product_defect'),
-        ({'grace_refused_attempts': (1,)}, Verdict.RED, 'product_defect'),
-        ({'grace_unfenced_attempts': (1, 2)}, Verdict.RED, 'product_defect'),
-        ({'grace_final_status': 'FAILED'}, Verdict.RED, 'product_defect'),
-        ({'grace_attempts': (1,)}, Verdict.RED, 'product_defect'),
-    ],
-)
-def test_decide_l18_grace_verdict_paths(
-    overrides: dict[str, Any],
-    expected_verdict: Verdict,
-    expected_reason: str,
-) -> None:
-    from faults.tier1.harness.verdicts import (
-        Attempt2ClaimedByOwner,
-        Attempt2ClaimedByPeer,
-        Attempt2NotClaimed,
-        HttpProbeOutcome,
-        decide_l18_grace_verdict,
-    )
-
-    resolved = dict(overrides)
-    for k in ('owner_livez_after', 'owner_readyz_after'):
-        if isinstance(resolved.get(k), str):
-            resolved[k] = HttpProbeOutcome[resolved[k]]
-    claim_tag = resolved.get('attempt2_claim')
-    if claim_tag == 'OWNER':
-        resolved['attempt2_claim'] = Attempt2ClaimedByOwner(
-            at_db_epoch=1041.0,
-            worker_id='owner-id',
-            worker_hostname=None,
-            status='CLAIMED',
-        )
-    elif claim_tag == 'NOT_CLAIMED':
-        resolved['attempt2_claim'] = Attempt2NotClaimed()
-    elif claim_tag == 'PEER_BEFORE_STALE':
-        resolved['attempt2_claim'] = Attempt2ClaimedByPeer(
-            at_db_epoch=1039.0,
-            worker_id='peer-id',
-            worker_hostname='peer-host',
-            status='RUNNING',
-        )
-    elif claim_tag == 'PEER_AFTER_UNLOCK':
-        resolved['attempt2_claim'] = Attempt2ClaimedByPeer(
-            at_db_epoch=1046.0,
-            worker_id='peer-id',
-            worker_hostname='peer-host',
-            status='RUNNING',
-        )
-
-    obs = replace(_clean_l18_grace_obs(), **resolved)
-    res = decide_l18_grace_verdict(obs)
-    assert res.verdict is expected_verdict
-    assert res.reason == expected_reason
-    if expected_verdict in (Verdict.GREEN, Verdict.RED):
-        assert res.fault_proof is not None and 'peer_threshold_lock' in res.fault_proof
-    else:
-        assert res.fault_proof is None
 
 
 _SEND_IN_DRIVERS = ('psycopg', 'sqlalchemy', 'sqlx', 'tokio-postgres', 'pg', 'postgres-js')
