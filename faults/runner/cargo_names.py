@@ -113,7 +113,8 @@ def _root_in_package(cargo_toml: Path, package: dict[str, Any], entry: ManifestE
     name = entry.cargo_target
     default_path = 'src/lib.rs' if name == 'lib' else f'tests/{name}.rs'
     tables: list[dict[str, Any]] = [package.get('lib', {})] if name == 'lib' else package.get('test', [])
-    target = next((table for table in tables if name == 'lib' or table['name'] == name), {})
+    no_table: dict[str, Any] = {}
+    target = next((table for table in tables if name == 'lib' or table['name'] == name), no_table)
     if target.get('harness') is False:
         return Err(Refusal(RefusalCause.TARGET_WITHOUT_HARNESS, cargo_toml, f'{name!r} has its own main'))
     root = cargo_toml.parent / target.get('path', default_path)
