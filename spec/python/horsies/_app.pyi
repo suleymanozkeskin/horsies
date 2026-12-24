@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum, StrEnum
 from types import TracebackType
-from typing import Literal, LiteralString, Never, Protocol, Self, final, overload
+from typing import Final, Literal, LiteralString, Never, Protocol, Self, final, overload
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -769,56 +769,68 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
 
 # --- Lists, sub-surfaces and operations
 
-type _OpenTaskState = Literal[
+type OpenTaskRunState = Literal[
     TaskRunStateCode.WAITING, TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN, TaskRunStateCode.CLAIMED,
     TaskRunStateCode.RUNNING, TaskRunStateCode.CANCELLING,
 ]
+type OpenWorkflowRunState = Literal[
+    WorkflowRunStateCode.ACTIVE, WorkflowRunStateCode.PAUSED, WorkflowRunStateCode.ENDING,
+]
+NOT_COMPLETED_ENDS: Final[frozenset[RunEndKind]]
+"""The ends of a run that did not complete: `FAILED`, `CANCELLED` and `DEADLINE_PASSED`."""
+
+class ChildRuns(Enum):
+    """Whether a list of ended workflow runs holds the child runs too."""
+    INCLUDED = "INCLUDED"
+    LEFT_OUT = "LEFT_OUT"
 
 @final
 class RunFilter:
-    """Filter for `ops.list_runs`. Filters accepting `before` return only runs recorded before that UTC timestamp.
-    Passing a plain `str` name matches all registered versions of that definition (`InvalidCall(NAME_INVALID)` if bad)."""
+    """The filter of `ops.list_runs`: one list for each question. A `task` or a `workflow` is a definition or a
+    registered name. A workflow definition names one version, and a name names every version (`InvalidCall(NAME_INVALID)` for a wrong
+    name). A set of states, ends or reasons that is left out is every one; an empty set is an `InvalidCall`. `before`
+    holds only runs whose time is before that UTC time: the time of the id of an open run, the end of an ended run, and
+    the start of the quarantine of a quarantined run."""
     @staticmethod
-    def task_runs(
-        *, task: AnyTask | str | None = None, state: _OpenTaskState | None = None, before: datetime | None = None,
-    ) -> RunFilter:
-        """With no `state`: the open task runs, then the ended task runs that did not complete (failed, cancelled, deadline
-        passed). With `state`: the open task runs in that state. Completed task runs are read from the feed."""
-    @overload
-    @staticmethod
-    def workflow_runs(
-        *, workflow: AnyWorkflow | str | None = None, state: WorkflowRunStateCode | None = None,
+    def open_task_runs(
+        *, task: AnyTask | str | None = None, states: frozenset[OpenTaskRunState] = ...,
         before: datetime | None = None,
     ) -> RunFilter:
-        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other."""
-    @overload
+        """The task runs that did not end, the newest first, the runs of steps included."""
     @staticmethod
-    def workflow_runs(
-        *, workflow: AnyWorkflow | str | None = None, end: RunEndKind | None = None, before: datetime | None = None,
+    def ended_task_runs(
+        *, task: AnyTask | str | None = None, ends: frozenset[RunEndKind] = ..., before: datetime | None = None,
     ) -> RunFilter:
-        """The workflow runs that ended with `end`, or every one."""
+        """The task runs that ended, the last end first. The runs of steps are left out: `steps_of` lists them.
+        `ends=NOT_COMPLETED_ENDS`: the runs that did not complete."""
     @staticmethod
-    def quarantined(
+    def open_workflow_runs(
+        *, workflow: AnyWorkflow | str | None = None, states: frozenset[OpenWorkflowRunState] = ...,
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs that did not end and are not quarantined, the newest first, child runs included."""
+    @staticmethod
+    def ended_workflow_runs(
+        *, children: ChildRuns, workflow: AnyWorkflow | str | None = None, ends: frozenset[RunEndKind] = ...,
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs that ended, the last end first. `ends=NOT_COMPLETED_ENDS`: the runs that did not
+        complete."""
+    @staticmethod
+    def quarantined_workflow_runs(
         *, workflow: AnyWorkflow | str | None = None, reasons: frozenset[QuarantineReason] = ...,
         before: datetime | None = None,
-    ) -> RunFilter: ...
+    ) -> RunFilter:
+        """The quarantined workflow runs, also the ones that were paused or ending, child runs included."""
     @staticmethod
-    def not_completed_task_runs(
-        *, task: AnyTask | str | None = None, before: datetime | None = None
-    ) -> RunFilter: ...
+    def children_of(run: AnyWorkflowRunRef) -> RunFilter:
+        """The child runs of a workflow run, in step order."""
     @staticmethod
-    def not_completed_workflow_runs(
-        *, workflow: AnyWorkflow | str | None = None, before: datetime | None = None
-    ) -> RunFilter: ...
+    def steps_of(run: AnyWorkflowRunRef) -> RunFilter:
+        """The task runs of the steps of a workflow run, in step order."""
     @staticmethod
-    def live_task_runs(*, task: AnyTask | str | None = None) -> RunFilter:
-        """`CLAIMED`, `RUNNING` and `CANCELLING` task runs (bounded scan of up to 10,000 open entries per page; check `page.next_page` even if `page.items` is empty)."""
-    @staticmethod
-    def children_of(run: AnyWorkflowRunRef) -> RunFilter: ...
-    @staticmethod
-    def steps_of(run: AnyWorkflowRunRef) -> RunFilter: ...
-    @staticmethod
-    def reruns_of(run: AnyRunRef) -> RunFilter: ...
+    def reruns_of(run: AnyRunRef) -> RunFilter:
+        """The reruns of a run, the newest first."""
 
 type _AsgiMessage = Mapping[str, object]
 
