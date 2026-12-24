@@ -32,6 +32,7 @@ fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
         tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::parse_str(TASK).unwrap()),
+        key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: Uuid::parse_str(TASK).unwrap(),
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.work".to_owned(),

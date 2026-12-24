@@ -84,6 +84,7 @@ pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::from_u128(number),
         tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(number)),
+        key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: Uuid::from_u128(number),
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.scripted".to_owned(),

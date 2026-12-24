@@ -249,3 +249,30 @@ pub(crate) async fn arrive_new_runs(
     }
     Ok(NewRunArrivals(arrivals))
 }
+
+#[cfg(test)]
+mod linear_batch_tests {
+    use super::*;
+    use crate::test_support::queue_plans::{assert_linear_in_the_batch, BatchStatement};
+
+    #[tokio::test]
+    async fn the_arrivals_of_a_batch_are_linear() {
+        assert_linear_in_the_batch(
+            "",
+            &["horsies_attempt_queue", "horsies_wake_up_queue"],
+            &[
+                BatchStatement {
+                    name: ARRIVE_DUE_OF_KEYS.name(),
+                    sql: ARRIVE_DUE_OF_KEYS.sql(),
+                    members: &["k"],
+                },
+                BatchStatement {
+                    name: ARRIVE_NEW_RUNS.name(),
+                    sql: ARRIVE_NEW_RUNS.sql(),
+                    members: &["u"],
+                },
+            ],
+        )
+        .await;
+    }
+}

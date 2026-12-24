@@ -510,7 +510,7 @@ impl DurableFixture {
         .unwrap();
         let end_item =
             EndTaskRunItem::worker_completed(fence, item.retention_class_id, Some(output.to_vec()))
-                .with_known_key_digest(None);
+                .with_key(crate::broker::terminalization::RunKey::NoKey);
         let outcome = end_task_run(
             &self.pool,
             StatementLog::Off,

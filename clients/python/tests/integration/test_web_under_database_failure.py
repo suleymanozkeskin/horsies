@@ -12,6 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP, LOST_REPLY_GIVE_UP
 from tests.integration.test_web_ui_routes import PAUSE_BODY, Web, open_runtime, web_app
 from tests.json_support import json_object
 
@@ -111,7 +112,7 @@ async def _answers(web: Web, *, commands: bool) -> list[tuple[str, int, Any]]:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_every_route_kind_of_the_web_app_answers_503_database_unavailable_while_the_database_does_not_answer() -> None:
-    app, web = await web_app(UNREACHABLE_URL, allow_commands=True)
+    app, web = await web_app(UNREACHABLE_URL, allow_commands=True, give_up_after=CLOSED_PORT_GIVE_UP)
     async with app:
         answers = await _answers(web, commands=True)
     refused = [(path, status, body) for path, status, body in answers if status != 503 or body['code'] != 'DATABASE_UNAVAILABLE']
@@ -125,7 +126,7 @@ async def test_a_database_that_is_cut_and_returns_gives_503_while_it_is_cut_and_
 ) -> None:
     async with await open_runtime(db_url):  # the schema stays installed while the runtime is open
         async with _proxy_to(db_url) as (proxy, through_url):
-            app, web = await web_app(through_url, allow_commands=True)
+            app, web = await web_app(through_url, allow_commands=True, give_up_after=LOST_REPLY_GIVE_UP)
             async with app:
                 warm_status, _ = await web.get('/api/tasks')
                 await proxy.cut()

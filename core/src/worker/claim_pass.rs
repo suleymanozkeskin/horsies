@@ -67,6 +67,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
+use crate::broker::terminalization::RunKey;
 use crate::catalog::{BuiltInCode, WorkflowRunState};
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
@@ -230,6 +231,8 @@ pub struct PreparedBegunAttempt {
     /// ([`crate::core::value_codec::value_tree_root`]): every value that the
     /// attempt writes is encoded under it.
     pub tree_root: CodecRoot,
+    /// The idempotency key of the task run, for its end.
+    pub key: RunKey,
     /// Plain decoded input bytes (`None` when `ValueCodec` reported `ValueErased`).
     pub decoded_input: Option<Vec<u8>>,
     pub options_encoded: Vec<u8>,
@@ -278,6 +281,8 @@ pub struct ReadAttempt {
     pub lineage: AttemptLineage,
     /// The codec root of the task run's tree.
     pub tree_root: CodecRoot,
+    /// The idempotency key of the task run, for its end.
+    pub key: RunKey,
     pub step_seq: Option<i32>,
     /// The attempt that this attempt replaces, as its superseded attempt
     /// row stores it.
@@ -1222,6 +1227,7 @@ fn read_attempt_of(claim: ClaimInPass, input_row: &TaskRunInputRow) -> ReadAttem
         rerun_root_task_run_id: input_row.rerun_root_task_run_id,
         lineage: input_row.lineage.clone(),
         tree_root: input_row.tree_root,
+        key: input_row.key,
         step_seq: input_row.step_seq,
         replaced_attempt: input_row.replaced_attempt,
     }
@@ -1866,6 +1872,7 @@ fn build_prepared(
         rerun_root_task_run_id,
         lineage,
         tree_root,
+        key,
         step_seq,
         replaced_attempt,
     } = read;
@@ -1904,6 +1911,7 @@ fn build_prepared(
         rerun_root_task_run_id,
         lineage,
         tree_root,
+        key,
         decoded_input,
         options_encoded,
         stop_requested_before_launch,

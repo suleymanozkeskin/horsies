@@ -1185,6 +1185,7 @@ impl WorkerCoordinator {
             retry,
         )
         .with_codec_root(Some(attempt.tree_root))
+        .with_key(attempt.key)
     }
 
     /// Executes one wake-up claim -> version check -> begin pass on the
@@ -1736,7 +1737,8 @@ fn end_before_launch_item(
         message,
         None,
         None,
-    ))
+    )
+    .with_key(attempt.key))
 }
 
 fn attempt_fence_of(
@@ -2093,6 +2095,7 @@ mod tests {
                 let task = ClaimedTask {
                     task_id: attempt.task_run_id,
                     tree_root: attempt.tree_root,
+                    key: crate::broker::terminalization::RunKey::NotRead,
                     operation_chain_root: attempt.task_run_id,
                     lineage: crate::core::task::AttemptLineage::of_plain_send(),
                     task_name: attempt.task_name.clone(),
@@ -2836,6 +2839,7 @@ mod tests {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_id: attempt.task_run_id,
             tree_root: crate::core::value_codec::CodecRoot::task_run(attempt.task_run_id),
+            key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: attempt.task_run_id,
             task_name: attempt.task_name.clone(),
             queue_name: "default".to_owned(),

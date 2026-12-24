@@ -14,6 +14,7 @@ from typing import Any, Never, cast
 import pytest
 
 import horsies
+from tests.give_up_bounds import LOST_REPLY_GIVE_UP
 
 Q = horsies.Queue('lost_parse', priority=1)
 
@@ -88,7 +89,7 @@ _DEFS = horsies.Definitions(tasks=(_echo, _refuses), workflows=(_flow, _graph))
 
 
 async def _open_rt(db_url: str) -> horsies.TestRuntime:
-    res = await horsies.TestRuntime.create(_DEFS, url=db_url)
+    res = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=LOST_REPLY_GIVE_UP)
     assert isinstance(res, horsies.Ok), f'TestRuntime.create failed: {res}'
     return res.value
 
