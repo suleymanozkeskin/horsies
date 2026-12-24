@@ -40,12 +40,12 @@ CLI_BOUND: Final = timedelta(seconds=60)
 phases (one connect attempt waits at most 10 s)."""
 END_BOUND: Final = timedelta(seconds=60)
 EXIT_OK: Final = 0
-EXIT_FINDINGS: Final = 1
-EXIT_REFUSED: Final = 2
-EXIT_TRANSIENT: Final = 3
-EXIT_IMPORT_ERROR: Final = 5
-"""The exit codes of `horsies check` (clients/python/horsies/core/cli.py): none, findings only, a problem, a transient
-fault, and an app module that raised."""
+EXIT_TRANSIENT: Final = 4
+EXIT_IMPORT_ERROR: Final = 6
+EXIT_FINDINGS: Final = 7
+EXIT_PROBLEMS: Final = 8
+"""The exit codes of `horsies check` (clients/python/horsies/core/cli.py): none, a transient fault, an app module that
+raised, findings only, and a problem."""
 UNREACHABLE_URL: Final = 'postgresql://postgres:unused@127.0.0.1:1/horsies'
 """A URL whose port has no server (port 1); it holds a password, so the connect reads no password source."""
 P1, P2 = 'P1', 'P2'
@@ -129,18 +129,18 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
             (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', lookup.name, waits_on),
         ], removed
 
-        # The command: the exit code says the worst kind of problem (none 0, findings 1, problems 2) and the lines name
-        # each problem. The build that drops the version exits 2 and prints the four problems of the program.
+        # The command: the exit code says the worst kind of problem (none 0, findings 7, problems 8) and the lines name
+        # each problem. The build that drops the version exits 8 and prints the four problems of the program.
         same_run = await run_check(url, PERMIT_BUILD)
         assert same_run.returncode == expected_exit(baseline), (same_run.returncode, same_run.stderr)
         assert 'VERSION_WITH_OPEN_RUNS_REMOVED' not in same_run.stderr
         drop_run = await run_check(url, NOTICE_BUILD)
-        assert drop_run.returncode == EXIT_REFUSED, (drop_run.returncode, drop_run.stderr)
+        assert drop_run.returncode == EXIT_PROBLEMS, (drop_run.returncode, drop_run.stderr)
         for code, _, subject, detail in removed:
             assert f'[PROBLEM] {code.value} ({subject}): {detail}' in drop_run.stderr, (code, drop_run.stderr)
 
-        # A URL that the configuration refuses never reaches the database: the app module raises (exit 5) and the
-        # message names the cause. A port with no server is a transient fault of the connect (exit 3).
+        # A URL that the configuration refuses never reaches the database: the app module raises (exit 6) and the
+        # message names the cause. A port with no server is a transient fault of the connect (exit 4).
         scheme = await run_check('postgresql+psycopg://postgres@127.0.0.1:55433/postgres', PERMIT_BUILD)
         assert scheme.returncode == EXIT_IMPORT_ERROR and 'invalid database_url scheme "postgresql+psycopg"' in scheme.stderr, scheme
         # The parameter joins the query of the test URL (which may already hold one, as `?sslmode=disable`).
@@ -225,7 +225,7 @@ def route_problems(checked: Any) -> dict[str, Any]:  # SAFETY: the problems are 
 
 def expected_exit(server: list[tuple[Any, str, str, str]]) -> int:
     """The exit code that the command gives for a check with only the server's own problems: the contract of the command
-    (problems 2, findings only 1, none 0)."""
+    (problems 8, findings only 7, none 0)."""
     if any(severity == 'PROBLEM' for _, severity, _, _ in server):
-        return EXIT_REFUSED
+        return EXIT_PROBLEMS
     return EXIT_FINDINGS if server else EXIT_OK

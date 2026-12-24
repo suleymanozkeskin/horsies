@@ -50,18 +50,20 @@ from horsies.core.skills_installer import (
 
 EXIT_OK: Final[int] = _core.check_exit_code_named('PASSED')
 EXIT_FINDINGS: Final[int] = _core.check_exit_code_named('FINDINGS')
-EXIT_REFUSED: Final[int] = _core.check_exit_code_named('PROBLEMS')
+EXIT_PROBLEMS: Final[int] = _core.check_exit_code_named('PROBLEMS')
+EXIT_DEPLOYMENT_PROBLEM: Final[int] = _core.check_exit_code_named('DEPLOYMENT_PROBLEM')
 EXIT_TRANSIENT: Final[int] = _core.check_exit_code_named('TRANSIENT')
 EXIT_USAGE_INVALID: Final[int] = _core.check_exit_code_named('USAGE_INVALID')
 """The command line was called wrong (`EX_USAGE` of sysexits.h): no other cause shares this code. The statuses above
-and this one are the closed `CheckExitCode` set of the core; `worker` has its own set, `WorkerExitCode`."""
+and this one are of the closed `CheckExitCode` set of the core. `worker` has the set `WorkerExitCode`; a number that is in
+both sets means the same."""
 EXIT_IMPORT_ERROR: Final[int] = _core.check_exit_code_named('APP_IMPORT_RAISED')
 EXIT_CHECK_CRASHED: Final[int] = _core.check_exit_code_named('CHECK_CRASHED')
 """The check did not come to an end: an exception went through it. No CI job that accepts findings accepts this status."""
 EXIT_TOOL_FAILED: Final[int] = 1
 """`skills install` and `get-docs` give this for every failure: a refused install, no matching tag, a failed download or write."""
 WORKER_EXIT_MODULE_IMPORT_FAILED: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
-"""`horsies worker` exits with this when importing the module of the app raised (its own code: 5 is the liveness stop)."""
+"""`horsies worker` exits with this when importing the module of the app raised (the number that `check` gives too)."""
 
 
 type ServeResult = Ok[WorkerStopped] | Err[InvalidCall | DeployError | TransientError]
@@ -113,7 +115,7 @@ def _write_check_report(report: BridgeDict) -> int:
 
 
 def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig], lost_worker_line: str | None) -> int:
-    """Prints the result of the static check via the core renderer; exit code is problems (2), findings (1) or 0.
+    """Prints the result of the static check via the core renderer; the exit code is the one of the core (`CheckExitCode`).
 
     `lost_worker_line` is the line of the core about a lost worker; `None` when nothing checked has a worker.
     """
@@ -337,10 +339,10 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
             return EXIT_OK
         case 'CURRENT_DIFFERS':
             sys.stderr.write(f"installation id differs: stored {out.get('stored')}\n")
-            return EXIT_REFUSED
+            return EXIT_DEPLOYMENT_PROBLEM
         case 'NOT_RECORDED' | 'NO_INSTALLATION_TABLE':
             sys.stderr.write(f'installation reset refused: {kind}\n')
-            return EXIT_REFUSED
+            return EXIT_DEPLOYMENT_PROBLEM
         case 'OUTCOME_UNKNOWN':
             sys.stderr.write(f"installation reset outcome unknown: {required_field(out, 'message', 'cli.installation_reset')}\n")
             return EXIT_TRANSIENT
@@ -349,7 +351,7 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
             code = out.get('code')
             if code is not None:
                 sys.stderr.write(f'installation reset refused ({code}): {message}\n')
-                return EXIT_REFUSED
+                return EXIT_DEPLOYMENT_PROBLEM
             sys.stderr.write(f'installation reset failed: {message}\n')
             return EXIT_TRANSIENT
         case _:
