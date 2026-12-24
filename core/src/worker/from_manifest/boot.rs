@@ -24,8 +24,8 @@ use super::handler_child_boot::{
     HandlerChildParts, HandlerChildStart, NoticePipeline, NoticeStart,
 };
 use super::notices::{
-    served_route_demands, served_wake_up_route_ids, subscribe_worker_notices, ServingNotices,
-    WorkerNotices,
+    served_permit_demands, served_route_demands, served_wake_up_route_ids,
+    subscribe_worker_notices, ServingNotices, WorkerNotices,
 };
 use super::registry_refresh::RegistryRefresh;
 use super::services::{
@@ -1067,6 +1067,7 @@ async fn start_relays_and_notices(
         context.listener,
         worker_id,
         &served_route_demands(setup),
+        &served_permit_demands(setup),
         &wake_up_routes,
     )
     .await
