@@ -3236,6 +3236,9 @@ $$;
 -- and then reads the state with a snapshot that is taken after the lock (a VOLATILE function runs each query with a
 -- new snapshot in READ COMMITTED). It returns true when the range is open, and false when it is not open, when no
 -- range has the id, and for NULL (no range holds the id of the run); the caller refuses the run on false.
+-- At another isolation level every query of the transaction has the snapshot of its first one, so the read cannot see
+-- a close that committed while the lock was awaited. There the rule also locks the row of the range: PostgreSQL then
+-- fails the transaction with 40001 when the row changed after the snapshot. READ COMMITTED takes no row lock.
 CREATE FUNCTION horsies_id_range_admit_one(p_range_id integer) RETURNS boolean
     LANGUAGE plpgsql VOLATILE
     SET search_path = horsies, pg_temp
@@ -3245,6 +3248,9 @@ BEGIN
         RETURN false;
     END IF;
     PERFORM pg_advisory_xact_lock_shared(1213354825, p_range_id);
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        PERFORM 1 FROM horsies_partition_ranges p WHERE p.range_id = p_range_id FOR SHARE;
+    END IF;
     RETURN EXISTS (SELECT 1 FROM horsies_partition_ranges p WHERE p.range_id = p_range_id AND p.state = 1);
 END $$;
 
