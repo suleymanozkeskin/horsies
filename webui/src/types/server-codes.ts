@@ -312,5 +312,6 @@ export const FEED_EVENT_KINDS = [
   'WORKFLOW_RUN_EVENT',
   'CHILD_PROCESS_INCIDENT',
   'SCHEDULE_FIRE_REFUSED',
+  'HELD_CALL_REFUSED',
 ] as const;
 export type FeedEventKind = (typeof FEED_EVENT_KINDS)[number];

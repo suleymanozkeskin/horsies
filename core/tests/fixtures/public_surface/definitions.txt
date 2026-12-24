@@ -2,6 +2,7 @@ use AppDefinitions
 use ClusterCapDeclaration
 use ClusterSettingsDeclaration
 use CodeScheduleDeclaration
+use CodeSchedules
 use CodeTextRefusal
 use CronEnumTerm
 use CronNumericTerm
@@ -26,6 +27,8 @@ use IntervalSchedule
 use Month
 use MonthlySchedule
 use OnStopRequest
+use PlaceReuse
+use PlaceReuseStart
 use QueueDeclaration
 use RETRY_POLICY_ATTEMPTS_MAXIMUM
 use RETRY_POLICY_ATTEMPTS_MINIMUM
@@ -40,6 +43,7 @@ use RunLimitScope
 use RunLimitWhenFull
 use SchedulePattern
 use SchedulePatternTextError
+use ScheduleSetDeclaration
 use ScheduleTargetSpec
 use SegmentStepLimit
 use SegmentStepLimitOutOfRange
