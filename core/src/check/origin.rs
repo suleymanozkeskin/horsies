@@ -207,6 +207,7 @@ impl CheckProblemCode {
             | C::AppDatabaseUnreadable
             | C::WorkerHasNoSeatForTaskMode
             | C::WorkerHasNoDatabaseStepConnections
+            | C::WorkerHasNoScheduler
             | C::AppDatabaseNameRepeated
             | C::NameTextInvalid
             | C::DurationNotWholeDays => K::Configuration,
@@ -378,6 +379,7 @@ impl CheckProblemCode {
             CheckProblemCode::AppDatabaseNameRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkerHasNoSeatForTaskMode => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkerHasNoDatabaseStepConnections => CheckOrigin::CoreStatic,
+            CheckProblemCode::WorkerHasNoScheduler => CheckOrigin::CoreStatic,
             CheckProblemCode::TimeZoneUnknown => CheckOrigin::CoreStatic,
             CheckProblemCode::CronExpressionMalformed => CheckOrigin::CoreStatic,
             CheckProblemCode::DurationNotWholeSeconds => CheckOrigin::CoreStatic,

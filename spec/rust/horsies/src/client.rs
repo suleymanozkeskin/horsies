@@ -325,9 +325,9 @@ pub enum ParentCpu {
 }
 
 /// The scheduler of this process. Several schedulers never fire a fire time twice. `check_interval`: whole seconds,
-/// 1 to 60 (default 1 s). A worker whose [`Definitions`] have a schedule runs the scheduler with no
-/// `Config::scheduler`. Give it to set the interval, or when the only schedules are the data schedules of the database
-/// (`schedules().create`).
+/// 1 to 60 (default 1 s). A worker fires schedules, the ones of its [`Definitions`] and the data schedules of the
+/// database (`schedules().create`), only when its config has `Config::scheduler`. The command `check` gives the finding
+/// `WorkerHasNoScheduler` for a worker that lists schedules and has none.
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     check_interval: Duration,
@@ -608,6 +608,7 @@ pub enum CheckProblemCode {
     /// serves it. A core check of the worker config: `create` gives it in every client.
     WorkerHasNoSeatForTaskMode,
     WorkerHasNoDatabaseStepConnections,
+    WorkerHasNoScheduler,
     /// The cron expression of a schedule is malformed (a wrong number of fields, an empty term, or a term that is no
     /// number, range or step).
     CronExpressionMalformed,

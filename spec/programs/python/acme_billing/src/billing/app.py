@@ -11,6 +11,7 @@ from horsies import (
     Ok,
     Retention,
     ScheduleSet,
+    Scheduler,
     SharedAsyncProcesses,
     Worker,
     WorkflowPolicy,
@@ -76,9 +77,10 @@ def create_api_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
 
 
 def create_worker_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-    """The worker app of the background process. It runs the scheduler, because the definitions have schedules."""
+    """The worker app of the background process. Its scheduler fires the schedules of the definitions."""
     return AsyncHorsies.create(
         DEFINITIONS,
         database=Database(url=database_url),
         worker=WORKER,
+        scheduler=Scheduler(),
     )

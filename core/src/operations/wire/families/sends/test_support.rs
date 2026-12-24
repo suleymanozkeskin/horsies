@@ -216,7 +216,7 @@ fn client_parts(
         ),
         app_databases: app_databases.clone().into(),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerSettings::NotDeclared,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

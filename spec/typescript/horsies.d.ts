@@ -5114,9 +5114,9 @@ export interface Worker {
  * `WORKER_THREADS_UNLISTED`, `WORKER_THREADS_ABOVE_MAXIMUM`, `WORKER_THREAD_CPUS_REFUSED`. */
 export type ParentCpu = "SHARED" | "OWN_CORE";
 /** The scheduler of this process. `checkInterval`: how often due schedules are polled (whole seconds, 1 to 60; default 1 s).
- * A worker whose `Definitions` has a schedule runs the scheduler with no `scheduler`. Give `scheduler` to set the
- * interval, or when the only schedules are the data schedules of the database (`schedules.create`): `scheduler: {}` runs
- * it with the defaults. */
+ * A worker fires schedules, the ones of `Definitions` and the data schedules of the database (`schedules.create`), only
+ * when its app has `scheduler`: `scheduler: {}` runs it with the defaults. `horsies check` gives the finding
+ * `WORKER_HAS_NO_SCHEDULER` for a worker that lists schedules and has none. */
 export interface Scheduler {
   readonly checkInterval?: Duration | undefined;
 }
@@ -5304,6 +5304,7 @@ export type CheckProblemCode =
   | "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
   | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
   | "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
+  | "WORKER_HAS_NO_SCHEDULER"
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
   | "DURATION_NOT_WHOLE_SECONDS"

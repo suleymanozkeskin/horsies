@@ -100,6 +100,7 @@ const created = Horsies.create(definitions, {
     sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
     workflows: { wakeUpCrashLimit: 2 },
   },
+  scheduler: {},
 });
 if (created.kind !== "OK") {
   throw new Error(JSON.stringify(created.error.problems));
@@ -240,11 +241,13 @@ unknown zone: TIME_ZONE_MISSING
 
 ## The Scheduler
 
-A worker whose `Definitions` has a schedule runs the scheduler with the default interval, so most apps give no `scheduler`. Pass `scheduler: { checkInterval }` to `Horsies.create` together with a `worker` in two cases: to set another interval, or when the app has no code schedule and its worker must fire the data schedules of the database. `app.serve()` and `horsies worker` run the scheduler loop in that worker. `checkInterval` is 1 to 60 whole seconds. The default is 1 second. `scheduler: {}` takes the default.
+`scheduler: {}` of `Horsies.create`, with a `worker`, is the only switch that makes a worker fire schedules: the code schedules of its definitions and the data schedules of the database. `app.serve()` and `horsies worker` run the scheduler loop in that worker. `scheduler: { checkInterval }` sets the interval: 1 to 60 whole seconds. The default is 1 second.
 
 Any number of workers can run a scheduler. Each fire time still makes one run: the run id of a fire is a function of the schedule name and the fire time.
 
-An app with no `worker` runs no scheduler, but it can still read and change schedules. A worker with no code schedule and no `scheduler` fires nothing.
+A worker with no `scheduler` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
+
+An app with no `worker` fires nothing, but it can still read and change schedules.
 
 ## Read a Schedule
 

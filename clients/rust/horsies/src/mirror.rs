@@ -2026,6 +2026,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::WorkerHasNoDatabaseStepConnections => {
             horsies_core::check::CheckProblemCode::WorkerHasNoDatabaseStepConnections
         }
+        CheckProblemCode::WorkerHasNoScheduler => {
+            horsies_core::check::CheckProblemCode::WorkerHasNoScheduler
+        }
         CheckProblemCode::CronExpressionMalformed => {
             horsies_core::check::CheckProblemCode::CronExpressionMalformed
         }
@@ -2446,6 +2449,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::WorkerHasNoDatabaseStepConnections => {
             Some(CheckProblemCode::WorkerHasNoDatabaseStepConnections)
+        }
+        horsies_core::check::CheckProblemCode::WorkerHasNoScheduler => {
+            Some(CheckProblemCode::WorkerHasNoScheduler)
         }
         horsies_core::check::CheckProblemCode::TimeZoneUnknown => None,
         horsies_core::check::CheckProblemCode::CronExpressionMalformed => {

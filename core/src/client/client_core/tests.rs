@@ -146,7 +146,7 @@ fn checked_with_telemetry(
         // The check builds the worker of the settings; this test helper
         // gives the checked worker itself.
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerSettings::NotDeclared,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

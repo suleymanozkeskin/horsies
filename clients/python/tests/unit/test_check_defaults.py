@@ -10,6 +10,7 @@ import sys
 import types
 from datetime import timedelta
 from typing import Final, cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -357,6 +358,50 @@ def test_the_check_of_an_app_says_when_a_lost_worker_is_dead_and_its_work_recove
     out = capsys.readouterr()
     assert [line for line in out.out.splitlines() if line.startswith('[WORKER]')] == lines
     assert out.out.splitlines()[-1:] == (lines or ['[DEFAULT] retention (workflow plain_flow version 1): 7 days'])
+
+
+def _with_a_schedule() -> Definitions:
+    @horsies.task('ticked', execution=Execution.SHARED, timeout=10 * SECOND)
+    async def ticked(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    every_second = horsies.Schedule(
+        'each_second', ticked, 1, pattern=horsies.SchedulePattern.interval(SECOND), timezone=ZoneInfo('UTC'), catch_up=1
+    )
+    return Definitions(tasks=(ticked,), schedules=horsies.ScheduleSet('billing', (every_second,)))
+
+
+@pytest.mark.parametrize('app_class', [horsies.AsyncHorsies, horsies.Horsies])
+@pytest.mark.parametrize('scheduler', [None, horsies.Scheduler()])
+def test_the_check_of_an_app_names_a_worker_that_lists_schedules_and_has_no_scheduler_and_create_takes_it(
+    app_class: type[horsies.AsyncHorsies] | type[horsies.Horsies],
+    scheduler: horsies.Scheduler | None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = horsies.Database(url='postgresql://postgres@127.0.0.1:1/unused')
+    created = app_class.create(_with_a_schedule(), database=database, worker=_worker(short=False), scheduler=scheduler)
+    assert isinstance(created, Ok), created
+    module = types.ModuleType('_horsies_check_scheduler_mod')
+    vars(module).update(APP=created.value)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    status = cli_mod.main(['check', f'{module.__name__}:APP'])
+    listed = capsys.readouterr().err.splitlines()
+    if scheduler is not None:
+        assert (status, listed) == (cli_mod.EXIT_OK, [])
+        return
+    assert status == cli_mod.EXIT_FINDINGS
+    finding, place, fix = listed
+    assert finding == (
+        '[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile lost_worker_line): the schedule set billing lists 1 '
+        'schedule(s), and the app has no scheduler: they do not fire on this worker'
+    )
+    assert place.startswith(f'  --> {__file__}:'), place
+    assert fix == (
+        '  = fix: Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. '
+        'If another worker fires them, nothing is wrong.'
+    )
 
 
 def test_the_exit_statuses_of_the_check_command_are_the_closed_set_of_the_core() -> None:

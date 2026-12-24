@@ -58,6 +58,7 @@ CheckProblemCode = [
   { add = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", source = "a thread seat cannot be cancelled, so a cancel grace on a blocking shared task is a mistake; the core rule owns it, as the core reads the execution mode and the grace of each task; every client gives it (in TypeScript the type of a SHARED_THREAD task refuses a cancel grace first; an untyped definition reaches the rule)" },
   { add = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", source = "the worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it; reachable from `create` in every client" },
   { add = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", source = "the worker config sets database_step_connections to 0 for a shared group, and a workflow version of the mode of the group lists a database step task; reachable from `create` in every client" },
+  { add = "WORKER_HAS_NO_SCHEDULER", source = "a finding, never a problem: the definitions list a schedule, and the app has a worker and no scheduler; a worker lists every schedule of its set, because its start deletes the ones that it does not list, so another worker can be the one that fires them; `horsies check` lists it in every client" },
   { add = "TIME_ZONE_UNKNOWN", source = "the time zone of a schedule is not an IANA time zone name in its exact form; a new cause has its own code, apart from VALUE_OUT_OF_BOUND" },
   { add = "CRON_EXPRESSION_MALFORMED", source = "a cron expression with a wrong number of fields, an empty term, or a term that is no number, range or step; a number outside its range stays VALUE_OUT_OF_BOUND" },
   { add = "DURATION_NOT_WHOLE_SECONDS", source = "the interval of a schedule is a whole number of seconds (the sibling of DURATION_NOT_WHOLE_MICROSECONDS)" },
@@ -314,7 +315,7 @@ members = [
   "SERVER_CONNECTION_LIMIT_UNREADABLE", "BODY_SOURCE_NOT_AVAILABLE", "BODY_SCAN_BOUND_REACHED",
   "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "OUTCOME_DISCARDED_WITHOUT_IGNORE", "DECLARED_ERROR_IS_FINAL",
   "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "WORKER_HAS_NO_SEAT_FOR_TASK_MODE",
-  "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", "TIME_ZONE_UNKNOWN",
+  "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", "WORKER_HAS_NO_SCHEDULER", "TIME_ZONE_UNKNOWN",
   "CRON_EXPRESSION_MALFORMED", "DURATION_NOT_WHOLE_SECONDS", "GRAPH_JOIN_WITHOUT_MEMBERS",
   "GRAPH_JOIN_MEMBER_REPEATED", "OUTPUT_NODE_HAS_NO_VALUE", "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
   "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
@@ -1553,6 +1554,7 @@ DECLARED_ERROR_IS_FINAL = "Remove `@final` from the declared error class."
 CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "Remove the cancel grace: a thread seat cannot be cancelled."
 WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "Add a child process group of the task's mode, or an isolated group, to the worker profile."
 WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = "Remove `database_step_connections=0` from the group, or give the group 1 connection or more."
+WORKER_HAS_NO_SCHEDULER = "Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. If another worker fires them, nothing is wrong."
 TIME_ZONE_UNKNOWN = "Use an IANA time zone name in its exact form, such as `Europe/Istanbul`."
 CRON_EXPRESSION_MALFORMED = "Correct the cron expression; the detail names the term that is wrong."
 DURATION_NOT_WHOLE_SECONDS = "Give the duration as a whole number of seconds."

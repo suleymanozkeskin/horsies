@@ -9,6 +9,7 @@ import importlib
 import sys
 import traceback
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Final, assert_never, cast
 
@@ -30,7 +31,7 @@ from horsies._outcomes import Err, LiveCheckReport, LiveCheckOutcome, LiveCheckP
 from horsies._reasons import DeployError, HorsiesDefect, InvalidCall, TransientError
 from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from horsies.core.bridge_dict import BridgeDict
-from horsies.core.compile import compile_database_config
+from horsies.core.compile import compile_database_config, decode_config_problems
 from horsies.core.settings import app_locator_of_the_worker_command
 from horsies.core.wire_fields import required_field
 from horsies.core.worker import load_app_object
@@ -206,6 +207,18 @@ def _cmd_check(locator: str, *, live: bool) -> int:
         return EXIT_CHECK_CRASHED
 
 
+def _with_config_findings(
+    res: Ok[CheckPassed] | Err[InvalidConfig], config_findings: tuple[ConfigProblem, ...]
+) -> Ok[CheckPassed] | Err[InvalidConfig]:
+    """The answer of the check of the definitions, with the findings of the config of the app after its own. A list of
+    problems stays as it is. Pure."""
+    match res:
+        case Err():
+            return res
+        case Ok(passed):
+            return Ok(replace(passed, findings=(*passed.findings, *config_findings)))
+
+
 # SAFETY: `obj` is what the locator of the user names, of any type: the function checks its class and refuses another one.
 def _check_of_app(obj: object, *, live: bool) -> int:
     if isinstance(obj, Definitions):
@@ -218,9 +231,9 @@ def _check_of_app(obj: object, *, live: bool) -> int:
         sys.stderr.write(f'expected AsyncHorsies, Horsies, or Definitions; got {type(obj).__name__}\n')
         return EXIT_USAGE_INVALID
 
-    static_res = check(obj._definitions)
+    core = obj._core.client if isinstance(obj, Horsies) else obj._core
+    static_res = _with_config_findings(check(obj._definitions), decode_config_problems(core.config_findings()))
     if not live or isinstance(static_res, Err):
-        core = obj._core.client if isinstance(obj, Horsies) else obj._core
         return _report_static_check(static_res, core.lost_worker_line())
 
     if isinstance(obj, Horsies):

@@ -361,7 +361,7 @@ async function run(): Promise<number | CommandEnd> {
 
 /** Runs the check of the app or the definitions of the module and writes its report. Gives its exit status. */
 async function runCheck(mod: Record<string, unknown>, modulePath: string, live: boolean, exits: CheckExits): Promise<number> {
-  const { lostWorkerLineOf, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
+  const { configFindingsOf, lostWorkerLineOf, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
   const served = appExportOf(mod);
   const { check } = await import("../engine/app.ts");
   const exported = definitionsExportOf(mod);
@@ -386,7 +386,12 @@ async function runCheck(mod: Record<string, unknown>, modulePath: string, live: 
     case "ERR":
       return writeReport(renderStaticCheckReport(false, 0, 0, result.error.problems.map((problem) => nativeProblemOf(problem)), [], null));
     case "OK": {
-      const staticFindings = result.value.findings.map((finding) => nativeProblemOf(finding));
+      const client = served === undefined ? undefined : childPartsOfApp(served.app).client;
+
+      const staticFindings = [
+        ...result.value.findings.map((finding) => nativeProblemOf(finding)),
+        ...(client === undefined ? [] : configFindingsOf(client)),
+      ];
 
       if (live) {
         return await runLiveCheck(served, modulePath, exits, staticFindings, renderLiveCheckReport);
@@ -399,7 +404,7 @@ async function runCheck(mod: Record<string, unknown>, modulePath: string, live: 
           result.value.buildersRun,
           staticFindings,
           toReportDefaults(result.value.defaults),
-          served === undefined ? null : lostWorkerLineOf(childPartsOfApp(served.app).client),
+          client === undefined ? null : lostWorkerLineOf(client),
         ),
       );
     }

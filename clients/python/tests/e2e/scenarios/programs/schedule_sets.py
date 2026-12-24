@@ -1,9 +1,11 @@
-"""Scenario SCH-03: the schedule sets of two services on one database, and the scheduler that a schedule turns on.
+"""Scenario SCH-03: the schedule sets of two services on one database, and a worker that lists schedules and has no
+scheduler.
 
-Every build has the same shape: the task `sch03_tick` and a worker with no `scheduler=`. The builds differ only in their
-schedule set:
+Every build has the task `sch03_tick` and the same worker. The builds differ in their schedule set, and in the option
+`scheduler=`: every build has it, other than `app_billing_no_scheduler` and `app_no_set`.
 
 - `app_billing`: the set `billing` with `sch03_invoices`.
+- `app_billing_no_scheduler`: the set of `app_billing`.
 - `app_reports`: the set `reports` with `sch03_weekly`.
 - `app_no_set`: no set.
 - `app_billing_empty`: the set `billing` with no schedule.
@@ -18,6 +20,7 @@ from typing import Final
 from zoneinfo import ZoneInfo
 
 import horsies
+from tests.e2e.scenarios.helpers_g import worker_app_with_scheduler
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, mixed_worker, worker_app
 
 EVERY: Final = timedelta(seconds=1)
@@ -56,17 +59,20 @@ def no_set() -> horsies.Definitions:
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies:
+    worker = mixed_worker('sch03-worker', isolated=1, shared_seats=2)
     match name:
+        case 'app_billing_no_scheduler':
+            return worker_app(_of_set(BILLING_SET, INVOICES), worker)
+        case 'app_no_set':
+            return worker_app(no_set(), worker)
         case 'app_billing':
             definitions = _of_set(BILLING_SET, INVOICES)
         case 'app_reports':
             definitions = _of_set(REPORTS_SET, WEEKLY)
-        case 'app_no_set':
-            definitions = no_set()
         case 'app_billing_empty':
             definitions = _of_set(BILLING_SET)
         case 'app_reports_takes_invoices':
             definitions = _of_set(REPORTS_SET, WEEKLY, INVOICES)
         case _:
             raise AttributeError(name)
-    return worker_app(definitions, mixed_worker('sch03-worker', isolated=1, shared_seats=2))
+    return worker_app_with_scheduler(definitions, worker)

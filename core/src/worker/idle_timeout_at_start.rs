@@ -15,8 +15,7 @@
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::check_live::idle_timeout_problem;
-use crate::check::report::format_problem_line;
-use crate::check::WakeUpTimeLimit;
+use crate::check::{format_warning_line, WakeUpTimeLimit};
 use crate::db::CorePool;
 
 /// What the start of a worker logged about the timeout.
@@ -43,11 +42,7 @@ pub(crate) async fn log_idle_timeout_at_start(
     match idle_timeout_problem(main, log, wake_up_time_limit).await {
         Ok(None) => IdleTimeoutAtStart::NothingToSay,
         Ok(Some(problem)) => {
-            let text = format!(
-                "{}. Fix: {}",
-                format_problem_line(&problem),
-                problem.remedy()
-            );
+            let text = format_warning_line(&problem);
             tracing::warn!("{text}");
             IdleTimeoutAtStart::Warned(text)
         }

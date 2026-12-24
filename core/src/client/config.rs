@@ -294,8 +294,7 @@ pub struct ClientConfigData {
     pub app_databases: BTreeMap<String, AppDatabaseManifest>,
     pub worker: WorkerChoice,
     /// Read when the config has a worker: a process with no worker runs no
-    /// scheduler. A worker of an app with a code schedule runs one also when
-    /// this option is not declared.
+    /// scheduler.
     pub scheduler: SchedulerSettings,
     pub telemetry: TelemetrySettings,
     pub codec: AppCodec,

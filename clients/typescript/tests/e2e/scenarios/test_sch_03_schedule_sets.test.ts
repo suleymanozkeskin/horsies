@@ -1,16 +1,17 @@
-// Scenario SCH-03 (schedules): two services with two schedule sets on one database, and the scheduler of a worker that
-// has no `scheduler`.
+// Scenario SCH-03 (schedules): two services with two schedule sets on one database, and a worker that lists schedules
+// and has no `scheduler`.
 
 import assert from "node:assert/strict";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { test } from "bun:test";
 import { Client } from "pg";
 
 import * as H from "../../../horsies/src/index.ts";
 
+import { BIN_PATH } from "../../support/cli_worker.ts";
 import * as harness from "./harness.ts";
 import * as helpersG from "./helpers_g.ts";
-import * as invariants from "./invariants.ts";
 import {
   BILLING_SET,
   EVERY,
@@ -18,13 +19,21 @@ import {
   REPORTS_SET,
   WEEKLY,
   definitionsOf,
+  tick,
   type ScheduleSetBuild,
 } from "./programs/schedule_sets.ts";
 
 const WORKER_EXIT_BOUND_MS = 60_000;
 const DEPLOYMENT_PROBLEM_EXIT_CODE = 3;
+const EXIT_OK = 0;
+const EXIT_FINDINGS = 1;
+const CHECK_BOUND_MS = 60_000;
 
-/** Five fire times and one more second: a scheduler with the default interval of 1 s fires in this time. */
+const FINDING_LINE =
+  "[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile sch03-worker): the schedule set billing lists 1 schedule(s), and "
+  + "the app has no scheduler: they do not fire on this worker";
+
+/** Five fire times and one more second: a scheduler that checks each second fires in this time. */
 const QUIET_SPAN = H.Duration.milliseconds(5 * harness.durationMs(EVERY) + 1000);
 
 const BILLING_ROW = [BILLING_SET, INVOICES];
@@ -54,6 +63,15 @@ async function waitStored(url: string, expected: readonly (readonly unknown[])[]
   await harness.waitUntil(async () => (isDeepStrictEqual(await storedSchedules(url), expected) ? true : undefined), {
     bound: harness.STEP_BOUND,
     what: `the stored schedules ${JSON.stringify(expected)}`,
+  });
+}
+
+/** `horsies check` of the app of `build` as a process. */
+function runCheck(url: string, build: ScheduleSetBuild): SpawnSyncReturns<string> {
+  return spawnSync(process.execPath, [BIN_PATH, "check", harness.SERVE_ENTRY], {
+    encoding: "utf8",
+    timeout: CHECK_BOUND_MS,
+    env: { ...process.env, DATABASE_URL: url, HORSIES_SCENARIO_APP: `schedule_sets_${build}:shared_async` },
   });
 }
 
@@ -134,23 +152,40 @@ test("sch_03_a_service_changes_only_the_schedules_of_its_own_set", async () => {
   });
 }, 480_000);
 
-test("sch_03_a_worker_with_no_scheduler_option_fires_only_when_its_definitions_have_a_schedule", async () => {
-  await harness.withScenario("sch03_default", async ({ url, workers }) => {
+test("sch_03_a_worker_that_lists_schedules_and_has_no_scheduler_is_a_finding_and_fires_none", async () => {
+  await harness.withScenario("sch03_finding", async ({ url, workers }) => {
+    const checked = runCheck(url, "billing_no_scheduler");
+
+    assert.equal(checked.status, EXIT_FINDINGS, checked.stderr);
+    assert.deepEqual(checked.stderr.split(/\r?\n/u).filter((line) => line.startsWith("[")), [FINDING_LINE]);
+    const withScheduler = runCheck(url, "billing");
+
+    assert.deepEqual([withScheduler.status, withScheduler.stderr], [EXIT_OK, ""]);
+
     await harness.openApp(definitionsOf("no_set"), url, async (app) => {
-      const withSchedule = await startLive(workers, app, "billing");
+      // The worker starts, stores its schedule and serves tasks. It names the finding one time, and no child does.
+      const noScheduler = await startLive(workers, app, "billing_no_scheduler");
+
+      assert.deepEqual(await storedSchedules(url), [BILLING_ROW]);
+      const sent = await harness.whenRangeOpen(() => app.send(tick, { label: "sent" }));
+
+      assert.ok(sent.kind === "SENT", JSON.stringify(sent));
+      const end = await app.wait(sent.run, { maxWait: harness.STEP_BOUND });
+
+      assert.ok(end.kind === "COMPLETED" && end.value === "sent", end.kind);
+      const log = noScheduler.logTail();
+
+      assert.equal(log.split(FINDING_LINE).length - 1, 1, log);
+
+      // The schedule is due each second, and nothing fires it.
+      await helpersG.passDatabaseTime(app, QUIET_SPAN, "the time of five fires passes");
+      assert.deepEqual(await helpersG.historyOf(app, INVOICES), []);
+
+      // Another worker of the same definitions has a scheduler, and fires it.
+      const billing = await startLive(workers, app, "billing");
 
       await helpersG.waitFires(app, INVOICES, 1);
-      await stopClean(withSchedule);
-      const before = await helpersG.historyOf(app, INVOICES);
-
-      // The stored schedule is due each second, and this worker can run its task: only a scheduler is missing.
-      await startLive(workers, app, "no_set");
-      await helpersG.passDatabaseTime(app, QUIET_SPAN, "the time of five fires passes");
-      assert.deepEqual(await storedSchedules(url), [BILLING_ROW]);
-      assert.deepEqual(invariants.plainFacts(await helpersG.historyOf(app, INVOICES)), invariants.plainFacts(before));
-
-      await startLive(workers, app, "billing");
-      await waitNextFire(app, INVOICES);
+      assert.ok(!billing.logTail().includes("WORKER_HAS_NO_SCHEDULER"), billing.logTail());
     });
   });
 }, 480_000);
