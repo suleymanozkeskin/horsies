@@ -3,20 +3,30 @@
 
 mod calls;
 mod comparison;
+mod context_calls;
+mod core_answers;
+pub(crate) mod core_context;
 mod debug_tree;
 mod samples;
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::task::Poll;
 
 use horsies_core::operations::wire::WireReply;
 use serde_json::Value;
 
 use crate::HorsiesDefect;
+use crate::WorkflowContext;
+use crate::panics::UnreadableRecordDefect;
 use calls::{GivenTexts, OutcomeText};
+use context_calls::AnswerText;
+use core_context::{CoreContext, RecordedAnswer};
+use debug_tree::Tree;
 
 fn fixture(file: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -87,19 +97,31 @@ struct ReadOutcome {
     found: String,
 }
 
-/// The text of the outcome, or the defect that the call ended with as `Defect("..")`.
+/// A defect of the client as `Defect("..")`, or a record that the declared type cannot read as the record names it.
+/// Another panic goes on.
+fn text_of_defect(panic: Box<dyn Any + Send>) -> String {
+    let panic = match panic.downcast::<HorsiesDefect>() {
+        Ok(defect) => {
+            return format!(
+                "Defect({:?})",
+                format!("{}: {}", defect.subject, defect.cause)
+            );
+        }
+        Err(other) => other,
+    };
+    match panic.downcast::<UnreadableRecordDefect>() {
+        Ok(unreadable) => format!("UnreadableRecord {{ record: {:?} }}", unreadable.record),
+        Err(other) => std::panic::resume_unwind(other),
+    }
+}
+
+/// The text of the outcome, or the defect that the call ended with.
 async fn text_or_defect(mut outcome: OutcomeText) -> String {
     poll_fn(
         |context| match catch_unwind(AssertUnwindSafe(|| outcome.as_mut().poll(context))) {
             Ok(Poll::Ready(text)) => Poll::Ready(text),
             Ok(Poll::Pending) => Poll::Pending,
-            Err(panic) => match panic.downcast::<HorsiesDefect>() {
-                Ok(defect) => Poll::Ready(format!(
-                    "Defect({:?})",
-                    format!("{}: {}", defect.subject, defect.cause)
-                )),
-                Err(other) => std::panic::resume_unwind(other),
-            },
+            Err(panic) => Poll::Ready(text_of_defect(panic)),
         },
     )
     .await
@@ -158,12 +180,110 @@ async fn read_outcomes() -> Vec<ReadOutcome> {
     outcomes
 }
 
+/// The operations of the context record that this client does not read from it.
+///
+/// - `invalid_call`, `unanswered`: the core gives this client the failure itself. The record has only its code and text.
+/// - `record_finish`: the slot that the call takes is made by the core only.
+/// - `new_segment`: the core gives this client a value of its own type, and only one of its kinds.
+const CONTEXT_OPERATIONS_NOT_READ: [&str; 4] =
+    ["invalid_call", "unanswered", "record_finish", "new_segment"];
+
+/// The recorded answer of one context call, as the calls of a body take it. `None`: the core alone can make it.
+fn recorded_context_answer(
+    operation: &str,
+    answer: &Value,
+    values: &[u8],
+) -> Option<RecordedAnswer> {
+    Some(match operation {
+        "signal_or_start" => {
+            let (answer, retention) = core_answers::signal_or_start_of(answer, values);
+            RecordedAnswer::SignalOrStart(answer, retention)
+        }
+        "segment_steps_left" => {
+            let left = answer.as_u64().and_then(|left| u32::try_from(left).ok());
+            RecordedAnswer::SegmentStepsLeft(left.expect("a count of steps"))
+        }
+        _ => RecordedAnswer::Context(core_answers::answer_of(operation, answer, values)?),
+    })
+}
+
+/// The first recorded answer of an accepted signal.
+fn accepted_signal(lines: &[Value]) -> AnswerText {
+    let line = lines
+        .iter()
+        .find(|line| line["operation"] == "signal" && line["answer"]["kind"] == "accepted")
+        .expect("the record has an accepted signal");
+    AnswerText {
+        operation: "signal",
+        answer: line["answer"].clone(),
+        values: bytes_of_base64(line["values"].as_str().expect("the value bytes")),
+    }
+}
+
+/// The outcome of each recorded call of a durable body.
+async fn read_context_outcomes() -> Vec<ReadOutcome> {
+    let client = samples::sample_client();
+    let lines: Vec<Value> = fixture("context_outcomes.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a line is JSON"))
+        .collect();
+    let calls = context_calls::context_calls(accepted_signal(&lines));
+    let mut outcomes = Vec::new();
+    for line in &lines {
+        let operation = line["operation"].as_str().expect("an operation");
+        if CONTEXT_OPERATIONS_NOT_READ.contains(&operation) {
+            continue;
+        }
+        let values = bytes_of_base64(line["values"].as_str().expect("the value bytes"));
+        for outcome in line["outcomes"].as_array().expect("outcomes") {
+            for name in outcome["calls"].as_array().expect("names") {
+                let call = calls
+                    .iter()
+                    .find(|call| call.operation == operation && call.name == *name)
+                    .unwrap_or_else(|| panic!("the table has no call {operation}: {name}"));
+                let read =
+                    catch_unwind(|| recorded_context_answer(operation, &line["answer"], &values));
+                let answer = match read {
+                    Ok(Some(answer)) => answer,
+                    Ok(None) => continue,
+                    // The core refuses to read the answer, so the record holds one that the core never gives.
+                    Err(_) => {
+                        outcomes.push(ReadOutcome {
+                            operation: call.operation,
+                            call: call.name.clone(),
+                            recorded: outcome["outcome"].clone(),
+                            found: "NotAnAnswerOfTheCore".to_owned(),
+                        });
+                        continue;
+                    }
+                };
+                let mut answers = call.answers_before();
+                answers.push(answer);
+                let context = WorkflowContext::recorded(
+                    CoreContext::recorded(answers),
+                    client.call_specs(),
+                    Arc::new(samples::SampleCodec),
+                    "sample_flow",
+                );
+                outcomes.push(ReadOutcome {
+                    operation: call.operation,
+                    call: call.name.clone(),
+                    recorded: comparison::without_details(&outcome["outcome"]),
+                    found: text_or_defect((call.run)(context)).await,
+                });
+            }
+        }
+    }
+    outcomes
+}
+
 /// Writes the `Debug` text of each outcome beside the recorded one.
 #[tokio::test]
 #[ignore = "writes the outcomes as Debug texts, for a reader of a difference"]
 async fn dump_the_outcomes_as_debug_texts() {
     let mut out = String::new();
-    for one in read_outcomes().await {
+    let context = read_context_outcomes().await;
+    for one in read_outcomes().await.into_iter().chain(context) {
         let row = serde_json::json!({"operation": one.operation, "call": one.call, "recorded": one.recorded, "debug": one.found});
         writeln!(out, "{row}").expect("a text takes text");
     }
@@ -174,9 +294,22 @@ async fn dump_the_outcomes_as_debug_texts() {
 
 #[tokio::test]
 async fn each_call_reads_an_answer_of_the_core_as_the_record_says() {
+    assert_as_recorded(&read_outcomes().await, |found| found);
+}
+
+#[tokio::test]
+async fn each_call_of_a_durable_body_reads_an_answer_of_the_core_as_the_record_says() {
+    assert_as_recorded(
+        &read_context_outcomes().await,
+        comparison::tree_without_details,
+    );
+}
+
+/// `compared`: the part of an outcome that the record is compared with.
+fn assert_as_recorded(outcomes: &[ReadOutcome], compared: fn(Tree) -> Tree) {
     let mut differences: BTreeMap<String, u32> = BTreeMap::new();
-    for one in read_outcomes().await {
-        let found = debug_tree::tree_of(&one.found);
+    for one in outcomes {
+        let found = compared(debug_tree::tree_of(&one.found));
         for difference in comparison::differences_between(&one.recorded, &found, "outcome") {
             *differences
                 .entry(format!("{} {difference}", one.call))

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use crate::definitions::{BodyRead, UnnamedTargets};
 use crate::{
-    BodyFacts, DurableFunction, DurableFunctionSpec, Execution, NoError, Patch, RunDeadline,
-    RunStop, Task, WorkflowContext,
+    BodyFacts, ChangeOf, DurableFunction, DurableFunctionSpec, Execution, NoError, Patch,
+    RunDeadline, RunStop, Task, TaskRunId, WorkflowContext,
 };
 
 const NEW_FLOW: Patch = Patch::new("new-flow");
@@ -133,4 +133,108 @@ fn a_body_that_the_scan_read_to_its_end_names_the_targets_it_reads() {
     let facts: BodyFacts = Billing::BODY_FACTS;
     assert_eq!(facts.read(), BodyRead::Finished);
     assert_eq!(facts.scanned_targets().unnamed_tasks, UnnamedTargets::None);
+}
+
+/// Reads a run of each task, one by its definition, and waits on a run that its input names.
+macro_rules! observing_function {
+    ($function:ident, $name:literal, [$($listed:ident),*]) => {
+        struct $function;
+
+        #[crate::workflow]
+        impl DurableFunction for $function {
+            const NAME: &'static str = $name;
+            const VERSION: u16 = 1;
+            type Input = TaskRunId;
+            type Output = ();
+            type Error = NoError;
+            fn spec() -> DurableFunctionSpec<Self> {
+                DurableFunctionSpec::new(
+                    Execution::Shared,
+                    RunDeadline::After(Duration::from_secs(60)),
+                )
+                .retention(crate::Retention::days(1))
+                $(.waits_on($listed::definition()))*
+            }
+            async fn run(ctx: WorkflowContext, run: TaskRunId) -> Result<(), RunStop<NoError>> {
+                let _ = ctx.state(&Observed::ref_of(run.clone())).await;
+                let other = AlsoObserved::ref_of(run);
+                let _ = ctx.wait(ChangeOf::end(&other), Duration::from_secs(1)).await;
+                Ok(())
+            }
+        }
+    };
+}
+
+macro_rules! observed_task {
+    ($task:ident, $name:literal) => {
+        struct $task;
+
+        #[crate::task]
+        impl Task for $task {
+            const NAME: &'static str = $name;
+            type Input = u32;
+            type Output = u32;
+            type Error = NoError;
+            fn spec() -> crate::TaskSpec<Self> {
+                crate::TaskSpec::new(Execution::Shared, Duration::from_secs(10))
+                    .retry(crate::Retry::none())
+                    .retention(crate::Retention::days(1))
+            }
+            async fn run(
+                _attempt: crate::Attempt,
+                input: u32,
+            ) -> Result<u32, crate::AttemptStop<NoError>> {
+                Ok(input)
+            }
+        }
+    };
+}
+
+observed_task!(Observed, "observed");
+observed_task!(AlsoObserved, "also_observed");
+observing_function!(ListsNone, "lists_none", []);
+observing_function!(ListsTheOther, "lists_the_other", [AlsoObserved]);
+observing_function!(ListsTheWritten, "lists_the_written", [Observed]);
+
+/// The details of the `WAIT_TARGETS_NOT_DECLARED` problems of `D`, which must be its only problems.
+fn undeclared_in<D: DurableFunction>() -> Vec<String> {
+    let definitions = crate::Definitions::new()
+        .task::<Observed>()
+        .task::<AlsoObserved>()
+        .durable_function::<D>();
+    match crate::check(&definitions) {
+        Ok(_) => Vec::new(),
+        Err(refused) => refused
+            .problems
+            .into_iter()
+            .map(|problem| {
+                assert_eq!(
+                    problem.code,
+                    crate::CheckProblemCode::WaitTargetsNotDeclared
+                );
+                problem.detail
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn check_refuses_an_observed_run_whose_written_definition_waits_on_does_not_list() {
+    let facts: BodyFacts = ListsNone::BODY_FACTS;
+    assert_eq!(
+        facts.observed_targets(),
+        [crate::registry::WaitTargetData::Task("observed")]
+    );
+    assert_eq!(facts.unnamed_observed_runs(), UnnamedTargets::Some);
+
+    let none = undeclared_in::<ListsNone>();
+    assert_eq!(none.len(), 2, "{none:?}");
+    let other = undeclared_in::<ListsTheOther>();
+    assert_eq!(other.len(), 1, "{other:?}");
+    assert!(
+        other[0].contains("waits_on does not list `observed`"),
+        "{other:?}"
+    );
+    // The call on the variable writes no definition: with a list that is not empty, the run decides.
+    assert_eq!(undeclared_in::<ListsTheWritten>(), Vec::<String>::new());
 }
