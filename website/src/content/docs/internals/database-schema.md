@@ -1715,6 +1715,7 @@ A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, w
 | `task_done` | The task run id | A task run ends |
 | `run_done` | The workflow run id | A workflow run ends |
 | `run_change` | The workflow run id | A fact that a durable function waits for changed |
+| `run_reply` | The workflow run id | A durable function replied to a signal |
 | `horsies_relay` | `command` | A caller command is queued for the relay |
 | `horsies_waiting_runs` | `change` | A run that a durable function waits for changed |
 | `horsies_waiting_runs` | `arrival` | A run with a run limit was written in a caller transaction, or with a delay: a worker arrives it at its limit when it is due |
