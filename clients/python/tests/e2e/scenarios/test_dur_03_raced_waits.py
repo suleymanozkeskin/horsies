@@ -1,4 +1,3 @@
-# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Scenario DUR-03, the other members of a first wait: with `STOP` the wait answers when the slow step has ended, after the
 signal, after the time bound, and through the kill of two workers; with `LET_RUN` the body goes on beside the slow step."""
 

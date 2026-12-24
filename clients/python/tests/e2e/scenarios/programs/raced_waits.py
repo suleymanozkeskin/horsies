@@ -1,4 +1,3 @@
-# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Scenario DUR-03, the other members of a first wait: they are stopped, or they go on.
 
 Durable `race(RaceIn)` starts the step `slow`, then waits with `wait_first` for `slow` or the signal `Decided`, with the
