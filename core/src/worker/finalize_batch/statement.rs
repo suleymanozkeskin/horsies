@@ -1,7 +1,7 @@
 //! Database writer implementation for [`crate::worker::finalize_batch::FinalizeBatcher`].
 //!
-//! Delegates exclusively to [`crate::broker::terminalization::end_task_run_batch`]
-//! (`horsies_end_task_run`), ensuring zero direct writes to `horsies_task_run_ends`
+//! Delegates exclusively to [`crate::broker::terminalization::end_task_run_batch_on`]
+//! (`horsies_end_task_run_batch`), ensuring zero direct writes to `horsies_task_run_ends`
 //! or `horsies_task_run_superseded_attempts` and preserving all lock ordering,
 //! `ValueCodec` framing, leaf isolation, and replication-wait guarantees.
 
@@ -12,14 +12,11 @@ use crate::broker::error::{is_retryable_statement_failure, BrokerError};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
-    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunBatchOutcome, TerminalizationError,
+    end_task_run_batch_on, EndBatchOptions, EndTaskRunBatchOutcome, TerminalizationError,
     ERROR_CODE_NOT_REGISTERED_SQLSTATE,
 };
 use crate::core::value_codec::ValueCodec;
-use crate::db::{
-    CorePool, IsolationLevel, NotSentCause, RefusalCause, StatementFailure, Transience,
-    WorkDeadline,
-};
+use crate::db::{CorePool, NotSentCause, RefusalCause, StatementFailure, Transience, WorkDeadline};
 
 use super::{EndBatch, EndBatchWriteError, EndBatchWriter, RowFault};
 
@@ -87,32 +84,17 @@ impl EndBatchWriter for CoreEndBatchWriter {
                 classify_statement_failure(&failure)
             })?;
 
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(|failure| classify_statement_failure(&failure))?;
-
-        let codec_ref = self.codec.as_deref();
-        let outcome = match end_task_run_batch_in_tx(
-            &mut tx,
+        let outcome = end_task_run_batch_on(
+            &self.pool,
+            &mut conn,
             self.log,
-            codec_ref,
+            self.codec.as_deref(),
             batch.items(),
             self.options,
             deadline,
         )
         .await
-        {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                let _ = tx.rollback(deadline).await;
-                return Err(classify_terminalization_error(err));
-            }
-        };
-
-        if let Err(failure) = tx.commit(deadline).await {
-            return Err(classify_statement_failure(&failure));
-        }
+        .map_err(classify_terminalization_error)?;
 
         if outcome.emitted_notices {
             NoticePump::poke(&self.notice_pump);
