@@ -45,6 +45,14 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunStateCode,
 )
+from horsies.core.caller_tx import AsyncStepConnection as AsyncStepConnection
+from horsies.core.caller_tx import DatabaseStatementFailed as DatabaseStatementFailed
+from horsies.core.caller_tx import StatementAnswer as StatementAnswer
+from horsies.core.caller_tx import StatementConnectionLost as StatementConnectionLost
+from horsies.core.caller_tx import StatementFailureCause as StatementFailureCause
+from horsies.core.caller_tx import StatementRefusalCode as StatementRefusalCode
+from horsies.core.caller_tx import StatementRefusedByDatabase as StatementRefusedByDatabase
+from horsies.core.caller_tx import StatementRefusedByHorsies as StatementRefusedByHorsies
 from horsies.core.client_checks.bounds import definition_bounds
 from horsies.core.compile import (
     compile_check_inputs,

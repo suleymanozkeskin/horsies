@@ -289,7 +289,10 @@ impl DatabaseStepTask for DbStepTask {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(5))
     }
-    async fn run(_tx: &mut CallerTransaction<'_>, _input: ()) -> Result<(), NoError> {
+    async fn run(
+        _tx: &mut CallerTransaction<'_>,
+        _input: (),
+    ) -> Result<(), DatabaseStepStop<NoError>> {
         Ok(())
     }
 }
@@ -364,7 +367,7 @@ impl DatabaseStepTask for DbStepHookConsumer {
     async fn run(
         _tx: &mut CallerTransaction<'_>,
         _input: RunEndHookInput<(), (), NoError>,
-    ) -> Result<(), NoError> {
+    ) -> Result<(), DatabaseStepStop<NoError>> {
         Ok(())
     }
 }
@@ -2657,7 +2660,10 @@ impl DatabaseStepTask for DbStepTaskDupName {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(5))
     }
-    async fn run(_tx: &mut CallerTransaction<'_>, _input: ()) -> Result<(), NoError> {
+    async fn run(
+        _tx: &mut CallerTransaction<'_>,
+        _input: (),
+    ) -> Result<(), DatabaseStepStop<NoError>> {
         Ok(())
     }
 }

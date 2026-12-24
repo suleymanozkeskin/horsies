@@ -63,7 +63,7 @@ use tokio_postgres::types::FromSql;
 
 use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, query_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, query_leaf_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WakeUpQueueState;
 use crate::core::lifecycle::AttemptQueueState;
@@ -148,13 +148,14 @@ pub(super) enum LingerReading {
 }
 
 /// The statement name of the linger reading.
-const READ_LINGER: &str = "durable_read_linger";
+pub(super) const READ_LINGER: &str = "durable_read_linger";
 
 /// Statement used only for the checkout of a connection by name: the
 /// reading itself names the steps leaf of the run.
 static READ_LINGER_CHECKOUT: TypedStatement = TypedStatement::new(READ_LINGER, "SELECT 1", &[]);
 
-/// The linger statement over the steps leaf and the run leaf of `leaves`.
+/// The linger statement over the run leaf `run_leaf` and the steps leaf
+/// `steps_leaf` of one run.
 /// Parameters: the run, its class, the step the body suspended at, the kinds
 /// whose members are the awaited steps (the waits and stop steps), the
 /// started step state, the queued task step kind, the entry states in
@@ -167,12 +168,16 @@ static READ_LINGER_CHECKOUT: TypedStatement = TypedStatement::new(READ_LINGER, "
 /// command can set the run to ending while its body runs, but the same
 /// transaction leaves an item in the inbox, and an item in the inbox wins
 /// over every due time ([`linger_of`]).
-fn read_linger_sql(leaves: &LeafNames) -> String {
-    let LeafNames {
-        run_leaf,
-        steps_leaf,
-        ..
-    } = leaves;
+///
+/// An awaited step, its entry in the attempt queue and the wake-up entry of
+/// its child run are each read by a whole primary key, in a subquery of its
+/// own with `LIMIT 1`. At most one row has the key, so the limit changes no
+/// result. The planner keeps such a subquery apart from the joins around it,
+/// so each of the three reads is a condition on its index in every plan. A
+/// join with `=` lets a plan that was made for a small queue read the whole
+/// queue for each awaited step, and a connection keeps the plan of this
+/// statement.
+fn read_linger_sql(run_leaf: &str, steps_leaf: &str) -> String {
     format!(
         "WITH waiter AS ( \
              SELECT kind, step_seq, wait_member_step_seqs, signal_name_ids \
@@ -193,12 +198,20 @@ fn read_linger_sql(leaves: &LeafNames) -> String {
                           OR (w.state = $12 AND w.due_at <= horsies.horsies_now()))) \
                     AS in_flight \
              FROM awaited a \
-             JOIN horsies.{steps_leaf} s ON s.workflow_run_id = $1 AND s.retention_class_id = $2 \
-                                AND s.step_seq = a.step_seq \
-             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
-             LEFT JOIN horsies.horsies_wake_up_queue w \
-                    ON w.workflow_run_id = s.child_workflow_run_id \
-             WHERE s.state = $5) \
+             CROSS JOIN LATERAL ( \
+                 SELECT st.kind, st.task_run_id, st.child_workflow_run_id \
+                 FROM horsies.{steps_leaf} st \
+                 WHERE st.workflow_run_id = $1 AND st.retention_class_id = $2 \
+                   AND st.step_seq = a.step_seq AND st.state = $5 \
+                 LIMIT 1) s \
+             LEFT JOIN LATERAL ( \
+                 SELECT e.state, e.due_at FROM horsies.horsies_attempt_queue e \
+                 WHERE e.task_run_id = s.task_run_id \
+                 LIMIT 1) q ON true \
+             LEFT JOIN LATERAL ( \
+                 SELECT e.state, e.due_at FROM horsies.horsies_wake_up_queue e \
+                 WHERE e.workflow_run_id = s.child_workflow_run_id \
+                 LIMIT 1) w ON true) \
          SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1) \
                     AS has_inbox_items, \
                 (SELECT count(*) FROM open_awaited) AS open_awaited, \
@@ -235,7 +248,9 @@ const DUE_WAITING_STATE: AttemptQueueState = AttemptQueueState::Waiting;
 /// Reads, after the body of `begun` suspended at step `awaited_step_seq`
 /// with the due time `suspend_due_at`, whether the wake-up keeps its claim,
 /// and until when at most. One statement on one pooled connection, which
-/// goes back to the pool before the wake-up lingers.
+/// goes back to the pool before the wake-up lingers. The read runs at each
+/// suspend, so the connection holds it prepared for the leaves of the run
+/// ([`query_leaf_on`]).
 ///
 /// Errors: [`BrokerError`] of the checkout or the statement; nothing was
 /// written. A leaf that does not exist reads as a suspend.
@@ -260,11 +275,11 @@ pub(super) async fn read_linger(
     let child = DurableStepKind::ChildWorkflow.to_db_code();
     let wake_up_claimed = WakeUpQueueState::Claimed.to_db_code();
     let wake_up_waiting = WakeUpQueueState::Waiting.to_db_code();
-    let rows = match query_unnamed_on(
+    let rows = match query_leaf_on(
         &mut conn,
         log,
         READ_LINGER,
-        &read_linger_sql(leaves),
+        &read_linger_sql(&leaves.run_leaf, &leaves.steps_leaf),
         &[
             ParameterType::Uuid,
             ParameterType::Int2,
@@ -436,5 +451,71 @@ mod tests {
             NextDue::DueIn(Duration::ZERO)
         );
         assert_eq!(NextDue::seen_at(db_now, None), NextDue::NoDueTime);
+    }
+
+    /// A connection holds the linger read prepared, and the server keeps the
+    /// plan that it made at the first read of the connection: perhaps when
+    /// the steps leaf of the run was empty. The plan for any values reads no
+    /// relation as a whole, and it finds the rows of each join by an index,
+    /// in each state: an empty steps leaf with no statistics, and a filled
+    /// attempt queue with statistics of every relation that the statement
+    /// reads.
+    #[tokio::test]
+    async fn the_kept_plan_of_the_linger_read_reads_no_relation_as_a_whole() {
+        use crate::test_support::queue_plans::{fill_attempt_queue, plan_in_a_core_session};
+
+        let fx = super::super::tests::DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let client = fx.db.connect().await;
+        let run_leaf: String = client
+            .query_one(
+                "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+                 JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the leaf of the run")
+            .get(0);
+        // The leaves of one run differ only in the name of their table.
+        let steps_leaf = run_leaf.replace("horsies_workflow_runs", "horsies_workflow_run_steps");
+        let steps: i64 = client
+            .query_one(&format!("SELECT count(*) FROM horsies.{steps_leaf}"), &[])
+            .await
+            .expect("the steps leaf of the run")
+            .get(0);
+        assert_eq!(steps, 0, "the body of the run did not run yet");
+        let sql = read_linger_sql(&run_leaf, &steps_leaf);
+
+        let plan = plan_in_a_core_session(&client, &sql).await;
+        assert_each_row_is_found_by_an_index(&plan, "an empty steps leaf with no statistics");
+
+        fill_attempt_queue(&client).await;
+        client
+            .batch_execute(&format!(
+                "ANALYZE horsies.{run_leaf}; ANALYZE horsies.{steps_leaf}; \
+                 ANALYZE horsies.horsies_wake_up_queue; \
+                 ANALYZE horsies.horsies_workflow_run_inbox"
+            ))
+            .await
+            .expect("the statistics of the relations of the statement");
+        let plan = plan_in_a_core_session(&client, &sql).await;
+        assert_each_row_is_found_by_an_index(&plan, "a filled attempt queue and statistics");
+    }
+
+    /// Asserts that `plan`, made in the state `state`, reads no relation as a
+    /// whole and joins no rows by a filter.
+    fn assert_each_row_is_found_by_an_index(plan: &[String], state: &str) {
+        use crate::test_support::queue_plans::{join_filters, whole_relation_reads};
+
+        assert_eq!(
+            whole_relation_reads(plan),
+            Vec::<&str>::new(),
+            "{state}: a relation is read as a whole: {plan:#?}"
+        );
+        assert_eq!(
+            join_filters(plan),
+            Vec::<&str>::new(),
+            "{state}: a join compares its rows with no index: {plan:#?}"
+        );
     }
 }

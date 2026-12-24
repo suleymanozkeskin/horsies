@@ -925,6 +925,33 @@ pub(crate) fn worker_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
     .expect("the URL of a test pool is accepted by the statement layer")
 }
 
+/// A main pool of `size` connections on the test database of `url`, as the
+/// main pool of a broker behind PgBouncer in transaction mode: unnamed
+/// statements only, and no setting of the session. So a statement that runs
+/// alone on it has the default isolation level of the database. Connects to
+/// nothing until the first checkout.
+#[cfg(test)]
+pub(crate) fn transaction_mode_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
+    let mut config = PostgresConfig::from_database_url(url);
+    config.pool_size = size;
+    config.max_overflow = 0;
+    let plan = pool_plan(
+        &config,
+        PoolRole::Main,
+        Reserve::NoReserve,
+        StatementProtocol::UnnamedOnly,
+    )
+    .expect("a test pool has at least one connection");
+    open_pool(
+        &config.database_url,
+        plan,
+        &ConnectionEnvironment::isolated(),
+        &config.socket_settings(),
+        ConnectPurpose::Writes,
+    )
+    .expect("the URL of a test pool is accepted by the statement layer")
+}
+
 /// A session pool of `size` connections on the test database of `url`: no
 /// reserve, statements prepared per connection, as the separate session pool
 /// of a broker. Connects to nothing until the first checkout.

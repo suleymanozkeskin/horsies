@@ -25,6 +25,7 @@ use super::core_rows::StatementLog;
 use super::enqueue_task::{
     send_task_batch_with_lineage, NoticeDrain, SendItemOutcome, SendMode, SendTaskLineage,
 };
+use super::pools::transaction_mode_core_pool_for_test_url;
 use super::send_defaults_cache::TaskSendDefaults;
 use super::send_in_one_statement::{
     send_in_one_statement, NotAsked, NotWritten, OneStatementRequest, OneStatementSend,
@@ -36,6 +37,7 @@ use crate::core::history::enqueue::{
 };
 use crate::core::task::DeadlineScope;
 use crate::core::SendOnce;
+use crate::db::CorePool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 const LOG: StatementLog = StatementLog::Off;
@@ -521,4 +523,97 @@ async fn the_client_asks_no_server_for_a_send_that_the_statement_cannot_write() 
         assert_eq!(answer, not_asked(why));
         assert_eq!(fx.core.statements_sent(), before, "{why:?}");
     }
+}
+
+/// What the statement does at an isolation level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtTheLevel {
+    Sends,
+    WritesNothing,
+}
+
+/// The default isolation levels of a database, with what the statement does at each.
+const LEVELS: [(&str, AtTheLevel); 3] = [
+    ("read committed", AtTheLevel::Sends),
+    ("repeatable read", AtTheLevel::WritesNothing),
+    ("serializable", AtTheLevel::WritesNothing),
+];
+
+/// A pool as behind PgBouncer in transaction mode on the database of `fx`, whose default
+/// isolation level is `level` from now on. The pool sets nothing on a session, so a
+/// statement that runs alone on it has that level. The pool made one send with the
+/// transaction, so it knows the retention class of [`plain`].
+async fn pool_at_default_level(fx: &TaskSendFixture, level: &str) -> CorePool {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let database: String = client
+        .query_one("SELECT quote_ident(current_database())", &[])
+        .await
+        .expect("the name of the database")
+        .get(0);
+    client
+        .batch_execute(&format!(
+            "ALTER DATABASE {database} SET default_transaction_isolation = '{level}'"
+        ))
+        .await
+        .expect("set the default level of the database");
+    let pool = transaction_mode_core_pool_for_test_url(fx.pool.url(), 2);
+    let known = prepared(vec![plain(fx)]);
+    let _sent = send_task_batch_with_lineage(&pool, LOG, DRAIN, &known, None, SendMode::Fresh)
+        .await
+        .expect("the transaction sends at each default level");
+    pool
+}
+
+/// Sends `count` items with the statement in `form` at each default level of [`LEVELS`],
+/// on a pool that sets nothing on its sessions. At READ COMMITTED the statement sends.
+/// Above READ COMMITTED it writes nothing, and the transaction sends the same items.
+async fn assert_the_form_writes_only_at_read_committed(form: StatementForm, count: usize) {
+    let fx = TaskSendFixture::new().await;
+    for (level, expected) in LEVELS {
+        let pool = pool_at_default_level(&fx, level).await;
+        let batch = prepared((0..count).map(|_item| plain(&fx)).collect());
+        let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
+        let request = OneStatementRequest {
+            items: &batch.items,
+            made_with: None,
+            lineage: None,
+            mode: SendMode::Fresh,
+            form,
+        };
+        let answer = send_in_one_statement(&pool, LOG, DRAIN, request)
+            .await
+            .expect("the statement answers");
+        match expected {
+            AtTheLevel::Sends => {
+                assert!(
+                    matches!(answer, OneStatementSend::Sent(_)),
+                    "{level}: {answer:?}"
+                );
+            }
+            AtTheLevel::WritesNothing => {
+                let not_written = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+                assert_eq!(answer, not_written, "{level}");
+                assert_eq!(rows_of(&fx, &ids).await, "", "{level}");
+                let by_transaction =
+                    send_task_batch_with_lineage(&pool, LOG, DRAIN, &batch, None, SendMode::Fresh)
+                        .await
+                        .expect("the transaction sends the items");
+                let sent = |item: &SendItemOutcome| matches!(item, SendItemOutcome::Sent { .. });
+                assert!(by_transaction.items.iter().all(sent), "{level}");
+            }
+        }
+        pool.close();
+    }
+}
+
+/// The form for one item sends only at READ COMMITTED.
+#[tokio::test]
+async fn the_form_for_one_item_writes_only_at_read_committed() {
+    assert_the_form_writes_only_at_read_committed(StatementForm::ByCount, 1).await;
+}
+
+/// The form for a list sends only at READ COMMITTED.
+#[tokio::test]
+async fn the_form_for_a_list_writes_only_at_read_committed() {
+    assert_the_form_writes_only_at_read_committed(StatementForm::List, 2).await;
 }

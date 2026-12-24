@@ -924,6 +924,53 @@ attempt_not_failure_from!(
     NoWaitVersionMoveReason,
 );
 
+/// Why the body of a database step gives no output. The body returns `Result<T, DatabaseStepStop<E>>`: a declared error
+/// becomes a stop with `.into()` or `?`, and so does the refusal of a call of its transaction (`tx.send(..).await?`). The
+/// transaction of the step rolls back. The retry policy then decides: a declared error by its code, a returned call
+/// failure by `BuiltInCode::FailedOutcomeReturned`.
+#[derive(Debug, Clone)]
+pub enum DatabaseStepStop<E> {
+    /// The step fails with a declared error.
+    Failed(E),
+    /// The step fails with the refusal of a call of its transaction (`FailedOutcomeReturned`).
+    CallFailed(AttemptCallFailure),
+}
+
+impl<E: HorsiesError> From<E> for DatabaseStepStop<E> {
+    fn from(error: E) -> DatabaseStepStop<E> {
+        unimplemented!("API design crate")
+    }
+}
+
+// A call of a caller transaction has no `Maybe…` outcome: the commit of the step decides. So there is a conversion from
+// the reason set of each call.
+macro_rules! step_not_failure_from {
+    ($($reason:ident),* $(,)?) => {
+        $(
+            impl<E> From<$reason> for DatabaseStepStop<E> {
+                fn from(reason: $reason) -> DatabaseStepStop<E> {
+                    unimplemented!("API design crate")
+                }
+            }
+        )*
+    };
+}
+
+step_not_failure_from!(
+    TransactionSendReason,
+    TransactionKeyedSendReason,
+    TransactionBatchSendReason,
+    TransactionKeyedBatchSendReason,
+    TransactionStartReason,
+    TransactionKeyedStartReason,
+    TransactionBatchStartReason,
+    TransactionSignalReason,
+    TransactionSignalOrStartReason,
+    TransactionTaskRerunReason,
+    TransactionWorkflowRerunReason,
+    TransactionKeyedRerunReason,
+);
+
 macro_rules! attempt_keyed_maybe_from {
     ($($maybe:ident<$($param:ident),*>),* $(,)?) => {
         $(
