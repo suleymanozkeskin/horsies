@@ -6,7 +6,9 @@
 use serde_json::Value;
 
 use super::*;
-use crate::test_support::queue_plans::{fill_attempt_queue, plan_in_a_core_session, reads_index};
+use crate::test_support::queue_plans::{
+    fill_attempt_queue, plan_in_a_core_session, reads_index, whole_relation_reads,
+};
 
 /// The members of the batch: enough that a comparison of every pair is far above the
 /// ceiling (about 250 times).
@@ -189,6 +191,96 @@ async fn no_statement_before_the_bodies_compares_the_members_of_a_batch_with_eac
             }
         }
     }
+}
+
+/// The leaf of the task runs of `class` that takes the sends of now, with its
+/// leaf of superseded attempts.
+async fn leaf_of_now(
+    fx: &TaskSendFixture,
+    client: &tokio_postgres::Client,
+    class: i16,
+) -> InputLeaf {
+    let id = fx.mint_id_at_db_now().await;
+    let task_runs: String = client
+        .query_one(
+            "SELECT horsies.horsies_task_fact_leaf_name('horsies_task_runs', $1, $2)",
+            &[&class, &id],
+        )
+        .await
+        .expect("the name of the leaf of now")
+        .get(0);
+    InputLeaf {
+        retention_class_id: class,
+        superseded_attempts: task_runs
+            .replace("horsies_task_runs", "horsies_task_run_superseded_attempts"),
+        workflow_runs: "horsies_workflow_runs".to_owned(),
+        task_runs,
+    }
+}
+
+/// Checks that the plan of each form of the input read of `leaf`, for any
+/// values and under the settings of a kept session, reads the task runs of the
+/// leaf by their primary key and never reads the whole leaf.
+async fn assert_the_input_read_goes_by_the_key(
+    client: &tokio_postgres::Client,
+    leaf: &InputLeaf,
+    state: &str,
+) {
+    let key: String = client
+        .query_one(
+            "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid \
+             WHERE i.indrelid = ('horsies.' || $1)::regclass AND i.indisprimary",
+            &[&leaf.task_runs],
+        )
+        .await
+        .expect("the primary key of the leaf")
+        .get(0);
+    for sql in [input_read_sql(leaf, false), input_read_sql(leaf, true)] {
+        let plan = plan_in_a_core_session(client, &sql).await;
+        assert!(
+            reads_index(&plan, &key),
+            "{state}: the input read does not read the leaf by its key: {plan:#?}"
+        );
+        let whole: Vec<&str> = whole_relation_reads(&plan)
+            .into_iter()
+            .filter(|line| {
+                line.contains(leaf.task_runs.as_str())
+                    || line.contains(leaf.superseded_attempts.as_str())
+            })
+            .collect();
+        assert!(
+            whole.is_empty(),
+            "{state}: the input read reads a whole leaf {whole:?}: {plan:#?}"
+        );
+    }
+}
+
+/// A connection holds the input read prepared for a leaf, and the server
+/// keeps the plan that it made at the first read on that connection: perhaps
+/// for an empty leaf. The plan for any values reads the task runs by their key
+/// in each state of the leaf: empty, grown with no statistics, and grown with
+/// statistics.
+#[tokio::test]
+async fn the_kept_plan_of_the_input_read_goes_by_the_key_in_each_state_of_its_leaf() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let leaf = leaf_of_now(&fx, &client, fx.period_14d_class).await;
+    assert_the_input_read_goes_by_the_key(&client, &leaf, "an empty leaf").await;
+
+    let claimed = claimed_batch(&fx).await;
+    let [of_the_batch, _owned] = input_reads_of(&client, &claimed).await;
+    assert_eq!(
+        of_the_batch,
+        input_read_sql(&leaf, false),
+        "the batch is in the leaf of now"
+    );
+    assert_the_input_read_goes_by_the_key(&client, &leaf, "a grown leaf, no statistics").await;
+
+    client
+        .batch_execute(&format!("ANALYZE horsies.{}", leaf.task_runs))
+        .await
+        .expect("the statistics of the leaf");
+    assert_the_input_read_goes_by_the_key(&client, &leaf, "a grown leaf with statistics").await;
 }
 
 /// The run and the claim generation are one pair: two items of one batch that name

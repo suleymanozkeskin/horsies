@@ -69,19 +69,20 @@ use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
 use super::deadline::{PartitionDdlBound, WorkDeadline};
 use super::failure::{
-    error_scope, sqlstate_subject, CancelRequestOutcome, CheckoutFailure, ConnectError,
-    ConnectFailure, ErrorScope, NotSentCause, RefusalCause, ServerState, SqlStateSubject,
-    StatementFailure, UnknownOutcomeCause,
+    error_scope, is_undefined_table, sqlstate_subject, CancelRequestOutcome, CheckoutFailure,
+    ConnectError, ConnectFailure, ErrorScope, NotSentCause, RefusalCause, ServerState,
+    SqlStateSubject, StatementFailure, UnknownOutcomeCause,
 };
 use super::feed_tap::FeedTap;
+use super::leaf_statements::{Kept, LeafStatements, LEAF_STATEMENTS_OF_A_CONNECTION};
 use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
-    execute_count, execute_count_unnamed, query_first_rows_unnamed, query_rows, query_rows_unnamed,
-    run_command, AttemptError, BoundStatement, CountedFirstRows, CountedRows, LargestRow,
-    ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol, CANCEL_GRACE,
-    CANCEL_REQUEST_BOUND,
+    execute_count, execute_count_unnamed, query_first_rows_unnamed, query_rows, query_rows_leaf,
+    query_rows_unnamed, run_command, AttemptError, BoundStatement, CountedFirstRows, CountedRows,
+    LargestRow, LeafRun, ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol,
+    CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
 #[cfg(test)]
@@ -170,6 +171,23 @@ pub const KEPT_SESSION_SETUP_SQL: &str = concat!(
     core_planner_settings!("SET"),
     "; SET default_transaction_isolation = 'read committed'"
 );
+
+/// The SQL condition that a statement asks before its first write, when the
+/// core sends it alone and it is right only at READ COMMITTED: the transaction
+/// of the statement has that level. When the condition is false the statement
+/// writes nothing, and its caller takes the path that begins its own
+/// transaction at READ COMMITTED.
+///
+/// A kept session has the level by [`KEPT_SESSION_SETUP_SQL`]. A connection
+/// through PgBouncer in transaction mode does not run that setting. There the
+/// default level of the server, the database or the role holds, and it can be
+/// above READ COMMITTED.
+macro_rules! runs_at_read_committed {
+    () => {
+        "current_setting('transaction_isolation') = 'read committed'"
+    };
+}
+pub(crate) use runs_at_read_committed;
 
 const PING_SQL: &str = "SELECT 1";
 
@@ -479,14 +497,23 @@ enum ConnectionState {
     ReturnedAt(Instant),
 }
 
+/// The count of the prepares of each leaf statement, by its name, of the
+/// connections of one pool; tests only.
+#[cfg(test)]
+type LeafPrepares = Arc<std::sync::Mutex<std::collections::HashMap<&'static str, u64>>>;
+
 /// A pooled connection: the driver client with its statement cache, the
 /// handle of its driver task, the notice slot that its driver task writes,
-/// and its state.
+/// its state, and the leaf statements that it holds prepared.
 pub(crate) struct CoreConnection {
     client: ClientWrapper,
     driver: AbortHandle,
     notices: ConnectionNotices,
     state: ConnectionState,
+    /// The statements that name a leaf and that this connection holds
+    /// prepared ([`PooledConnection::query_leaf`]). They end with the
+    /// connection.
+    leaf_statements: LeafStatements<tokio_postgres::Statement>,
 }
 
 /// What a checkout does with a pooled connection before it hands it out.
@@ -566,6 +593,7 @@ impl Manager for CoreManager {
             driver: abort,
             notices,
             state: ConnectionState::New,
+            leaf_statements: LeafStatements::new(LEAF_STATEMENTS_OF_A_CONNECTION),
         })
     }
 
@@ -852,6 +880,11 @@ pub struct CorePool {
     /// that pin the round trips of a path.
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    /// The leaf statements that the connections of this pool prepared, by
+    /// the name of the statement, for the tests that pin one prepare of a
+    /// statement for a connection.
+    #[cfg(test)]
+    leaf_statements_prepared: LeafPrepares,
     /// The retention classes that the connections of this pool read.
     retention_classes: Arc<RetentionClassCache>,
     /// The registry facts that the sends of this pool remember.
@@ -994,6 +1027,8 @@ impl CorePool {
             commit_bell: OnceLock::new(),
             #[cfg(test)]
             statements_sent: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(test)]
+            leaf_statements_prepared: LeafPrepares::default(),
             retention_classes: Arc::new(RetentionClassCache::default()),
             send_defaults: SendDefaultsCache::default(),
         }
@@ -1045,6 +1080,30 @@ impl CorePool {
     pub(crate) fn statements_sent(&self) -> u64 {
         self.statements_sent
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The leaf statements that the connections of this pool prepared so
+    /// far: each is one round trip more than the run that needed it
+    /// ([`PooledConnection::query_leaf`]).
+    #[cfg(test)]
+    pub(crate) fn leaf_statements_prepared(&self) -> u64 {
+        self.leaf_statements_prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .sum()
+    }
+
+    /// The times that the connections of this pool prepared the leaf
+    /// statement with the name `statement` so far.
+    #[cfg(test)]
+    pub(crate) fn leaf_statements_prepared_of(&self, statement: &str) -> u64 {
+        self.leaf_statements_prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(statement)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The deadline of a unit of work for a caller that starts now, before
@@ -1177,6 +1236,8 @@ impl CorePool {
             claim_of_call: super::claim_of_call::claim_of_running_call(),
             #[cfg(test)]
             statements_sent: Arc::clone(&self.statements_sent),
+            #[cfg(test)]
+            leaf_statements_prepared: Arc::clone(&self.leaf_statements_prepared),
             #[cfg(test)]
             step_gate_backend: super::step_gate::GateBackend::NotRead,
             #[cfg(test)]
@@ -1398,6 +1459,8 @@ pub struct PooledConnection {
     pub(super) claim_of_call: Option<super::claim_of_call::ClaimOfCall>,
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    leaf_statements_prepared: LeafPrepares,
     /// The server process id that the step gate of this checkout read
     /// ([`super::step_gate`]); tests only.
     #[cfg(test)]
@@ -1522,6 +1585,19 @@ impl PooledConnection {
     /// method runs after the drop.
     fn pooled(&self) -> &CoreConnection {
         match &self.object {
+            Some(object) => object,
+            None => panic!("a checkout guard ran a method after its drop took its connection"),
+        }
+    }
+
+    /// The pooled connection of the guard, mutable: for the leaf statements
+    /// that it holds prepared.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::pooled`].
+    fn pooled_mut(&mut self) -> &mut CoreConnection {
+        match &mut self.object {
             Some(object) => object,
             None => panic!("a checkout guard ran a method after its drop took its connection"),
         }
@@ -1853,6 +1929,116 @@ impl PooledConnection {
         answer
     }
 
+    /// Runs a query whose text names a leaf and that runs for each job, and
+    /// reads every row and the count of the command.
+    ///
+    /// On a pool that prepares ([`StatementProtocol::PreparedPerConnection`])
+    /// the connection holds the statement prepared after its first use
+    /// ([`LeafStatements`]): the first use is one round trip more (the
+    /// prepare), and each later run sends no text and makes no plan. Under
+    /// [`StatementProtocol::UnnamedOnly`] the query runs as
+    /// [`PooledConnection::query_unnamed`].
+    ///
+    /// A statement that the server refuses because a relation of its text
+    /// does not exist (`42P01`: a leaf is gone) leaves the held statements.
+    /// The refusal is the answer of the call, as for the unnamed statement:
+    /// the call does not run the statement again.
+    ///
+    /// Use [`PooledConnection::query_unnamed`] for a statement that runs
+    /// once for a leaf: there a prepare is one round trip with no later gain.
+    pub(crate) async fn query_leaf(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameter_types: &[ParameterType],
+        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        deadline: WorkDeadline,
+    ) -> Result<CountedRows, StatementFailure> {
+        match self.protocol {
+            StatementProtocol::UnnamedOnly => {
+                return self
+                    .query_unnamed(name, sql, parameter_types, values, deadline)
+                    .await;
+            }
+            StatementProtocol::PreparedPerConnection => {}
+        }
+        self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.before_statement(name).await?;
+        let bounding = self.bounding(name, deadline)?;
+        self.start_run();
+        let sent = ParameterBytes::default();
+        let read = LargestRow::default();
+        let prepared = std::sync::OnceLock::new();
+        let held = self.pooled_mut().leaf_statements.held(sql, parameter_types);
+        let outcome = run_bounded(
+            query_rows_leaf(
+                &self.pooled().client,
+                LeafRun {
+                    held,
+                    prepared: &prepared,
+                },
+                sql,
+                parameter_types,
+                values,
+                &sent,
+                &read,
+            ),
+            bounding,
+        )
+        .await;
+        self.carried(name, Payload::SentParameters(sent.encoded()));
+        self.carried(name, Payload::ReadRow(read.bytes()));
+        if let Some(statement) = prepared.into_inner() {
+            #[cfg(test)]
+            self.count_leaf_prepare(name);
+            self.hold_leaf_statement(sql, parameter_types, statement);
+        }
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            // The statement that leaves is closed on the server when this
+            // handle of it drops.
+            let _gone = self.pooled_mut().leaf_statements.forget(sql);
+        }
+        answer
+    }
+
+    /// Counts one prepare of the leaf statement `statement` for the pool of
+    /// this checkout.
+    #[cfg(test)]
+    fn count_leaf_prepare(&self, statement: &'static str) {
+        *self
+            .leaf_statements_prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(statement)
+            .or_insert(0) += 1;
+    }
+
+    /// Holds `statement`, which a run of this checkout prepared for `sql`,
+    /// among the leaf statements of the connection. A statement that leaves
+    /// them for it is closed on the server when its handle drops here.
+    fn hold_leaf_statement(
+        &mut self,
+        sql: &str,
+        parameter_types: &[ParameterType],
+        statement: tokio_postgres::Statement,
+    ) {
+        match self
+            .pooled_mut()
+            .leaf_statements
+            .keep(sql, parameter_types, statement)
+        {
+            Kept::WithRoom => {}
+            // The last handle of the statement that left: the driver closes
+            // the statement on the server.
+            Kept::InPlaceOfTheLeastRecent(left) | Kept::InPlaceOfTheSameText(left) => drop(left),
+        }
+    }
+
     /// Runs a statement as [`PooledConnection::query_unnamed`] and keeps the
     /// first `most` rows of its answer. It reads the answer to its end and
     /// counts every row.
@@ -2173,6 +2359,23 @@ impl Drop for PooledConnection {
     }
 }
 
+/// Whether the server refused the statement because a relation that its
+/// text names does not exist (`42P01`): for a leaf statement, a leaf is gone.
+fn names_a_missing_relation(failure: &StatementFailure) -> bool {
+    match failure {
+        StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(error),
+            ..
+        } => is_undefined_table(Some(error.code().code())),
+        StatementFailure::StatementRefused {
+            cause: RefusalCause::CancelledAfterBound { .. },
+            ..
+        }
+        | StatementFailure::NotSent { .. }
+        | StatementFailure::OutcomeUnknown { .. } => false,
+    }
+}
+
 /// Takes `object` out of its pool and ends its driver task and its client
 /// now, with the buffers of both. The pool counts one connection less, so
 /// a later checkout opens a new one; nothing goes back to the idle queue.
@@ -2376,6 +2579,9 @@ where
 
 #[cfg(test)]
 mod eviction_tests;
+
+#[cfg(test)]
+mod leaf_statement_tests;
 
 #[cfg(test)]
 mod tests {
