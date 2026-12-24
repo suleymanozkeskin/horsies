@@ -853,6 +853,23 @@ class AsyncWorkflowContext:
         )
         await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REPLY)
 
+    async def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime) -> A | TimeReached:
+        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. It stops no
+                work. For more than one member: `wait_first` or `wait_all`."""
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=[encode_wait_first_member(member)], until=_encode_until_first(until))
+        )
+        # SAFETY: the answer decoded with the types of `member`.
+        return cast(
+            'A | TimeReached',
+            await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
+                call=CallName.WAIT,
+            ),
+        )
+
     @overload
     async def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
@@ -958,8 +975,10 @@ class AsyncWorkflowContext:
         return await self._wait_all(members, on_signal, until)
 
     @overload
-    async def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: None=None) -> tuple[A, ...] | S:
-        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
+    async def wait_all_list[A](self, pending: Sequence[Pending[A]], *, until: None=None) -> tuple[A, ...]:
+        """Waits for every member of one list (1 to 10,000). `on_signal`, which wakes the wait early, and a `ChangeOf`
+        member need `until`.
+        """
 
     @overload
     async def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, ...] | S | TimeReached: ...
@@ -971,7 +990,9 @@ class AsyncWorkflowContext:
         on_signal: Sequence[SignalArrival[Any]] | None = None,
         until: timedelta | datetime | None = None,
     ) -> Any:
-        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
+        """Waits for every member of one list (1 to 10,000). `on_signal`, which wakes the wait early, and a `ChangeOf`
+        member need `until`.
+        """
         return await self._wait_all(tuple(pending), on_signal, until)
 
     async def stop_steps(self, *pending: Pending[object]) -> None:
@@ -1762,6 +1783,23 @@ class WorkflowContext:
         )
         self._eng._call_blocking(meta, values, decode_reply_answer, call=CallName.REPLY)
 
+    def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime) -> A | TimeReached:
+        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. It stops no
+                work. For more than one member: `wait_first` or `wait_all`."""
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=[encode_wait_first_member(member)], until=_encode_until_first(until))
+        )
+        # SAFETY: the answer decoded with the types of `member`.
+        return cast(
+            'A | TimeReached',
+            self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
+                call=CallName.WAIT,
+            ),
+        )
+
     @overload
     def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
@@ -1867,8 +1905,10 @@ class WorkflowContext:
         return self._wait_all(members, on_signal, until)
 
     @overload
-    def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: None=None) -> tuple[A, ...] | S:
-        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
+    def wait_all_list[A](self, pending: Sequence[Pending[A]], *, until: None=None) -> tuple[A, ...]:
+        """Waits for every member of one list (1 to 10,000). `on_signal`, which wakes the wait early, and a `ChangeOf`
+        member need `until`.
+        """
 
     @overload
     def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, ...] | S | TimeReached: ...
@@ -1880,7 +1920,9 @@ class WorkflowContext:
         on_signal: Sequence[SignalArrival[Any]] | None = None,
         until: timedelta | datetime | None = None,
     ) -> Any:
-        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
+        """Waits for every member of one list (1 to 10,000). `on_signal`, which wakes the wait early, and a `ChangeOf`
+        member need `until`.
+        """
         return self._wait_all(tuple(pending), on_signal, until)
 
     def stop_steps(self, *pending: Pending[object]) -> None:
