@@ -210,12 +210,6 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/caller_tx.ts",
-    function: "jsonTextOfParam",
-    reason:
-      "refuses a database step parameter with the error class that a driver uses; the step connection works like the driver of the user.",
-  },
-  {
-    file: "engine/caller_tx.ts",
     function: "query",
     reason:
       "rethrows what the statement of the user raised, as the driver does.",
