@@ -79,7 +79,7 @@ async def check_wait_timed_out[S: horsies.Signal[Never]](
     assert isinstance(read, horsies.Found), (node, read)
     outcome = read.value.outcome
     assert isinstance(outcome, horsies.NotCompleted), (node, outcome)
-    assert isinstance(outcome.reason, horsies.SystemFailure), (node, outcome)
+    assert isinstance(outcome.reason, horsies.BuiltInFailure), (node, outcome)
     assert outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, (node, outcome)
 
 

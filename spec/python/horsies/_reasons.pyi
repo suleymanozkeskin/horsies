@@ -1,7 +1,7 @@
 # horsies API v10, Python projection: reasons, their codes, and `reason.retry`.
 # A reason says why a call did not happen, or why it may have happened. An outcome is not a reason: no class is a
 # base of both. Every reason has `code`, `retry`, `subject` and `detail`; each class narrows `code` and `retry`.
-# A coded reason class (TransientError, DeployError, InvalidCall, SystemFailure, Cancelled, DeadlinePassed) is
+# A coded reason class (TransientError, DeployError, InvalidCall, BuiltInFailure, Cancelled, DeadlinePassed) is
 # generic over the exact codes of one call (`_codes.pyi`); alone it takes every code of its catalog.
 
 from dataclasses import dataclass
@@ -270,7 +270,7 @@ class ReasonCode(StrEnum):
     FEED_POSITION_AHEAD_OF_READER = "FEED_POSITION_AHEAD_OF_READER"
     WORKER_NOT_FOUND = "WORKER_NOT_FOUND"
     WORKER_ALREADY_DECLARED_DEAD = "WORKER_ALREADY_DECLARED_DEAD"
-    STEP_LIMIT_REACHED = "STEP_LIMIT_REACHED"
+    ITEM_LIMIT_REACHED = "ITEM_LIMIT_REACHED"
     END_JOIN_NOT_MET = "END_JOIN_NOT_MET"
     NODE_SKIPPED = "NODE_SKIPPED"
     CHILD_STEP_RELEASED = "CHILD_STEP_RELEASED"
@@ -483,10 +483,10 @@ class Reason:
     def subject(self) -> ReasonSubject: ...
     @property
     def detail(self) -> str | None:
-        """Text for a log line. `None` when the core gave no message (a `SystemFailure` that carries none)."""
+        """Text for a log line. `None` when the core gave no message (a `BuiltInFailure` that carries none)."""
 
 class _ReasonWithDetail(Reason):
-    """A reason whose `detail` is always text. Only `SystemFailure` can lack one (the core gave no message)."""
+    """A reason whose `detail` is always text. Only `BuiltInFailure` can lack one (the core gave no message)."""
     @property
     def detail(self) -> str: ...
 
@@ -928,12 +928,12 @@ class WorkerAlreadyDeclaredDead(_RetryNever):
     def dead_at(self) -> datetime: ...
 
 @final
-class StepLimitReached(_RetryAfterCallChange):
-    """Test runtime: `run_until_idle` ran `steps` steps and work is still due."""
+class ItemLimitReached(_RetryAfterCallChange):
+    """Test runtime: `run_until_idle` ran `items` items and work is still due."""
     @property
-    def code(self) -> Literal[ReasonCode.STEP_LIMIT_REACHED]: ...
+    def code(self) -> Literal[ReasonCode.ITEM_LIMIT_REACHED]: ...
     @property
-    def steps(self) -> int: ...
+    def items(self) -> int: ...
 
 # --- The reasons of NotCompleted: a step, a node or a run ended with no output and no declared error
 
@@ -963,7 +963,7 @@ type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutcomeWith
 """The outcome that a body returned in a FAILED_OUTCOME_RETURNED end."""
 
 @final
-class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
+class BuiltInFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
     """The run failed with a horsies cause (a built-in code, or a workflow failure cause). Its code is never
     `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`."""
     @property
@@ -1031,7 +1031,7 @@ class ChildStepReleased(_RetryNever):
     def released_at(self) -> datetime: ...
 
 type RunEndReason = (
-    SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+    BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
 )
 """The reasons that `NotCompleted` can carry."""
 

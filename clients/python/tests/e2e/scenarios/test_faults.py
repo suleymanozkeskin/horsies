@@ -21,7 +21,7 @@ from tests.e2e.scenarios.programs.sweep import DB_ROWS_SCHEMA, DB_ROWS_TABLE, Pr
 
 IDLE_STEPS: Final = 5_000
 """The most engine steps of one `run_until_idle`: far above the steps of the program (about 150); a run that needs
-more is a defect that the call reports as `StepLimitReached`."""
+more is a defect that the call reports as `ItemLimitReached`."""
 
 DRIVE_ROUNDS: Final = 12
 """The most rounds of the drive loop (run until idle, send due signals, advance the clock). One crash needs one
@@ -141,7 +141,7 @@ async def drive(rt: horsies.TestRuntime, prog: Program, root: horsies.AnyWorkflo
     the death span, until the batch ends. Gives the end of the batch."""
     signaled: set[str] = set()
     for _ in range(DRIVE_ROUNDS):
-        idle = await rt.run_until_idle(max_steps=IDLE_STEPS)
+        idle = await rt.run_until_idle(max_items=IDLE_STEPS)
         # guarantee: P8-11
         assert isinstance(idle, horsies.Ok), idle
         for order in BATCH.orders:

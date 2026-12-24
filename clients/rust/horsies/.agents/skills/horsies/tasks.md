@@ -401,7 +401,7 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
         Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
         Err(WaitError::Failed(ChargeError::CardDeclined { decline_code })) => format!("declined {decline_code}"),
         Err(WaitError::NotCompleted(failure)) => match failure.reason {
-            TaskRunEndReason::SystemFailure(failed) => format!("horsies ended it: {}", failed.code()),
+            TaskRunEndReason::BuiltInFailure(failed) => format!("horsies ended it: {}", failed.code()),
             TaskRunEndReason::FailedOutcomeReturned(returned) => {
                 format!("returned a failed outcome: {}", returned.code())
             }
@@ -560,7 +560,7 @@ pub fn send_from_sync_code(database_url: &str) -> Result<String, String> {
 ## Test a task
 
 `TestRuntime::run` runs the tasks in the test process, on a real PostgreSQL test database, with a clock that the test moves.
-`rt.run_until_idle(max_steps)` runs every due item. `rt.clock().advance(by)` makes retries and delays due.
+`rt.run_until_idle(max_items)` runs every due item. `rt.clock().advance(by)` makes retries and delays due.
 The full surface is in `configs.md`, `Test runtime`.
 A test function that holds a runtime is an `async fn` (use `#[tokio::test]` in a test file).
 

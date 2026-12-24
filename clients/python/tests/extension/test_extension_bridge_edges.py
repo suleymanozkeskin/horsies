@@ -371,7 +371,7 @@ async def test_each_blocking_call_on_a_workflow_gives_the_outcome_shape_of_its_a
                 }
 
         sync_shapes = await asyncio.to_thread(blocking)
-        await rt.run_until_idle(max_steps=500)
+        await rt.run_until_idle(max_items=500)
         async_shapes = {
             'keyed_same': _shape(await rt.app.start_keyed(_ext_flow, 3, key=key)),
             'keyed_conflict': _shape(await rt.app.start_keyed(_ext_flow, 4, key=key)),

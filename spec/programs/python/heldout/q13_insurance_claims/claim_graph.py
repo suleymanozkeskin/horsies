@@ -23,7 +23,7 @@ from horsies import (
     Queue,
     Retention,
     Retry,
-    SystemFailure,
+    BuiltInFailure,
     TaskResult,
 )
 
@@ -203,7 +203,7 @@ async def approve_claim(
         case FraudServiceDownError(detail=detail):
             fraud_status = FraudAdvisoryStatus.UNAVAILABLE
             fraud_note = f"advisory fraud check failed: {detail}"
-        case NotCompleted(SystemFailure(code=code, detail=detail)):
+        case NotCompleted(BuiltInFailure(code=code, detail=detail)):
             fraud_status = FraudAdvisoryStatus.UNAVAILABLE
             fraud_note = f"advisory fraud system failure ({code.value}): {detail}"
         case NotCompleted(Cancelled(code=cause)):

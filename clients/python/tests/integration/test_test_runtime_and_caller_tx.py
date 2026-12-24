@@ -387,7 +387,7 @@ async def _quarantine_detail(rt: horsies.TestRuntime, run: horsies.AnyWorkflowRu
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    res = await rt.run_until_idle(max_steps=500)
+    res = await rt.run_until_idle(max_items=500)
     assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
 
 

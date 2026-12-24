@@ -97,7 +97,7 @@ async def test_a_thread_body_and_an_async_body_that_raise_end_as_unhandled_excep
             thread_end = await _end(app, await _sent(app, apps.thread_raises, 3))
             async_end = await _end(app, await _sent(app, apps.async_raises, 4))
     for end, text in ((thread_end, 'ValueError: thread body 3'), (async_end, 'ValueError: async body 4')):
-        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.SystemFailure), end
+        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.BuiltInFailure), end
         assert end.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION and end.reason.detail == text, end
 
 
@@ -114,7 +114,7 @@ async def test_a_thread_run_past_its_timeout_is_ended_after_one_second_and_not_b
             out = await _end(app, run, seconds=30)
             began, ended = await _attempt_times(app, run)
             after = await _end(app, await _sent(app, apps.thread_quick, 1))
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     assert out.reason.code in {horsies.BuiltInCode.TASK_TIMEOUT, horsies.BuiltInCode.TASK_STUCK}, out
     elapsed = (ended - began).total_seconds()
     assert 1.0 <= elapsed <= 2.0, f'the 1 s timeout ended the run after {elapsed:.2f}s'
@@ -201,7 +201,7 @@ async def test_the_timeout_gives_the_body_the_cause_timeout_passed_and_a_later_c
     causes = {label: [r[2] for r in _lines(path) if r[0] == label and r[1] == 'cause'] for label in ('alone', 'later')}
     assert causes['alone'] == ['NONE', 'TIMEOUT_PASSED'], causes
     assert causes['later'] == ['NONE', 'TIMEOUT_PASSED'], 'the operator request did not replace the first cause'
-    assert isinstance(alone_end, horsies.NotCompleted) and isinstance(alone_end.reason, horsies.SystemFailure)
+    assert isinstance(alone_end, horsies.NotCompleted) and isinstance(alone_end.reason, horsies.BuiltInFailure)
     assert alone_end.reason.code is horsies.BuiltInCode.TASK_TIMEOUT, alone_end
     assert isinstance(cancel, (horsies.Applied, horsies.NotApplied)), cancel
     assert isinstance(later_end, horsies.NotCompleted), later_end

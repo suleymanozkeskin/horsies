@@ -2551,7 +2551,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::WorkerAlreadyDeclaredDead => {
             Some(horsies_core::refusal::RefusalCode::WorkerAlreadyDeclaredDead)
         }
-        ReasonCode::StepLimitReached => Some(horsies_core::refusal::RefusalCode::StepLimitReached),
+        ReasonCode::ItemLimitReached => Some(horsies_core::refusal::RefusalCode::ItemLimitReached),
         ReasonCode::EndJoinNotMet => None,
         ReasonCode::NodeSkipped => None,
         ReasonCode::ChildStepReleased => {
@@ -3503,7 +3503,7 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::SignalBufferFull => Some(ReasonCode::SignalBufferFull),
         horsies_core::refusal::RefusalCode::ApplyRefused => Some(ReasonCode::ApplyRefused),
-        horsies_core::refusal::RefusalCode::StepLimitReached => Some(ReasonCode::StepLimitReached),
+        horsies_core::refusal::RefusalCode::ItemLimitReached => Some(ReasonCode::ItemLimitReached),
         horsies_core::refusal::RefusalCode::RerunSourceIsChild => {
             Some(ReasonCode::RerunSourceIsChild)
         }

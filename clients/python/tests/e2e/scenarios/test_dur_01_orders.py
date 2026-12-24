@@ -222,7 +222,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         step = await app.step(runs['D'], task_steps['D'][1], prog.ship_order)
         assert isinstance(step, horsies.Found), step
         cause = step.value.outcome
-        assert isinstance(cause, horsies.NotCompleted) and isinstance(cause.reason, horsies.SystemFailure), cause
+        assert isinstance(cause, horsies.NotCompleted) and isinstance(cause.reason, horsies.BuiltInFailure), cause
         assert cause.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, cause
         lost_wake_ups = {order_id: await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False) for order_id, run in runs.items()}
         assert lost_wake_ups['A'] == 0, (

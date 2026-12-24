@@ -283,7 +283,7 @@ describe("lost reply retry reasons", () => {
 
         ignore(assertKind(await rt.app.cancel(task, { scope: "STOP_IF_RUNNING", reason }), "APPLIED"));
         ignore(assertKind(await rt.app.cancel(workflow, { runningSteps: "STOP_RUNNING_STEPS", reason }), "APPLIED"));
-        assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+        assertDone(await rt.runUntilIdle({ maxItems: 200 }));
 
         const lostUntilGiveUp = { reason: "again", key: Once("lr-ts-until-give-up", { keep: Duration.days(1) }) };
         const lostOnce = { reason: "again", key: Once("lr-ts-once", { keep: Duration.days(1) }) };
@@ -305,7 +305,7 @@ describe("lost reply retry reasons", () => {
 
           // The run of the task ends here, so the run limit has a place for the next rerun, and only one: the call that
           // loses its reply once finds the run that it made.
-          assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+          assertDone(await rt.runUntilIdle({ maxItems: 200 }));
           rt.loseNextReply("RERUN");
 
           assert.equal(assertKind(await rerunKeyed(lostOnce), "RERUN").alreadyRerun, false);

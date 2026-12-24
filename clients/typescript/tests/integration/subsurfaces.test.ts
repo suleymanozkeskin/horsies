@@ -114,7 +114,7 @@ describe("subsurfaces give v10 outcomes", () => {
 
         assert.equal(again.kind, "ALREADY_FIRED");
         assert.ok(again.kind === "ALREADY_FIRED" && "taskName" in again.run && again.run.taskName === "subs_sched_task");
-        assert.equal((await rt.runUntilIdle({ maxSteps: 100 })).kind, "OK");
+        assert.equal((await rt.runUntilIdle({ maxItems: 100 })).kind, "OK");
         const waited: unknown = await rt.app.wait(firedRun, { maxWait: Duration.seconds(5) });
         assert.ok(typeof waited === "object" && waited !== null && "kind" in waited && waited.kind === "COMPLETED");
 
@@ -218,7 +218,7 @@ describe("subsurfaces give v10 outcomes", () => {
         const made = await rt.app.schedules.fire("s_feed", { fireTime: pastFireTime(), reason: "f" });
 
         assert.equal(made.kind, "FIRED");
-        assert.equal((await rt.runUntilIdle({ maxSteps: 100 })).kind, "OK");
+        assert.equal((await rt.runUntilIdle({ maxItems: 100 })).kind, "OK");
 
         const window = await rt.app.feed.read("r1", { after: position.value, maxWait: Duration.seconds(2) });
 

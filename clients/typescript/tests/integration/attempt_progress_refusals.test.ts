@@ -57,7 +57,7 @@ async function endOf(write: (attempt: Attempt) => Promise<void>): Promise<{ read
     try {
       const sent = assertOk(await rt.app.send(writing, null));
 
-      assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+      assertDone(await rt.runUntilIdle({ maxItems: 50 }));
 
       const { reason } = assertKind(await rt.app.wait(sent.run, { maxWait: Duration.seconds(5) }), "NOT_COMPLETED");
 

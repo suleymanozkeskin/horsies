@@ -69,7 +69,7 @@ async fn greet_returns_a_greeting() -> Result<(), Box<dyn std::error::Error>> {
 - `TestRuntime::run` makes a fresh schema and drops it after the body ends, also after an early `?`. It refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). Use a database that holds nothing else.
 - `TestSettings::new(url)` sets the database. `.wake_up_crash_limit(n)` and `.give_up_after(duration)` change the settings of the runtime.
 - `rt.app()` is a `&Client`. Send, start, signal, wait and read on it as in production; each call has a `give_up_after` bound from the settings.
-- `rt.run_until_idle(max_steps)` runs every due item, 1 to 1,000,000 steps. `rt.step().await` runs one due item and answers `TestStep::StepRan` or `TestStep::NothingDue`.
+- `rt.run_until_idle(max_items)` runs every due item, 1 to 1,000,000 items. `rt.run_next().await` runs one due item and answers `NextItem::ItemRan` or `NextItem::NothingDue`.
 - `rt.clock().advance(by).await` moves the database clock; due timers fire at the next step. `rt.clock().now()` reads it.
 - A jump over more than one due time is an outage of the fleet: nothing ran between, and the next step sees every time as passed. A jump of three hours over a wait of one hour and a run deadline of two hours ends the run by its deadline. To see each time answered in its turn, move the clock in parts and run the due items after each part.
 

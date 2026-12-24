@@ -14,7 +14,7 @@ A declared error of the author is a third kind: a class that extends `horsies.Er
 
 ## Run End Codes
 
-A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `SystemFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BuiltInFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
 
 ### Failure Codes (`BuiltInCode`)
 
@@ -175,8 +175,8 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.read: after is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore). |
 | `WorkerNotFound` | `WORKER_NOT_FOUND` | `NEVER` | No worker has this id. |
 | `WorkerAlreadyDeclaredDead` | `WORKER_ALREADY_DECLARED_DEAD` | `NEVER` | The worker was declared dead; recovery took over its work. |
-| `StepLimitReached` | `STEP_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_steps steps and work is still due. |
-| `SystemFailure` | a `BuiltInCode` or a `WorkflowFailureCause` | `NEVER` | The run failed with a horsies cause. Its code is never FAILED_OUTCOME_RETURNED: that code is the separate reason FailedOutcomeReturned. |
+| `ItemLimitReached` | `ITEM_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_items items and work is still due. |
+| `BuiltInFailure` | a `BuiltInCode` or a `WorkflowFailureCause` | `NEVER` | The run failed with a horsies cause. Its code is never FAILED_OUTCOME_RETURNED: that code is the separate reason FailedOutcomeReturned. |
 | `FailedOutcomeReturned` | `FAILED_OUTCOME_RETURNED` (fixed) | `NEVER` | The body returned the failed outcome of one of its calls. Its fixed code is FAILED_OUTCOME_RETURNED and `cause` is the typed returned outcome. No other reason has this field. |
 | `Cancelled` | a `CancelCause` | `NEVER` | The run ended cancelled. Work done before stays done. |
 | `DeadlinePassed` | a `DeadlineCause` | `NEVER` | The deadline of the run passed before it ended. |

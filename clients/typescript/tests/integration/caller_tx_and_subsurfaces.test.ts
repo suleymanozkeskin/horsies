@@ -48,8 +48,8 @@ const ResumeSig = defineSignal({
   bufferLimit: 16,
 });
 
-async function runIdle(rt: TestRuntime, maxSteps = 500): Promise<number> {
-  return assertOk(await rt.runUntilIdle({ maxSteps }));
+async function runIdle(rt: TestRuntime, maxItems = 500): Promise<number> {
+  return assertOk(await rt.runUntilIdle({ maxItems }));
 }
 
 describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, Ops, Attempt & Commands", () => {
@@ -1061,7 +1061,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         await runIdle(rt);
         const toFailWfEnd = await rt.app.wait(toFailWf.run, { maxWait: Duration.seconds(5) });
         assert.equal(toFailWfEnd.kind, "NOT_COMPLETED");
-        assert.equal(toFailWfEnd.kind === "NOT_COMPLETED" ? toFailWfEnd.reason.kind : undefined, "SYSTEM_FAILURE");
+        assert.equal(toFailWfEnd.kind === "NOT_COMPLETED" ? toFailWfEnd.reason.kind : undefined, "BUILT_IN_FAILURE");
         const wfRerun = assertOk(await rt.app.rerun(toFailWf.run, { reason: "rerun_failed_wf" }));
         await runIdle(rt);
 

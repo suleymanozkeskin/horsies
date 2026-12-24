@@ -14,7 +14,7 @@ A task run ends in one of six ways. Each way has its own type, so a `match` over
 |-----|----------------------|-------------|
 | Completed | `Completed(value)` | The body returned `Ok(value)`. |
 | Declared error | The error instance itself | The body returned `Err(error)`. |
-| Failed | `NotCompleted(SystemFailure(code=...))` | horsies: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
+| Failed | `NotCompleted(BuiltInFailure(code=...))` | horsies: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
 | Failed outcome returned | `NotCompleted(FailedOutcomeReturned(cause=...))` | The body returned a failed outcome of one of its calls. |
 | Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, another run, or the workflow run that owns the step. A delayed run that arrives at a full run limit also ends cancelled. |
 | Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The deadline passed before an attempt could begin. |
@@ -146,7 +146,7 @@ from horsies import (
     Ok,
     Sent,
     StillOpen,
-    SystemFailure,
+    BuiltInFailure,
 )
 
 from tasks import DEFINITIONS, careless, deliberate, forwarding, slow, until_stopped
@@ -160,7 +160,7 @@ async def describe(app: AsyncHorsies, label: str, run: AnyTaskRunRef) -> None:
             print(f"{label}: completed {value!r}")
         case NotCompleted(FailedOutcomeReturned(code=code)):
             print(f"{label}: failed with {code.value}")
-        case NotCompleted(SystemFailure(code=code)):
+        case NotCompleted(BuiltInFailure(code=code)):
             print(f"{label}: failed with {code.value}")
         case NotCompleted(Cancelled(code=code)):
             print(f"{label}: cancelled with {code.value}")
@@ -254,7 +254,7 @@ A declared error is a class that extends `horsies.Error` and names its code: `cl
 
 ## Failures That horsies Writes
 
-A failed run carries `SystemFailure(code=...)`, or `FailedOutcomeReturned(cause=...)` when the body returned a failed outcome. The codes that a task run can end with:
+A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause=...)` when the body returned a failed outcome. The codes that a task run can end with:
 
 | Code | Cause |
 |------|-------|

@@ -114,7 +114,7 @@ async fn assert_step_failed<D>(
         matches!(
             &read.outcome,
             Some(Err(StepError::NotCompleted(not_completed)))
-                if matches!(not_completed.reason, NodeEndReason::SystemFailure(_))
+                if matches!(not_completed.reason, NodeEndReason::BuiltInFailure(_))
                     && Reason::code(&not_completed.reason) == code
         ),
         "{what} step {number} is not {code:?}: {:?}",
@@ -813,7 +813,7 @@ async fn surface_codes_serialization_and_paused_timer_causes() {
     let end = wait_for_task_end(&app, &run, STEP_BOUND).await;
     // guarantee: X4
     assert!(
-        matches!(&end, Err(WaitError::NotCompleted(failed)) if matches!(failed.reason, TaskRunEndReason::SystemFailure(_)) && Reason::code(&failed.reason) == ReasonCode::WorkerSerializationError),
+        matches!(&end, Err(WaitError::NotCompleted(failed)) if matches!(failed.reason, TaskRunEndReason::BuiltInFailure(_)) && Reason::code(&failed.reason) == ReasonCode::WorkerSerializationError),
         "cause of the damaged stored options: {end:?}"
     );
 
@@ -1368,7 +1368,7 @@ async fn surface_codes_graph_published_value_and_reused_child_loss() {
         matches!(
             &end,
             Err(WaitError::NotCompleted(lost))
-                if matches!(lost.reason, TaskRunEndReason::SystemFailure(_))
+                if matches!(lost.reason, TaskRunEndReason::BuiltInFailure(_))
                     && Reason::code(&lost.reason)
                         == ReasonCode::AttemptLostWhenReusedChildProcessDied
         ),

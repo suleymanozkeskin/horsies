@@ -395,7 +395,7 @@ describe("an argument that the wire cannot carry", () => {
     await withRuntime(async (rt) => {
       const { run } = assertKind(await rt.app.start(sender, null), "STARTED");
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       assert.deepEqual(assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "COMPLETED").value, [
         ["NOT_SENT", "COUNT_OUT_OF_RANGE", "priority"],

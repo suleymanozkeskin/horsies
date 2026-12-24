@@ -187,7 +187,7 @@ async function changeOneRow(databaseUrl: string, statement: string): Promise<voi
 }
 
 async function idle(rt: TestRuntime): Promise<void> {
-  assertDone(await rt.runUntilIdle({ maxSteps: 500 }));
+  assertDone(await rt.runUntilIdle({ maxItems: 500 }));
 }
 
 /** A deadline one minute after now: it passes when the clock moves by `TWO_MINUTES`. */

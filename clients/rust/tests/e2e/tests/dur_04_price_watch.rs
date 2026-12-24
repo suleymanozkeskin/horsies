@@ -307,7 +307,7 @@ async fn scenario(mode: Mode) {
     };
     match lost_step.outcome {
         Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
-            NodeEndReason::SystemFailure(failure) => assert_eq!(
+            NodeEndReason::BuiltInFailure(failure) => assert_eq!(
                 failure.code,
                 NodeEndFailure::AttemptLostWithWorker,
                 "lost persist failure: {failure:?}"

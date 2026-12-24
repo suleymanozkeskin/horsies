@@ -277,8 +277,8 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `await 
 |---|---|
 | `await TestRuntime.create(definitions, { url })` | `OK` with the runtime, or `ERR`. The runtime needs no worker profile and runs every supported execution kind. `wakeUpCrashLimit` (default 3) is an option. |
 | `runtime.app` | A `Horsies`. Send, start, signal, wait and read as in production. |
-| `await runtime.step()` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `ok(false)`: nothing was due. |
-| `await runtime.runUntilIdle({ maxSteps })` | Run every due item. `OK` with the step count, or `ERR` with `STEP_LIMIT_REACHED`. |
+| `await runtime.runNext()` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `ok(false)`: nothing was due. |
+| `await runtime.runUntilIdle({ maxItems })` | Run every due item. `OK` with the step count, or `ERR` with `ITEM_LIMIT_REACHED`. |
 | `await runtime.clock.advance(by)` | Move the database clock. Due timers fire at the next step. `clock.now()` reads it. |
 | `runtime.crashAt(point)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.loseWorker()` | Lose the worker with its claims. The next step recovers as a new worker. |
@@ -325,12 +325,12 @@ export async function runCrashAndLostReplyExample(url: string): Promise<void> {
     const sent = await app.send(square, { host: "abc" });
 
     assert.ok(sent.kind === "SENT");
-    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 50 }));
     // The attempt died, and the run waits for its retry.
     assert.equal((await app.wait(sent.run, { maxWait: readOnce })).kind, "STILL_OPEN");
     ignore(await runtime.loseWorker());
     ignore(await runtime.clock.advance(Duration.seconds(2)));
-    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const done = await app.wait(sent.run, { maxWait: readOnce });
 

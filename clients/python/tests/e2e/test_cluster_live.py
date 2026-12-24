@@ -249,7 +249,7 @@ async def test_a_task_that_ran_when_its_worker_was_killed_fails_as_a_lost_attemp
             async with _workers(db_url, 'ig_short_lease_app'):
                 out = await _end(app, run, seconds=120)
                 facts = await app.attempts(run)
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), (out, facts)
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), (out, facts)
     assert out.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, out
 
 

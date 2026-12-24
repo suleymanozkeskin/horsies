@@ -40,7 +40,7 @@ PAGE: Final[Path] = REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks
 
 # The reasons whose code comes from an end catalog, not from a call catalog.
 CODE_SOURCE: Final[dict[str, str]] = {
-    'SystemFailure': 'a `BuiltInCode` or a `WorkflowFailureCause`',
+    'BuiltInFailure': 'a `BuiltInCode` or a `WorkflowFailureCause`',
     'Cancelled': 'a `CancelCause`',
     'DeadlinePassed': 'a `DeadlineCause`',
     'FailedOutcomeReturned': '`FAILED_OUTCOME_RETURNED` (fixed)',
@@ -194,7 +194,7 @@ A declared error of the author is a third kind: a class that extends `horsies.Er
 
 ## Run End Codes
 
-A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `SystemFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BuiltInFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
 
 ### Failure Codes (`BuiltInCode`)
 

@@ -297,7 +297,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
     const sent = await app.send(checkedJob, { n: -1 });
 
     assert.ok(sent.kind === "SENT");
-    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const failed = await app.ops.listRuns(RunFilter.notCompletedTaskRuns(), { pageSize: 10 });
 
@@ -342,7 +342,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
     const started = await app.start(brokenFlow, { n: 5 });
 
     assert.ok(started.kind === "STARTED");
-    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const quarantined = await app.ops.listRuns(RunFilter.quarantined({ workflow: "broken_flow" }), { pageSize: 10 });
 
@@ -355,7 +355,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
 
     CODE.broken = false;
     assert.equal(await repairIfQuarantined(app, DurableRunRef.ofId(row.run)), "unblock: APPLIED");
-    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
+    ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const repaired = await app.wait(started.run, { maxWait: Duration.seconds(0) });
 

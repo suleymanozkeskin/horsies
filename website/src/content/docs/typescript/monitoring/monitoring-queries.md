@@ -389,7 +389,7 @@ resume:        APPLIED
 cancel graph:  APPLIED
 graph ended:   NOT_COMPLETED (CANCELLED CANCELLED_BY_OPERATOR)
 fail:          APPLIED
-first ended:   NOT_COMPLETED (SYSTEM_FAILURE FAILED_BY_OPERATOR)
+first ended:   NOT_COMPLETED (BUILT_IN_FAILURE FAILED_BY_OPERATOR)
 request end:   END_REQUEST_RECORDED
 second ended:  NOT_COMPLETED (CANCELLED END_WINDOW_PASSED)
 cancel task:   APPLIED
@@ -402,7 +402,7 @@ queue resume:  APPLIED
 
 - The second pause finds the run paused and answers `ALREADY_IN_TARGET_STATE`.
 - `cancel` of a graph run with `LET_RUNNING_STEPS_FINISH` ends the run `CANCELLED` after its running steps end.
-- `fail` of a durable run that waits for a signal ends it `FAILED` with the cause `FAILED_BY_OPERATOR`. The `kind` of the end reason is `SYSTEM_FAILURE`.
+- `fail` of a durable run that waits for a signal ends it `FAILED` with the cause `FAILED_BY_OPERATOR`. The `kind` of the end reason is `BUILT_IN_FAILURE`.
 - The durable body does not handle the end request, so the run ends cancelled with `END_WINDOW_PASSED` when the window of 3 seconds passes.
 - The second cancel of the task finds the cancel recorded and answers `ALREADY_IN_TARGET_STATE`. The body of the task checks `attempt.stopRequest()` and returns the stop request, so the run ends `CANCELLED`.
 

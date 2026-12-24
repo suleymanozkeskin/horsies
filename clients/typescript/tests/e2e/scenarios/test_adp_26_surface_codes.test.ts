@@ -611,7 +611,7 @@ test("surface_codes_serialization_and_paused_timer_causes", async () => {
       const serialized = await helpers.waitForEnd(app, sent.run, { bound: STEP_BOUND });
 
       // guarantee: X4
-      assert.equal(reasonOf(serialized), "NOT_COMPLETED SYSTEM_FAILURE WORKER_SERIALIZATION_ERROR", `cause of the damaged stored options: ${JSON.stringify(serialized)}`);
+      assert.equal(reasonOf(serialized), "NOT_COMPLETED BUILT_IN_FAILURE WORKER_SERIALIZATION_ERROR", `cause of the damaged stored options: ${JSON.stringify(serialized)}`);
 
       await setQueue(app, sc.PAUSED_QUEUE, "PAUSED", "hold the wake-up");
       const sleeper = await started(() => app.start(prog.pausedSleep, { label: "window" }));
@@ -744,7 +744,7 @@ test("surface_codes_wake_up_time_limit_stops_inline_step", async () => {
 
       assert.equal(
         reasonOf(stopped),
-        "NOT_COMPLETED SYSTEM_FAILURE INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+        "NOT_COMPLETED BUILT_IN_FAILURE INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
         JSON.stringify(stopped),
       );
       const exit = await worker.terminate();
@@ -995,7 +995,7 @@ test("surface_codes_graph_published_value_and_reused_child_loss", async () => {
 
       assert.equal(
         reasonOf(lost),
-        "NOT_COMPLETED SYSTEM_FAILURE ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
+        "NOT_COMPLETED BUILT_IN_FAILURE ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
         `end of the attempt in a dead reused child: ${JSON.stringify(lost)}`,
       );
       await invariants.checkNoStuckRun(app);

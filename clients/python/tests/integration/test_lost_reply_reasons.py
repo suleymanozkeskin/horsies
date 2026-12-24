@@ -223,7 +223,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:
-    ran = await rt.run_until_idle(max_steps=200)
+    ran = await rt.run_until_idle(max_items=200)
     assert isinstance(ran, horsies.Ok), ran
 
 

@@ -793,9 +793,9 @@ export interface WorkerNotFound extends FlatReason<"WORKER_NOT_FOUND", "NEVER"> 
 export interface WorkerAlreadyDeclaredDead extends FlatReason<"WORKER_ALREADY_DECLARED_DEAD", "NEVER"> {
   readonly deadAt: Date;
 }
-/** (test runtime) `runUntilIdle` ran `maxSteps` steps and work is still due. The steps that ran stay committed. */
-export interface StepLimitReached extends FlatReason<"STEP_LIMIT_REACHED", "AFTER_CALL_CHANGE"> {
-  readonly steps: number;
+/** (test runtime) `runUntilIdle` ran `maxItems` items and work is still due. The items that ran stay committed. */
+export interface ItemLimitReached extends FlatReason<"ITEM_LIMIT_REACHED", "AFTER_CALL_CHANGE"> {
+  readonly items: number;
 }
 
 /** Every reason of every call. A function of the service takes it, for example to map a reason to a reply by its
@@ -854,7 +854,7 @@ export type Reason =
   | FeedPositionAheadOfReader
   | WorkerNotFound
   | WorkerAlreadyDeclaredDead
-  | StepLimitReached;
+  | ItemLimitReached;
 
 /** The code of each reason that has one code (the coded classes carry a code of their own catalog). */
 export type ReasonCode =
@@ -908,7 +908,7 @@ export type ReasonCode =
   | "FEED_POSITION_AHEAD_OF_READER"
   | "WORKER_NOT_FOUND"
   | "WORKER_ALREADY_DECLARED_DEAD"
-  | "STEP_LIMIT_REACHED"
+  | "ITEM_LIMIT_REACHED"
   | "END_JOIN_NOT_MET"
   | "NODE_SKIPPED"
   | "CHILD_STEP_RELEASED";
@@ -958,10 +958,10 @@ export type ReturnedOutcome = ReturnedDeclaredError | FailedOutcome | FailedOutc
 
 /** The run failed with a cause that horsies wrote. `C`: the codes of this end. Its code is never
  * `FAILED_OUTCOME_RETURNED`: that code is `FailedOutcomeReturned`. */
-export interface SystemFailure<
+export interface BuiltInFailure<
   C extends Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause =
     Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause,
-> extends Omit<ReasonShape<"SYSTEM_FAILURE", C, "NEVER">, "detail"> {
+> extends Omit<ReasonShape<"BUILT_IN_FAILURE", C, "NEVER">, "detail"> {
   /** Text for a log line (absent: the core gave no message). */
   readonly detail?: string | undefined;
   readonly endedAt: Date;
@@ -1002,7 +1002,7 @@ export interface ChildStepReleased extends FlatReason<"CHILD_STEP_RELEASED", "NE
 }
 /** Every reason of `NOT_COMPLETED`. */
 export type RunEndReason =
-  | SystemFailure
+  | BuiltInFailure
   | FailedOutcomeReturned
   | Cancelled
   | DeadlinePassed
@@ -1032,7 +1032,7 @@ export type TaskEndFacts =
   | { readonly end: "CANCELLED"; readonly cause: CancelCause | StoppedAtStopRequest }
   | { readonly end: "DEADLINE_PASSED"; readonly cause: DeadlineCause };
 /** The end of a workflow run in an event, keyed by its end kind. A `FAILED` end carries a `BuiltInCode` when horsies fails
- * a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `SystemFailure.code` reports
+ * a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `BuiltInFailure.code` reports
  * for that run. */
 export type WorkflowEndFacts =
   | { readonly end: "COMPLETED" }
@@ -5760,8 +5760,8 @@ export interface TestRuntime {
    * repairs, so the app sees the success. Naming `SERVE`, `CREATE`, `CHECK`, `PARSE` or `TEST_RUNTIME` is a defect. */
   loseReplyUntilGiveUp(call: CallName): void;
   /** Runs one due item (an attempt, a wake-up, a timer or a fire). `ok(false)`: nothing was due. */
-  step(): Promise<Ok<boolean> | Err<TestRunFaults>>;
-  /** The worker in this process dies with its claims; the next step recovers as a new worker would. */
+  runNext(): Promise<Ok<boolean> | Err<TestRunFaults>>;
+  /** The worker in this process dies with its claims; the next `runNext` recovers as a new worker would. */
   loseWorker(): Promise<Ok<null> | Err<TestRunFaults>>;
   /** Runs `standIn` in place of the body of the task in this runtime (an outside call that the test fakes). */
   withBody<I, O, E>(task: TaskDefinition<I, O, E>, standIn: (attempt: Attempt, input: I) => Promise<TaskResult<O, E>>): void;
@@ -5769,8 +5769,8 @@ export interface TestRuntime {
     task: DatabaseStepTaskDefinition<I, O, E>,
     standIn: (tx: CallerTransaction, input: I) => Promise<DatabaseStepResult<O, E>>,
   ): void;
-  /** Runs due work until none is due; answers the step count. `maxSteps`: 1 to 1,000,000. */
-  runUntilIdle(options: { readonly maxSteps: number }): Promise<Ok<number> | Err<StepLimitReached | TestRunUntilIdleFaults>>;
+  /** Runs due work until none is due; answers the number of items that ran. `maxItems`: 1 to 1,000,000. */
+  runUntilIdle(options: { readonly maxItems: number }): Promise<Ok<number> | Err<ItemLimitReached | TestRunUntilIdleFaults>>;
   /** Drops the test schema and closes the database connections of the runtime. `await using runtime = ...` closes it
    * at the end of the block. A fault that the test armed and that never happened, or that another armed fault replaced
    * before it happened, is a `HorsiesDefect` after the close. */
@@ -8062,7 +8062,7 @@ export type TaskRunEndCancel =
 export type TaskRunEndDeadline =
   | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type TaskRunEndReason =
-  | SystemFailure<TaskRunEndFailure> | FailedOutcomeReturned | Cancelled<TaskRunEndCancel>
+  | BuiltInFailure<TaskRunEndFailure> | FailedOutcomeReturned | Cancelled<TaskRunEndCancel>
   | DeadlinePassed<TaskRunEndDeadline>;
 
 // profile step_end
@@ -8081,7 +8081,7 @@ export type StepEndCancel =
 export type StepEndDeadline =
   | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type StepEndReason =
-  | SystemFailure<StepEndFailure> | FailedOutcomeReturned | Cancelled<StepEndCancel> | DeadlinePassed<StepEndDeadline>;
+  | BuiltInFailure<StepEndFailure> | FailedOutcomeReturned | Cancelled<StepEndCancel> | DeadlinePassed<StepEndDeadline>;
 
 // profile workflow_run_end
 export type WorkflowRunEndFailure =
@@ -8094,7 +8094,7 @@ export type WorkflowRunEndDeadline =
   | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type WorkflowRunEndReason =
-  | SystemFailure<WorkflowRunEndFailure> | FailedOutcomeReturned | Cancelled<WorkflowRunEndCancel>
+  | BuiltInFailure<WorkflowRunEndFailure> | FailedOutcomeReturned | Cancelled<WorkflowRunEndCancel>
   | DeadlinePassed<WorkflowRunEndDeadline>;
 
 // profile child_end
@@ -8109,7 +8109,7 @@ export type ChildEndDeadline =
   | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type ChildEndReason =
-  | SystemFailure<ChildEndFailure> | FailedOutcomeReturned | Cancelled<ChildEndCancel>
+  | BuiltInFailure<ChildEndFailure> | FailedOutcomeReturned | Cancelled<ChildEndCancel>
   | DeadlinePassed<ChildEndDeadline>;
 
 // profile node_end
@@ -8132,12 +8132,12 @@ export type NodeEndDeadline =
   | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type NodeEndReason =
-  | SystemFailure<NodeEndFailure> | FailedOutcomeReturned | Cancelled<NodeEndCancel> | DeadlinePassed<NodeEndDeadline>;
+  | BuiltInFailure<NodeEndFailure> | FailedOutcomeReturned | Cancelled<NodeEndCancel> | DeadlinePassed<NodeEndDeadline>;
 
 // profile signal_wait_end
 export type SignalWaitEndFailure = "SIGNAL_WAIT_TIMED_OUT";
 export type SignalWaitEndCancel = "CANCELLED_BY_WORKFLOW_ENDING";
-export type SignalWaitEndReason = SystemFailure<SignalWaitEndFailure> | Cancelled<SignalWaitEndCancel>;
+export type SignalWaitEndReason = BuiltInFailure<SignalWaitEndFailure> | Cancelled<SignalWaitEndCancel>;
 
 export {};
 

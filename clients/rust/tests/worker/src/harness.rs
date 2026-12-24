@@ -351,7 +351,7 @@ where
 pub fn system_failure<E: Debug>(error: &WaitError<E, TaskRunEndReason>) -> TaskRunEndFailure {
     match error {
         WaitError::NotCompleted(NotCompleted {
-            reason: TaskRunEndReason::SystemFailure(failure),
+            reason: TaskRunEndReason::BuiltInFailure(failure),
             ..
         }) => failure.code,
         other => panic!("expected a system failure, got {other:?}"),

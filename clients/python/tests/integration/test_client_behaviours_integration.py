@@ -415,8 +415,8 @@ async def _quarantine_detail(rt: horsies.TestRuntime, run: horsies.AnyWorkflowRu
     return ''
 
 
-async def _idle(rt: horsies.TestRuntime, max_steps: int = 400) -> None:
-    res = await rt.run_until_idle(max_steps=max_steps)
+async def _idle(rt: horsies.TestRuntime, max_items: int = 400) -> None:
+    res = await rt.run_until_idle(max_items=max_items)
     assert isinstance(res, horsies.Ok), res
 
 
@@ -839,7 +839,7 @@ async def test_durable_lifecycle_commands(db_url: str, cmd_case: str) -> None:
             await _idle(rt)
             ended = await rt.app.wait(wf_ref, max_wait=timedelta(seconds=5))
             assert isinstance(ended, horsies.NotCompleted), ended
-            assert isinstance(ended.reason, horsies.SystemFailure), ended
+            assert isinstance(ended.reason, horsies.BuiltInFailure), ended
         else:
             st = await rt.app.state(wf_ref)
             assert isinstance(st, horsies.Found) and isinstance(st.value.state, horsies.WorkflowRunQuarantined)

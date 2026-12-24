@@ -308,7 +308,7 @@ export function buildOnboardingDefinitions(
           return err(VendorUnavailable({ detail: step.detail }));
         case "NOT_COMPLETED":
           switch (step.reason.kind) {
-            case "SYSTEM_FAILURE":
+            case "BUILT_IN_FAILURE":
               return err(VendorUnavailable({ detail: `${step.reason.code}: ${step.reason.detail}` }));
             case "CANCELLED":
               return err(VendorUnavailable({ detail: `CANCELLED:${step.reason.code}` }));
@@ -343,7 +343,7 @@ export function buildOnboardingDefinitions(
           return err(AccountCreationFailed({ reason: acctRes.detail }));
         case "NOT_COMPLETED":
           switch (acctRes.reason.kind) {
-            case "SYSTEM_FAILURE":
+            case "BUILT_IN_FAILURE":
               return err(AccountCreationFailed({ reason: `${acctRes.reason.code}: ${acctRes.reason.detail}` }));
             case "CANCELLED":
               return err(AccountCreationFailed({ reason: `CANCELLED:${acctRes.reason.code}` }));
@@ -407,7 +407,7 @@ export function buildOnboardingDefinitions(
           break;
         case "NOT_COMPLETED":
           switch (equipEnd.reason.kind) {
-            case "SYSTEM_FAILURE":
+            case "BUILT_IN_FAILURE":
               equipmentErrorCode = equipEnd.reason.code;
               equipmentErrorDetail = equipEnd.reason.detail;
               equipmentNote = `Equipment provisioning failed: ${equipEnd.reason.code}`;

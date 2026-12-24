@@ -11,7 +11,7 @@ from horsies._reasons import (
     EndJoinNotMet,
     FailedOutcomeReturned,
     HorsiesDefect,
-    SystemFailure,
+    BuiltInFailure,
 )
 from horsies._runs import RunEndKind, StepEndKind
 
@@ -32,7 +32,7 @@ def step_end_kind_of(end: object, subject: str) -> StepEndKind:
     match end:
         case Completed():
             return StepEndKind.COMPLETED
-        case Error() | NotCompleted(reason=SystemFailure() | FailedOutcomeReturned() | EndJoinNotMet()):
+        case Error() | NotCompleted(reason=BuiltInFailure() | FailedOutcomeReturned() | EndJoinNotMet()):
             return StepEndKind.FAILED
         case NotCompleted(reason=Cancelled()):
             return StepEndKind.CANCELLED

@@ -1081,7 +1081,7 @@ class WorkflowContext:
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
-    def signal(  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
+    def signal(  # pyright: ignore[reportOverlappingOverload]
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> RecordedSignalOutcome[SignalSent]: ...
@@ -1090,7 +1090,7 @@ class WorkflowContext:
         self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOutcome[SignalAwaitingReply[R]]: ...
     @overload
-    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
+    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...

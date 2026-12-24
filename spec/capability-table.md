@@ -51,7 +51,7 @@ Rows: 218.
 | CHK-4 | `rt.clock.advance(by)` → Ok \| Err(3); `rt.clock.now()` → Ok \| Err(2); `rt.clock()` | `rt.clock.advance(by)` → Ok(Ok), Err(Err(3)); `rt.clock.now()` → Ok(Ok), Err(Err(2)); `rt.clock()` | `rt.clock.advance(by)` → "OK" \| "ERR"(3); `rt.clock.now()` → "OK" \| "ERR"(2); `rt.clock()` |
 | CHK-5 | `rt.crash_at(point)` | `rt.crash_at(point)` | `rt.crashAt(point)` |
 | CHK-6 | `rt.lose_next_reply(call)`; `rt.lose_reply_until_give_up(call)` | `rt.lose_next_reply(call)`; `rt.lose_reply_until_give_up(call)` | `rt.loseNextReply(call)`; `rt.loseReplyUntilGiveUp(call)` |
-| CHK-7 | `rt.run_until_idle(max_steps)` → Ok \| Err(4); `rt.step()` → Ok \| Err(2) | `rt.run_until_idle(max_steps)` → Ok(Ok), Err(Err(4)); `rt.step()` → Ok(Ok), Err(Err(2)) | `rt.runUntilIdle(maxSteps)` → "OK" \| "ERR"(4); `rt.step()` → "OK" \| "ERR"(2) |
+| CHK-7 | `rt.run_until_idle(max_items)` → Ok \| Err(4); `rt.run_next()` → Ok \| Err(2) | `rt.run_until_idle(max_items)` → Ok(Ok), Err(Err(4)); `rt.run_next()` → Ok(Ok), Err(Err(2)) | `rt.runUntilIdle(maxItems)` → "OK" \| "ERR"(4); `rt.runNext()` → "OK" \| "ERR"(2) |
 | CHK-8 | `rt.lose_worker()` → Ok \| Err(2) | `rt.lose_worker()` → Ok(Ok), Err(Err(2)) | `rt.loseWorker()` → "OK" \| "ERR"(2) |
 | CHK-9 | `rt.with_body(task, stand_in)` | `rt.with_body(task, stand_in)` | `rt.withBody(task, standIn)` |
 | CHK-10 | `rt.app()` | `rt.app()` | `rt.app()` |

@@ -70,7 +70,7 @@ from ._reasons import (
     RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason,
     RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode,
     ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph,
-    StepNotRecordedYet, SystemFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased,
+    StepNotRecordedYet, BuiltInFailure, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased,
     VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead,
     WorkerNotFound,
 )
@@ -1417,16 +1417,16 @@ type _WaitFailure = (
     | NotRead[TransientError[WaitRunTransient]]
 )
 type TaskWaitOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
     | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | StillOpen[TaskRunStateCode] | _WaitFailure
 )
 type DurableWaitOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned]
+    Completed[T] | E | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned]
     | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]]
     | StillOpen[WorkflowRunStateCode] | _WaitFailure
 )
 type GraphWaitOutcome[T] = (
-    Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
+    Completed[T] | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
     | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet]
     | StillOpen[WorkflowRunStateCode] | _WaitFailure
 )
@@ -1617,19 +1617,19 @@ type AttemptPublishedReadOutcome[V] = (
     | NotRead[DeployError[ReadPublishedDeploy]] | NotRead[TransientError[ReadPublishedTransient]]
 )
 type StepOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[StepEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[StepEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[StepEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[StepEndCancel]]
     | NotCompleted[DeadlinePassed[StepEndDeadline]]
 )
 """`ctx.run_step`, `run_inline_step`, `run_database_step`: the declared errors `E` come as themselves."""
 type ChildOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
     | NotCompleted[DeadlinePassed[ChildEndDeadline]]
 )
 """`ctx.run_child` of a durable function."""
 type GraphChildOutcome[T] = ChildOutcome[T, Never] | NotCompleted[EndJoinNotMet]
 """`ctx.run_child` of a graph."""
 type NodeOutcome[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
     | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped] | NodeNotEnded
 )
 """The outcome of a graph node that runs a task or a durable function."""
@@ -1657,17 +1657,17 @@ type RecordedPublishedOutcome[V] = (
 )
 # The answers of ChangeOf members inside ctx.wait_first and ctx.wait_all
 type TaskEndChange[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
     | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | RunEndedValueTooLarge | NotRead[WaitTargetRunsInsideWakeUp]
     | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
 type DurableEndChange[T, E] = (
-    Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
+    Completed[T] | E | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
     | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | RunEndedValueTooLarge | NotRead[ValueErased]
     | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
 type GraphEndChange[T] = (
-    Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
+    Completed[T] | NotCompleted[BuiltInFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
     | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | RunEndedValueTooLarge
     | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )

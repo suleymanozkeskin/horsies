@@ -218,7 +218,7 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `maybe.reason.retry()` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `WaitAnswer::Completed(value)` | A run ended with a value. |
 | `WaitError::Failed(error)`, `StepError::Failed(error)` | A run or step ended with that declared error. It comes as itself. |
-| `NotCompleted { reason, .. }` | A run or step ended with no value and no declared error: `SystemFailure`, `FailedOutcomeReturned` (a body returned a failed outcome), `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet` or `ChildStepReleased`. `NotCompleted` is `#[non_exhaustive]`: a pattern on it ends with `..`. |
+| `NotCompleted { reason, .. }` | A run or step ended with no value and no declared error: `BuiltInFailure`, `FailedOutcomeReturned` (a body returned a failed outcome), `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet` or `ChildStepReleased`. `NotCompleted` is `#[non_exhaustive]`: a pattern on it ends with `..`. |
 | `WaitAnswer::StillOpen(open)` | `max_wait` passed, the run is open. |
 | `KeyConflict(conflict)` | A keyed call named a run of another request. |
 | `Err(reason)` of a read or a wait | The call gave no answer (`WaitError::NotRead`, or the reason set of the read). |

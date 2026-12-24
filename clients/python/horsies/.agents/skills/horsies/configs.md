@@ -232,8 +232,8 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async 
 |---|---|
 | `await TestRuntime.create(definitions, url=...)` | `Ok(runtime)` or `Err(...)`. The runtime has no worker profile. |
 | `runtime.app` | An `AsyncHorsies`. Send, start, signal, wait and read as in production. |
-| `await runtime.step()` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(False)`: nothing was due. |
-| `await runtime.run_until_idle(max_steps=n)` | Run every due item. `Ok(steps)`, or `Err(StepLimitReached)`. |
+| `await runtime.run_next()` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(False)`: nothing was due. |
+| `await runtime.run_until_idle(max_items=n)` | Run every due item. `Ok(steps)`, or `Err(ItemLimitReached)`. |
 | `await runtime.clock.advance(by)` | Move the database clock. Due timers fire at the next step. `clock.now()` reads it. |
 | `runtime.crash_at(CrashPoint.X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.lose_worker()` | Lose the worker with its claims. The next step recovers as a new worker. |
@@ -277,11 +277,11 @@ async def run_crash_and_lost_reply_example(url: str) -> None:
         runtime.crash_at(CrashPoint.CHILD_PROCESS_DIES_IN_BODY)
         sent = await app.send(square, Ping(host='abc'))
         assert isinstance(sent, Sent)
-        horsies.ignore(await runtime.run_until_idle(max_steps=50))
+        horsies.ignore(await runtime.run_until_idle(max_items=50))
         assert isinstance(await app.wait(sent.run, max_wait=timedelta(0)), StillOpen)  # waits for its retry
         horsies.ignore(await runtime.lose_worker())
         horsies.ignore(await runtime.clock.advance(timedelta(seconds=2)))
-        horsies.ignore(await runtime.run_until_idle(max_steps=50))
+        horsies.ignore(await runtime.run_until_idle(max_items=50))
         done = await app.wait(sent.run, max_wait=timedelta(0))
         assert isinstance(done, Completed) and done.value == 9
 

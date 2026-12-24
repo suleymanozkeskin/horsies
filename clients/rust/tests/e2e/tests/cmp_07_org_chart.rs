@@ -134,7 +134,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         .expect("the refused step");
     match refused.outcome {
         Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
-            horsies::ChildStepEndReason::SystemFailure(failure) => assert_eq!(
+            horsies::ChildStepEndReason::BuiltInFailure(failure) => assert_eq!(
                 failure.code.text(),
                 "CHILD_DEPTH_LIMIT_REACHED",
                 "the refused step"

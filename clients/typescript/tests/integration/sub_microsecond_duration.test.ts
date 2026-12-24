@@ -133,7 +133,7 @@ describe("a length with a part below one microsecond, in the other call families
     await withRuntime("fraction_ctx", async (rt) => {
       const started = assertOk(await rt.app.start(sender, { tag: "x" }));
 
-      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
       const out = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 

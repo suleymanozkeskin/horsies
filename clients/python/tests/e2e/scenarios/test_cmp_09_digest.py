@@ -149,7 +149,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         node = await app.step(rollup, 'aggregate', prog.aggregate_task)
         assert isinstance(node, horsies.Found), node
         failure = node.value.outcome
-        assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.SystemFailure), failure
+        assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.BuiltInFailure), failure
         detail = failure.reason.detail
         assert detail is not None and 'HorsiesDefect' in detail, detail
 

@@ -134,7 +134,7 @@ export function outcomeTag(outcome: unknown): string {
   if (value.kind === "NOT_COMPLETED") {
     if (
       value.reason?.kind === "END_JOIN_NOT_MET"
-      || (value.reason?.kind === "SYSTEM_FAILURE" && value.reason.code === "END_JOIN_NOT_MET")
+      || (value.reason?.kind === "BUILT_IN_FAILURE" && value.reason.code === "END_JOIN_NOT_MET")
     ) {
       return "join_not_met";
     }
@@ -147,7 +147,7 @@ export function outcomeTag(outcome: unknown): string {
       return "deadline_passed";
     }
 
-    if (value.reason?.kind === "SYSTEM_FAILURE") {
+    if (value.reason?.kind === "BUILT_IN_FAILURE") {
       return String(value.reason.code);
     }
 
