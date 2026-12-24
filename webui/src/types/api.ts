@@ -13,7 +13,6 @@ import type {
   AttemptQueueState,
   ChildExitKind,
   ChildState,
-  EndingTaskPolicy,
   ExecutionMode,
   FeedEventKind,
   GraphBuildStage,
@@ -23,6 +22,7 @@ import type {
   PauseReason,
   QuarantineReason,
   RunEndKind,
+  RunningSteps,
   SchemaState,
   SignalDelivery,
   StepKind,
@@ -476,7 +476,8 @@ export interface WorkflowRun {
   limit_place_warning: string | null;
   segment_fill_warning: SegmentFillWarning | null;
   intended_end: WorkflowRunState | null;
-  ending_task_policy: EndingTaskPolicy | null;
+  /** What the ending of the run does to its running steps. `null`: the run did not enter an ending. */
+  running_steps: RunningSteps | null;
   pending_version_id: number | null;
   run_limit_id: number | null;
   trace_id: string | null;
