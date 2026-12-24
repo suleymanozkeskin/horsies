@@ -3524,6 +3524,10 @@ export declare const h: {
   nodeOutcome<I, O, E>(task: TaskDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
   nodeOutcome<I, O, E>(workflow: DurableFunctionDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
   nodeOutcome<I, O>(workflow: GraphDefinition<I, O>): Schema<NodeOutcome<O, never, GraphNodeEndReason>>;
+  /** The outcome of a signal wait node of this signal. */
+  nodeOutcome<N extends string, P>(signal: SignalDefinition<N, P, never>): Schema<NodeOutcome<P, never>>;
+  /** The outcome of a sleep node or a join node: it has no value. */
+  nodeOutcome(): Schema<NodeOutcome<null, never>>;
   /** The input of a run end hook of a workflow with this definition or these schemas. */
   runEndHookInput<I, O, E>(workflow: DurableFunctionDefinition<I, O, E>): Schema<RunEndHookInput<I, O, E>>;
   runEndHookInput<I, O>(workflow: GraphDefinition<I, O>): Schema<RunEndHookInput<I, O, never>>;
@@ -4881,14 +4885,20 @@ export type GraphChildNode<O> = WorkNode<O, never, GraphNodeEndReason>;
 export interface SignalWaitNode<P> extends Node {
   /** A stand-in for the payload of the signal, only for a field of the input of another node. */
   value(): P;
+  /** A stand-in for the outcome of the node, only for a field of the input of another node. */
+  outcome(): NodeOutcome<P, never>;
 }
 /** A durable timer node. */
 export interface SleepNode extends Node {
   readonly sleep: true;
+  /** A stand-in for the outcome of the node, only for a field of the input of another node. */
+  outcome(): NodeOutcome<null, never>;
 }
 /** A node that holds a join and runs no work. */
 export interface JoinNode extends Node {
   readonly join: Join;
+  /** A stand-in for the outcome of the node, only for a field of the input of another node. */
+  outcome(): NodeOutcome<null, never>;
 }
 /** A stand-in for the outcomes of `nodes`, in order, only for a field of the input of another node. */
 export declare function outcomesOf<O, E, N extends RunEndReason>(nodes: readonly WorkNode<O, E, N>[]): readonly NodeOutcome<O, E, N>[];
@@ -4952,7 +4962,7 @@ export interface GraphBuilder {
   /** A node that holds when `join` holds, with no work (one join for several nodes). */
   join(nodeId: string, join: Join): JoinNode;
   /** The run completes with the value of `output` when `completesWhen` holds; else it ends `END_JOIN_NOT_MET`. */
-  end<O>(rule: { readonly output: WorkNode<O, unknown, RunEndReason>; readonly completesWhen: Join }): GraphEnd<O>;
+  end<O>(rule: { readonly output: WorkNode<O, unknown, RunEndReason> | SignalWaitNode<O>; readonly completesWhen: Join }): GraphEnd<O>;
   /** The origin of this graph run. */
   origin(): Origin;
   /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */

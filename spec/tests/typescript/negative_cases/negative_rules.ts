@@ -3,6 +3,9 @@
 // error (TS2578). `NEG v10-n:` names the rule. Compiled, not run.
 
 import {
+  AllOf,
+  type GraphBuilder,
+  type GraphEnd,
   DeferredCall,
   defineTask,
   Duration,
@@ -327,29 +330,44 @@ export async function signalWaitRead(app: Horsies, run: GraphRunRef<unknown, unk
   return read.kind === "FOUND" && read.value.outcome?.kind === "COMPLETED" ? read.value.outcome.value.at : undefined;
 }
 
+export function endOfANodeWithNoValue(g: GraphBuilder): void {
+  const pause = g.sleep("pause", Duration.seconds(5));
+  const gate = g.join("gate", AllOf([pause]));
+  // @ts-expect-error NEG v10-34: a sleep has no value, so it is no output of a graph.
+  g.end({ output: pause, completesWhen: AllOf([gate]) });
+  // @ts-expect-error NEG v10-35: a join has no value, so it is no output of a graph.
+  g.end({ output: gate, completesWhen: AllOf([gate]) });
+}
+
+/** Positive control of v10-34 and v10-35: a signal wait has a value. */
+export function endOfASignalWait(g: GraphBuilder): GraphEnd<{ readonly at: number }> {
+  const ping = g.signalWait("ping", Ping, { until: Duration.seconds(5) });
+  return g.end({ output: ping, completesWhen: AllOf([ping]) });
+}
+
 export async function signalsOfTheWrongMatchKeyForm(app: Horsies, ctx: WorkflowContext, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
-  // @ts-expect-error NEG v10-34: a send of a signal that requires a match key gives one; with no key no wait takes the signal.
+  // @ts-expect-error NEG v10-36: a send of a signal that requires a match key gives one; with no key no wait takes the signal.
   ignore(await app.signal(run, KeyedPing, { at: 1 }));
-  // @ts-expect-error NEG v10-35: a dedup key is no match key: the send of a signal that requires a match key gives both.
+  // @ts-expect-error NEG v10-37: a dedup key is no match key: the send of a signal that requires a match key gives both.
   ignore(await app.signal(run, KeyedPing, { at: 1 }, { dedupKey: "d" }));
-  // @ts-expect-error NEG v10-36: a signal that takes no match key is sent with none.
+  // @ts-expect-error NEG v10-38: a signal that takes no match key is sent with none.
   ignore(await app.signal(run, Ping, { at: 1 }, { matchKey: "o-1" }));
-  // @ts-expect-error NEG v10-37: a wait for a signal that requires a match key gives one.
+  // @ts-expect-error NEG v10-39: a wait for a signal that requires a match key gives one.
   ignore(await ctx.waitFirst([KeyedPing.arrival()], { until: Duration.hours(1) }));
-  // @ts-expect-error NEG v10-38: a wait for a signal that takes no match key gives none.
+  // @ts-expect-error NEG v10-40: a wait for a signal that takes no match key gives none.
   ignore(await ctx.waitFirst([Ping.arrival({ matchKey: "o-1" })], { until: Duration.hours(1) }));
-  // @ts-expect-error NEG v10-39: a recorded send of a signal that requires a match key gives one.
+  // @ts-expect-error NEG v10-41: a recorded send of a signal that requires a match key gives one.
   ignore(await ctx.signal(run, KeyedPing, { at: 1 }));
 }
 
 export function graphWaitOfTheWrongMatchKeyForm(g: GraphBuilder): void {
-  // @ts-expect-error NEG v10-40: a graph wait for a signal that requires a match key gives one.
+  // @ts-expect-error NEG v10-42: a graph wait for a signal that requires a match key gives one.
   g.signalWait("keyed", KeyedPing, { until: Duration.hours(1) });
-  // @ts-expect-error NEG v10-41: a graph wait for a signal that takes no match key gives none.
+  // @ts-expect-error NEG v10-43: a graph wait for a signal that takes no match key gives none.
   g.signalWait("plain", Ping, { until: Duration.hours(1), matchKey: "o-1" });
 }
 
-/** Positive control of v10-34 to v10-41: each form with the declared match key, and the lost reply still follows the
+/** Positive control of v10-36 to v10-43: each form with the declared match key, and the lost reply still follows the
  * dedup key. */
 export async function signalsOfTheDeclaredMatchKeyForm(
   app: Horsies,
@@ -374,16 +392,16 @@ export async function signalsOfTheDeclaredMatchKeyForm(
 
 export async function transactionHasNoVerbOfItsOwn(app: Horsies, connection: CallerConnection): Promise<void> {
   const done = await app.inTransaction(connection, async (tx) => {
-    // @ts-expect-error NEG v10-42: the transaction has no verb; `tx.now` writes a send and `tx.afterCommit` holds a keyed send.
+    // @ts-expect-error NEG v10-44: the transaction has no verb; `tx.now` writes a send and `tx.afterCommit` holds a keyed send.
     void tx.send;
-    // @ts-expect-error NEG v10-43: a start is held, so it is not in `tx.now`.
+    // @ts-expect-error NEG v10-45: a start is held, so it is not in `tx.now`.
     void tx.now.start;
-    // @ts-expect-error NEG v10-44: an unkeyed send is written on the horsies database, so it is not in `tx.afterCommit`.
+    // @ts-expect-error NEG v10-46: an unkeyed send is written on the horsies database, so it is not in `tx.afterCommit`.
     void tx.afterCommit.send;
   });
   void done;
   const outbox = await app.inTransaction(connection, { database: "orders" }, async (tx) => {
-    // @ts-expect-error NEG v10-45: a call of an app database is never a part of the commit: the transaction has no `now`.
+    // @ts-expect-error NEG v10-47: a call of an app database is never a part of the commit: the transaction has no `now`.
     void tx.now;
   });
   void outbox;
