@@ -88,7 +88,43 @@ const EVERY_NEXT: [Next; 24] = [
     Next::NewSegment,
 ];
 
+/// The crash point that follows the commit of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterItsCommit {
+    CrashesAt(CrashPoint),
+    /// The call has neither of the two points: it commits nothing by itself,
+    /// or its commit has no crash point here.
+    HasNoPoint,
+}
+
 impl Next {
+    const fn after_its_commit(self) -> AfterItsCommit {
+        match self {
+            Self::Work(
+                WorkCall::RunStep | WorkCall::StartStep | WorkCall::StartSteps | WorkCall::Child,
+            )
+            | Self::StopSteps => AfterItsCommit::CrashesAt(CrashPoint::AfterFrontierCommit),
+            Self::Work(WorkCall::Send | WorkCall::Start | WorkCall::SignalOrStart)
+            | Self::Signal
+            | Self::CommandAnotherRun
+            | Self::CancelATaskRun
+            | Self::RequestAnEnd
+            | Self::ReadAnotherRun => {
+                AfterItsCommit::CrashesAt(CrashPoint::AfterRecordedCallCommit)
+            }
+            Self::Work(WorkCall::Inline | WorkCall::Database)
+            | Self::Sleep
+            | Self::Record
+            | Self::Publish
+            | Self::Now
+            | Self::WaitForASignal
+            | Self::Completes
+            | Self::Fails
+            | Self::Yields
+            | Self::NewSegment => AfterItsCommit::HasNoPoint,
+        }
+    }
+
     async fn run(
         self,
         ctx: &mut DurableContext,
@@ -182,7 +218,7 @@ enum Between {
     Nothing,
     /// The process dies before the call. The wake-up runs again.
     CrashBeforeTheCall,
-    /// The process dies at this point of the call, when the call reaches it.
+    /// The process dies at this point of the call, which the call must reach.
     CrashAt(CrashPoint),
     Pause,
     Cancel,
@@ -190,21 +226,36 @@ enum Between {
     LateItemWithALowerNumber,
 }
 
-const EVERY_BETWEEN: [Between; 7] = [
-    Between::Nothing,
-    Between::CrashBeforeTheCall,
-    Between::CrashAt(CrashPoint::AfterFrontierCommit),
-    Between::CrashAt(CrashPoint::AfterRecordedCallCommit),
-    Between::Pause,
-    Between::Cancel,
-    Between::LateItemWithALowerNumber,
-];
+/// Whether the crash of a case came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlannedCrash {
+    /// The case plans no crash point.
+    NotPlanned,
+    Came,
+    /// No call reached the armed point, so the case ran with no crash.
+    NotReached(CrashPoint),
+}
+
+/// The end of the last turn of a case.
+struct Ran {
+    outcome: DurableTurnOutcome,
+    crash: PlannedCrash,
+}
 
 /// When the end of the first step is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EndIsWritten {
     BeforeTheBody,
     AfterTheBodySawIt,
+}
+
+impl Ran {
+    fn with_no_crash_point(outcome: DurableTurnOutcome) -> Self {
+        Self {
+            outcome,
+            crash: PlannedCrash::NotPlanned,
+        }
+    }
 }
 
 struct Case {
@@ -278,7 +329,7 @@ impl Case {
     }
 
     /// The turn that takes the end of the step, and after a crash one more turn.
-    async fn run(&self) -> DurableTurnOutcome {
+    async fn run(&self) -> Ran {
         let seen = Arc::new(Notify::new());
         match self.between {
             Between::CrashBeforeTheCall => {
@@ -286,21 +337,30 @@ impl Case {
                     ended = self.turn(self.between, &seen) => panic!("the process died: {ended:?}"),
                     () = seen.notified() => {}
                 }
-                self.turn(Between::Nothing, &seen).await
+                Ran::with_no_crash_point(self.turn(Between::Nothing, &seen).await)
             }
             Between::CrashAt(point) => {
                 let plan = CrashPlan::new();
                 plan.arm(point);
                 let turn = self.turn(Between::Nothing, &seen);
-                match caught(with_crash_plan(Some(plan), turn)).await {
+                let outcome = match caught(with_crash_plan(Some(plan.clone()), turn)).await {
                     Ok(outcome) => outcome,
                     Err(_died) => self.turn(Between::Nothing, &seen).await,
+                };
+                Ran {
+                    outcome,
+                    crash: match plan.armed() {
+                        Some(point) => PlannedCrash::NotReached(point),
+                        None => PlannedCrash::Came,
+                    },
                 }
             }
             Between::Nothing
             | Between::Pause
             | Between::Cancel
-            | Between::LateItemWithALowerNumber => self.turn(self.between, &seen).await,
+            | Between::LateItemWithALowerNumber => {
+                Ran::with_no_crash_point(self.turn(self.between, &seen).await)
+            }
         }
     }
 
@@ -373,9 +433,15 @@ async fn both_leave_the_same_record(next: Next, between: Between) -> Result<(), 
     for written in [EndIsWritten::BeforeTheBody, EndIsWritten::AfterTheBodySawIt] {
         let case = Case::new(next, between, written).await;
         let bound = Duration::from_secs(20);
-        let outcome = tokio::time::timeout(bound, case.run())
+        let Ran { outcome, crash } = tokio::time::timeout(bound, case.run())
             .await
             .map_err(|_elapsed| format!("{next:?} after {between:?}, {written:?}: no end"))?;
+        match crash {
+            PlannedCrash::NotReached(point) => {
+                return Err(format!("{next:?}, {written:?}: no call reached {point:?}"));
+            }
+            PlannedCrash::NotPlanned | PlannedCrash::Came => {}
+        }
         left.push((
             discriminant(&outcome),
             format!("{outcome:?}"),
@@ -389,8 +455,12 @@ async fn both_leave_the_same_record(next: Next, between: Between) -> Result<(), 
 }
 
 async fn every_next_after(between: Between) {
+    each_leaves_the_same_record(EVERY_NEXT.map(|next| (next, between))).await;
+}
+
+async fn each_leaves_the_same_record(cases: impl IntoIterator<Item = (Next, Between)>) {
     let mut different = Vec::new();
-    for next in EVERY_NEXT {
+    for (next, between) in cases {
         if let Err(difference) = both_leave_the_same_record(next, between).await {
             different.push(difference);
         }
@@ -400,31 +470,36 @@ async fn every_next_after(between: Between) {
 
 #[tokio::test]
 async fn each_call_after_an_unwritten_end_leaves_the_record_of_a_written_one() {
-    every_next_after(EVERY_BETWEEN[0]).await;
+    every_next_after(Between::Nothing).await;
 }
 
 #[tokio::test]
 async fn a_crash_before_each_call_loses_no_end_and_repeats_none() {
-    every_next_after(EVERY_BETWEEN[1]).await;
+    every_next_after(Between::CrashBeforeTheCall).await;
 }
 
 #[tokio::test]
 async fn a_crash_after_the_commit_of_each_call_repeats_no_end() {
-    every_next_after(EVERY_BETWEEN[2]).await;
-    every_next_after(EVERY_BETWEEN[3]).await;
+    let crashes = EVERY_NEXT
+        .into_iter()
+        .filter_map(|next| match next.after_its_commit() {
+            AfterItsCommit::CrashesAt(point) => Some((next, Between::CrashAt(point))),
+            AfterItsCommit::HasNoPoint => None,
+        });
+    each_leaves_the_same_record(crashes).await;
 }
 
 #[tokio::test]
 async fn a_pause_between_an_end_and_each_call_stops_the_call_and_keeps_the_end() {
-    every_next_after(EVERY_BETWEEN[4]).await;
+    every_next_after(Between::Pause).await;
 }
 
 #[tokio::test]
 async fn a_cancel_between_an_end_and_each_call_stops_the_call_and_keeps_the_end() {
-    every_next_after(EVERY_BETWEEN[5]).await;
+    every_next_after(Between::Cancel).await;
 }
 
 #[tokio::test]
 async fn a_late_item_with_a_lower_number_stays_for_the_next_turn() {
-    every_next_after(EVERY_BETWEEN[6]).await;
+    every_next_after(Between::LateItemWithALowerNumber).await;
 }
