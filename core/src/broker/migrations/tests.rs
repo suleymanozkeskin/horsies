@@ -1640,8 +1640,8 @@ async fn task_functions_install_on_both_forms() {
 
 /// Makes the DDL commands of `database` that `tag_filter` selects (every
 /// command when it is empty) fail with `sqlstate` for the first `failing`
-/// commands, through an event trigger. A sequence counts the commands:
-/// `nextval` is not rolled back with the failed transaction.
+/// commands, through an event trigger. One sequence counts the commands, and one
+/// the failures: `nextval` is not rolled back with the failed transaction.
 async fn inject_ddl_failures(
     database: &TestDatabase,
     sqlstate: &str,
@@ -1652,10 +1652,12 @@ async fn inject_ddl_failures(
         .client()
         .batch_execute(&format!(
             "CREATE SEQUENCE public.install_fault_probe; \
+             CREATE SEQUENCE public.install_faults_raised; \
              CREATE FUNCTION public.install_fault_probe() RETURNS event_trigger \
              LANGUAGE plpgsql AS $$ \
              BEGIN \
                  IF nextval('public.install_fault_probe') <= {failing} THEN \
+                     PERFORM nextval('public.install_faults_raised'); \
                      RAISE EXCEPTION 'injected fault' USING ERRCODE = '{sqlstate}'; \
                  END IF; \
              END $$; \
@@ -1673,6 +1675,20 @@ async fn injected_commands_met(database: &TestDatabase) -> i64 {
         .query_one("SELECT last_value FROM public.install_fault_probe", &[])
         .await
         .expect("read the probe count")
+        .get(0)
+}
+
+/// The injected failures that were raised.
+async fn injected_failures_raised(database: &TestDatabase) -> i64 {
+    database
+        .client()
+        .query_one(
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END \
+             FROM public.install_faults_raised",
+            &[],
+        )
+        .await
+        .expect("read the count of the raised failures")
         .get(0)
 }
 
@@ -1697,9 +1713,10 @@ async fn a_deadlock_runs_the_install_again() {
     let ran = install_fleet(&pool).await.expect("the third run installs");
 
     assert_eq!(ran, InstallRan::Migrations);
-    assert!(
-        injected_commands_met(&database).await >= 3,
-        "two runs met the fault and a third ran the baseline"
+    assert_eq!(
+        injected_failures_raised(&database).await,
+        2,
+        "two runs met the fault, and the third ran the baseline"
     );
     pool.close();
     database.drop().await;
