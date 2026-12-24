@@ -5279,6 +5279,36 @@
       ]
     },
     {
+      "name": "code_DeployCode_RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "code_DeployCode_RUN_VALUE_UNREADABLE",
       "wire": [
         "FeedNotice",
