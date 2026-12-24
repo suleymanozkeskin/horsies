@@ -6,6 +6,10 @@
 //! `BEGIN` and `COMMIT`. A statement more or less is a change of the cost of each inline
 //! step.
 //!
+//! A connection holds the statements that name a leaf prepared. Two cases pin that each
+//! of them is prepared once for a connection and a leaf, and one case reads the plans
+//! that the connections keep.
+//!
 //! The tests run in a process of their own: a test of the telemetry installs a span sink
 //! in its process, and with a sink each transaction reads the facts of its spans too.
 
@@ -20,12 +24,19 @@
 
 use std::sync::{Arc, Mutex};
 
+use uuid::Uuid;
+
 use super::step_attempt_tests::long_wake_up;
 use super::tests::DurableFixture;
 use super::*;
+use crate::broker::claims::{read_replaced_wake_ups, ReplacedWakeUpKey};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::pools::session_core_pool_for_test_url;
 use crate::db::CorePool;
 use crate::test_support::own_process::OwnProcess;
+use crate::test_support::queue_plans::{
+    assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of,
+};
 use crate::test_support::LogCapture;
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::wake_up::BegunWakeUp;
@@ -107,18 +118,64 @@ const WRITES_OF_A_FAILURE_WITH_A_RETRY: [&str; 3] = [
     "durable_inline_clear_live_after_retry",
 ];
 
+/// The statements of a first attempt that succeeds that name a leaf of the run: a
+/// connection holds each of them prepared.
+const HELD_OF_A_SUCCESS: [&str; 6] = [
+    LOCK_OF_THE_RUN,
+    "durable_inline_insert_step",
+    "durable_inline_bump_open_steps",
+    "durable_inline_insert_success_outcome",
+    "durable_inline_mark_step_succeeded",
+    "durable_inline_dec_open_steps",
+];
+
+/// The held statements of the failures of an attempt and of the next attempt of an
+/// open step, beside [`HELD_OF_A_SUCCESS`].
+const HELD_OF_FAILURES_AND_RETRIES: [&str; 8] = [
+    "durable_inline_insert_failed_outcome",
+    "durable_inline_mark_step_failed",
+    "durable_inline_fail_update_run",
+    "durable_inline_clear_live_after_retry",
+    "durable_inline_attempts_before",
+    "durable_inline_set_retry_live_facts",
+    "end_hooks_read_run_facts",
+    "durable_read_step_hook_lists",
+];
+
+/// The held statements of a wake-up around its calls: the read of the wake-up that a
+/// claim replaces, the write of the step limit of a segment, and the read of the steps
+/// of the segment.
+const HELD_OF_A_WAKE_UP: [&str; 3] = [
+    "claims_read_replaced_wake_ups_leaf",
+    "durable_phase1_store_segment_step_limit",
+    "durable_load_active_segment_steps",
+];
+
 /// The statements of one call of the body: the number that the pool sent (`BEGIN` and
-/// `COMMIT` included), and the names of the statement log in their order.
+/// `COMMIT` included), the number of leaf statements that it prepared, and the names of
+/// the statement log in their order. The number of the sent statements does not count a
+/// prepare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CallStatements {
     sent: u64,
+    prepared: u64,
     names: Vec<String>,
+}
+
+impl CallStatements {
+    /// A call that sent nothing: the replay of an ended step.
+    const NONE: Self = Self {
+        sent: 0,
+        prepared: 0,
+        names: Vec::new(),
+    };
 }
 
 /// The place before one call of the body.
 #[derive(Debug, Clone, Copy)]
 struct BeforeCall {
     sent: u64,
+    prepared: u64,
     events: usize,
 }
 
@@ -131,11 +188,11 @@ struct CallRecord {
 }
 
 impl CallRecord {
-    /// A record with no call, for the pool of `fx` and the statement log that
+    /// A record with no call, for the wake-ups on `pool` and the statement log that
     /// `capture` keeps.
-    fn of(fx: &DurableFixture, capture: &LogCapture) -> Self {
+    fn of(pool: &Arc<CorePool>, capture: &LogCapture) -> Self {
         Self {
-            pool: Arc::clone(&fx.pool),
+            pool: Arc::clone(pool),
             capture: capture.clone(),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -144,6 +201,7 @@ impl CallRecord {
     fn before_call(&self) -> BeforeCall {
         BeforeCall {
             sent: self.pool.statements_sent(),
+            prepared: self.pool.leaf_statements_prepared(),
             events: self.capture.events().len(),
         }
     }
@@ -160,6 +218,7 @@ impl CallRecord {
             .collect();
         let call = CallStatements {
             sent: self.pool.statements_sent() - before.sent,
+            prepared: self.pool.leaf_statements_prepared() - before.prepared,
             names,
         };
         self.calls.lock().expect("the calls").push(call);
@@ -227,13 +286,27 @@ async fn counted_step(
     outcome
 }
 
-/// Runs the wake-up `begun` of the parent run with `body`, with the statement log on.
+/// Runs the wake-up `begun` of the parent run with `body` on the pool of `fx`, with the
+/// statement log on.
 async fn logged_turn<F>(fx: &DurableFixture, begun: &BegunWakeUp, body: F) -> DurableTurnOutcome
 where
     F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
 {
+    logged_turn_on(&fx.pool, fx, begun, body).await
+}
+
+/// As [`logged_turn`], on `pool`.
+async fn logged_turn_on<F>(
+    pool: &Arc<CorePool>,
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    body: F,
+) -> DurableTurnOutcome
+where
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+{
     run_durable_wake_up(
-        Arc::clone(&fx.pool),
+        Arc::clone(pool),
         StatementLog::Info,
         begun,
         &long_wake_up(fx),
@@ -252,7 +325,10 @@ fn names_of(parts: &[&[&'static str]]) -> Vec<&'static str> {
 /// Checks that `call` sent the statements `names` in this order, and no statement more
 /// than them and the `BEGIN` and `COMMIT` of its two transactions.
 fn assert_call(case: &str, call: &CallStatements, names: &[&'static str]) {
-    eprintln!("STATEMENTS {case} = {} {:?}", call.sent, call.names);
+    eprintln!(
+        "STATEMENTS {case} = {}, {} prepared, {:?}",
+        call.sent, call.prepared, call.names
+    );
     assert_eq!(call.names, names, "{case}");
     let logged = u64::try_from(names.len()).expect("the names of a call fit u64");
     assert_eq!(call.sent, logged + 2 * TRANSACTIONS_OF_A_CALL, "{case}");
@@ -275,7 +351,7 @@ async fn a_first_attempt_that_succeeds_sends_its_exact_statements() {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let capture = LogCapture::new();
     let _installed = capture.set_default();
-    let record = CallRecord::of(&fx, &capture);
+    let record = CallRecord::of(&fx.pool, &capture);
     let in_body = record.clone();
 
     let outcome = logged_turn(&fx, &begun, move |ctx| {
@@ -331,7 +407,7 @@ async fn a_first_attempt_that_fails_for_good_sends_its_exact_statements() {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let capture = LogCapture::new();
     let _installed = capture.set_default();
-    let record = CallRecord::of(&fx, &capture);
+    let record = CallRecord::of(&fx.pool, &capture);
     let in_body = record.clone();
 
     let outcome = logged_turn(&fx, &begun, move |ctx| {
@@ -393,7 +469,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
     let _run = fx.start_parent(b"{}").await;
     let capture = LogCapture::new();
     let _installed = capture.set_default();
-    let record = CallRecord::of(&fx, &capture);
+    let record = CallRecord::of(&fx.pool, &capture);
 
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let in_body = record.clone();
@@ -439,10 +515,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
     );
     assert_eq!(
         calls[2],
-        CallStatements {
-            sent: 0,
-            names: Vec::new(),
-        },
+        CallStatements::NONE,
         "the replay of an ended step"
     );
     assert_call(
@@ -458,4 +531,191 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
             &WRITES_OF_A_SUCCESS,
         ]),
     );
+}
+
+/// One wake-up runs more steps than its pool has connections. The steps prepare each
+/// held statement at least once, and at most once for each connection: not once for
+/// each step.
+#[tokio::test]
+async fn the_statements_of_many_steps_are_prepared_once_for_a_connection() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let capture = LogCapture::new();
+    let _installed = capture.set_default();
+    let record = CallRecord::of(&fx.pool, &capture);
+    let in_body = record.clone();
+    let connections = fx.pool.status().max_size;
+    let steps = connections + 1;
+
+    let outcome = logged_turn(&fx, &begun, move |ctx| {
+        Box::pin(async move {
+            for _step in 0..steps {
+                let config = InlineStepConfig::default();
+                let step = counted_step(ctx, &in_body, config, BodyEnd::Succeeds).await?;
+                assert!(matches!(step, DurableStepOutcome::Succeeded(_)), "{step:?}");
+            }
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await;
+
+    assert!(
+        matches!(outcome, DurableTurnOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(record.calls().len(), steps);
+    let most = u64::try_from(connections).expect("the size of the pool fits u64");
+    for statement in HELD_OF_A_SUCCESS {
+        let prepared = fx.pool.leaf_statements_prepared_of(statement);
+        assert!(
+            (1..=most).contains(&prepared),
+            "{statement}: {prepared} prepares for {steps} steps on at most {connections} \
+             connections"
+        );
+    }
+}
+
+/// The body of the wake-ups that send every held statement: a step that succeeds, two
+/// steps that fail for good, and two steps with one retry whose attempts end as
+/// `retried`. A step whose attempt leaves a retry ends the wake-up.
+async fn steps_with_every_end(
+    ctx: &mut DurableContext,
+    record: &CallRecord,
+    retried: [BodyEnd; 2],
+) -> Result<DurableBodyResult, DurableBodyError> {
+    for end in [BodyEnd::Succeeds, BodyEnd::Fails, BodyEnd::Fails] {
+        let _ended = counted_step(ctx, record, InlineStepConfig::default(), end).await?;
+    }
+    for end in retried {
+        let _ended = counted_step(ctx, record, with_one_retry(), end).await?;
+    }
+    Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+}
+
+/// Runs a new parent run on `pool` to its end, in three wake-ups that send every held
+/// statement. Each kind of attempt runs at least twice: the first wake-up ends at the
+/// retry of the fourth step, the second one at the retry of the fifth step, and the
+/// third one completes the run. Before each wake-up, `pool` reads the wake-up that the
+/// claim replaced, as a worker does.
+///
+/// Gives the run and the calls of the three bodies: 4, 5 and 5.
+async fn run_with_every_held_statement(
+    fx: &DurableFixture,
+    pool: &Arc<CorePool>,
+    capture: &LogCapture,
+) -> (Uuid, Vec<CallStatements>) {
+    let run = fx.start_parent(b"{}").await;
+    let record = CallRecord::of(pool, capture);
+    let mut outcomes = Vec::new();
+    for retried in [
+        [BodyEnd::Fails, BodyEnd::Fails],
+        [BodyEnd::Succeeds, BodyEnd::Fails],
+        [BodyEnd::Succeeds, BodyEnd::Succeeds],
+    ] {
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let key = ReplacedWakeUpKey {
+            workflow_run_id: run,
+            retention_class_id: fx.wf_rc_id,
+        };
+        let replaced = read_replaced_wake_ups(pool, StatementLog::Info, &[key])
+            .await
+            .expect("the read of the replaced wake-up");
+        assert!(replaced.found.contains_key(&run), "{replaced:?}");
+        let in_body = record.clone();
+        let outcome = logged_turn_on(pool, fx, &begun, move |ctx| {
+            Box::pin(async move { steps_with_every_end(ctx, &in_body, retried).await })
+        })
+        .await;
+        outcomes.push(outcome);
+        let _clock = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+                &[],
+            )
+            .await
+            .expect("the retry is due");
+    }
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                DurableTurnOutcome::Suspend { .. },
+                DurableTurnOutcome::Suspend { .. },
+                DurableTurnOutcome::Completed { .. },
+            ]
+        ),
+        "{outcomes:?}"
+    );
+    let calls = record.calls();
+    assert_eq!(calls.len(), 14, "{calls:?}");
+    (run, calls)
+}
+
+/// On a pool with one connection, the first use of a held statement prepares it and
+/// each later use prepares nothing: a second step that ends as an earlier one prepares
+/// no statement, in the same wake-up and in a later one.
+#[tokio::test]
+async fn one_connection_prepares_each_held_statement_of_inline_steps_once() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let fx = DurableFixture::new().await;
+    let one_connection = Arc::new(session_core_pool_for_test_url(fx.db.url(), 1));
+    let capture = LogCapture::new();
+    let _installed = capture.set_default();
+
+    let (_run, calls) = run_with_every_held_statement(&fx, &one_connection, &capture).await;
+
+    let held = u64::try_from(HELD_OF_A_SUCCESS.len()).expect("a small count");
+    assert_eq!(calls[0].prepared, held, "the first step: {:?}", calls[0]);
+    for (case, call) in [
+        ("a second step that fails for good", &calls[2]),
+        ("a second step that fails with a retry", &calls[8]),
+        ("a second next attempt", &calls[13]),
+    ] {
+        assert!(call.sent > 0, "{case} runs: {call:?}");
+        assert_eq!(call.prepared, 0, "{case}: {call:?}");
+    }
+    for statement in names_of(&[
+        &HELD_OF_A_SUCCESS,
+        &HELD_OF_FAILURES_AND_RETRIES,
+        &HELD_OF_A_WAKE_UP,
+    ]) {
+        assert_eq!(
+            one_connection.leaf_statements_prepared_of(statement),
+            1,
+            "{statement}"
+        );
+    }
+    one_connection.close();
+}
+
+/// A connection keeps the plan that the server made at the first use of a held
+/// statement: perhaps for leaves with no row. The plan for any values of each held
+/// statement reads no leaf of the run as a whole.
+#[tokio::test]
+async fn the_kept_plans_of_the_statements_of_inline_steps_read_no_leaf_as_a_whole() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let fx = DurableFixture::new().await;
+    let capture = LogCapture::new();
+    let _installed = capture.set_default();
+
+    let (run, _calls) = run_with_every_held_statement(&fx, &fx.pool, &capture).await;
+
+    let held = names_of(&[
+        &HELD_OF_A_SUCCESS,
+        &HELD_OF_FAILURES_AND_RETRIES,
+        &HELD_OF_A_WAKE_UP,
+    ]);
+    let texts = logged_texts_of(&capture, &held);
+    let client = fx.db.connect().await;
+    assert_no_whole_read_of_a_leaf_of_the_run(&client, run, &texts).await;
 }

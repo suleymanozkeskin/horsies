@@ -749,3 +749,54 @@ replace = '''            ""
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::run_lock_tests::the_lock_statement_of_a_claimed_run_waits_for_no_lock_without_the_claim --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-begin-update-of-step-attempts-is-held-prepared-for-its-leaf"
+file = "core/src/broker/claims.rs"
+find = "        let result = query_leaf_in("
+replace = "        let result = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::the_begin_update_of_step_attempts_is_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-update-of-the-ended-steps-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/step_ends.rs"
+find = "    let rows = query_leaf_in("
+replace = "    let rows = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_set_tests::the_update_of_the_ended_steps_is_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-write-that-names-a-leaf-is-held-prepared"
+file = "core/src/broker/core_rows.rs"
+find = "    let run = query_leaf_in("
+replace = "    let run = query_unnamed_in("
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_set_tests::the_statements_of_a_queued_step_are_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-inline-lock-statement-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''    query_leaf_in(
+        tx,
+        log,
+        LOCK_RUN_STATEMENT,'''
+replace = '''    query_unnamed_in(
+        tx,
+        log,
+        LOCK_RUN_STATEMENT,'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-read-of-the-step-hook-lists-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/step_hooks.rs"
+find = "    let rows = query_leaf_in("
+replace = "    let rows = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
