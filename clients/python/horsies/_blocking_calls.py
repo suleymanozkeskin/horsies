@@ -76,7 +76,7 @@ from horsies._runs import (
     WorkflowRunId,
     CreatedByNoRun,
 )
-from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open
+from horsies.core.caller_tx import StepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open
 from horsies.core.outcome_map import WriteVerb
 from horsies.core.wire_fields import required_field
 from horsies.core.wire_reads import (
@@ -1805,7 +1805,7 @@ class CallsAfterCommit:
 
 
 @final
-class CallerTransaction[C: DbConnection = DbConnection]:
+class CallerTransaction[C: DbConnection = StepConnection]:
 
     """An open caller transaction on the horsies database. Its two objects say when a call takes effect: `now` writes the
     call in the transaction, and `after_commit` holds the call, which horsies applies after the commit. A failed call
@@ -1822,7 +1822,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         self._after_commit = CallsAfterCommit(calls)
 
     @staticmethod
-    def _for_database_step(conn: BlockingStepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
+    def _for_database_step(conn: StepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
         return CallerTransaction(None, conn, step_tx=step_tx)
 
     @property

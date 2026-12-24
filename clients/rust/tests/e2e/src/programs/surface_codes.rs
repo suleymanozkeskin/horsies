@@ -16,13 +16,13 @@ use std::time::Duration;
 use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
     ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
-    DatabaseStepTask, Deadline, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
-    Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired,
-    NoError, PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer,
-    RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, Signal, StepEndHookInput, StepEndReason, StepError, StopCause,
-    StopRequestAnswer, Task, TaskRunEndReason, TaskSpec, WhenFull, Worker, WorkflowContext,
-    WorkflowPolicy,
+    DatabaseStepStop, DatabaseStepTask, Deadline, Definitions, DurableFunction,
+    DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec,
+    InvalidConfig, MatchKeyRequired, NoError, PublishedValue, Queue, Reason, RelayWake, Retention,
+    Retry, RunEndAnswer, RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses,
+    SharedProcessSpec, SharedThreadProcesses, Signal, StepEndHookInput, StepEndReason, StepError,
+    StopCause, StopRequestAnswer, Task, TaskRunEndReason, TaskSpec, WhenFull, Worker,
+    WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -368,7 +368,10 @@ impl DatabaseStepTask for DatabaseStep {
         DatabaseStepSpec::new(BODY_TIMEOUT)
     }
 
-    async fn run(_tx: &mut horsies::CallerTransaction<'_>, value: Label) -> Result<Done, NoError> {
+    async fn run(
+        _tx: &mut horsies::CallerTransaction<'_>,
+        value: Label,
+    ) -> Result<Done, DatabaseStepStop<NoError>> {
         Ok(done(value.label))
     }
 }

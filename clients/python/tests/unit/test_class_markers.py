@@ -13,7 +13,15 @@ from horsies._class_markers import (
     signal_name_of,
 )
 # SAFETY: the test pins the behaviour of the private unwrap helper of the caller transaction; no public name exposes it
-from horsies.core.caller_tx import DatabaseStepFailed, _unwrap_step_outcome  # pyright: ignore[reportPrivateUsage]
+from horsies.core.caller_tx import (
+    DatabaseStatementFailed,
+    StatementConnectionLost,
+    StatementFailureCause,
+    StatementRefusalCode,
+    StatementRefusedByDatabase,
+    StatementRefusedByHorsies,
+    _unwrap_step_outcome,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test reads the one function that makes the error
+)
 
 
 class _Unmarked:
@@ -46,12 +54,30 @@ def test_marks_are_read_back_and_a_subclass_reads_the_mark_of_its_base() -> None
         assert signal_match_key_rule_of(cls) == 'REQUIRED'
 
 
-def test_failed_step_statement_carries_its_sqlstate() -> None:
-    """A failed statement raises `DatabaseStepFailed` with the SQLSTATE of the database, or `None` when it gave none."""
-    with pytest.raises(DatabaseStepFailed) as with_state:
-        _unwrap_step_outcome({'kind': 'FAILED', 'message': 'boom', 'sqlstate': '23505'})
-    assert with_state.value.sqlstate == '23505'
-    assert str(with_state.value) == '23505: boom'
-    with pytest.raises(DatabaseStepFailed) as without_state:
-        _unwrap_step_outcome({'kind': 'FAILED', 'message': 'boom'})
-    assert without_state.value.sqlstate is None
+@pytest.mark.parametrize(
+    ('outcome', 'cause', 'text'),
+    [
+        (
+            {'kind': 'FAILED', 'failure': 'SERVER_REFUSED', 'message': 'boom', 'sqlstate': '23505'},
+            StatementRefusedByDatabase('23505'),
+            '23505: boom',
+        ),
+        ({'kind': 'FAILED', 'failure': 'NOT_SENT', 'message': 'boom'}, StatementConnectionLost(), 'boom'),
+        ({'kind': 'FAILED', 'failure': 'OUTCOME_UNKNOWN', 'message': 'boom'}, StatementConnectionLost(), 'boom'),
+        (
+            {'kind': 'REFUSED', 'refusal': 'TRANSACTION_ABORTED', 'message': 'boom'},
+            StatementRefusedByHorsies(StatementRefusalCode.TRANSACTION_ABORTED),
+            'TRANSACTION_ABORTED: boom',
+        ),
+    ],
+)
+def test_failed_step_statement_carries_its_cause(
+    outcome: dict[str, object],  # SAFETY: the answer of the native module, a mapping of names to values of any type
+    cause: StatementFailureCause,
+    text: str,
+) -> None:
+    """A failed statement raises `DatabaseStatementFailed` with the one cause of the three that it has."""
+    with pytest.raises(DatabaseStatementFailed) as failed:
+        _unwrap_step_outcome(outcome)
+    assert failed.value.cause == cause
+    assert str(failed.value) == text

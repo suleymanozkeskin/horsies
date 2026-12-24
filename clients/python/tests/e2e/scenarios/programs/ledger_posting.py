@@ -479,7 +479,7 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
     if mode.blocking:
 
         @horsies.database_step_task('dur02_post_entry', timeout=DB_STEP_TIMEOUT)
-        def post_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.TaskResult[EntryPosted]:
+        def post_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted]:
             number = record_db_step_start('post_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'post', number))
             sent = tx.now.send(notify, NotifyIn(entry_id=value.entry_id))
@@ -493,13 +493,13 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
             return horsies.Ok(EntryPosted(entry_id=value.entry_id))
 
         @horsies.database_step_task('dur02_reject_entry', timeout=DB_STEP_TIMEOUT)
-        def reject_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.TaskResult[EntryPosted, EntryRejected]:
+        def reject_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted, EntryRejected]:
             number = record_db_step_start('reject_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'reject', number))
             return horsies.Err(EntryRejected(entry_id=value.entry_id))
 
         @horsies.database_step_task('dur02_flaky_entry', timeout=DB_STEP_TIMEOUT, retry=flaky_retry)
-        def flaky_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.TaskResult[EntryFlaked, FlakyEntry]:
+        def flaky_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryFlaked, FlakyEntry]:
             number = record_db_step_start('flaky_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'flaky', number))
             if number == 1:
@@ -507,7 +507,7 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
             return horsies.Ok(EntryFlaked(entry_id=value.entry_id))
 
         @horsies.database_step_task('dur02_bad_entry', timeout=DB_STEP_TIMEOUT)
-        def bad_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.TaskResult[EntryPosted]:
+        def bad_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted]:
             number = record_db_step_start('bad_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'bad', number))
             raise RuntimeError('bad_entry raises on purpose')
@@ -515,7 +515,7 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
     else:
 
         @horsies.database_step_task('dur02_post_entry', timeout=DB_STEP_TIMEOUT)
-        async def post_entry(tx: horsies.AsyncCallerTransaction, value: PostingRef) -> horsies.TaskResult[EntryPosted]:
+        async def post_entry(tx: horsies.AsyncCallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted]:
             number = await record_db_step_start_async('post_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'post', number))
             sent = await tx.now.send(notify, NotifyIn(entry_id=value.entry_id))
@@ -531,7 +531,7 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
         @horsies.database_step_task('dur02_reject_entry', timeout=DB_STEP_TIMEOUT)
         async def reject_entry(
             tx: horsies.AsyncCallerTransaction, value: PostingRef
-        ) -> horsies.TaskResult[EntryPosted, EntryRejected]:
+        ) -> horsies.DatabaseStepResult[EntryPosted, EntryRejected]:
             number = await record_db_step_start_async('reject_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'reject', number))
             return horsies.Err(EntryRejected(entry_id=value.entry_id))
@@ -539,7 +539,7 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
         @horsies.database_step_task('dur02_flaky_entry', timeout=DB_STEP_TIMEOUT, retry=flaky_retry)
         async def flaky_entry(
             tx: horsies.AsyncCallerTransaction, value: PostingRef
-        ) -> horsies.TaskResult[EntryFlaked, FlakyEntry]:
+        ) -> horsies.DatabaseStepResult[EntryFlaked, FlakyEntry]:
             number = await record_db_step_start_async('flaky_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'flaky', number))
             if number == 1:
@@ -547,7 +547,7 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
             return horsies.Ok(EntryFlaked(entry_id=value.entry_id))
 
         @horsies.database_step_task('dur02_bad_entry', timeout=DB_STEP_TIMEOUT)
-        async def bad_entry(tx: horsies.AsyncCallerTransaction, value: PostingRef) -> horsies.TaskResult[EntryPosted]:
+        async def bad_entry(tx: horsies.AsyncCallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted]:
             number = await record_db_step_start_async('bad_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'bad', number))
             raise RuntimeError('bad_entry raises on purpose')
@@ -559,7 +559,7 @@ def _transfer_step(mode: Mode) -> horsies.DatabaseStepTask[TransferIn, Transferr
     if mode.blocking:
 
         @horsies.database_step_task('dur02_transfer', timeout=DB_STEP_TIMEOUT)
-        def transfer(tx: horsies.CallerTransaction, value: TransferIn) -> horsies.TaskResult[Transferred]:
+        def transfer(tx: horsies.CallerTransaction, value: TransferIn) -> horsies.DatabaseStepResult[Transferred]:
             number = record_db_step_start('transfer', value.transfer_id)
             tx.connection.execute(INSERT_ROW, (value.transfer_id, 'debit', number))
             if value.credit is CreditRow.BEFORE_THE_GATE:
@@ -575,7 +575,7 @@ def _transfer_step(mode: Mode) -> horsies.DatabaseStepTask[TransferIn, Transferr
         return transfer
 
     @horsies.database_step_task('dur02_transfer', timeout=DB_STEP_TIMEOUT)
-    async def async_transfer(tx: horsies.AsyncCallerTransaction, value: TransferIn) -> horsies.TaskResult[Transferred]:
+    async def async_transfer(tx: horsies.AsyncCallerTransaction, value: TransferIn) -> horsies.DatabaseStepResult[Transferred]:
         number = await record_db_step_start_async('transfer', value.transfer_id)
         await tx.connection.execute(INSERT_ROW, (value.transfer_id, 'debit', number))
         if value.credit is CreditRow.BEFORE_THE_GATE:

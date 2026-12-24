@@ -27,7 +27,7 @@ from horsies._outcome_support import (
 )
 from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDefect
 from horsies._outcomes import Err, Ok, StopRequested
-from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection, StepWork
+from horsies.core.caller_tx import AsyncStepConnection, StepConnection, StepWork
 from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
 from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
@@ -652,7 +652,7 @@ def wrap_database_step_body(
             decoded_in = decode_bytes(raw_input, in_tp)
             if isinstance(decoded_in, Err):
                 return _stored_input_unreadable_end(decoded_in.error)
-            tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx), core_tx)
+            tx = CallerTransaction._for_database_step(StepConnection(core_tx), core_tx)
             res = fn(tx, decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:

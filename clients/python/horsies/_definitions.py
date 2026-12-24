@@ -36,7 +36,7 @@ from horsies._catalog.catalog import (
 )
 from horsies._catalog.defaults import WORKFLOW_MAX_STEPS_PER_SEGMENT
 from horsies._codes import FireTimesInvalid
-from horsies._outcomes import Err, MaybeSent, MaybeStarted, Ok, TaskResult, WorkflowResult
+from horsies._outcomes import DatabaseStepResult, Err, MaybeSent, MaybeStarted, Ok, TaskResult, WorkflowResult
 from horsies._errors import Error as Error
 from horsies._reasons import (
     BuiltInCode,
@@ -1521,12 +1521,12 @@ class DatabaseStepTaskDecorator:
 
     @overload
     def __call__[In, T, E: Error](
-        self, body: Callable[[AsyncCallerTransaction, In], Awaitable[TaskResult[T, E]]]
+        self, body: Callable[[AsyncCallerTransaction, In], Awaitable[DatabaseStepResult[T, E]]]
     ) -> DatabaseStepTask[In, T, E]: ...
 
     @overload
     def __call__[In, T, E: Error](
-        self, body: Callable[[CallerTransaction, In], TaskResult[T, E]]
+        self, body: Callable[[CallerTransaction, In], DatabaseStepResult[T, E]]
     ) -> DatabaseStepTask[In, T, E]: ...
 
     # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.

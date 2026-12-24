@@ -7,10 +7,10 @@
 use std::time::Duration;
 
 use horsies::{
-    AttemptStop, CallerTransaction, ChildAtParentEnd, DatabaseStepSpec, DatabaseStepTask,
-    Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Once, RunDeadline,
-    RunStop, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    WorkflowContext, WorkflowRunStatus,
+    AttemptStop, CallerTransaction, ChildAtParentEnd, DatabaseStepSpec, DatabaseStepStop,
+    DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Once,
+    RunDeadline, RunStop, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, WorkflowContext, WorkflowRunStatus,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,10 @@ impl DatabaseStepTask for UnlistedDatabaseStep {
         DatabaseStepSpec::new(Duration::from_secs(30))
     }
 
-    async fn run(_tx: &mut CallerTransaction<'_>, input: i64) -> Result<i64, NoError> {
+    async fn run(
+        _tx: &mut CallerTransaction<'_>,
+        input: i64,
+    ) -> Result<i64, DatabaseStepStop<NoError>> {
         Ok(input)
     }
 }
