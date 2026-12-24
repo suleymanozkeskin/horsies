@@ -99,7 +99,6 @@ from horsies import (
     AsyncWorkflowContext,
     Definitions,
     Execution,
-    First,
     Ok,
     Signal,
     SignalReceived,
@@ -122,8 +121,8 @@ class Go(Signal):
     signals=(Go,),
 )
 async def waiter(ctx: AsyncWorkflowContext, input: str) -> WorkflowResult[str]:
-    match await ctx.wait_first(Go.arrival(match_key=input), until=timedelta(minutes=30)):
-        case First(SignalReceived(payload=Go(by=who))):
+    match await ctx.wait(Go.arrival(match_key=input), until=timedelta(minutes=30)):
+        case SignalReceived(payload=Go(by=who)):
             return Ok(f"{input} released by {who}")
         case TimeReached():
             return Ok(f"{input} timed out")
