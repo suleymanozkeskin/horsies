@@ -254,6 +254,8 @@ mod panic_strategy_tests;
 #[cfg(test)]
 mod random_value_tests;
 #[cfg(test)]
+mod recorded_answer_tests;
+#[cfg(test)]
 mod wait_edges_tests;
 #[cfg(test)]
 mod workflow_attribute_tests;

@@ -24,6 +24,7 @@ use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, PAGE_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR};
 use crate::operations::commands::ListScheduleFires;
 use crate::operations::wire::families::reads::PageSize;
+use crate::operations::wire::families::sends::answers::{int2_of, int4_of};
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
@@ -35,7 +36,7 @@ use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
     CallField, NameKind, RegisteredName, SubjectTarget, TaskRunId, WorkflowRunId,
 };
-use crate::{wire_answer, wire_choice, wire_request, wire_union};
+use crate::{wire_answer_rw, wire_choice, wire_request, wire_union_rw};
 
 /// The cursor of the next page of a fire list: its text form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,28 +120,28 @@ wire_choice!(ScheduleRefusalCause {
     ScheduleRefusalCause::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
 });
 
-wire_union!(FireIssuer, "kind", {
-    FireIssuer::Scheduler => "scheduler" {},
-    FireIssuer::Command { command_id } => "command" { command_id: Uuid = *command_id },
+wire_union_rw!(FireIssuer, "kind", {
+    FireIssuer::Scheduler => "scheduler" {} => FireIssuer::Scheduler,
+    FireIssuer::Command { command_id } => "command" { command_id: Uuid = *command_id } => FireIssuer::Command { command_id },
 });
 
-wire_union!(FiredRunState<TaskRunStateCode>, "kind", {
-    FiredRunState::Open { state_code } => "open" { state_code: TaskRunStateCode = *state_code },
+wire_union_rw!(FiredRunState<TaskRunStateCode>, "kind", {
+    FiredRunState::Open { state_code } => "open" { state_code: TaskRunStateCode = *state_code } => FiredRunState::Open { state_code },
     FiredRunState::Ended { end_kind, ended_at } => "ended" {
         end_kind: RunEndKind = *end_kind,
         ended_at: DateTime<Utc> = *ended_at,
-    },
+    } => FiredRunState::Ended { end_kind, ended_at },
 });
 
-wire_union!(FiredRunState<WorkflowRunStateCode>, "kind", {
-    FiredRunState::Open { state_code } => "open" { state_code: WorkflowRunStateCode = *state_code },
+wire_union_rw!(FiredRunState<WorkflowRunStateCode>, "kind", {
+    FiredRunState::Open { state_code } => "open" { state_code: WorkflowRunStateCode = *state_code } => FiredRunState::Open { state_code },
     FiredRunState::Ended { end_kind, ended_at } => "ended" {
         end_kind: RunEndKind = *end_kind,
         ended_at: DateTime<Utc> = *ended_at,
-    },
+    } => FiredRunState::Ended { end_kind, ended_at },
 });
 
-wire_union!(ScheduleFireEntryKind, "kind", {
+wire_union_rw!(ScheduleFireEntryKind, "kind", {
     ScheduleFireEntryKind::FiredTaskRun {
         task_run_id, retention_class_id, task_name_id, task_name, fired_by, skipped_before,
         sent_at, state,
@@ -153,7 +154,7 @@ wire_union!(ScheduleFireEntryKind, "kind", {
         skipped_before: Int<0, INT4_MAXIMUM> = Int(i64::from(*skipped_before)),
         sent_at: DateTime<Utc> = *sent_at,
         state: FiredRunState<TaskRunStateCode> = *state,
-    },
+    } => ScheduleFireEntryKind::FiredTaskRun { task_run_id: task_run_id.uuid(), retention_class_id: int2_of(retention_class_id), task_name_id: int4_of(task_name_id), task_name: task_name.0, fired_by, skipped_before: int4_of(skipped_before), sent_at, state },
     ScheduleFireEntryKind::FiredWorkflowRun {
         workflow_run_id, retention_class_id, workflow_version_id, workflow_name, version,
         fired_by, skipped_before, started_at, state,
@@ -167,23 +168,22 @@ wire_union!(ScheduleFireEntryKind, "kind", {
         skipped_before: Int<0, INT4_MAXIMUM> = Int(i64::from(*skipped_before)),
         started_at: DateTime<Utc> = *started_at,
         state: FiredRunState<WorkflowRunStateCode> = *state,
-    },
+    } => ScheduleFireEntryKind::FiredWorkflowRun { workflow_run_id: workflow_run_id.uuid(), retention_class_id: int2_of(retention_class_id), workflow_version_id: int4_of(workflow_version_id), workflow_name: workflow_name.0, version: int2_of(version), fired_by, skipped_before: int4_of(skipped_before), started_at, state },
     ScheduleFireEntryKind::Refused { cause, refused_at, skipped_before } => "refused" {
         cause: ScheduleRefusalCause = *cause,
         refused_at: DateTime<Utc> = *refused_at,
         skipped_before: Int<0, INT4_MAXIMUM> = Int(i64::from(*skipped_before)),
-    },
+    } => ScheduleFireEntryKind::Refused { cause, refused_at, skipped_before: int4_of(skipped_before) },
 });
 
-wire_answer!(ScheduleFireEntry {
+wire_answer_rw!(ScheduleFireEntry {
     fire_time: DateTime<Utc> = |entry| entry.fire_time,
     kind: ScheduleFireEntryKind = |entry| entry.kind.clone(),
-});
+} reads ScheduleFireEntry { fire_time, kind });
 
-wire_answer!(ScheduleFiresPage {
+wire_answer_rw!(ScheduleFiresPage {
     schedule_name_id: Int<1, INT4_MAXIMUM> = |page| Int(i64::from(page.schedule_name_id)),
     entries: Items<ScheduleFireEntry, PAGE_MAXIMUM> = |page| Items(page.entries.clone()),
-    next_cursor: Option<Text<TEXT_FORM_MAX_PAGE_CURSOR>> =
-        |page| page.next_cursor.map(|cursor| cursor_text(cursor.to_text())),
+    next_cursor: Option<FiresAfter> = |page| page.next_cursor.map(FiresAfter),
     has_more: bool = |page| page.has_more,
-});
+} reads ScheduleFiresPage { schedule_name_id: int4_of(schedule_name_id), entries: entries.0, next_cursor: next_cursor.map(|cursor| cursor.0), has_more });

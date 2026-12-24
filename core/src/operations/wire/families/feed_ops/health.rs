@@ -38,15 +38,17 @@ use crate::core::defaults::{
     WORKER_SNAPSHOT_QUEUES_MAXIMUM,
 };
 use crate::core::lifecycle::attempt::ExitFacts;
+use crate::operations::wire::families::sends::answers::{int2_of, int4_of, u32_of};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::shared::count_of_text;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::worker::worker_state::{
     ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, MAX_CHILD_OCCUPANTS,
     MAX_HOSTNAME_BYTES,
 };
-use crate::{wire_answer, wire_union};
+use crate::{wire_answer_rw, wire_union_rw};
 
 /// The checks of a health report: one of each [`HealthCheckName`].
 const HEALTH_CHECKS_MAXIMUM: usize = 7;
@@ -152,47 +154,47 @@ closed_choice!(
     }
 );
 
-wire_union!(WorkerStateOfRow, "kind", {
-    WorkerStateOfRow::Live => "live" {},
+wire_union_rw!(WorkerStateOfRow, "kind", {
+    WorkerStateOfRow::Live => "live" {} => WorkerStateOfRow::Live,
     WorkerStateOfRow::DrainRequested { requested_at } => "drain_requested" {
         requested_at: DateTime<Utc> = *requested_at,
-    },
+    } => WorkerStateOfRow::DrainRequested { requested_at },
     WorkerStateOfRow::Stopped { stopped_at } => "stopped" {
         stopped_at: DateTime<Utc> = *stopped_at,
-    },
+    } => WorkerStateOfRow::Stopped { stopped_at },
     WorkerStateOfRow::DeclaredDead { dead_at } => "declared_dead" {
         dead_at: DateTime<Utc> = *dead_at,
-    },
+    } => WorkerStateOfRow::DeclaredDead { dead_at },
 });
 
-wire_union!(ChildDrainClock, "kind", {
-    ChildDrainClock::NoDrainClock => "no_drain_clock" {},
+wire_union_rw!(ChildDrainClock, "kind", {
+    ChildDrainClock::NoDrainClock => "no_drain_clock" {} => ChildDrainClock::NoDrainClock,
     ChildDrainClock::Running { started_at, deadline } => "running" {
         started_at: DateTime<Utc> = *started_at,
         deadline: DateTime<Utc> = *deadline,
-    },
+    } => ChildDrainClock::Running { started_at, deadline },
 });
 
-wire_answer!(ChildProcessFacts {
+wire_answer_rw!(ChildProcessFacts {
     pid: SignedNumber = |child| Int(i64::from(child.pid)),
     mode: ChildModeWire = |child| ChildModeWire(child.mode),
     state: ChildStateWire = |child| ChildStateWire(child.state),
     occupants: Int<0, OCCUPANTS_MAXIMUM> = |child| Int(i64::from(child.occupants)),
     stuck_occupants: Int<0, OCCUPANTS_MAXIMUM> = |child| Int(i64::from(child.stuck_occupants)),
     drain: ChildDrainClock = |child| child.drain,
-});
+} reads ChildProcessFacts { pid: int4_of(pid), mode: mode.0, state: state.0, occupants: int2_of(occupants), stuck_occupants: int2_of(stuck_occupants), drain });
 
-wire_answer!(SeatFacts {
+wire_answer_rw!(SeatFacts {
     isolated: UnsignedCount = |seats| count(seats.isolated),
     shared_async: UnsignedCount = |seats| count(seats.shared_async),
     shared_thread: UnsignedCount = |seats| count(seats.shared_thread),
     down: UnsignedCount = |seats| count(seats.down),
-});
+} reads SeatFacts { isolated: u32_of(isolated), shared_async: u32_of(shared_async), shared_thread: u32_of(shared_thread), down: u32_of(down) });
 
 /// A memory reading in bytes: decimal text, since it can pass `2^53 - 1`.
 type MemoryBytes = Decimal<0, MEMORY_BYTES_MAXIMUM>;
 
-wire_answer!(SnapshotFacts {
+wire_answer_rw!(SnapshotFacts {
     snapshot_at: DateTime<Utc> = |snapshot| snapshot.snapshot_at,
     hostname: Text<MAX_HOSTNAME_BYTES> = |snapshot| bounded_text(&snapshot.hostname),
     pid: SignedNumber = |snapshot| Int(i64::from(snapshot.pid)),
@@ -229,40 +231,63 @@ wire_answer!(SnapshotFacts {
         Items(snapshot.child_processes.clone())
     },
     child_process_count: UnsignedCount = |snapshot| count(snapshot.child_process_count),
+} reads {
+    let _sum_of_the_running_counts = seats_busy;
+    SnapshotFacts {
+        snapshot_at,
+        hostname: hostname.0,
+        pid: int4_of(pid),
+        profile: profile.map(|text| text.0),
+        memory_bytes: memory_bytes.map(|bytes| bytes.0),
+        children_memory_bytes: children_memory_bytes.map(|bytes| bytes.0),
+        cpu_millicores: cpu_millicores.map(int4_of),
+        children_cpu_millicores: children_cpu_millicores.map(int4_of),
+        attempts_running: u32_of(attempts_running),
+        attempts_claimed: u32_of(attempts_claimed),
+        wake_ups_running: u32_of(wake_ups_running),
+        seats,
+        telemetry: telemetry.0,
+        handler_child: handler_child.0,
+        queues: queues.0.into_iter().map(|queue| queue.0).collect(),
+        tasks_without_body: tasks_without_body.0.into_iter().map(|task| task.0).collect(),
+        tasks_without_body_count: u32_of(tasks_without_body_count),
+        child_processes: child_processes.0,
+        child_process_count: u32_of(child_process_count),
+    }
 });
 
-wire_answer!(WorkerFacts {
+wire_answer_rw!(WorkerFacts {
     id: WorkerIdText = |worker| WorkerIdText(worker.worker_id),
     state: WorkerStateOfRow = |worker| worker.state,
     started_at: DateTime<Utc> = |worker| worker.started_at,
     last_beat_at: DateTime<Utc> = |worker| worker.last_beat_at,
     snapshot: SnapshotFacts = |worker| worker.snapshot.clone(),
-});
+} reads WorkerFacts { worker_id: id.0, state, started_at, last_beat_at, snapshot });
 
-wire_answer!(UnreportedWorker {
+wire_answer_rw!(UnreportedWorker {
     id: WorkerIdText = |worker| WorkerIdText(worker.worker_id),
     state: WorkerStateOfRow = |worker| worker.state,
     started_at: DateTime<Utc> = |worker| worker.started_at,
     last_beat_at: DateTime<Utc> = |worker| worker.last_beat_at,
-});
+} reads UnreportedWorker { worker_id: id.0, state, started_at, last_beat_at });
 
-wire_union!(WorkerEntry, "kind", {
+wire_union_rw!(WorkerEntry, "kind", {
     WorkerEntry::Reported(worker) => "reported" {
         worker: WorkerFacts = worker.clone(),
-    },
+    } => WorkerEntry::Reported(worker),
     WorkerEntry::NotYetReported(worker) => "not_yet_reported" {
         worker: UnreportedWorker = *worker,
-    },
+    } => WorkerEntry::NotYetReported(worker),
 });
 
-wire_answer!(WorkerFactsRead {
+wire_answer_rw!(WorkerFactsRead {
     workers: Items<WorkerEntry, WORKER_FACTS_MAXIMUM> = |read| Items(read.workers.clone()),
-});
+} reads WorkerFactsRead { workers: workers.0 });
 
-wire_answer!(ExitFacts {
+wire_answer_rw!(ExitFacts {
     kind: ExitKindWire = |exit| ExitKindWire(exit.kind),
     value: Option<SignedNumber> = |exit| exit.value.map(|value| Int(i64::from(value))),
-});
+} reads ExitFacts { kind: kind.0, value: value.map(int4_of) });
 
 /// The count of the incidents of a group, at most `i64::MAX`.
 type IncidentCount = Decimal<0, { i64::MAX }>;
@@ -276,26 +301,26 @@ fn incident_count(incidents: u64) -> IncidentCount {
     }
 }
 
-wire_answer!(WorkerChildExits {
+wire_answer_rw!(WorkerChildExits {
     worker: WorkerIdText = |exits| WorkerIdText(exits.worker_id),
     latest_exit: ExitFacts = |exits| exits.latest_exit,
     incidents: IncidentCount = |exits| incident_count(exits.incidents),
     latest_at: DateTime<Utc> = |exits| exits.latest_at,
-});
+} reads WorkerChildExits { worker_id: worker.0, latest_exit, incidents: count_of_text(incidents), latest_at });
 
-wire_answer!(HealthCheck {
+wire_answer_rw!(HealthCheck {
     name: CheckNameWire = |check| CheckNameWire(check.name),
     status: CheckStatusWire = |check| CheckStatusWire(check.status),
     detail: Text<HEALTH_DETAIL_WIRE_MAXIMUM> = |check| cut_text(&check.detail),
-});
+} reads HealthCheck { name: name.0, status: status.0, detail: detail.0 });
 
-wire_answer!(HealthReport {
+wire_answer_rw!(HealthReport {
     workers: WorkerFactsRead = |report| report.workers.clone(),
     child_exits: Items<WorkerChildExits, CHILD_EXIT_GROUPS_MAXIMUM> = |report| {
         Items(report.child_exits.clone())
     },
     checks: Items<HealthCheck, HEALTH_CHECKS_MAXIMUM> = |report| Items(report.checks.clone()),
-});
+} reads HealthReport { workers, child_exits: child_exits.0, checks: checks.0 });
 
 #[cfg(test)]
 mod tests {

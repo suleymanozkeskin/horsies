@@ -123,10 +123,10 @@ fn optional_count_of(count: &OptionalCount) -> Option<i32> {
     }
 }
 
-fn optional_reason_of(reason: &OptionalReason) -> String {
+fn optional_reason_of(reason: &OptionalReason) -> Option<String> {
     match reason {
-        OptionalReason::Absent => String::new(),
-        OptionalReason::Present { value } => value.as_str().to_owned(),
+        OptionalReason::Absent => None,
+        OptionalReason::Present { value } => Some(value.as_str().to_owned()),
     }
 }
 
