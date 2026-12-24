@@ -175,8 +175,9 @@ pub fn built<'a, T: Send + 'a>(value: T) -> BuildFuture<'a, T> {
     Box::pin(std::future::ready(Ok(value)))
 }
 
-/// An operation of the client that crosses the wire.
-pub trait WireOperation: CoreOperation<Answer: WriteWire> {
+/// An operation of the client that crosses the wire. Its answer reads back
+/// from the wire form that its writer gives.
+pub trait WireOperation: CoreOperation<Answer: WriteWire + ReadWire> {
     /// The wire name: the `op` member of the metadata.
     const NAME: &'static str;
     /// Who may run the operation.
@@ -233,13 +234,9 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
 
 /// An operation of `attempt.app` that has a typed entry
 /// ([`AttemptHandle::run_app`]): it waits for nothing
-/// ([`WireOperation::run_in_attempt`] runs it), and its answer reads back from
-/// the wire form that its writer gives. The one list of these operations is
-/// `attempt_app_operations!`.
-pub trait AttemptAppOperation:
-    WireOperation<Answer: crate::operations::wire::read::ReadWire>
-{
-}
+/// ([`WireOperation::run_in_attempt`] runs it). The one list of these
+/// operations is `attempt_app_operations!`.
+pub trait AttemptAppOperation: WireOperation {}
 
 /// The future of an operation that runs as an attempt.
 pub type AttemptRunFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Refusal>> + Send + 'a>>;
@@ -247,8 +244,9 @@ pub type AttemptRunFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Refusal
 /// The future of a caller operation running inside a database step's transaction.
 pub type StepCallerFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Refusal>> + Send + 'a>>;
 
-/// An operation inside the caller's transaction that crosses the wire.
-pub trait WireCallerOperation: CallerOperation<Answer: WriteWire> {
+/// An operation inside the caller's transaction that crosses the wire. Its
+/// answer reads back from the wire form that its writer gives.
+pub trait WireCallerOperation: CallerOperation<Answer: WriteWire + ReadWire> {
     /// The wire name: the `op` member of the metadata.
     const NAME: &'static str;
     /// The members of `args`.

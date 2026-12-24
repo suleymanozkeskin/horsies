@@ -298,7 +298,7 @@ class AnswerShapes:
 
     @staticmethod
     def load(values: SampleValues) -> AnswerShapes:
-        return AnswerShapes(object_of(parsed((FIXTURES / 'shapes.json').read_text(encoding='utf-8'))), values)
+        return AnswerShapes(_shapes_fixture(), values)
 
     def branches(self, root: int) -> Iterator[Branch]:
         """Each choice of the answer whose type is `root`, once per place where the core can make it."""
@@ -453,6 +453,21 @@ class AnswerShapes:
             if value is not None or field.required:
                 members[field.name] = value
         return members
+
+
+def _shapes_fixture() -> JsonObject:
+    """`shapes.json`, which `answer_fixtures.rs` writes."""
+    return object_of(parsed((FIXTURES / 'shapes.json').read_text(encoding='utf-8')))
+
+
+def core_texts() -> dict[str, str]:
+    """A text of each member that holds an id, a token, a cursor or an installation, by the name of the member."""
+    return {name: text_of(text) for name, text in object_of(_shapes_fixture()['texts']).items()}
+
+
+def remedies() -> dict[str, str]:
+    """The remedy of each check code."""
+    return {code: text_of(text) for code, text in object_of(_shapes_fixture()['remedies']).items()}
 
 
 def member_of(path: str) -> str:
