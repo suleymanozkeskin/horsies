@@ -74,7 +74,7 @@ function lateMark(worker: Worker, nowMs: number): HealthMark {
     tone: 'error',
     words: `declared dead in ${wholeSeconds(left)}`,
     short: `dead in ${wholeSeconds(left)}`,
-    hint: 'Its beat is late. When no beat comes, another worker declares it dead at about this time, and its work runs again elsewhere.',
+    hint: 'Its beat is late. When no beat comes, another worker declares it dead at about this time. Its work runs again elsewhere after that.',
   };
 }
 
