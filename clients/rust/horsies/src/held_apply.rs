@@ -650,7 +650,6 @@ impl<R: HeldRun> Decode<'_, R> {
                 ..
             }) => {
                 let delivery = crate::calls::signal_delivery_of(delivery);
-                let buffered = matches!(delivery, SignalDelivery::Buffered).then_some(buffered);
                 let sent = horsies_core::operations::reads::SentSignalRef {
                     receiver: run,
                     dedup_digest,
@@ -660,7 +659,7 @@ impl<R: HeldRun> Decode<'_, R> {
                     sent: Signaled::of_core(
                         sent,
                         delivery,
-                        buffered,
+                        Some(buffered),
                         horsies_core::operations::wire::families::sends::values::LocationRetentionWire::Forever,
                     ),
                 })
