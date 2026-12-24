@@ -402,23 +402,26 @@ pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
     .collect()
 }
 
-/// Registers the worker with `request` on a connection of `main`, in one
-/// transaction, within the caller work bound of the pool.
+/// Registers the worker with `request` on a connection of `session_work`, the
+/// pool whose connections keep their session, in one transaction, within the
+/// caller work bound of the pool. The registration prepares its statements by
+/// name, and behind PgBouncer in transaction mode a name of another process can
+/// be on the same server connection.
 ///
 /// Errors: [`RegistrationRefused`]; nothing was committed.
 async fn register(
-    main: &CorePool,
+    session_work: &CorePool,
     request: &RegistrationRequest,
     codec: Option<&dyn crate::core::value_codec::ValueCodec>,
 ) -> Result<RegisteredIds, RegistrationRefused> {
-    let bound = main.caller_work_bound();
-    let mut connection = main
+    let bound = session_work.caller_work_bound();
+    let mut connection = session_work
         .checkout(CheckoutClass::Batch)
         .await
         .map_err(RegistrationRefused::Checkout)?;
     match tokio::time::timeout(
         bound,
-        register_worker_with_codec(connection.client_mut(), request, codec),
+        register_worker_with_codec(connection.session_client_mut(), request, codec),
     )
     .await
     {
@@ -857,7 +860,7 @@ async fn boot_connected(
         crate::worker::from_manifest::AppCodec::Codec(codec) => Some(codec.as_ref()),
     };
     let ids = register(
-        pools.main(),
+        pools.pools().session_work(),
         &registration_of(&start.definitions, plan),
         codec,
     )
@@ -1215,6 +1218,7 @@ fn serving_parts_of(
         snapshot_facts,
         registry_refresh: RegistryRefresh {
             main: context.pools.pools().main_shared(),
+            session_work: context.pools.pools().session_work_shared(),
             log: context.log,
             worker_id: ids.worker_id,
             declaration: Arc::new(registration_of(&context.start.definitions, context.plan)),
