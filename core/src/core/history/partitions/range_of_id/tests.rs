@@ -1,6 +1,8 @@
 //! The read of the range of an id: the right range, at the cost of one row however many
 //! older ranges the class has; and the one admission rule.
 
+use std::time::Duration;
+
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -171,4 +173,122 @@ async fn both_admission_functions_admit_an_open_range_only() {
         [2, 99],
         "each closed range once, in order"
     );
+}
+
+const ADMIT_ONE: &str = "SELECT horsies.horsies_id_range_admit_one(1)";
+const ADMIT_LIST: &str = "SELECT horsies.horsies_id_range_admit(ARRAY[1]) = '{}'";
+
+/// What `admission` answers in a transaction of `level` that waits for the lock of range 1
+/// while a close of the range holds it, and commits.
+async fn admitted_while_the_range_closes(
+    url: &str,
+    level: &str,
+    admission: &str,
+) -> Result<bool, String> {
+    let closer = connect(url).await;
+    closer
+        .batch_execute(
+            "UPDATE horsies.horsies_partition_ranges SET state = 1, closed_at = NULL, \
+                 dropped_at = NULL WHERE range_id = 1",
+        )
+        .await
+        .expect("open the range");
+    closer
+        .batch_execute(
+            "BEGIN; SELECT pg_advisory_xact_lock(1213354825, 1); \
+             UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = now() \
+             WHERE range_id = 1",
+        )
+        .await
+        .expect("close the range");
+    let creator = connect(url).await;
+    creator
+        .batch_execute(&format!("BEGIN ISOLATION LEVEL {level}"))
+        .await
+        .expect("begin");
+    let commit_when_it_waits = async {
+        while !creator_waits_for_the_lock(&closer).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        closer
+            .batch_execute("COMMIT")
+            .await
+            .expect("commit the close");
+    };
+    let (answer, ()) = tokio::join!(creator.query_one(admission, &[]), commit_when_it_waits);
+    match answer {
+        Ok(row) => Ok(row.get(0)),
+        Err(error) => Err(error
+            .code()
+            .map_or_else(|| error.to_string(), |code| code.code().to_owned())),
+    }
+}
+
+async fn creator_waits_for_the_lock(client: &Client) -> bool {
+    client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks l \
+                 WHERE l.locktype = 'advisory' AND l.classid = 1213354825 AND l.objid = 1 \
+                   AND NOT l.granted \
+                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+            &[],
+        )
+        .await
+        .expect("read the locks")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_close_during_the_admission_is_seen_or_fails_the_creator_at_each_isolation_level() {
+    let pool = migrated_pool().await;
+    let client = connect(pool.url()).await;
+    class_with_days(&client, &[0]).await;
+    let conflict = || Err("40001".to_owned());
+    for admission in [ADMIT_ONE, ADMIT_LIST] {
+        for (level, answer) in [
+            ("READ COMMITTED", Ok(false)),
+            ("REPEATABLE READ", conflict()),
+            ("SERIALIZABLE", conflict()),
+        ] {
+            assert_eq!(
+                admitted_while_the_range_closes(pool.url(), level, admission).await,
+                answer,
+                "{level}: {admission}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_admission_locks_the_row_of_the_range_only_above_read_committed() {
+    let pool = migrated_pool().await;
+    let client = connect(pool.url()).await;
+    class_with_days(&client, &[0]).await;
+    for (level, locks_the_row) in [
+        ("READ COMMITTED", false),
+        ("REPEATABLE READ", true),
+        ("SERIALIZABLE", true),
+    ] {
+        client
+            .batch_execute(&format!("BEGIN ISOLATION LEVEL {level}"))
+            .await
+            .expect("begin");
+        let admitted: bool = client
+            .query_one(ADMIT_ONE, &[])
+            .await
+            .expect("admit")
+            .get(0);
+        // a row lock writes the id of its transaction into the row
+        let locked: bool = client
+            .query_one(
+                "SELECT xmax::text = coalesce(pg_current_xact_id_if_assigned()::text, 'none') \
+                 FROM horsies.horsies_partition_ranges WHERE range_id = 1",
+                &[],
+            )
+            .await
+            .expect("read the row")
+            .get(0);
+        client.batch_execute("ROLLBACK").await.expect("roll back");
+        assert_eq!((admitted, locked), (true, locks_the_row), "{level}");
+    }
 }
