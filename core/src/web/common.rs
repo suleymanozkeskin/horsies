@@ -47,12 +47,18 @@ pub(crate) enum ApiCode {
     /// A creating-run key names no key of a run limit whose scope is not the
     /// creating run.
     RunLimitNotKeyedByCreatingRun,
-    /// A named object (queue, schedule, step) is not registered.
-    ObjectNotFound,
+    /// No worker has the number.
+    WorkerNotFound,
+    /// The queue is not registered.
+    QueueNotRegistered,
+    /// The schedule is not registered.
+    ScheduleNotRegistered,
+    /// The run limit is not registered.
+    RunLimitNotRegistered,
     /// The schedule was removed.
     ScheduleWasRemoved,
-    /// The retention leaf that holds the end does not exist yet.
-    RetentionLeafMissing,
+    /// The storage for the ids of the time of the request does not exist yet.
+    IdRangeNotOpen,
     /// An unblock of a run that is in no quarantine.
     NotQuarantined,
     /// An unblock that names a quarantine that is not the current one.
@@ -62,7 +68,9 @@ pub(crate) enum ApiCode {
     /// A version move of a graph run.
     VersionMoveOfGraphRun,
     /// A version move to a version that no worker registered.
-    VersionNotRegistered,
+    WorkflowVersionNotRegistered,
+    /// No worker registered the wake-ups of the version.
+    WakeUpRouteNotRegistered,
     /// A version move to a version with other run limit facts.
     VersionMoveChangesRunLimit,
     /// A version move that would drop a buffered signal.
@@ -71,10 +79,13 @@ pub(crate) enum ApiCode {
     RunAlreadyEnded,
     /// The state of the run does not allow the command.
     CommandNotAllowedInState,
+    /// The task runs, and the cancel stops only a task that does not run.
+    CancelRefusedTaskRunning,
     /// The command id was used for another command.
     CommandIdReused,
-    /// The record of the command id was deleted by retention.
-    RequestRecordLostToRetention,
+    /// Retention deleted the record of the command id, so the outcome of the
+    /// first command cannot be known.
+    OutcomeUnknowable,
     /// The task run is a step of a workflow run: command the workflow run.
     TaskRunIsStepOfWorkflowRun,
     /// The database holds no horsies schema, or an empty one.
@@ -98,7 +109,7 @@ pub(crate) enum ApiCode {
     /// The database did not answer; the same request may succeed later.
     DatabaseUnavailable,
     /// The commit reply was lost; repeat with the same command id.
-    OutcomeUnknown,
+    LostReply,
     /// The read failed and repeating does not help.
     ReadFailed,
     /// A page or a stored row did not decode.
@@ -108,9 +119,9 @@ pub(crate) enum ApiCode {
     /// The request body is over the bound of the handler.
     RequestBodyTooLarge,
     /// The worker was declared dead: it drains no more.
-    WorkerDeclaredDead,
+    WorkerAlreadyDeclaredDead,
     /// The event stream was asked from a position above the feed.
-    FeedPositionAhead,
+    FeedPositionAheadOfReader,
     /// The groups after the asked position were dropped.
     FeedGap,
     /// Too many event windows wait at the same time.
@@ -188,10 +199,10 @@ impl ApiError {
         )
     }
 
-    pub(crate) fn outcome_unknown(what: &str) -> Self {
+    pub(crate) fn lost_reply(what: &str) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            ApiCode::OutcomeUnknown,
+            ApiCode::LostReply,
             format!("{what}: the commit reply was lost; repeat with the same command_id"),
         )
     }
@@ -421,20 +432,25 @@ mod tests {
             ApiCode::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
             ApiCode::RunLimitHasNoKeyField => "RUN_LIMIT_HAS_NO_KEY_FIELD",
             ApiCode::RunLimitNotKeyedByCreatingRun => "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
-            ApiCode::ObjectNotFound => "OBJECT_NOT_FOUND",
+            ApiCode::WorkerNotFound => "WORKER_NOT_FOUND",
+            ApiCode::QueueNotRegistered => "QUEUE_NOT_REGISTERED",
+            ApiCode::ScheduleNotRegistered => "SCHEDULE_NOT_REGISTERED",
+            ApiCode::RunLimitNotRegistered => "RUN_LIMIT_NOT_REGISTERED",
             ApiCode::ScheduleWasRemoved => "SCHEDULE_WAS_REMOVED",
-            ApiCode::RetentionLeafMissing => "RETENTION_LEAF_MISSING",
+            ApiCode::IdRangeNotOpen => "ID_RANGE_NOT_OPEN",
             ApiCode::NotQuarantined => "NOT_QUARANTINED",
             ApiCode::QuarantineNotCurrent => "QUARANTINE_NOT_CURRENT",
             ApiCode::CommandOnOwnRun => "COMMAND_ON_OWN_RUN",
             ApiCode::VersionMoveOfGraphRun => "VERSION_MOVE_OF_GRAPH_RUN",
-            ApiCode::VersionNotRegistered => "VERSION_NOT_REGISTERED",
+            ApiCode::WorkflowVersionNotRegistered => "WORKFLOW_VERSION_NOT_REGISTERED",
+            ApiCode::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
             ApiCode::VersionMoveChangesRunLimit => "VERSION_MOVE_CHANGES_RUN_LIMIT",
             ApiCode::VersionMoveDropsBufferedSignal => "VERSION_MOVE_DROPS_BUFFERED_SIGNAL",
             ApiCode::RunAlreadyEnded => "RUN_ALREADY_ENDED",
             ApiCode::CommandNotAllowedInState => "COMMAND_NOT_ALLOWED_IN_STATE",
+            ApiCode::CancelRefusedTaskRunning => "CANCEL_REFUSED_TASK_RUNNING",
             ApiCode::CommandIdReused => "COMMAND_ID_REUSED",
-            ApiCode::RequestRecordLostToRetention => "REQUEST_RECORD_LOST_TO_RETENTION",
+            ApiCode::OutcomeUnknowable => "OUTCOME_UNKNOWABLE",
             ApiCode::TaskRunIsStepOfWorkflowRun => "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
             ApiCode::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
             ApiCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
@@ -449,20 +465,20 @@ mod tests {
             ApiCode::DatabaseOfOtherClientFamily => "DATABASE_OF_OTHER_CLIENT_FAMILY",
             ApiCode::DatabaseSchemaRowUnreadable => "DATABASE_SCHEMA_ROW_UNREADABLE",
             ApiCode::DatabaseUnavailable => "DATABASE_UNAVAILABLE",
-            ApiCode::OutcomeUnknown => "OUTCOME_UNKNOWN",
+            ApiCode::LostReply => "LOST_REPLY",
             ApiCode::ReadFailed => "READ_FAILED",
             ApiCode::StoredRowRefused => "STORED_ROW_REFUSED",
             ApiCode::AssetsMissing => "ASSETS_MISSING",
             ApiCode::RequestBodyTooLarge => "REQUEST_BODY_TOO_LARGE",
-            ApiCode::WorkerDeclaredDead => "WORKER_DECLARED_DEAD",
-            ApiCode::FeedPositionAhead => "FEED_POSITION_AHEAD",
+            ApiCode::WorkerAlreadyDeclaredDead => "WORKER_ALREADY_DECLARED_DEAD",
+            ApiCode::FeedPositionAheadOfReader => "FEED_POSITION_AHEAD_OF_READER",
             ApiCode::FeedGap => "FEED_GAP",
             ApiCode::StreamLimitReached => "STREAM_LIMIT_REACHED",
             ApiCode::UnexpectedRefusal => "UNEXPECTED_REFUSAL",
         }
     }
 
-    const EVERY_CODE: [ApiCode; 42] = [
+    const EVERY_CODE: [ApiCode; 47] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
         ApiCode::InvalidInput,
@@ -472,20 +488,25 @@ mod tests {
         ApiCode::RunNotFoundMayStillCommit,
         ApiCode::RunLimitHasNoKeyField,
         ApiCode::RunLimitNotKeyedByCreatingRun,
-        ApiCode::ObjectNotFound,
+        ApiCode::WorkerNotFound,
+        ApiCode::QueueNotRegistered,
+        ApiCode::ScheduleNotRegistered,
+        ApiCode::RunLimitNotRegistered,
         ApiCode::ScheduleWasRemoved,
-        ApiCode::RetentionLeafMissing,
+        ApiCode::IdRangeNotOpen,
         ApiCode::NotQuarantined,
         ApiCode::QuarantineNotCurrent,
         ApiCode::CommandOnOwnRun,
         ApiCode::VersionMoveOfGraphRun,
-        ApiCode::VersionNotRegistered,
+        ApiCode::WorkflowVersionNotRegistered,
+        ApiCode::WakeUpRouteNotRegistered,
         ApiCode::VersionMoveChangesRunLimit,
         ApiCode::VersionMoveDropsBufferedSignal,
         ApiCode::RunAlreadyEnded,
         ApiCode::CommandNotAllowedInState,
+        ApiCode::CancelRefusedTaskRunning,
         ApiCode::CommandIdReused,
-        ApiCode::RequestRecordLostToRetention,
+        ApiCode::OutcomeUnknowable,
         ApiCode::TaskRunIsStepOfWorkflowRun,
         ApiCode::DatabaseSchemaObjectMissing,
         ApiCode::DatabaseSchemaNotOwnChain,
@@ -496,13 +517,13 @@ mod tests {
         ApiCode::DatabaseOfOtherClientFamily,
         ApiCode::DatabaseSchemaRowUnreadable,
         ApiCode::DatabaseUnavailable,
-        ApiCode::OutcomeUnknown,
+        ApiCode::LostReply,
         ApiCode::ReadFailed,
         ApiCode::StoredRowRefused,
         ApiCode::AssetsMissing,
         ApiCode::RequestBodyTooLarge,
-        ApiCode::WorkerDeclaredDead,
-        ApiCode::FeedPositionAhead,
+        ApiCode::WorkerAlreadyDeclaredDead,
+        ApiCode::FeedPositionAheadOfReader,
         ApiCode::FeedGap,
         ApiCode::StreamLimitReached,
     ];
@@ -519,7 +540,7 @@ mod tests {
             serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
             wire_text(ApiCode::UnexpectedRefusal)
         );
-        assert_eq!(seen.len(), 42);
+        assert_eq!(seen.len(), 47);
     }
 
     #[test]

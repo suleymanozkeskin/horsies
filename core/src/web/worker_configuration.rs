@@ -188,7 +188,7 @@ pub(super) async fn worker_configuration(
             Ok(Json(WorkerConfigurationView::of(worker_id, &worker)))
         }
         WorkerStartRead::NotRegistered => Err(ApiError::not_found(
-            ApiCode::ObjectNotFound,
+            ApiCode::WorkerNotFound,
             format!("no worker {worker_id} is registered"),
         )),
     }

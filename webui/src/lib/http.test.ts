@@ -120,13 +120,13 @@ describe('mutating requests', () => {
     const fetchMock = vi.fn(async () => jsonResponse(200, { outcome: 'cancelled' }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await apiPost('/tasks/abc/cancel', { policy: 'INCLUDE_RUNNING' });
+    await apiPost('/tasks/abc/cancel', { scope: 'STOP_IF_RUNNING' });
 
     const init = requestInit(fetchMock);
     const headers = init.headers as Record<string, string>;
     expect(headers['X-Horsies-Intent']).toBe('action');
     expect(init.method).toBe('POST');
-    expect(init.body).toBe(JSON.stringify({ policy: 'INCLUDE_RUNNING' }));
+    expect(init.body).toBe(JSON.stringify({ scope: 'STOP_IF_RUNNING' }));
   });
 
   it('does not send the intent header on reads', async () => {

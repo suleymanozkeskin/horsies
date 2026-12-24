@@ -186,7 +186,7 @@ describe('the operator actions of a run', () => {
   it('fails a run, and lets its running steps finish', async () => {
     expect(await send('Fail', quarantinedDurableRun)).toEqual([
       '/commands/fail',
-      { reason: 'fixed', command_id: expect.any(String), running_steps: 'WAITING_OR_CLAIMED_ONLY' },
+      { reason: 'fixed', command_id: expect.any(String), running_steps: 'LET_RUNNING_STEPS_FINISH' },
     ]);
   });
 
