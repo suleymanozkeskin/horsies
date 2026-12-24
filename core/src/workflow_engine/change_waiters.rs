@@ -1713,17 +1713,45 @@ static WAITERS_OF_NOTICES: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// The row `$row` has the fact of the row `$fact`: a lookup in the primary key for each
+/// `$fact`, whatever a plan expects.
+///
+/// An array of one element is an index condition and no join condition, so no plan can
+/// join the rows in another way. With `=` a plan that was made on an empty table compares
+/// each row with every fact.
+macro_rules! has_the_fact_of {
+    ($row:literal, $fact:literal) => {
+        concat!(
+            $row,
+            ".target_id = ANY(ARRAY[",
+            $fact,
+            ".target_id]) AND ",
+            $row,
+            ".fact_kind = ANY(ARRAY[",
+            $fact,
+            ".fact_kind]) AND ",
+            $row,
+            ".value_name_id = ANY(ARRAY[",
+            $fact,
+            ".value_name_id])"
+        )
+    };
+}
+
 /// Deletes the waiter rows `$1` to `$4` that are still there and writes one
 /// inbox item of kind 5 for each. One row for each waiter run, in ascending
 /// run id, with the count of its items.
 static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
     "change_waiters_deliver",
-    "WITH delivered AS ( \
+    concat!(
+        "WITH delivered AS ( \
          DELETE FROM horsies.horsies_run_change_waiters w \
          USING unnest($1::uuid[], $2::smallint[], $3::integer[], $4::uuid[]) \
                AS t(target_id, fact_kind, value_name_id, waiter_run_id) \
-         WHERE w.target_id = t.target_id AND w.fact_kind = t.fact_kind \
-           AND w.value_name_id = t.value_name_id AND w.waiter_run_id = t.waiter_run_id \
+         WHERE ",
+        has_the_fact_of!("w", "t"),
+        " \
+           AND w.waiter_run_id = ANY(ARRAY[t.waiter_run_id]) \
          RETURNING w.target_id, w.fact_kind, w.waiter_run_id, w.waiter_retention_class_id \
      ), \
      items AS ( \
@@ -1738,7 +1766,8 @@ static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
      SELECT waiter_run_id, waiter_retention_class_id, count(*) AS items \
      FROM delivered \
      GROUP BY waiter_run_id, waiter_retention_class_id \
-     ORDER BY waiter_run_id",
+     ORDER BY waiter_run_id"
+    ),
     &[
         ParameterType::UuidArray,
         ParameterType::Int2Array,
@@ -1751,15 +1780,19 @@ static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
 /// snapshot of the statement.
 static DELETE_SPENT_NOTICES: TypedStatement = TypedStatement::new(
     "change_waiters_delete_spent_notices",
-    "DELETE FROM horsies.horsies_run_change_notices n \
+    concat!(
+        "DELETE FROM horsies.horsies_run_change_notices n \
      USING unnest($1::uuid[], $2::smallint[], $3::integer[]) \
            AS t(target_id, fact_kind, value_name_id) \
-     WHERE n.target_id = t.target_id AND n.fact_kind = t.fact_kind \
-       AND n.value_name_id = t.value_name_id \
+     WHERE ",
+        has_the_fact_of!("n", "t"),
+        " \
        AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
-                       WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind \
-                         AND w.value_name_id = n.value_name_id) \
-     RETURNING n.target_id, n.fact_kind, n.value_name_id",
+                       WHERE ",
+        has_the_fact_of!("w", "n"),
+        ") \
+     RETURNING n.target_id, n.fact_kind, n.value_name_id"
+    ),
     &[
         ParameterType::UuidArray,
         ParameterType::Int2Array,
@@ -1778,12 +1811,15 @@ static KEEP_NOTICES_OF_NEW_WAITERS: TypedStatement = TypedStatement::new(
     "INSERT INTO horsies.horsies_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
-     SELECT DISTINCT w.target_id, horsies.horsies_now(), w.value_name_id, w.target_kind, w.fact_kind \
+     SELECT t.target_id, horsies.horsies_now(), t.value_name_id, w.target_kind, t.fact_kind \
      FROM unnest($1::uuid[], $2::smallint[], $3::integer[]) \
           AS t(target_id, fact_kind, value_name_id) \
-     JOIN horsies.horsies_run_change_waiters w \
-       ON w.target_id = t.target_id AND w.fact_kind = t.fact_kind \
-      AND w.value_name_id = t.value_name_id \
+     CROSS JOIN LATERAL ( \
+         SELECT c.target_kind FROM horsies.horsies_run_change_waiters c \
+         WHERE c.target_id = t.target_id AND c.fact_kind = t.fact_kind \
+           AND c.value_name_id = t.value_name_id \
+         LIMIT 1 \
+     ) AS w \
      ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING",
     &[
         ParameterType::UuidArray,
@@ -2217,5 +2253,47 @@ mod pure_tests {
             a_failure()
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod linear_batch_tests {
+    use super::*;
+    use crate::test_support::queue_plans::{assert_linear_in_the_batch, BatchStatement};
+
+    #[tokio::test]
+    async fn the_statements_of_a_batch_of_waiters_are_linear() {
+        assert_linear_in_the_batch(
+            "",
+            &["horsies_run_change_waiters", "horsies_run_change_notices"],
+            &[
+                BatchStatement {
+                    name: REGISTER_WAITERS.name(),
+                    sql: REGISTER_WAITERS.sql(),
+                    members: &["t"],
+                },
+                BatchStatement {
+                    name: WAITERS_OF_NOTICES.name(),
+                    sql: WAITERS_OF_NOTICES.sql(),
+                    members: &["n"],
+                },
+                BatchStatement {
+                    name: DELIVER_CHANGES.name(),
+                    sql: DELIVER_CHANGES.sql(),
+                    members: &["t", "d", "delivered"],
+                },
+                BatchStatement {
+                    name: DELETE_SPENT_NOTICES.name(),
+                    sql: DELETE_SPENT_NOTICES.sql(),
+                    members: &["t"],
+                },
+                BatchStatement {
+                    name: KEEP_NOTICES_OF_NEW_WAITERS.name(),
+                    sql: KEEP_NOTICES_OF_NEW_WAITERS.sql(),
+                    members: &["t"],
+                },
+            ],
+        )
+        .await;
     }
 }

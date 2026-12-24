@@ -10,10 +10,10 @@ use crate::test_support::queue_plans::{fill_attempt_queue, plan_in_a_core_sessio
 
 /// The members of the batch: enough that a comparison of every pair is far above the
 /// ceiling (about 250 times).
-const BATCH: usize = 250;
+pub(super) const BATCH: usize = 250;
 
 /// Sends and claims [`BATCH`] attempts.
-async fn claimed_batch(fx: &TaskSendFixture) -> Vec<ClaimedAttempt> {
+pub(super) async fn claimed_batch(fx: &TaskSendFixture) -> Vec<ClaimedAttempt> {
     let client = crate::test_support::connect(fx.pool.url()).await;
     let queue_id = fx.ids.queues["default"];
     let route = ClaimRouteInput {
@@ -41,14 +41,14 @@ async fn claimed_batch(fx: &TaskSendFixture) -> Vec<ClaimedAttempt> {
 }
 
 /// The text of an array parameter of the SQL type `element`.
-fn array_text(values: impl Iterator<Item = String>, element: &str) -> String {
+pub(super) fn array_text(values: impl Iterator<Item = String>, element: &str) -> String {
     let values: Vec<String> = values.map(|value| format!("'{value}'")).collect();
     format!("ARRAY[{}]::{element}[]", values.join(","))
 }
 
 /// The rows that the joins of `node` and of its children compared and refused: the
 /// count of one loop times the loops.
-fn rows_refused_by_joins(node: &Value) -> f64 {
+pub(super) fn rows_refused_by_joins(node: &Value) -> f64 {
     let number = |name: &str| node.get(name).and_then(Value::as_f64).unwrap_or(0.0);
     let children = node.get("Plans").and_then(Value::as_array);
     number("Rows Removed by Join Filter") * number("Actual Loops")
