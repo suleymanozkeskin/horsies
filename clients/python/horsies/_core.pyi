@@ -412,8 +412,18 @@ class WebResponse:
 
 
 @final
+def trace_link_refusal(template: str) -> str | None: ...
+
 class WebHandler:
-    def __init__(self, client: CoreClient, *, allow_commands: bool, segment_limits: list[tuple[str, int, int]] | None = None) -> None: ...
+    def __init__(
+        self,
+        client: CoreClient,
+        *,
+        allow_commands: bool,
+        trace_link: str | None = None,
+        style_sheet_url: str | None = None,
+        segment_limits: list[tuple[str, int, int]] | None = None,
+    ) -> None: ...
     @property
     def max_request_body_bytes(self) -> int: ...
     def route_access(self, method: str, path: str) -> RouteAccess: ...

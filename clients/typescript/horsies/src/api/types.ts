@@ -5466,9 +5466,12 @@ export interface Feed {
 export interface WebUi {
   handle(request: {
     readonly method: string;
+    /** The path and the query as the client sent them, percent-encoded. It has the mount path or not: both are served. */
     readonly path: string;
     readonly headers: ReadonlyMap<string, string>;
     readonly body: Uint8Array;
+    /** The path under which the server mounts the web UI, such as `/ops`. Not given: the root. */
+    readonly basePath?: string;
   }): Promise<{ readonly status: number; readonly headers: ReadonlyMap<string, string>; readonly body: Uint8Array }>;
 }
 
@@ -5499,8 +5502,9 @@ export interface Ops {
   /** Registers a best-effort local callback for each event that this worker process writes (not durable: use `feed`).
    * At most 32 handlers. A call with no `Worker`, after `serve()` starts, or past the 32nd handler is a defect. */
   onNotice(handler: (event: FeedEvent) => void): void;
-  /** `allowCommands` false: view only. */
-  webUi(options: { readonly allowCommands: boolean }): WebUi;
+  /** `allowCommands` false: view only. `traceLink` links the trace id in a task detail: an `http` or `https` URL with one
+   * `{trace_id}`; another text is a defect. The page adds the style sheet at `styleSheetUrl` after its own. */
+  webUi(options: { readonly allowCommands: boolean; readonly traceLink?: string; readonly styleSheetUrl?: string }): WebUi;
 }
 
 export type WorkerStopCause = "STOP_SIGNAL" | "DRAIN_REQUEST";

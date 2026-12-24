@@ -128,7 +128,7 @@ The [Errors Reference](/horsies/tasks/errors/#failure-codes-builtincode) lists e
 
 | 0.8.2 | 0.9.0 |
 |-------|-------|
-| `create_monitoring_app(app, authorization_policy=)` | `app.ops.web_ui(allow_commands=False)`, an ASGI app. It has no authorization policy: put the authentication of your server in front of the mount. The paths and the JSON of the API are new. See [Web UI Mount](/horsies/monitoring/web-ui-mount/). |
+| `create_monitoring_app(app, authorization_policy=)` | `app.ops.web_ui(allow_commands=False)`, an ASGI app. It has no authorization policy: put the authentication of your server in front of the mount. The trace link and the custom style sheet are the arguments `trace_link=` (the template text) and `style_sheet_url=`. The paths and the JSON of the API are new. See [Web UI Mount](/horsies/monitoring/web-ui-mount/). |
 | The reads of the app and of the broker (`list_worker_states_async`, `ping_workers_async`, `ping_database_async`, `get_stale_tasks_async`, `get_task_info`) and of `horsies.monitoring` | `app.ops.health()`, `app.ops.list_runs(...)`, `app.state(run)`, `app.attempts(run)`, `app.queues.state(name)`. See [Health Reads](/horsies/monitoring/health-reads/). |
 | `task_status_counts`, `task_facets`, `task_breakdown`, `list_workflow_names` and the timing reads of `horsies.monitoring` | No 0.9.0 call. The metrics `horsies_queue_tasks` and `horsies_workflows` count the open runs by state, and `horsies_runs_ended_total` counts the ends. See [Metric Reference](/horsies/observability/metric-reference/). |
 | SQL on the tables `horsies_tasks` and `horsies_task_history` | The tables of the schema `horsies` are new. See [Database Schema](/horsies/internals/database-schema/). |
@@ -214,7 +214,7 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `taskSchedule({ task, pattern: { kind: "daily", time } })`, `catchUpMissed` | `Schedule({ name, target, input, pattern: SchedulePattern.daily({ hour, minute }), timezone, catchUp })` in `Definitions`, and `scheduler: {}` in `create` |
 | `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.rerun(...)` in `app.inTransaction(connection, body)`. A rerun takes the stored input, as in 0.8.2: for another input, send a new run. |
 | `retainRerunInput`, `RerunInputChoice` | No 0.9.0 form. The record of a run keeps its input until retention removes the record. |
-| `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body })` behind your own authentication |
+| `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body, basePath })` behind your own authentication. The trace link and the custom style sheet are the options `traceLink` and `styleSheetUrl` of `webUi`. |
 | `app.monitoring.*`, `app.pingDatabase()`, `app.pingWorkers()` | `app.ops.health()`, `app.ops.listRuns(...)`, `app.state(run)` |
 | `app.onEvent("AttemptEnded", ...)` | `app.ops.onNotice(handler)`, and `app.feed` |
 | `tracing: { kind: "otelTracing" }`, `logFormat: { kind: "jsonLogs" }` | `telemetry: { otlpTraceEndpoint, logs: "JSON" }` |
@@ -245,7 +245,7 @@ The model changes above apply to Rust too. The names of the Rust client:
 | The binary `horsies` of the crate (`web`, `get-docs`, `skills install`) | The crate has no binary. The docs are on the site, and the skill files are in the crate and in the repository. |
 | `ScheduleConfig`, `TaskSchedule::new(...)` | `Schedule::new(name, BuildReport::call(input), SchedulePattern::daily(3, 0), zone, catch_up)` in `Definitions::schedule` |
 | `app.rerun_task(...)`, `horsies::rerun::rerun_task_in`, `SqlxCaller` | `app.rerun(&run, reason)`, and `app.transaction(&mut connection).rerun(...)` |
-| `horsies::web::router(app, config, policy)` (axum) | `app.ops().web_ui(false)` and `ui.handle(method, path)` behind your own route. The handler serves the reads only: call the client command in your own route for each action. See [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/). |
+| `horsies::web::router(app, config, policy)` (axum) | `app.ops().web_ui(allow_commands)` and `web.handle(WebUiRequest { method, path, headers, body, base_path })` behind your own route and authentication. The trace link and the custom style sheet are the builders `trace_link` and `style_sheet_url` of `WebUi`. See [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/). |
 | `app.on_event::<AttemptEnded>(name, handler)`, `app.on_child_start(hook)` | `app.ops().on_notice(handler)`, `app.feed()`, `Worker::child_process_start(..)` |
 | Cargo features `cli` (default), `web`, `otel` | Gone. The features are `tokio-postgres` and `sqlx`, and none is on by default. |
 | `TestRun` | `TestRuntime::run` |

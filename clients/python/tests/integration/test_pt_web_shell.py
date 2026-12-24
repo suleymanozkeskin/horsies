@@ -58,6 +58,36 @@ async def _meta(asgi: horsies.AsgiApp) -> dict[str, Any]:  # SAFETY: the ASGI pr
     return json.loads(body)
 
 
+# --- the options ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_page_has_the_style_sheet_and_the_meta_route_the_trace_link_of_the_app(db_url: str) -> None:
+    template = 'https://traces.example.com/t/{trace_id}'
+    async with await _open(db_url):
+        app, _ = await _web(db_url, allow_commands=False)
+        async with app:
+            asgi = app.ops.web_ui(allow_commands=False, trace_link=template, style_sheet_url='/brand.css')
+            meta = await _meta(asgi)
+            status, _headers, page = await _asgi_get(asgi, '/ops/', root_path='/ops')
+    assert meta['trace_link_template'] == template
+    assert status == 200 and b'href="/brand.css"' in page and b'href="/ops/"' in page, page
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'template', ['', 'https://traces.example.com', 'ftp://traces.example.com/{trace_id}', 'https://x.example/{trace_id}{trace_id}']
+)
+async def test_a_text_that_is_no_trace_link_template_is_a_defect(db_url: str, template: str) -> None:
+    async with await _open(db_url):
+        app, _ = await _web(db_url, allow_commands=False)
+        async with app:
+            with pytest.raises(horsies.HorsiesDefect, match='trace_link'):
+                app.ops.web_ui(allow_commands=False, trace_link=template)
+
+
 # --- /api/meta -----------------------------------------------------------------------------------------------------
 
 

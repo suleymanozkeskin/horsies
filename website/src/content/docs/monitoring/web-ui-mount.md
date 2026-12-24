@@ -89,6 +89,13 @@ site.mount("/ops", RequireToken(web_ui, token=OPS_TOKEN))
 
 Run the site with an ASGI server, for example `uvicorn ops_site:site`.
 
+## Options of the Page
+
+| Argument | Effect |
+|----------|--------|
+| `trace_link=` | Links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. Another text raises `HorsiesDefect` at the call. With no template the page shows the trace id as text. |
+| `style_sheet_url=` | Adds the style sheet at this URL to the page, after its own. |
+
 ## Check the Guard
 
 `check_site.py` calls the site through an in-process ASGI transport. No server and no port are needed.
