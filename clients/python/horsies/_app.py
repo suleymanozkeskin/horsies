@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, MutableMapping, Sequence
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -983,12 +983,6 @@ def _wf_target(workflow: AnyWorkflow | str | None) -> wo.ListRunsReqFilterEndedW
     return wo.ListRunsReqFilterEndedWorkflowRunsTargetOneVersion(name=workflow.name, version=workflow.version)
 
 
-def _wire_texts(members: Iterable[Enum]) -> list[Any]:
-    """The wire texts of a set of states, ends or reasons, in a fixed order. Pure."""
-    # SAFETY: the value of a member of these enums is the text of the wire literal of the same name.
-    return sorted(cast('str', member.value) for member in members)
-
-
 @final
 class RunFilter:
     """The filter of `ops.list_runs`: one list for each question. A `task` or a `workflow` is a definition or a
@@ -1013,7 +1007,7 @@ class RunFilter:
     ) -> RunFilter:
         """The task runs that did not end, the newest first, the runs of steps included."""
         return RunFilter(
-            wo.ListRunsReqFilterOpenTaskRuns(target=_task_target(task), states=_wire_texts(states), before=before)
+            wo.ListRunsReqFilterOpenTaskRuns(target=_task_target(task), states=sorted(state.value for state in states), before=before)
         )
 
     @staticmethod
@@ -1026,7 +1020,7 @@ class RunFilter:
         """The task runs that ended, the last end first. The runs of steps are left out: `steps_of` lists them.
         `ends=NOT_COMPLETED_ENDS`: the runs that did not complete."""
         return RunFilter(
-            wo.ListRunsReqFilterEndedTaskRuns(target=_task_target(task), ends=_wire_texts(ends), before=before)
+            wo.ListRunsReqFilterEndedTaskRuns(target=_task_target(task), ends=sorted(end.value for end in ends), before=before)
         )
 
     @staticmethod
@@ -1038,7 +1032,7 @@ class RunFilter:
     ) -> RunFilter:
         """The workflow runs that did not end and are not quarantined, the newest first, child runs included."""
         return RunFilter(
-            wo.ListRunsReqFilterOpenWorkflowRuns(target=_wf_target(workflow), states=_wire_texts(states), before=before)
+            wo.ListRunsReqFilterOpenWorkflowRuns(target=_wf_target(workflow), states=sorted(state.value for state in states), before=before)
         )
 
     @staticmethod
@@ -1053,7 +1047,7 @@ class RunFilter:
         complete."""
         return RunFilter(
             wo.ListRunsReqFilterEndedWorkflowRuns(
-                target=_wf_target(workflow), ends=_wire_texts(ends), children=children.value, before=before
+                target=_wf_target(workflow), ends=sorted(end.value for end in ends), children=children.value, before=before
             )
         )
 
@@ -1067,7 +1061,7 @@ class RunFilter:
         """The quarantined workflow runs, also the ones that were paused or ending, child runs included."""
         return RunFilter(
             wo.ListRunsReqFilterQuarantinedWorkflowRuns(
-                target=_wf_target(workflow), reasons=_wire_texts(reasons), before=before
+                target=_wf_target(workflow), reasons=sorted(reason.value for reason in reasons), before=before
             )
         )
 

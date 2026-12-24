@@ -543,7 +543,7 @@ async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None
     ignore(await app.start_batch(order, [StartItem(data, deadline=Deadline.first_attempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: a start item takes no task Deadline
     print(StartItem(data, queue=QUEUE))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P32: a start item has no queue
     ignore(await app.start_batch(order, [SendItem(data)]))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P33: start_batch takes StartItem
-    print(RunFilter.open_task_runs(states=frozenset({TaskRunStateCode.ENDED})))  # pyright: ignore[reportArgumentType]  # NEG P34: task_runs lists only open task runs
+    print(RunFilter.open_task_runs(states=frozenset({TaskRunStateCode.ENDED})))  # pyright: ignore[reportArgumentType]  # NEG P34: open_task_runs takes only the open states
     match await ctx.signal_or_start(order, data, Ping(note="x"), key=Once("k", keep=timedelta(days=1))):
         case NotSignaledOrStarted(DeployError()):  # pyright: ignore[reportUnnecessaryComparison]  # NEG P35: a recorded call never gives DeployError
             pass

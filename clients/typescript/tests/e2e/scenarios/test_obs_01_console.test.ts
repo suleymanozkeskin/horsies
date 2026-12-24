@@ -882,7 +882,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         [prog.packOrder, [...[...packGraphs.values()].map((run) => run.id), topGraph.id]],
         [prog.fulfilBatch, [root.id]],
       ] as const) {
-        const rows = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: definition as never }));
+        const rows = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: definition as invariants.AnyWorkflowDefinition }));
 
         assert.ok(helpersH.sameIdSet(rows.map(workflowIdOf), expected), JSON.stringify(rows));
       }
