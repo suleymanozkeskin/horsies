@@ -65,6 +65,8 @@ check passed: 1 definitions, 0 builders
 
 The last line gives the time after which another worker declares a lost worker of this app dead, and the time after which its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. The settings `selfStopAfter`, `beatInterval` and `livenessMargin` of the `Worker` make them. A module that exports only `definitions`, or an app with no `worker`, has no such line.
 
+The check of an `app` also reports the finding of its configuration, `WORKER_HAS_NO_SCHEDULER`: the definitions list a schedule, and the worker has no scheduler.
+
 Each problem and each finding is three lines on stderr:
 
 ```text

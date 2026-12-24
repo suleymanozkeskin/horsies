@@ -117,7 +117,7 @@ check passed: 1 definitions, 0 builders
 | `database` | The horsies database. Required. |
 | `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. |
 | `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/horsies/typescript/workers/worker-setup/). |
-| `scheduler` | The interval of the scheduler of this worker. Absent: a worker whose definitions have a schedule runs the scheduler each second, and any other worker runs none. See [Schedule Config](/horsies/typescript/scheduling/schedule-config/). |
+| `scheduler` | Runs the scheduler in this worker: it fires the schedules of the code and of the database. Absent: the worker fires none, and `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER` when the definitions list a schedule. See [Schedule Config](/horsies/typescript/scheduling/schedule-config/). |
 | `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/). |
 | `telemetry` | Logs, the metrics port and the trace endpoint. |
 | `valueCodec` | Encodes each stored value. Absent: values are stored as they are. |

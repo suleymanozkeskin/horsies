@@ -23,7 +23,7 @@ use self::app_call::{BuiltOperation, CallTerms};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::catalog::{DeployCode, TransientCode};
-use crate::check::{format_lost_worker_line, CheckedClient, LostWorkerLine};
+use crate::check::{format_lost_worker_line, CheckProblem, CheckedClient, LostWorkerLine};
 use crate::client::attempt::{AttemptApp, AttemptAppFacts};
 use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::{
@@ -197,6 +197,12 @@ impl ClientCore {
                 }
             }
         }
+    }
+
+    /// The findings of the check of the config of this client, which `check`
+    /// lists beside the findings of its definitions. Does no I/O.
+    pub fn config_findings(&self) -> &[CheckProblem] {
+        self.shared.checked.config_findings()
     }
 
     /// Whether `close` ran on this client.

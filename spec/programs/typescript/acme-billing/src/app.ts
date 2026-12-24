@@ -62,10 +62,11 @@ export function createApiApp(databaseUrl: string): Ok<Horsies> | Err<InvalidConf
   });
 }
 
-/** The worker app of the background process. It runs the scheduler, because the definitions have schedules. */
+/** The worker app of the background process. Its scheduler fires the schedules of the definitions. */
 export function createWorkerApp(databaseUrl: string): Ok<Horsies> | Err<InvalidConfig> {
   return Horsies.create(DEFINITIONS, {
     database: { url: databaseUrl },
     worker: WORKER,
+    scheduler: {},
   });
 }

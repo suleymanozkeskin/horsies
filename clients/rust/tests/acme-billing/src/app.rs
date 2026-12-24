@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, Retention, ScheduleSet,
+    Client, Config, Database, Definitions, InvalidConfig, Retention, ScheduleSet, Scheduler,
     SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy,
 };
 
@@ -68,8 +68,10 @@ pub fn create_api_app(database_url: &str) -> Result<Client, InvalidConfig> {
     Client::create(definitions(), config)
 }
 
-/// The worker client of the background process. It runs the scheduler, because the definitions have schedules.
+/// The worker client of the background process. Its scheduler fires the schedules of the definitions.
 pub fn create_worker_app(database_url: &str) -> Result<Client, InvalidConfig> {
-    let config = Config::new(Database::new(database_url)).worker(worker());
+    let config = Config::new(Database::new(database_url))
+        .worker(worker())
+        .scheduler(Scheduler::new());
     Client::create(definitions(), config)
 }

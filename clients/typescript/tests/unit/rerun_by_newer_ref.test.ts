@@ -72,6 +72,7 @@ function appOf(inTransaction: object, answer: object = {}) {
     runCallerWire: reply(inTransaction),
     registerNoticeHandler: () => ({ kind: "value", value: undefined }),
     lostWorkerLine: () => ({ kind: "value", value: null }),
+    configFindings: () => ({ kind: "value", value: [] }),
     serve: () => Promise.reject(new Error("the stand-in core serves no worker")),
     close: () => Promise.resolve({ kind: "value", value: "" }),
   };

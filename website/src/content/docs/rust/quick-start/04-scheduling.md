@@ -8,8 +8,8 @@ tags: [rust, quickstart, schedule, Schedule, SchedulePattern, Scheduler]
 # Scheduling Tasks
 
 A schedule is a value that names a task, a workflow or a graph call and a pattern. A code schedule is listed in
-the `ScheduleSet` of `Definitions`. The name of the set says which service owns the schedules. A worker of these
-definitions runs the scheduler that fires them.
+the `ScheduleSet` of `Definitions`. The name of the set says which service owns the schedules. A worker whose config
+has `.scheduler(Scheduler::new())` runs the scheduler that fires them.
 
 ## Define a Schedule
 
@@ -115,8 +115,9 @@ pub fn build_scheduler_client(database_url: &str) -> Result<Client, horsies::Inv
 }
 ```
 
-Several schedulers never fire one slot twice. A worker whose definitions have a schedule runs the scheduler each second
-with no `.scheduler(..)`. A client with no worker runs no scheduler; it can still manage schedules through `app.schedules()`. Data schedules are created with `app.schedules().create(schedule,
+Several schedulers never fire one slot twice. A worker whose config has no `.scheduler(..)` fires no schedule. The
+command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. That is no fault when another
+worker fires them. A client with no worker fires nothing; it can still manage schedules through `app.schedules()`. Data schedules are created with `app.schedules().create(schedule,
 reason)`. The `Schedules` type has `state`, `change`, `remove`, `pause`, `resume`, `fire` and `fires`. See
 [Schedule Config](/horsies/rust/scheduling/schedule-config/).
 
