@@ -143,6 +143,12 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let run_leaf = run_leaf_of(&fx, run).await;
+    let lift_the_form_check = crate::test_support::schema_rules::lift_statement(
+        fx.db.client(),
+        "horsies_workflow_runs",
+        "horsies_workflow_runs_graph_facts_by_form",
+    )
+    .await;
     let deadline = fx.pool.worker_parent_work_deadline();
     let mut connection = fx
         .pool
@@ -153,7 +159,7 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("a transaction");
-    erase_the_segment_in(&mut tx, run, deadline).await;
+    erase_the_segment_in(&mut tx, &lift_the_form_check, run, deadline).await;
 
     let durable = load_durable_run_row_in(
         &mut tx,
@@ -191,11 +197,14 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
 }
 
 /// Writes the defect in `tx`: the CHECK holds the segment of a durable run,
-/// so `tx` drops it and erases the segment and the first step of `run`; the
-/// rollback of `tx` restores both. The update names the partitioned table,
-/// which routes it to the leaf of `run`, and sets no partition key.
+/// so `tx` lifts it (`lift_the_form_check`, the lift statement of
+/// `horsies_workflow_runs_graph_facts_by_form`) and erases the segment and
+/// the first step of `run`; the rollback of `tx` restores both. The update
+/// names the partitioned table, which routes it to the leaf of `run`, and
+/// sets no partition key.
 async fn erase_the_segment_in(
     tx: &mut crate::db::Transaction<'_>,
+    lift_the_form_check: &str,
     run: uuid::Uuid,
     deadline: crate::db::WorkDeadline,
 ) {
@@ -203,14 +212,13 @@ async fn erase_the_segment_in(
         tx,
         StatementLog::Off,
         "test_drop_form_check",
-        "ALTER TABLE horsies.horsies_workflow_runs \
-         DROP CONSTRAINT horsies_workflow_runs_graph_facts_by_form",
+        lift_the_form_check,
         &[],
         &[],
         deadline,
     )
     .await
-    .expect("drop the form CHECK in this transaction");
+    .expect("lift the form CHECK in this transaction");
     execute_unnamed_in(
         tx,
         StatementLog::Off,

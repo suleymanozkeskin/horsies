@@ -523,10 +523,15 @@ async fn a_stored_class_outside_the_check_refuses_the_read() {
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
     send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    crate::test_support::broken_rows::lift_checks(
+        &client,
+        "horsies_claim_routes",
+        &["horsies_claim_routes_mode_known"],
+    )
+    .await;
     client
         .batch_execute(
-            "ALTER TABLE horsies.horsies_claim_routes DROP CONSTRAINT horsies_claim_routes_mode_known; \
-             UPDATE horsies.horsies_claim_routes SET execution_mode = 9 WHERE route_id IN \
+            "UPDATE horsies.horsies_claim_routes SET execution_mode = 9 WHERE route_id IN \
                  (SELECT route_id FROM horsies.horsies_attempt_queue)",
         )
         .await
