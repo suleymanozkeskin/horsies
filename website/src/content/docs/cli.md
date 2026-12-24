@@ -159,9 +159,6 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
   --> no source: a setting of the database server
   = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
-[FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
-  --> no source: a setting of the database server
-  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
 
 A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 3, or `deploy error (<CODE>): <detail>` with the exit code 2.
