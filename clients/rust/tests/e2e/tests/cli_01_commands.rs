@@ -122,8 +122,8 @@ const ALL_DEFAULTS: [&str; 4] = [
 
 /// The worker of the program has short times: beat 1 s, self-stop 3 s, margin 1 s.
 const LOST_WORKER: &str = "[WORKER] a lost worker is declared dead after 10 s (self_stop_after 3 s + beat_interval 1 s \
-     + kill of the children 5 s + liveness_margin 1 s); its running work is recovered after 16 s \
-     (+ beat_interval 1 s + kill of the children 5 s)";
+     + kill of the children 5 s + liveness_margin 1 s); its running work is recovered within 19 s \
+     (+ beat_interval 1 s + kill of the children 5 s + 3 recovery turns of 1 s)";
 
 #[test]
 fn check_prints_the_counts_every_default_and_the_times_of_a_lost_worker_and_exits_0() {

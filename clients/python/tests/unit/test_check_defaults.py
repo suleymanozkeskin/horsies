@@ -323,8 +323,8 @@ def _worker(*, short: bool) -> horsies.Worker:
             _worker(short=False),
             [
                 '[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s '
-                '+ kill of the children 5 s + liveness_margin 30 s); its running work is recovered after 220 s '
-                '(+ beat_interval 30 s + kill of the children 5 s)'
+                '+ kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s '
+                '(+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)'
             ],
             id='default_times',
         ),
@@ -332,8 +332,8 @@ def _worker(*, short: bool) -> horsies.Worker:
             _worker(short=True),
             [
                 '[WORKER] a lost worker is declared dead after 10 s (self_stop_after 3 s + beat_interval 1 s '
-                '+ kill of the children 5 s + liveness_margin 1 s); its running work is recovered after 16 s '
-                '(+ beat_interval 1 s + kill of the children 5 s)'
+                '+ kill of the children 5 s + liveness_margin 1 s); its running work is recovered within 19 s '
+                '(+ beat_interval 1 s + kill of the children 5 s + 3 recovery turns of 1 s)'
             ],
             id='short_times',
         ),
