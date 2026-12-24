@@ -25,6 +25,8 @@ import {
 } from "../../../horsies/src/index.ts";
 
 import { BIN_PATH, TS_ROOT } from "../../support/cli_worker.ts";
+import { DEFAULT_GIVE_UP_SETTINGS } from "../../support/give_up_bounds.ts";
+import type { GiveUpSettings } from "../../support/give_up_bounds.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 import { captureHistory } from "./history_capture.ts";
 import * as ledger from "./ledger.ts";
@@ -654,8 +656,12 @@ export async function waitForWorkers(app: Horsies, count: number): Promise<void>
   );
 }
 
-export function producer(definitions: Definitions, databaseUrl: string): Horsies {
-  const created = Horsies.create(definitions, { database: { url: databaseUrl } });
+export function producer(
+  definitions: Definitions,
+  databaseUrl: string,
+  settings: GiveUpSettings = DEFAULT_GIVE_UP_SETTINGS,
+): Horsies {
+  const created = Horsies.create(definitions, { database: { url: databaseUrl }, ...settings });
 
   assert.equal(created.kind, "OK", `Horsies.create refused: ${JSON.stringify(created)}`);
 
