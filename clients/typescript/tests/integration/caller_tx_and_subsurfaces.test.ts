@@ -134,7 +134,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
           await tx.connection.query("INSERT INTO app_orders (id, status) VALUES ($1, $2)", [
             "ord-commit-1",
-            "SCHEDULE_CREATED",
+            "CREATED",
           ]);
 
           return {
