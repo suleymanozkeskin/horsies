@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from ._app import (
     AppDatabase, AsgiApp, Database, InvalidConfig, KeyedSendItem, KeyedStartItem, RunFilter, Scheduler, SendItem,
-    StartItem, Telemetry, ValueCodec, Worker, WorkerStopped,
+    StartItem, StatementAnswer, Telemetry, ValueCodec, Worker, WorkerStopped,
 )
 from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
@@ -78,9 +78,15 @@ class DbConnection(Protocol):
     """A blocking driver connection in an open transaction (`psycopg.Connection` and the like)."""
     def execute(self, query: LiteralString, params: Sequence[object], /) -> object: ...
 
+@final
+class StepConnection:
+    """The connection of a `def` body of a database step, as `AsyncStepConnection` for an `async def` body."""
+    def execute(self, query: str, params: Sequence[object], /) -> StatementAnswer:
+        """Runs one statement and answers its rows and the row count of its command."""
+
 
 @final
-class CallerTransaction[C: DbConnection = DbConnection]:
+class CallerTransaction[C: DbConnection = StepConnection]:
     """Calls written in an open caller transaction on the horsies database. A failed call leaves the transaction able
     only to roll back; the commit of the caller decides, so there is no `Maybe...`. An unkeyed send, an unkeyed send
     batch and an unkeyed rerun are written in the transaction (`...OnCommit`); every other call is held and horsies

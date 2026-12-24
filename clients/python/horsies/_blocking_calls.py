@@ -76,7 +76,7 @@ from horsies._runs import (
     WorkflowRunId,
     CreatedByNoRun,
 )
-from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open
+from horsies.core.caller_tx import StepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open
 from horsies.core.outcome_map import WriteVerb
 from horsies.core.wire_fields import required_field
 from horsies.core.wire_reads import (
@@ -1544,7 +1544,7 @@ class Horsies(NoWaitApp):
 
 
 @final
-class CallerTransaction[C: DbConnection = DbConnection]:
+class CallerTransaction[C: DbConnection = StepConnection]:
 
     """Calls written in an open caller transaction on the horsies database. A failed call leaves the transaction able
     only to roll back; the commit of the caller decides, so there is no `Maybe...`. An unkeyed send, an unkeyed send
@@ -1569,7 +1569,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         self._step_tx = step_tx
 
     @staticmethod
-    def _for_database_step(conn: BlockingStepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
+    def _for_database_step(conn: StepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
         return CallerTransaction(None, conn, database=None, step_tx=step_tx)
 
     def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:

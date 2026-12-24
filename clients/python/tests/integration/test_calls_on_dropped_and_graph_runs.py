@@ -65,7 +65,7 @@ def _graph(g: horsies.GraphBuilder, value: int) -> horsies.GraphEnd[int]:
 
 
 @horsies.database_step_task('other_runs_signal_in_step', timeout=TEST_TIMEOUT, retry=horsies.Retry.none())
-async def _signal_in_step(tx: horsies.AsyncCallerTransaction, receiver: str) -> horsies.TaskResult[str]:
+async def _signal_in_step(tx: horsies.AsyncCallerTransaction, receiver: str) -> horsies.DatabaseStepResult[str]:
     """Signals the run of its input in the step's transaction, and gives the text of the held call."""
     match await tx.signal(_receiver.ref(_run_id(receiver)), _Go(tag='late')):
         case horsies.SignalHeld(call=call):

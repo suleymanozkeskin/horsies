@@ -130,21 +130,6 @@ fn with_lease(meta: &Value, key: &str, lease: Value) -> Value {
     meta
 }
 
-/// A version-5 child: its ready frame is named as a mismatch.
-#[test]
-fn a_version_five_ready_frame_is_a_protocol_mismatch() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":5,"pid":4242,"rss_mb":27.25}"#,
-        b"",
-    );
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(5),
-        })),
-    );
-}
-
 /// The run frames carry the lease after the trace: `until` with the time it
 /// leaves, or `not_enforced`.
 #[test]

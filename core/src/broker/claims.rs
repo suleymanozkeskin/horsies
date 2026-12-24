@@ -42,8 +42,8 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
-    query_unnamed_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, first_row, one_row, query_in, query_leaf_on, query_on,
+    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -1502,7 +1502,10 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
     )
 }
 
-/// Runs the pre-begin read statement `sql` of `leaf` for `ids`.
+/// Runs the pre-begin read statement `sql` of `leaf` for `ids`. The read
+/// runs for each claimed job, so the connection holds it prepared for the
+/// leaf ([`query_leaf_on`]): its text is not sent again, and its plan is
+/// made once for a connection and a leaf.
 async fn run_input_read(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -1512,7 +1515,7 @@ async fn run_input_read(
     attempts: &[i16],
     deadline: WorkDeadline,
 ) -> Result<Vec<crate::db::Row>, crate::db::StatementFailure> {
-    query_unnamed_on(
+    query_leaf_on(
         conn,
         log,
         "claims_read_task_run_inputs_leaf",

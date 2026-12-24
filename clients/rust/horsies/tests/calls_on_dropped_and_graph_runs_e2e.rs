@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, CallAnswer, CallerTransaction, ChangeToken, Client,
-    CommandOutcome, DatabaseStepSpec, DatabaseStepTask, DeferredCall, Definitions, DurableFunction,
-    DurableFunctionSpec, DurableRunRef, EndRequestAnswer, EndRequestOutcome, Execution, FirstOf1,
-    Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HeldSignalReason, NameKind, NamedTarget,
-    NoError, PageRequest, PublishedValue, RecordedRequestEndReason, RecordedVersionMoveReason,
-    RequestEndReason, Retention, Retry, RunStop, RunningSteps, Signal, SignalOutcome, StartOutcome,
-    StateWaitAnswer, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, Value,
-    VersionMoveOutcome, VersionMoveReason, VersionMoveRecorded, WaitAnswer, WorkflowContext,
-    WorkflowRunId,
+    CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DeferredCall,
+    Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer,
+    EndRequestOutcome, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec,
+    HeldSignalReason, NameKind, NamedTarget, NoError, PageRequest, PublishedValue,
+    RecordedRequestEndReason, RecordedVersionMoveReason, RequestEndReason, Retention, Retry,
+    RunStop, RunningSteps, Signal, SignalOutcome, StartOutcome, StateWaitAnswer, Task, TaskSpec,
+    TestRuntime, TestRuntimeReason, TestSettings, Value, VersionMoveOutcome, VersionMoveReason,
+    VersionMoveRecorded, WaitAnswer, WorkflowContext, WorkflowRunId,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -105,7 +105,10 @@ impl DatabaseStepTask for SignalInStep {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, receiver: ReceiverRun) -> Result<String, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        receiver: ReceiverRun,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         match tx.signal(&receiver, GO.with("late".to_owned())).await {
             Ok(held) => Ok(held.call.to_string()),
             Err(reason) => Ok(format!("the signal was refused: {reason:?}")),

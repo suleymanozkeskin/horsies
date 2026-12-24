@@ -27,6 +27,7 @@ export type WireJson =
   | null
   | boolean
   | number
+  | bigint
   | string
   | WireSlot
   | ReadonlyArray<WireJson>
@@ -111,7 +112,38 @@ function strictJsonReplacer(_key: string, value: WireJson): WireJson {
     throw new WireEncodeError("wire JSON does not allow non-finite numbers");
   }
 
+  if (typeof value === "bigint") {
+    throw new WireEncodeError("wire JSON does not allow an integer outside the safe range");
+  }
+
   return value;
+}
+
+/** Any run of digits that can be an integer above the safe range (2^53 has 16 digits, microseconds since the epoch too). */
+const LONG_DIGITS = /\d{17}/;
+
+/** A whole number in the text of a JSON number: no fraction and no exponent. */
+const WHOLE_NUMBER = /^-?\d+$/;
+
+// SAFETY: every supported runtime gives the text of a number to the reviver as `context.source`; the types of the standard
+// library do not name that parameter.
+const parseWithSource = JSON.parse as (
+  text: string,
+  reviver: (key: string, value: WireJson, context: { readonly source?: string }) => WireJson,
+) => WireJson;
+
+/** Parses JSON as `JSON.parse` does, and keeps an integer outside the safe range exact, as a `bigint`. The times of an
+ * event are such integers (nanoseconds since the epoch). */
+export function parseExactJson(text: string): WireJson {
+  if (!LONG_DIGITS.test(text)) {
+    return JSON.parse(text);
+  }
+
+  return parseWithSource(text, (_key, value, context) =>
+    typeof value === "number" && !Number.isSafeInteger(value) && context.source !== undefined && WHOLE_NUMBER.test(context.source)
+      ? BigInt(context.source)
+      : value,
+  );
 }
 
 /** Parse UTF-8 JSON metadata bytes strictly, throwing `WireDecodeError` on failure. */
@@ -125,7 +157,7 @@ export function parseWireJson(meta: Uint8Array, label: string): WireJson {
   }
 
   try {
-    return JSON.parse(text);
+    return parseExactJson(text);
   } catch (err) {
     throw new WireDecodeError(`${label} is not valid JSON: ${String(err)}`);
   }

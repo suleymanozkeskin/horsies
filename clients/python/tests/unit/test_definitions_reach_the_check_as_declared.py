@@ -456,7 +456,7 @@ def test_a_child_command_part_that_is_not_utf8_is_one_text_not_utf8_at_create_no
 
 def _database_step(name: str) -> horsies.DatabaseStepTask[Num, int, Any]:
     @horsies.database_step_task(name, timeout=10 * SECOND, retry=horsies.Retry.none())
-    async def body(tx: horsies.AsyncCallerTransaction, value: Num) -> horsies.TaskResult[int]:
+    async def body(tx: horsies.AsyncCallerTransaction, value: Num) -> horsies.DatabaseStepResult[int]:
         _ = tx
         return horsies.Ok(value.n)
 
