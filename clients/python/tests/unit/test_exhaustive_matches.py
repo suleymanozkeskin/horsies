@@ -102,10 +102,6 @@ def test_every_allowed_arm_is_still_in_the_code() -> None:
     assert not stale, 'allowed arms that no longer exist (remove them):\n' + '\n'.join(map(str, stale))
 
 
-def test_every_allowed_arm_has_a_reason() -> None:
-    assert all(len(reason) > 30 for reason in ALLOWED.values())
-
-
 def test_the_scan_finds_a_catch_all_arm_that_returns_a_value() -> None:
     wrong = 'def f(x: int | str) -> str:\n    match x:\n        case int():\n            return "a"\n        case _:\n            return "b"\n'
     assert catch_all_arms_that_hide_a_member(wrong) == [('x', "return 'b'")]

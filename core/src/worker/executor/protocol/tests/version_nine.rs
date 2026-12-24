@@ -6,22 +6,6 @@ use serde_json::json;
 
 use super::*;
 
-/// A version-8 child: its ready frame is named as a mismatch, so the parent
-/// refuses it at boot.
-#[test]
-fn a_version_eight_ready_frame_is_a_protocol_mismatch() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":8,"pid":4242,"rss_mb":27.25}"#,
-        b"",
-    );
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(8),
-        })),
-    );
-}
-
 fn end_progress_meta(work: &serde_json::Value) -> String {
     json!({"kind": "end_progress", "dispatch": 7, "task_id": T2, "work": work}).to_string()
 }

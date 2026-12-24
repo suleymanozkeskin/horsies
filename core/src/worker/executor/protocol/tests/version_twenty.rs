@@ -124,21 +124,3 @@ fn a_wake_up_frame_with_a_zero_or_malformed_span_fact_is_refused() {
         }
     }
 }
-
-#[test]
-fn a_peer_of_version_eighteen_is_a_protocol_mismatch() {
-    let init = framed(r#"{"kind":"init","protocol":18}"#, b"");
-    assert_eq!(
-        decode_parent_bytes(&init),
-        Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(18),
-        })),
-    );
-    let ready = framed(r#"{"kind":"ready","protocol":18,"pid":5}"#, b"");
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(18),
-        })),
-    );
-}

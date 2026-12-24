@@ -850,15 +850,6 @@ async def read_task_summary(app: AsyncHorsies, *, task_id: object, task_name: st
     return None
 
 
-async def read_task_result_text(app: AsyncHorsies, task_id: object) -> str | None:
-    """Return the stored result of a completed task as text, else ``None``."""
-    ref = _task_ref(task_id)
-    outcome = await app.wait(ref, max_wait=timedelta(0))
-    if isinstance(outcome, horsies.Completed):
-        return str(outcome.value)
-    return None
-
-
 async def count_live_tasks(app: AsyncHorsies) -> int:
     """Count live task runs through ``ops.list_runs``."""
     count = 0

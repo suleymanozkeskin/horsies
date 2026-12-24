@@ -16,8 +16,6 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python \
 
 COPY tier1/dist /tmp/wheelhouse
 
-# No 0.9.0 row needs a release-line build or horsies 0.8.2: the release-line rows
-# are retired (no ROW entry in the 0.9.0 manifest).
 RUN uv venv --python 3.13 /opt/venv \
     && uv pip install --python /opt/venv/bin/python \
         /tmp/wheelhouse/horsies-*.whl \
