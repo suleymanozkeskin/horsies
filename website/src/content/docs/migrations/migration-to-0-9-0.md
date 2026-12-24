@@ -67,7 +67,7 @@ The names in this table are the names of the Python client. The names of the oth
 | `retention=None`, `queue_retention={"audit": None}`: keep the record forever | `retention=Retention.forever()`. **`None` now means that the call sets no retention**, so the run takes the retention of its definition, 7 days by default. |
 | `claim_lease_ms`, `max_claim_renew_age_ms`, `WorkerResilienceConfig` | `Worker(claim_lease=)`, 60 s by default. The other two have no 0.9.0 form: the worker sets these times. |
 | `PayloadPolicy`, with no size limit by default | `Cluster(stored_value_limit_bytes=)` in `Definitions`: 8 MiB by default, for inputs and results. A call above it is refused with `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`. |
-| `ScheduleConfig(schedules=[TaskSchedule(...)])` | `Definitions(schedules=ScheduleSet("billing", (Schedule(...),)))`: a set name and a tuple. The worker of an app with schedules runs them. `timezone=` and `catch_up=` are required; `catch_up` is the number of missed fires that run. See [Schedule Config](/horsies/scheduling/schedule-config/). |
+| `ScheduleConfig(schedules=[TaskSchedule(...)])` | `Definitions(schedules=ScheduleSet("billing", (Schedule(...),)))`: a set name and a tuple. The worker of an app with `scheduler=Scheduler()` runs them. `timezone=` and `catch_up=` are required; `catch_up` is the number of missed fires that run. See [Schedule Config](/horsies/scheduling/schedule-config/). |
 | `catch_up_missed=False`; `catch_up_missed=True, max_catch_up_runs=100` | `catch_up=1`; `catch_up=100` |
 | `enabled=False` | `app.schedules.pause(name, reason=)` |
 | `IntervalSchedule`, `HourlySchedule`, `DailySchedule`, `WeeklySchedule`, `MonthlySchedule`, `CronSchedule` | `SchedulePattern.interval(...)`, `.hourly(...)`, `.daily(...)`, `.weekly(...)`, `.monthly(...)`, and `.cron("...")` with a five-field text. See [Schedule Patterns](/horsies/scheduling/schedule-patterns/). |
@@ -129,6 +129,7 @@ These codes of 0.8.2 are not in `BuiltInCode`. A retry policy cannot name them. 
 | 0.8.2 | 0.9.0 |
 |-------|-------|
 | `WAIT_TIMEOUT`, `RESULT_NOT_READY` | The outcome `StillOpen` of a wait |
+| `WORKFLOW_PAUSED` | The outcome `StillOpen` of a wait, with the state `PAUSED`. In 0.8.2 the read of a paused workflow returned at once. In 0.9.0 the wait goes on until `max_wait`, because a resume can continue the run. `app.state(run)` reads the state at once: `WorkflowRunPaused`, with its `pause_reason`. |
 | `TASK_NOT_FOUND`, `WORKFLOW_NOT_FOUND` | The reason `RunNotFound`, `RunNotFoundMayStillCommit` or `RunDroppedByRetention` |
 | `NODE_NOT_FOUND` | The reason `StepNotInGraph` |
 | `DATABASE_ERROR` | The reason `TransientError` or `DeployError` of the call, with its own code |
@@ -140,6 +141,7 @@ These codes of 0.8.2 are not in `BuiltInCode`. A retry policy cannot name them. 
 | `WORKFLOW_FAILED`, `SUB_WORKFLOW_FAILED` | The outcome `NotCompleted`, with the reason of the failed run |
 | `WORKFLOW_SUCCESS_CASE_NOT_MET` | The run end `EndJoinNotMet` of a graph |
 | `SUBWORKFLOW_DEPTH_LIMIT_REACHED` | `CHILD_DEPTH_LIMIT_REACHED` |
+| `UPSTREAM_SKIPPED` | The outcome `NotCompleted` of the skipped node, with the reason `NodeSkipped`. A node that takes `node.outcome()` of a skipped node gets it. |
 | `WORKFLOW_OUTPUT_SKIPPED` | No 0.9.0 form. `create` refuses a graph whose end does not require its output node (`OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`). |
 | `WORKFLOW_ENQUEUE_FAILED`, `SUBWORKFLOW_LOAD_FAILED`, `WORKFLOW_RECOVERY_LIMIT_REACHED`, `WORKFLOW_START_INCOMPLETE`, `WORKFLOW_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`, `NO_TYPE_AVAILABLE`, `RESULT_NOT_AVAILABLE`, `ASYNC_CONTEXT`, `WAIT_INSIDE_TASK` | No 0.9.0 form |
 
@@ -177,7 +179,7 @@ The metrics that keep their name have other label values: a state is `WAITING` i
 | 0.8.2 | 0.9.0 |
 |-------|-------|
 | `horsies worker <app> --profile <name>` | `horsies worker <app>`. The worker comes from `Worker` of the app. `--profile` and `--log-level` are gone. Set the log format with `Telemetry(logs=LogFormat.JSON)`. Set the log level with the Python `logging` module; see [Logs](/horsies/observability/logs/). |
-| `horsies scheduler <app>` | The scheduler runs inside the worker of an app with schedules. `scheduler=Scheduler(check_interval=)` sets its interval. |
+| `horsies scheduler <app>` | The scheduler runs inside the worker: `AsyncHorsies.create(..., scheduler=Scheduler())`. |
 | `horsies web <app>` | `app.ops.web_ui(allow_commands=False)` gives an ASGI app that you mount. |
 | `horsies metrics` | The web UI serves the fleet metrics at `GET <mount>/metrics`. See [Fleet Collector](/horsies/observability/fleet-collector/). |
 | `horsies check <app>` | `horsies check <app>` and `horsies check <app> --live`. Exit codes: 0, 1 findings, 2 problems, 3 transient, 5 import raised, 64 bad arguments. |

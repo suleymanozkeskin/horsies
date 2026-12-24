@@ -38,7 +38,9 @@ use crate::client::{
 };
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::failure::lift_refusal;
-use crate::operations::list::{caller_operation_of, client_operation_of, OPERATION_SCHEMAS};
+use crate::operations::list::{
+    caller_operation_of, client_operation_of, ClientOperation, OPERATION_SCHEMAS,
+};
 use crate::operations::operation::EarlierCall;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::wire::families::caller;
@@ -571,29 +573,59 @@ pub fn wire_call_of<O: WireOperation>(request: &O::Request) -> WireCall {
     }
 }
 
-/// Whether the app call with the metadata `meta` changes database state.
-///
-/// A metadata that is not a call of the app raises the defect
-/// `CallShapeRefused`, as [`ClientCore::run_wire`] does for the same call.
-pub(crate) fn wire_call_kind(meta: &[u8]) -> WireCallKind {
-    let meta = parse_meta(meta, WIRE_META_MAXIMUM);
-    let (op, _args, _give_up) = meta.op_args_and_give_up();
-    if client_operation_of(op).is_none() {
-        raise_shape(
-            None,
-            &ShapeRefused {
-                path: "meta.op".to_owned(),
-                cause: ShapeCause::VariantUnknown,
-            },
-        );
+/// One call of the app whose metadata the core has read, one time: a client
+/// asks for its kind and then runs it ([`ClientCore::run_app_call`]).
+pub struct AppCall {
+    meta: Meta,
+    operation: ClientOperation,
+    kind: WireCallKind,
+    values: Vec<u8>,
+}
+
+impl AppCall {
+    /// Reads the metadata of `call`.
+    ///
+    /// A metadata that is not a call of the app (a text that is not JSON, a
+    /// member that the shape does not have, an operation that the wire does
+    /// not know) raises the defect `CallShapeRefused`.
+    pub fn read(call: WireCall) -> Self {
+        let WireCall { meta, values } = call;
+        let meta = parse_meta(&meta, WIRE_META_MAXIMUM);
+        let (op, _args, _give_up) = meta.op_args_and_give_up();
+        let Some(operation) = client_operation_of(op) else {
+            raise_shape(
+                None,
+                &ShapeRefused {
+                    path: "meta.op".to_owned(),
+                    cause: ShapeCause::VariantUnknown,
+                },
+            )
+        };
+        let schema = OPERATION_SCHEMAS
+            .iter()
+            .find(|schema| schema.entry == WireEntry::Client && schema.name == op);
+        let kind = match schema {
+            Some(schema) => schema.kind,
+            None => unreachable!("every operation that the client list names has a schema"),
+        };
+        Self {
+            meta,
+            operation,
+            kind,
+            values,
+        }
     }
-    let schema = OPERATION_SCHEMAS
-        .iter()
-        .find(|schema| schema.entry == WireEntry::Client && schema.name == op);
-    match schema {
-        Some(schema) => schema.kind,
-        None => unreachable!("every operation that the client list names has a schema"),
+
+    /// Whether the call changes database state, from its operation.
+    pub fn kind(&self) -> WireCallKind {
+        self.kind
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`parse_meta`] on this thread, for the test that counts them.
+    pub(crate) static META_PARSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The members of the metadata of a call.
@@ -605,6 +637,8 @@ pub(crate) struct Meta {
 /// `maximum` bytes. A text above the bound or a text that is not JSON raises
 /// the defect `CallShapeRefused`.
 pub(crate) fn parse_meta(meta: &[u8], maximum: usize) -> Meta {
+    #[cfg(test)]
+    META_PARSES.with(|parses| parses.set(parses.get() + 1));
     let whole = ShapeRefused {
         path: "meta".to_owned(),
         cause: ShapeCause::NotJson,
@@ -768,27 +802,32 @@ impl ClientCore {
     /// value bytes. A refusal is a [`WireReply::Refused`]. A defect panics
     /// with a [`HorsiesDefect`] payload.
     pub async fn run_wire(&self, call: WireCall, form: CallForm) -> WireReply {
-        let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
-        let (op, args, give_up) = meta.op_args_and_give_up();
+        self.run_app_call(AppCall::read(call), form).await
+    }
+
+    /// Runs one call of the app that the core has read. The reply and the
+    /// defects are the ones of [`Self::run_wire`].
+    pub async fn run_app_call(&self, call: AppCall, form: CallForm) -> WireReply {
+        let AppCall {
+            meta,
+            operation,
+            kind: _,
+            values,
+        } = call;
+        let (_, args, give_up) = meta.op_args_and_give_up();
         let request = WireRequest {
             host: WireHost::App(self),
             args,
-            area: ValueArea::new(&call.values),
+            area: ValueArea::new(&values),
             form,
             give_up,
         };
-        let result = match client_operation_of(op) {
-            Some(name) => name.run(request).await,
-            None => raise_shape(
-                None,
-                &ShapeRefused {
-                    path: "meta.op".to_owned(),
-                    cause: ShapeCause::VariantUnknown,
-                },
-            ),
-        };
+        let result = operation.run(request).await;
         #[cfg(test)]
-        crate::operations::code_set_pins::refusal_must_be_in_the_model(op, &result);
+        crate::operations::code_set_pins::refusal_must_be_in_the_model(
+            meta.op_args_and_give_up().0,
+            &result,
+        );
         reply_of(result, self.family())
     }
 

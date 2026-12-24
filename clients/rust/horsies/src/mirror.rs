@@ -2023,6 +2023,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::WorkerHasNoDatabaseStepConnections => {
             horsies_core::check::CheckProblemCode::WorkerHasNoDatabaseStepConnections
         }
+        CheckProblemCode::WorkerHasNoScheduler => {
+            horsies_core::check::CheckProblemCode::WorkerHasNoScheduler
+        }
         CheckProblemCode::CronExpressionMalformed => {
             horsies_core::check::CheckProblemCode::CronExpressionMalformed
         }
@@ -2441,6 +2444,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::WorkerHasNoDatabaseStepConnections => {
             Some(CheckProblemCode::WorkerHasNoDatabaseStepConnections)
         }
+        horsies_core::check::CheckProblemCode::WorkerHasNoScheduler => {
+            Some(CheckProblemCode::WorkerHasNoScheduler)
+        }
         horsies_core::check::CheckProblemCode::TimeZoneUnknown => None,
         horsies_core::check::CheckProblemCode::CronExpressionMalformed => {
             Some(CheckProblemCode::CronExpressionMalformed)
@@ -2621,7 +2627,6 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ChildStepReleased => {
             Some(horsies_core::refusal::RefusalCode::ChildStepReleased)
         }
-        ReasonCode::CommandIdReused => Some(horsies_core::refusal::RefusalCode::CommandIdReused),
         ReasonCode::DatabaseUnreachable => {
             Some(horsies_core::refusal::RefusalCode::DatabaseUnreachable)
         }
@@ -3680,6 +3685,6 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::TransactionAlreadyAborted => {
             Some(ReasonCode::TransactionAlreadyAborted)
         }
-        horsies_core::refusal::RefusalCode::CommandIdReused => Some(ReasonCode::CommandIdReused),
+        horsies_core::refusal::RefusalCode::CommandIdReused => None,
     }
 }

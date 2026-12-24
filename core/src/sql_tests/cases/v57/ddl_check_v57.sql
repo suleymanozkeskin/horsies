@@ -170,6 +170,22 @@ BEGIN
             AND (p_expected NOT LIKE 'REFUSE %' OR v_detail = split_part(p_expected, ' ', 2)));
 END $$;
 
+-- Every rule of the schema with the name of its constraint and its text: a CHECK of a table, and a rule that lives
+-- in the row rule function of a table (0002_row_rules.sql), read from the refusal of that rule in the function. So a
+-- case that reads the text of a rule finds it in each form of the schema.
+CREATE FUNCTION ddl_check_rules() RETURNS TABLE (conname text, definition text) LANGUAGE sql STABLE AS $$
+    SELECT c.conname::text, pg_get_constraintdef(c.oid)
+    FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
+    WHERE r.relnamespace = current_schema()::regnamespace AND c.contype = 'c'
+    UNION ALL
+    SELECT m[2], 'CHECK ((' || m[1] || '))'
+    FROM pg_proc p
+    CROSS JOIN LATERAL regexp_matches(p.prosrc,
+        'IF NOT \((.*?)\) THEN\n\s+RAISE EXCEPTION USING ERRCODE = ''check_violation''[^\n]*\n\s+CONSTRAINT = ''([a-z0-9_]+)''',
+        'g') m
+    WHERE p.pronamespace = current_schema()::regnamespace AND p.proname ~ '_row_rules$'
+$$;
+
 -- A workflow run with the given state columns; every other column fixed (a durable function, class 3).
 -- p_pause, p_quarantine: reason codes or NULL. A quarantined run has its event seq and its feed position
 -- . an ended run has its end position; every run has its
@@ -1238,22 +1254,21 @@ SELECT ddl_case('G', 'wake-up: seat occupant lease expired (24), exit 83 not sto
 -- wrapper column; one real refusal of a value one byte over the bound (a progress value, the smallest table)
 SELECT ddl_case('G', 'every stored-value column has its length CHECK with its bound (12 constraints; the task run published value in the place of the progress value)', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF (SELECT count(DISTINCT c.conname) FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
-            WHERE r.relnamespace = current_schema()::regnamespace AND c.contype = 'c' AND (
+        IF (SELECT count(DISTINCT c.conname) FROM ddl_check_rules() c
+            WHERE (
                 (c.conname IN ('horsies_task_runs_input_length', 'horsies_task_run_ends_result_length',
                                'horsies_workflow_runs_input_length', 'horsies_workflow_run_signals_payload_length',
                                'horsies_task_run_published_values_shape', 'horsies_workflow_run_steps_static_input_length')
-                 AND pg_get_constraintdef(c.oid) LIKE '%<= 268435456)%')
+                 AND c.definition LIKE '%<= 268435456)%')
                 OR (c.conname IN ('horsies_task_run_ends_error_data_length',
                                   'horsies_task_run_superseded_attempts_error_data_length',
                                   'horsies_workflow_runs_result_or_error_length',
                                   'horsies_workflow_run_step_outcomes_envelope_length',
                                   'horsies_caller_commands_payload_length')
-                    AND pg_get_constraintdef(c.oid) LIKE '%<= 269484032)%'))) <> 11
-           OR (SELECT count(DISTINCT c.conname) FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
-               WHERE r.relnamespace = current_schema()::regnamespace AND c.contype = 'c'
-                 AND c.conname = 'horsies_cluster_settings_stored_value_limit_range'
-                 AND pg_get_constraintdef(c.oid) LIKE '%268435456%') <> 1 THEN
+                    AND c.definition LIKE '%<= 269484032)%'))) <> 11
+           OR (SELECT count(DISTINCT c.conname) FROM ddl_check_rules() c
+               WHERE c.conname = 'horsies_cluster_settings_stored_value_limit_range'
+                 AND c.definition LIKE '%268435456%') <> 1 THEN
             RAISE check_violation USING CONSTRAINT = 'a34_bounds_missing';
         END IF;
     END $d$$q$);

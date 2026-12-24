@@ -223,7 +223,7 @@ inputs = [
 [config.scheduler]
 capability = ["CFG-13", "SCH-10"]
 inputs = [{ name = "check_interval", type = "duration", default = "1 s", bound = "whole seconds 1..60" }]
-rule = "a worker whose definitions have a set with a schedule runs the scheduler with no scheduler option; the option sets the interval, and turns the scheduler on for an app that has only schedules in the database"
+rule = "the option is the only switch that makes a worker fire schedules, the ones of the code and the ones of the database; a worker that lists schedules and has no scheduler is a valid set-up, because its start deletes the schedules of its set that it does not list; the check gives the finding WORKER_HAS_NO_SCHEDULER for it, which never refuses create"
 
 [config.telemetry]
 capability = ["CFG-15", "CFG-16"]

@@ -1,9 +1,11 @@
-// Scenario SCH-03: the schedule sets of two services on one database, and the scheduler that a schedule turns on.
+// Scenario SCH-03: the schedule sets of two services on one database, and a worker that lists schedules and has no
+// scheduler.
 //
-// Every build has the same shape: the task `sch03_tick` and a worker with no `scheduler`. The builds differ only in their
-// schedule set:
+// Every build has the task `sch03_tick` and the same worker. The builds differ in their schedule set, and in the option
+// `scheduler`: every build has it, other than `billing_no_scheduler` and `no_set`.
 //
 // - `billing`: the set `billing` with `sch03_invoices`.
+// - `billing_no_scheduler`: the set of `billing`.
 // - `reports`: the set `reports` with `sch03_weekly`.
 // - `no_set`: no set.
 // - `billing_empty`: the set `billing` with no schedule.
@@ -19,10 +21,11 @@ import {
   h,
   implement,
   ok,
+  type Scheduler,
   type Worker,
 } from "../../../../horsies/src/index.ts";
 
-import { BODY_TIMEOUT, mixedWorker } from "./common.ts";
+import { BODY_TIMEOUT, SCHEDULER_CHECK_INTERVAL, mixedWorker } from "./common.ts";
 
 /** The interval of both schedules: the shortest one that a schedule takes. */
 export const EVERY = Duration.seconds(1);
@@ -32,11 +35,11 @@ export const REPORTS_SET = "reports";
 export const INVOICES = "sch03_invoices";
 export const WEEKLY = "sch03_weekly";
 
-export const BUILDS = ["billing", "reports", "no_set", "billing_empty", "reports_takes_invoices"] as const;
+export const BUILDS = ["billing", "billing_no_scheduler", "reports", "no_set", "billing_empty", "reports_takes_invoices"] as const;
 
 export type ScheduleSetBuild = (typeof BUILDS)[number];
 
-const tick = defineTask({
+export const tick = defineTask({
   name: "sch03_tick",
   input: h.object({ label: h.string() }),
   output: h.string(),
@@ -67,6 +70,7 @@ function ofSet(name: string, schedules: readonly string[]): Definitions {
 export function definitionsOf(build: ScheduleSetBuild): Definitions {
   switch (build) {
     case "billing":
+    case "billing_no_scheduler":
       return ofSet(BILLING_SET, [INVOICES]);
     case "reports":
       return ofSet(REPORTS_SET, [WEEKLY]);
@@ -76,6 +80,20 @@ export function definitionsOf(build: ScheduleSetBuild): Definitions {
       return ofSet(BILLING_SET, []);
     case "reports_takes_invoices":
       return ofSet(REPORTS_SET, [WEEKLY, INVOICES]);
+  }
+}
+
+/** The scheduler of the worker of `build`; `undefined` for a build that has none. */
+export function schedulerOf(build: ScheduleSetBuild): Scheduler | undefined {
+  switch (build) {
+    case "billing_no_scheduler":
+    case "no_set":
+      return undefined;
+    case "billing":
+    case "reports":
+    case "billing_empty":
+    case "reports_takes_invoices":
+      return { checkInterval: SCHEDULER_CHECK_INTERVAL };
   }
 }
 

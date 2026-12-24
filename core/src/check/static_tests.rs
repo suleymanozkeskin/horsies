@@ -349,7 +349,7 @@ impl Fixture {
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
             app_databases: BTreeMap::new(),
-            scheduler: SchedulerSettings::NotDeclared,
+            scheduler: SchedulerSettings::NoScheduler,
             otlp_trace: OtlpEndpoint::Off,
             config_sites: crate::client::ConfigSites::not_captured(),
             host_problems: Vec::new(),
@@ -1359,55 +1359,93 @@ rule_case!(
     }
 );
 
-/// The check interval in seconds of the scheduler of the worker of `fixture`;
-/// none when the worker runs no scheduler.
-fn scheduler_interval_of(fixture: Fixture) -> Option<u32> {
+/// The findings of the config of `fixture`, and whether its worker runs the
+/// scheduler. A fixture with no worker runs none.
+fn config_findings_of(fixture: Fixture) -> (Vec<crate::check::CheckProblem>, bool) {
     use crate::worker_manifest::SchedulerChoice;
     let checked = fixture
         .checked()
-        .unwrap_or_else(|invalid| panic!("the fixture passes: {:?}", invalid.problems));
-    let crate::client::config::CheckedWorker::Worker(manifest) = checked.config().worker() else {
-        panic!("the fixture has a worker");
+        .unwrap_or_else(|invalid| panic!("a finding refuses nothing: {:?}", invalid.problems));
+    let runs_the_scheduler = match checked.config().worker() {
+        crate::client::config::CheckedWorker::Worker(manifest) => match manifest.scheduler {
+            SchedulerChoice::RunScheduler { .. } => true,
+            SchedulerChoice::NoScheduler => false,
+        },
+        crate::client::config::CheckedWorker::NoWorker => false,
     };
-    match manifest.scheduler {
-        SchedulerChoice::RunScheduler {
-            check_interval_seconds,
-        } => Some(check_interval_seconds.0.get()),
-        SchedulerChoice::NoScheduler => None,
+    (checked.config_findings().to_vec(), runs_the_scheduler)
+}
+
+/// Two schedules in the set `test-set`.
+fn two_schedules() -> crate::CodeSchedules {
+    crate::CodeSchedules::test_set(vec![
+        schedule("s", b"{}".to_vec()),
+        schedule("t", b"{}".to_vec()),
+    ])
+}
+
+#[test]
+fn a_worker_with_schedules_and_no_scheduler_is_the_finding_worker_has_no_scheduler() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.code_schedules = two_schedules();
+
+    let (findings, runs_the_scheduler) = config_findings_of(fixture);
+
+    let [finding] = findings.as_slice() else {
+        panic!("one finding for the worker: {findings:?}");
+    };
+    assert_eq!(finding.code, CheckProblemCode::WorkerHasNoScheduler);
+    assert_eq!(finding.severity, crate::check::CheckSeverity::Finding);
+    assert_eq!(
+        finding.subject.as_str(),
+        format!("worker profile {}", clean_worker().name)
+    );
+    assert_eq!(
+        finding.detail.as_str(),
+        "the schedule set test-set lists 2 schedule(s), and the app has no scheduler: they do \
+         not fire on this worker"
+    );
+    assert!(!runs_the_scheduler, "the schedules turn no scheduler on");
+}
+
+#[test]
+fn a_worker_with_a_scheduler_or_with_no_schedule_and_an_app_with_no_worker_have_no_finding() {
+    use WorkerPresence::{Absent, Present};
+    let scheduler = SchedulerSettings::with_defaults();
+    let empty = || crate::CodeSchedules::test_set(Vec::new());
+    let none = SchedulerSettings::NoScheduler;
+    let cases = [
+        ("a scheduler", two_schedules(), scheduler, Present, true),
+        ("no set", crate::CodeSchedules::NoSet, none, Present, false),
+        ("an empty set", empty(), none, Present, false),
+        ("no worker", two_schedules(), none, Absent, false),
+    ];
+    for (case, code_schedules, scheduler, worker_presence, runs) in cases {
+        let mut fixture = Fixture::clean();
+        fixture.defs.code_schedules = code_schedules;
+        fixture.scheduler = scheduler;
+        fixture.worker_presence = worker_presence;
+        assert_eq!(config_findings_of(fixture), (Vec::new(), runs), "{case}");
     }
 }
 
-/// A worker runs the scheduler with the default interval when its definitions
-/// list a schedule. The option sets another interval, and turns the scheduler
-/// on for an app that has only schedules in the database.
+/// A list of problems that refuses `create` holds the problems alone.
 #[test]
-fn a_worker_whose_definitions_have_a_schedule_runs_the_scheduler_with_no_option() {
-    let option = SchedulerSettings::RunScheduler {
-        check_interval: std::time::Duration::from_secs(5),
-    };
-    let one = || crate::CodeSchedules::test_set(vec![schedule("s", b"{}".to_vec())]);
-    let empty = || crate::CodeSchedules::test_set(Vec::new());
-    let cases = [
-        (one(), SchedulerSettings::NotDeclared, Some(1)),
-        (one(), option, Some(5)),
-        (empty(), SchedulerSettings::NotDeclared, None),
-        (
-            crate::CodeSchedules::NoSet,
-            SchedulerSettings::NotDeclared,
-            None,
-        ),
-        (crate::CodeSchedules::NoSet, option, Some(5)),
-    ];
-    for (code_schedules, scheduler, expected) in cases {
-        let mut fixture = Fixture::clean();
-        fixture.defs.code_schedules = code_schedules.clone();
-        fixture.scheduler = scheduler;
-        assert_eq!(
-            scheduler_interval_of(fixture),
-            expected,
-            "{code_schedules:?} {scheduler:?}"
-        );
-    }
+fn the_finding_of_the_scheduler_is_not_in_the_list_that_refuses_create() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.code_schedules = two_schedules();
+    fixture.worker.isolated = IsolatedProcessesSettings::NoProcesses;
+    fixture.worker.shared_async = SharedProcessesSettings::NoProcesses;
+    fixture.worker.shared_thread = SharedProcessesSettings::NoProcesses;
+    let problems = fixture.problems();
+    assert!(
+        problems.contains(&CheckProblemCode::WorkerHasNoChildProcesses),
+        "{problems:?}"
+    );
+    assert!(
+        !problems.contains(&CheckProblemCode::WorkerHasNoScheduler),
+        "{problems:?}"
+    );
 }
 
 #[test]

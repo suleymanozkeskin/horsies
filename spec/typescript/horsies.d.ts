@@ -764,8 +764,6 @@ export interface CommandOnOwnRun extends FlatReason<"COMMAND_ON_OWN_RUN", "AFTER
 /** Only from `attempt.app`: the attempt that made the call ended or lost its claim before the call committed. Nothing was
  * written. */
 export interface AttemptLostClaim extends FlatReason<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
-/** The command id was used for another command. A command id belongs to one command. */
-export interface CommandIdReused extends FlatReason<"COMMAND_ID_REUSED", "AFTER_CALL_CHANGE"> {}
 /** (`unblock`) The run is not quarantined now. */
 export interface NotQuarantined extends FlatReason<"NOT_QUARANTINED", "NEVER"> {}
 /** (`unblock`) The quarantine id is no longer current. `current`: absent when the run is in no quarantine. */
@@ -901,7 +899,6 @@ export type Reason =
   | TaskRunIsStepOfWorkflowRun
   | CommandOnOwnRun
   | AttemptLostClaim
-  | CommandIdReused
   | NotQuarantined
   | QuarantineNotCurrent
   | VersionMoveChangesRunLimit
@@ -955,7 +952,6 @@ export type ReasonCode =
   | "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
   | "COMMAND_ON_OWN_RUN"
   | "ATTEMPT_LOST_CLAIM"
-  | "COMMAND_ID_REUSED"
   | "NOT_QUARANTINED"
   | "QUARANTINE_NOT_CURRENT"
   | "VERSION_MOVE_CHANGES_RUN_LIMIT"
@@ -3282,9 +3278,9 @@ export type MoveToVersionReason =
 type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
 type CommandReasonOf<Self extends CommandCaller, Domain extends Reason, Faults extends Reason, RecordedFaults extends Reason> =
   Self extends "APP"
-    ? Domain | CommandIdReused | Faults
+    ? Domain | Faults
     : Self extends "NO_WAIT"
-      ? Domain | CommandIdReused | CommandOnOwnRun | AttemptLostClaim | Faults
+      ? Domain | CommandOnOwnRun | AttemptLostClaim | Faults
       : Domain | CommandOnOwnRun | RecordedFaults;
 /** A command answers its own fact `A`, `ALREADY_IN_TARGET_STATE` (when `Already` is), `NOT_APPLIED`, or (outside a
  * durable body) `MAYBE_APPLIED`. */
@@ -3312,12 +3308,11 @@ export type NotAppliedReason =
 
 // ── schedules, queues, limits, the feed, operations ──────────────────────────────────────────────────────────────────
 
-export type ScheduleCreateReason = CommandIdReused | ScheduleCreateFaults;
-export type ScheduleChangeReason = CommandIdReused | ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
-export type ScheduleRemoveReason = CommandIdReused | ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
-export type ScheduleCommandReason = CommandIdReused | ScheduleWasRemoved | ScheduleCommandFaults;
+export type ScheduleCreateReason = ScheduleCreateFaults;
+export type ScheduleChangeReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
+export type ScheduleRemoveReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
+export type ScheduleCommandReason = ScheduleWasRemoved | ScheduleCommandFaults;
 export type ScheduleFireReason =
-  | CommandIdReused
   | FireTimeTakenByAnotherRun
   | IdRangeClosed
   | RunLimitFull
@@ -3328,9 +3323,9 @@ export type ScheduleFiresReason = ScheduleWasRemoved | ScheduleFiresFaults;
 export type FeedRegisterReason = FeedRegisterFaults;
 export type FeedUnregisterReason = FeedUnregisterFaults;
 export type FeedReadReason = FeedGap | FeedReaderNotRegistered | FeedPositionAheadOfReader | FeedReadFaults;
-export type DrainWorkerReason = CommandIdReused | WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
-export type QueueCommandReason = CommandIdReused | QueueCommandFaults;
-export type LimitCommandReason = CommandIdReused | LimitCommandFaults;
+export type DrainWorkerReason = WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
+export type QueueCommandReason = QueueCommandFaults;
+export type LimitCommandReason = LimitCommandFaults;
 export type ReplayTestReason = ReplayTestFaults;
 export type CheckLiveReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
@@ -5112,9 +5107,9 @@ export interface Worker {
  * `WORKER_THREADS_UNLISTED`, `WORKER_THREADS_ABOVE_MAXIMUM`, `WORKER_THREAD_CPUS_REFUSED`. */
 export type ParentCpu = "SHARED" | "OWN_CORE";
 /** The scheduler of this process. `checkInterval`: how often due schedules are polled (whole seconds, 1 to 60; default 1 s).
- * A worker whose `Definitions` has a schedule runs the scheduler with no `scheduler`. Give `scheduler` to set the
- * interval, or when the only schedules are the data schedules of the database (`schedules.create`): `scheduler: {}` runs
- * it with the defaults. */
+ * A worker fires schedules, the ones of `Definitions` and the data schedules of the database (`schedules.create`), only
+ * when its app has `scheduler`: `scheduler: {}` runs it with the defaults. `horsies check` gives the finding
+ * `WORKER_HAS_NO_SCHEDULER` for a worker that lists schedules and has none. */
 export interface Scheduler {
   readonly checkInterval?: Duration | undefined;
 }
@@ -5301,6 +5296,7 @@ export type CheckProblemCode =
   | "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
   | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
   | "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
+  | "WORKER_HAS_NO_SCHEDULER"
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
   | "DURATION_NOT_WHOLE_SECONDS"
@@ -6578,14 +6574,6 @@ export type RepeatSendDeploy =
 export type RepeatSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<RepeatSendInvalid>;
 
-// profile repeat_send_keyed
-export type RepeatSendKeyedDeploy =
-  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
-  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RepeatSendKeyedFaults = DeployError<RepeatSendKeyedDeploy>;
-
 // profile repeat_send_batch
 export type RepeatSendBatchDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
@@ -6594,14 +6582,6 @@ export type RepeatSendBatchDeploy =
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
 export type RepeatSendBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatSendBatchFaults = DeployError<RepeatSendBatchDeploy> | InvalidCall<RepeatSendBatchInvalid>;
-
-// profile repeat_send_batch_keyed
-export type RepeatSendBatchKeyedDeploy =
-  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
-  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
-export type RepeatSendBatchKeyedFaults = DeployError<RepeatSendBatchKeyedDeploy>;
 
 // profile repeat_start
 export type RepeatStartDeploy =
@@ -6612,14 +6592,6 @@ export type RepeatStartDeploy =
 export type RepeatStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatStartFaults = DeployError<RepeatStartDeploy> | InvalidCall<RepeatStartInvalid>;
 
-// profile repeat_start_keyed
-export type RepeatStartKeyedDeploy =
-  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RepeatStartKeyedFaults = DeployError<RepeatStartKeyedDeploy>;
-
 // profile repeat_start_batch
 export type RepeatStartBatchDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
@@ -6628,14 +6600,6 @@ export type RepeatStartBatchDeploy =
   | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
 export type RepeatStartBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatStartBatchFaults = DeployError<RepeatStartBatchDeploy> | InvalidCall<RepeatStartBatchInvalid>;
-
-// profile repeat_start_batch_keyed
-export type RepeatStartBatchKeyedDeploy =
-  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
-export type RepeatStartBatchKeyedFaults = DeployError<RepeatStartBatchKeyedDeploy>;
 
 // profile repeat_signal
 export type RepeatSignalDeploy =

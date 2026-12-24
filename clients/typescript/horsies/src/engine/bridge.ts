@@ -458,6 +458,7 @@ export interface NativeCoreClient {
     handler: (callId: bigint, arg: NativeNoticeInvocation) => void,
   ): NativeEnvelope<undefined>;
   lostWorkerLine(): NativeEnvelope<string | null>;
+  configFindings(): NativeEnvelope<ReadonlyArray<NativeCheckProblem>>;
   serve(stopSignal: NativeCoreStopSignal): Promise<NativeEnvelope<NativeServeOutcome>>;
   close(): Promise<NativeEnvelope<string>>;
 }

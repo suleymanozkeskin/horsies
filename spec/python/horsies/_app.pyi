@@ -190,9 +190,9 @@ class Worker:
 @final
 class Scheduler:
     """In-process schedule runner; multiple schedulers never fire the same slot twice. `check_interval`: whole seconds,
-    1 to 60 (default 1 s). A worker whose `Definitions.schedules` has a schedule runs the scheduler with no
-    `scheduler=`. Give `scheduler=` to set the interval, or when the only schedules are the data schedules of the
-    database (`schedules.create`)."""
+    1 to 60 (default 1 s). A worker fires schedules, the ones of `Definitions.schedules` and the data schedules of the
+    database (`schedules.create`), only when its app has `scheduler=`. `horsies check` gives the finding
+    `WORKER_HAS_NO_SCHEDULER` for a worker that lists schedules and has none."""
     def __init__(self, *, check_interval: timedelta = ...) -> None: ...
 
 class LogFormat(Enum):
@@ -399,6 +399,7 @@ class CheckProblemCode(StrEnum):
     CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
     WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
     WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
+    WORKER_HAS_NO_SCHEDULER = "WORKER_HAS_NO_SCHEDULER"
     TIME_ZONE_UNKNOWN = "TIME_ZONE_UNKNOWN"
     CRON_EXPRESSION_MALFORMED = "CRON_EXPRESSION_MALFORMED"
     DURATION_NOT_WHOLE_SECONDS = "DURATION_NOT_WHOLE_SECONDS"

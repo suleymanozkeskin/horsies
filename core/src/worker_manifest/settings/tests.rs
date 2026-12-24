@@ -88,7 +88,7 @@ fn cluster() -> ClusterSettingsDeclaration {
 /// The manifest of `worker` with the default database settings, the
 /// metrics port 9100 and a trace endpoint.
 fn built(worker: &WorkerSettings) -> Result<WorkerManifest, WorkerSettingRefused> {
-    built_with_scheduler(worker, &SchedulerSettings::NotDeclared)
+    built_with_scheduler(worker, &SchedulerSettings::NoScheduler)
 }
 
 /// [`built`] with `scheduler`.
@@ -421,7 +421,7 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
         database: &database,
         connect: connect.config(),
         app_databases: &AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
-        scheduler: &SchedulerSettings::NotDeclared,
+        scheduler: &SchedulerSettings::NoScheduler,
         telemetry: &TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
@@ -539,7 +539,7 @@ fn the_worker_manifest_carries_the_trace_switch_as_its_worker_ended_spans() {
     let endpoint = OtlpEndpointText::new("http://collector:4317".to_owned()).expect("an endpoint");
     let with = built_with_trace_endpoint(
         &settings(),
-        &SchedulerSettings::NotDeclared,
+        &SchedulerSettings::NoScheduler,
         OtlpEndpoint::Endpoint(endpoint.clone()),
     )
     .expect("the settings have a manifest");
@@ -549,7 +549,7 @@ fn the_worker_manifest_carries_the_trace_switch_as_its_worker_ended_spans() {
     );
     let without = built_with_trace_endpoint(
         &settings(),
-        &SchedulerSettings::NotDeclared,
+        &SchedulerSettings::NoScheduler,
         OtlpEndpoint::Off,
     )
     .expect("the settings have a manifest");

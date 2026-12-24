@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, assert_never
 
+from faults.runner.cargo_names import parse_cargo_entry_id
 from faults.runner.model import (
     EntryResult,
     ManifestEntry,
@@ -23,7 +24,6 @@ from faults.runner.resolve import (
     TS_BUN_TEST_IMPORT,
     _extract_fault_row_markers,
     cargo_package_selector,
-    parse_cargo_entry_id,
     python_executable,
     ts_title_pattern,
 )

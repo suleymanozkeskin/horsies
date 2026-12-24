@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi::{Env, JsDeferred};
 
-use horsies_core::operations::wire::WireCall;
+use horsies_core::operations::wire::{AppCall, WireCall};
 
 use crate::call::guard::{guard, panic_subject_and_cause, CallKind};
 use crate::call::thrown::{Envelope, NativeThrown};
@@ -89,7 +89,8 @@ where
 }
 
 /// [`spawn_operation`] for a wire call: the kind is the one of the operation
-/// that `call` names. A metadata that is not a call of the app is the defect
+/// that `call` names. The core reads the metadata here and not again when it
+/// runs the call. A metadata that is not a call of the app is the defect
 /// `CallShapeRefused`, which resolves the Promise with `CORE_PANIC`.
 pub fn spawn_wire_operation<'env, T, Build, Operation>(
     env: &'env Env,
@@ -99,10 +100,11 @@ pub fn spawn_wire_operation<'env, T, Build, Operation>(
 ) -> napi::Result<Object<'env>>
 where
     T: ToNapiValue + Send + 'static,
-    Build: FnOnce(&'static Core, WireCall) -> Operation,
+    Build: FnOnce(&'static Core, AppCall) -> Operation,
     Operation: Future<Output = T> + Send + 'static,
 {
     spawn_operation_prepared(env, subject, move || {
+        let call = AppCall::read(call);
         let kind = CallKind::from(call.kind());
         (kind, move |core| build(core, call))
     })
