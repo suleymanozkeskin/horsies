@@ -385,11 +385,9 @@ async fn a_transient_probe_failure_after_a_wake_up_claim_does_not_strand_the_wak
     );
     pause_the_default_queue(&worker.database, true).await;
     let run = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
-    worker
-        .proxy
-        .arm(WireFaultRule::ResetOnNextReplyContaining(
-            first_probe_reply_of(run),
-        ));
+    worker.proxy.arm(WireFaultRule::ResetOnNextReplyContaining(
+        first_probe_reply_of(run),
+    ));
     pause_the_default_queue(&worker.database, false).await;
 
     let detail = tokio::time::timeout(Duration::from_secs(10), ended_workflow_run(&pool, run))
