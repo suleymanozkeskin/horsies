@@ -41,7 +41,7 @@ use crate::operations::caller::task_send::{
 use crate::operations::caller::workflow_start::{
     RerunWorkflowRunInCaller, StartWorkflowBatchInCaller, StartWorkflowInCaller,
 };
-use crate::operations::wire::families::sends::build::{self, CallContract};
+use crate::operations::wire::families::sends::build::{self, CallContract, DefaultsFrom};
 use crate::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
     SignalOrStartWorkflowRequest, SignalWorkflowRequest, StartWorkflowBatchRequest,
@@ -137,7 +137,8 @@ impl WireCallerOperation for SendTaskInCaller {
             let on = database_of(context, &request.database)?;
             match &on.database {
                 CallerDatabase::Horsies => {
-                    let send = build::task_send(request.call, context).await?;
+                    let send =
+                        build::task_send(request.call, context, DefaultsFrom::TheRegistry).await?;
                     Ok(SendTaskInCaller::new(send, on.record_name))
                 }
                 CallerDatabase::App(outbox) => {
@@ -177,7 +178,9 @@ impl WireCallerOperation for SendTaskBatchInCaller {
             let on = database_of(context, &request.database)?;
             match &on.database {
                 CallerDatabase::Horsies => {
-                    let batch = build::task_send_batch(request.call, context).await?;
+                    let batch =
+                        build::task_send_batch(request.call, context, DefaultsFrom::TheRegistry)
+                            .await?;
                     Ok(SendTaskBatchInCaller::new(batch, on.record_name))
                 }
                 CallerDatabase::App(outbox) => {
