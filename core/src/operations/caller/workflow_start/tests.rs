@@ -560,7 +560,7 @@ async fn a_batch_of_a_thousand_keyed_starts_is_held_as_one_row_and_the_relay_sta
                 h.workflow_class_id,
                 format!("{{\"n\":{n}}}").into_bytes(),
             );
-            item.once = Some(SendOnce::new(&format!("k-{n}"), 3_600).expect("a key"));
+            item.once = Some(SendOnce::new(format!("k-{n}"), 3_600).expect("a key"));
             item
         })
         .collect();

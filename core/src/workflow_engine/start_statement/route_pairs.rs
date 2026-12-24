@@ -128,9 +128,7 @@ pub(crate) async fn ensure_start_route_pairs(
 ) -> Result<(), BrokerError> {
     let wanted = wanted_pairs(items);
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &ENSURE_START_ROUTE_PAIRS, deadline)
-        .await
-        .map_err(BrokerError::from)?;
+    let mut conn = checkout_batch(pool, &ENSURE_START_ROUTE_PAIRS, deadline).await?;
     let _no_rows = query_on(&mut conn, log, &bound(&wanted), deadline)
         .await
         .map_err(BrokerError::from)?;

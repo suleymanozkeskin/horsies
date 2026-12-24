@@ -97,7 +97,7 @@ async fn write_inline<T: CallerTransaction>(
 ) -> Result<CallerCommit<(Vec<WrittenStart>, Vec<i32>)>, InlineStartError> {
     let applied = apply_start_batch_inline_in_caller(run, items, origin.start_lineage()).await?;
     Ok(applied.map(|applied| {
-        let starts = applied.answer.items.into_iter().map(written_start);
+        let starts = applied.answer.items.iter().map(written_start);
         (starts.collect(), applied.notice_routes)
     }))
 }
@@ -128,7 +128,7 @@ async fn defer<T: CallerTransaction>(
 /// The run of the inline start `outcome`. Pure.
 ///
 /// Panics (a defect) on a replayed run: an unkeyed start finds no earlier run.
-fn written_start(outcome: StartWorkflowItemOutcome) -> WrittenStart {
+fn written_start(outcome: &StartWorkflowItemOutcome) -> WrittenStart {
     match outcome {
         StartWorkflowItemOutcome::Started {
             workflow_run_id,
@@ -136,9 +136,9 @@ fn written_start(outcome: StartWorkflowItemOutcome) -> WrittenStart {
             limit,
             ..
         } => WrittenStart {
-            workflow_run_id,
-            due_at,
-            limit,
+            workflow_run_id: *workflow_run_id,
+            due_at: *due_at,
+            limit: *limit,
         },
         StartWorkflowItemOutcome::Replayed {
             workflow_run_id, ..

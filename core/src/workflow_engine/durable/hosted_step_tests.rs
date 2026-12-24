@@ -1076,7 +1076,7 @@ fn caller_start_request(
             workflow: WorkflowTarget {
                 name: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
                 version: crate::operations::wire::scalars::Int::new(1).expect("valid version"),
-                form: crate::broker::registries::WorkflowForm::Graph,
+                form: crate::broker::registries::WorkflowForm::DurableFunction,
             },
             trace: None,
             item: WorkflowItem {
@@ -1209,7 +1209,7 @@ impl DatabaseStepBody for TypedCallerDbStep {
                 .expect("typed send inside database step succeeds");
             let _started = tx
                 .run_caller::<StartWorkflowInCaller>(caller_start_request(
-                    "wf.child",
+                    "dur.parent",
                     "{\"from\":\"db_step\"}",
                     14,
                 ))
@@ -1660,7 +1660,7 @@ impl DatabaseStepBody for WireCallerDbStep {
                     panic!("send wire call must answer inside database step");
                 };
                 let start_call = caller_wire_call::<StartWorkflowInCaller>(&caller_start_request(
-                    "wf.child",
+                    "dur.parent",
                     "{\"wire\":true}",
                     14,
                 ));
