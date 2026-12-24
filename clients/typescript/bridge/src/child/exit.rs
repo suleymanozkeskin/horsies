@@ -3,8 +3,11 @@
 //! - The child host blocks the thread that runs it, and the JavaScript main
 //!   thread must stay free to run the bodies. So the host runs on a thread of
 //!   its own (`horsies-child-host`).
-//! - When the host returns its exit, the thread resolves the serve's Promise
-//!   with the code. The package awaits its telemetry flush, at most its flush
+//! - When the host returns its exit, the thread waits until the log records
+//!   of the core reached their output, at most `EXIT_DRAIN_BOUND`: the last
+//!   record names the cause of the end. A `process.exit` that comes first
+//!   ends the process with the record still in the log channel.
+//! - Then the thread resolves the serve's Promise with the code. The package awaits its telemetry flush, at most its flush
 //!   bound (the plan gives it), then calls `process.exit(code)` on the
 //!   JavaScript thread.
 //! - The backstop: when the process still runs at the flush bound plus
@@ -24,7 +27,8 @@
 //!   hook ran `CHILD_START_HOOK_BOUND` (10 s); after the host returned,
 //!   `process.exit` comes within the flush bound (at most
 //!   [`MAX_CHILD_EXIT_FLUSH_BOUND`], 8 s), or the backstop starts at the
-//!   flush bound plus the margin (1 s) and drains for at most
+//!   flush bound plus the margin (1 s), with the wait for the log records
+//!   counted in, and drains for at most
 //!   `EXIT_DRAIN_BOUND` (2 s). The sum, 21 s, is inside the parent's wait for
 //!   the ready frame (`CHILD_READY_TIMEOUT`, 120 s). After a stop frame, the
 //!   backstop starts inside the parent's wait for the exit
@@ -37,12 +41,13 @@
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use horsies_core::host::{ChildHostExit, CHILD_START_HOOK_BOUND};
 use horsies_core::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 
 use crate::call::callback::abandoned_callbacks;
+use crate::logging::bridge::running_log;
 
 /// Supervisor wait bounds (matching `horsies-core`'s supervisor constants) used
 /// to verify at compile time that the child exit backstop fits inside them.
@@ -150,9 +155,19 @@ pub fn hold_socket(socket_fd: RawFd) -> io::Result<SocketHold> {
     }
 }
 
-/// Start the host thread: `serve` runs the host and gives its exit;
-/// `resolve` gives it to JavaScript; then the backstop waits for the flush
-/// bound and the margin, and ends the process with the exit's code. The
+/// Wait, at most [`EXIT_DRAIN_BOUND`], until every record in the log channel
+/// reached its output. Does nothing in a process with no log bridge.
+fn drain_log_before_exit() {
+    if let Some(log) = running_log() {
+        // The process ends whatever the wait gave.
+        let _outcome = log.wait_for_drain(EXIT_DRAIN_BOUND);
+    }
+}
+
+/// Start the host thread: `serve` runs the host and gives its exit; the log
+/// records of the host reach their output; `resolve` gives the exit to
+/// JavaScript; then the backstop waits for the flush bound and the margin,
+/// counted from the return of the host, and ends the process with the exit's code. The
 /// thread keeps `socket` until the process ends.
 ///
 /// Failure exits: the `io::Error` of a thread that the OS refuses; nothing
@@ -170,11 +185,13 @@ pub fn spawn_host_thread(
             // parent reads the end of the socket with the exit.
             let _kept_socket = socket;
             let exit = serve();
+            let backstop_at = Instant::now() + flush_bound.backstop();
+            drain_log_before_exit();
             resolve(exit);
             if abandoned_callbacks() > 0 {
                 child_process_exit().end(exit.exit_code())
             }
-            std::thread::sleep(flush_bound.backstop());
+            std::thread::sleep(backstop_at.saturating_duration_since(Instant::now()));
             child_process_exit().end(exit.exit_code())
         })
 }
@@ -186,11 +203,12 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, ExitStatus, Stdio};
-    use std::time::Instant;
 
     const CHANNEL_LOST_GRACE: Duration = Duration::from_millis(200);
 
     use super::*;
+    use crate::logging::bridge::started_log;
+    use crate::logging::levels::RecordLevel;
 
     /// Set only in the process that
     /// [`the_socket_of_a_blocked_child_ends_with_its_exit`]
@@ -206,6 +224,65 @@ mod tests {
     const EXIT_POLL: Duration = Duration::from_millis(10);
     /// The longest read that shows a socket with no end yet.
     const OPEN_SOCKET_READ: Duration = Duration::from_millis(100);
+
+    /// Set only in the process that
+    /// [`the_last_log_record_of_a_child_reaches_stderr_before_its_exit`]
+    /// starts.
+    const LAST_RECORD_PROBE_ENV: &str = "HORSIES_TYPESCRIPT_LAST_RECORD_PROBE";
+    const LAST_RECORD_PROBE_TEST: &str = "child::exit::tests::last_record_probe";
+    /// Records that the forwarder does not write in the time of an exit that
+    /// does not wait for it. The channel holds them.
+    const RECORDS: usize = 4_000;
+
+    fn record_text(number: usize) -> String {
+        format!("record {number} of the child that ends")
+    }
+
+    /// The body of the probe process: a child whose host logs and returns,
+    /// and whose JavaScript thread ends the process as soon as it gets the
+    /// exit. Without [`LAST_RECORD_PROBE_ENV`] it returns at once.
+    #[test]
+    fn last_record_probe() {
+        if std::env::var_os(LAST_RECORD_PROBE_ENV).is_none() {
+            return;
+        }
+        let log = started_log().expect("the log of the probe starts");
+        let _host = spawn_host_thread(
+            move || {
+                for number in 1..=RECORDS {
+                    log.push_bridge_record(RecordLevel::Error, record_text(number));
+                }
+                ChildHostExit::ChildHookFailed
+            },
+            // SAFETY: `_exit` ends the process and touches no memory of it.
+            |exit| unsafe { libc::_exit(exit.exit_code()) },
+            FlushBound::of_millis(0).expect("0 ms is a flush bound"),
+            SocketHold::NotOpen,
+        )
+        .expect("the host thread starts");
+        std::thread::sleep(PROBE_BLOCK);
+        panic!("the exit did not end the probe");
+    }
+
+    #[test]
+    fn the_last_log_record_of_a_child_reaches_stderr_before_its_exit() {
+        let probe = Command::new(std::env::current_exe().expect("the test binary has a path"))
+            .args([LAST_RECORD_PROBE_TEST, "--exact", "--nocapture"])
+            .env(LAST_RECORD_PROBE_ENV, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the probe runs");
+        let stderr = String::from_utf8_lossy(&probe.stderr);
+        assert_eq!(
+            probe.status.code(),
+            Some(ChildHostExit::ChildHookFailed.exit_code())
+        );
+        assert!(
+            stderr.contains(&record_text(RECORDS)),
+            "the last record is lost; {} lines came",
+            stderr.lines().count()
+        );
+    }
 
     /// Clear close-on-exec on `fd`, in the forked probe before `exec`.
     fn keep_across_exec(fd: RawFd) -> io::Result<()> {

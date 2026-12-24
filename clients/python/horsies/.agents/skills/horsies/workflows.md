@@ -105,7 +105,7 @@ The body must be deterministic: read no clock, randomness, environment, file, ne
 `horsies check` scans bodies for these (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). Put side effects in tasks.
 
 ```python
-from horsies import AsyncWorkflowContext, First, NotCompleted, Signal, SignalReceived, TimeReached, WorkflowResult
+from horsies import AsyncWorkflowContext, NotCompleted, Signal, SignalReceived, TimeReached, WorkflowResult
 from dataclasses import dataclass
 
 
@@ -132,7 +132,7 @@ async def order_flow(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult
             pass
         case NotCompleted() as failure:
             return failure
-    match await ctx.wait_first(Approval.arrival(), until=timedelta(hours=4)):
+    match await ctx.wait(Approval.arrival(), until=timedelta(hours=4)):
         case First(SignalReceived(payload=Approval(by=approver)) as received):
             await ctx.reply(received, f'approved by {approver}')
         case TimeReached():
@@ -163,6 +163,7 @@ Rules of a durable function:
 | `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.start_child(workflow, input, when_parent_ends=ChildAtParentEnd.CANCEL)` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `KEEP_RUNNING` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
+| `await ctx.wait(member, until=...)` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is the answer of the member itself, or `TimeReached`. |
 | `await ctx.wait_first(m1, m2, ..., until=...)` | The first of 1 to 8 members, or `until`. The answer is `First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `await ctx.wait_all(p1, p2, ...)` | Every member (`Pending`, `ChangeOf.end(...)`). Optional `on_signal=` and `until=`. `until=` is required when `on_signal=` is given or a member is a `ChangeOf` member (`WAIT_NEEDS_UNTIL`). Without it the body raises a defect and the run is quarantined. |
 | `await ctx.wait_all_list(pendings)` | A list of 1 to 10,000 members. |

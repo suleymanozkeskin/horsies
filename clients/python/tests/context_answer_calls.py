@@ -245,6 +245,13 @@ def _wait_first_arrival(kind: MemberKind, arrival: horsies.SignalArrival[Any]) -
     return ContextCall(body, members=(kind,))
 
 
+def _wait_arrival(kind: MemberKind, arrival: horsies.SignalArrival[Any]) -> ContextCall:
+    async def body(ctx: horsies.AsyncWorkflowContext) -> object:
+        return await ctx.wait(arrival, until=_WAIT)
+
+    return ContextCall(body, members=(kind,))
+
+
 def _wait_all_of(member: _SampleMember) -> ContextCall:
     async def body(ctx: horsies.AsyncWorkflowContext) -> object:
         waited = await member.make(ctx)
@@ -361,6 +368,9 @@ CONTEXT_CALLS: Final[Mapping[str, Mapping[str, ContextCall]]] = {
         'ctx.published (graph)': ContextCall(lambda ctx: ctx.published(GRAPH_RUN, PRICE)),
     },
     'wait_first': {
+        'ctx.wait (signal)': _wait_arrival('SIGNAL', SampleSignal.arrival()),
+        'ctx.wait (question)': _wait_arrival('SIGNAL', SampleQuestion.arrival()),
+        'ctx.wait (end request)': _wait_arrival('END_REQUEST', horsies.EndRequest.arrival()),
         'ctx.wait_first (signal)': _wait_first_arrival('SIGNAL', SampleSignal.arrival()),
         'ctx.wait_first (question)': _wait_first_arrival('SIGNAL', SampleQuestion.arrival()),
         'ctx.wait_first (end request)': _wait_first_arrival('END_REQUEST', horsies.EndRequest.arrival()),

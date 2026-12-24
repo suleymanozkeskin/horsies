@@ -3253,6 +3253,28 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
   // ---- Waits ----
 
+  async wait<A>(member: WaitMember<A>, options: WaitFirstOptions): Promise<A | TimeReached> {
+    const members = [member];
+    const ans = await this.#waitFirst(members, options);
+
+    if (ans.kind === "time_reached") {
+      return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.wait");
+    }
+
+    // SAFETY: the answer decoded with the types of `member`.
+    return this.#firstAnswer(ans, members) as A;
+  }
+
+  /** The answer of the core to a wait for the first of `members`. */
+  #waitFirst(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<CtxWaitFirstAns> {
+    const call = encodeCtxWaitFirst({
+      members: members.map(encodeWaitFirstMember),
+      until: { kind: "bound", target: encodeWaitUntil(options.until) },
+    });
+
+    return this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
+  }
+
   waitFirst<A1>(members: readonly [WaitMember<A1>], options: WaitFirstOptions): Promise<First<A1> | TimeReached>;
   waitFirst<A1, A2>(
     members: readonly [WaitMember<A1>, WaitMember<A2>],
@@ -3302,12 +3324,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | Eighth<A8> | TimeReached
   >;
   async waitFirst(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<unknown> {
-    const call = encodeCtxWaitFirst({
-      members: members.map(encodeWaitFirstMember),
-      until: { kind: "bound", target: encodeWaitUntil(options.until) },
-    });
-
-    const ans: CtxWaitFirstAns = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
+    const ans = await this.#waitFirst(members, options);
 
     if (ans.kind === "time_reached") {
       return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.waitFirst");
