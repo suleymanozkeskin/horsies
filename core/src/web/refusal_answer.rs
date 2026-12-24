@@ -63,8 +63,8 @@ pub(crate) fn api_error_of_refusal(refusal: &Refusal) -> ApiError {
 /// answers 500 `UNEXPECTED_REFUSAL`.
 pub(crate) fn api_error_of_kind(kind: &RefusalKind, detail: &str) -> ApiError {
     let (status, code) = status_and_code(kind);
-    match code == ApiCode::OutcomeUnknown {
-        true => ApiError::outcome_unknown(detail),
+    match code == ApiCode::LostReply {
+        true => ApiError::lost_reply(detail),
         false => ApiError::new(status, code, detail),
     }
 }
@@ -83,11 +83,12 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         RefusalKind::RunNotFound => (NOT_FOUND, ApiCode::RunNotFound),
         RefusalKind::RunDroppedByRetention => (NOT_FOUND, ApiCode::RunDroppedByRetention),
         RefusalKind::RunNotFoundMayStillCommit => (NOT_FOUND, ApiCode::RunNotFoundMayStillCommit),
-        RefusalKind::WorkerNotFound => (NOT_FOUND, ApiCode::ObjectNotFound),
+        RefusalKind::WorkerNotFound => (NOT_FOUND, ApiCode::WorkerNotFound),
         RefusalKind::RunAlreadyEnded { .. } => (CONFLICT, ApiCode::RunAlreadyEnded),
-        RefusalKind::CommandNotAllowedInState { .. } | RefusalKind::CancelRefusedTaskRunning => {
+        RefusalKind::CommandNotAllowedInState { .. } => {
             (CONFLICT, ApiCode::CommandNotAllowedInState)
         }
+        RefusalKind::CancelRefusedTaskRunning => (CONFLICT, ApiCode::CancelRefusedTaskRunning),
         RefusalKind::TaskRunIsStepOfWorkflowRun { .. } => {
             (CONFLICT, ApiCode::TaskRunIsStepOfWorkflowRun)
         }
@@ -99,13 +100,15 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         RefusalKind::VersionMoveDropsBufferedSignal { .. } => {
             (CONFLICT, ApiCode::VersionMoveDropsBufferedSignal)
         }
-        RefusalKind::OutcomeUnknowable { .. } => (CONFLICT, ApiCode::RequestRecordLostToRetention),
-        RefusalKind::WorkerAlreadyDeclaredDead { .. } => (CONFLICT, ApiCode::WorkerDeclaredDead),
+        RefusalKind::OutcomeUnknowable { .. } => (CONFLICT, ApiCode::OutcomeUnknowable),
+        RefusalKind::WorkerAlreadyDeclaredDead { .. } => {
+            (CONFLICT, ApiCode::WorkerAlreadyDeclaredDead)
+        }
         RefusalKind::ScheduleWasRemoved => (CONFLICT, ApiCode::ScheduleWasRemoved),
         RefusalKind::OutcomeUnknown { .. } | RefusalKind::OutcomeUnknownCallAgain => {
-            (UNAVAILABLE, ApiCode::OutcomeUnknown)
+            (UNAVAILABLE, ApiCode::LostReply)
         }
-        RefusalKind::FeedPositionAheadOfReader => (CONFLICT, ApiCode::FeedPositionAhead),
+        RefusalKind::FeedPositionAheadOfReader => (CONFLICT, ApiCode::FeedPositionAheadOfReader),
         RefusalKind::FeedGap { .. } => (CONFLICT, ApiCode::FeedGap),
         RefusalKind::KeyConflict { .. }
         | RefusalKind::RunOfAnotherDefinition { .. }
@@ -150,7 +153,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
 /// does not exist yet has its own code.
 fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
     match code {
-        TransientCode::IdRangeNotOpen => (UNAVAILABLE, ApiCode::RetentionLeafMissing),
+        TransientCode::IdRangeNotOpen => (UNAVAILABLE, ApiCode::IdRangeNotOpen),
         TransientCode::DatabaseUnreachable
         | TransientCode::DatabaseConnectionLost
         | TransientCode::DatabasePoolWaitTimedOut
@@ -211,12 +214,13 @@ macro_rules! deploy_answer_arms {
             DeployCode::DatabaseOfOtherClientFamily => {
                 (CONFLICT, ApiCode::DatabaseOfOtherClientFamily)
             }
-            DeployCode::QueueNotRegistered
-            | DeployCode::ScheduleNotRegistered
-            | DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::ObjectNotFound),
-            DeployCode::WorkflowVersionNotRegistered | DeployCode::WakeUpRouteNotRegistered => {
-                (CONFLICT, ApiCode::VersionNotRegistered)
+            DeployCode::QueueNotRegistered => (NOT_FOUND, ApiCode::QueueNotRegistered),
+            DeployCode::ScheduleNotRegistered => (NOT_FOUND, ApiCode::ScheduleNotRegistered),
+            DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::RunLimitNotRegistered),
+            DeployCode::WorkflowVersionNotRegistered => {
+                (CONFLICT, ApiCode::WorkflowVersionNotRegistered)
             }
+            DeployCode::WakeUpRouteNotRegistered => (CONFLICT, ApiCode::WakeUpRouteNotRegistered),
             DeployCode::DatabaseServerDiskFull
             | DeployCode::DatabaseAuthenticationRefused
             | DeployCode::DatabaseAuthorizationSpecificationInvalid

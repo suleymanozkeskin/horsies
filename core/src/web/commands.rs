@@ -6,7 +6,7 @@
 //! refusals are those of the call, one status and one code each
 //! (`refusal_answer`): a command that the state refuses answers 409 with the
 //! cause as its own code (a run that ended is `RUN_ALREADY_ENDED`); a command
-//! whose commit reply was lost answers 503 `OUTCOME_UNKNOWN`: repeat it with
+//! whose commit reply was lost answers 503 `LOST_REPLY`: repeat it with
 //! the same `command_id`. A request that gives its `command_id` runs as a
 //! repeat ([`WebState::run_copy`]).
 
@@ -232,15 +232,15 @@ async fn task_cancel(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum RunningSteps {
-    WaitingOrClaimedOnly,
-    IncludeRunning,
+    LetRunningStepsFinish,
+    StopRunningSteps,
 }
 
 impl RunningSteps {
     const fn policy(&self) -> EndingTaskPolicy {
         match self {
-            Self::WaitingOrClaimedOnly => EndingTaskPolicy::WaitingOrClaimedOnly,
-            Self::IncludeRunning => EndingTaskPolicy::IncludeRunning,
+            Self::LetRunningStepsFinish => EndingTaskPolicy::WaitingOrClaimedOnly,
+            Self::StopRunningSteps => EndingTaskPolicy::IncludeRunning,
         }
     }
 }
@@ -561,7 +561,7 @@ mod tests {
 
     /// The fields that a workflow command body may hold besides its reason.
     const OPTIONAL_FIELDS: [(&str, &str); 3] = [
-        ("running_steps", r#""running_steps":"INCLUDE_RUNNING""#),
+        ("running_steps", r#""running_steps":"STOP_RUNNING_STEPS""#),
         ("quarantine_id", r#""quarantine_id":3"#),
         ("version", r#""version":2"#),
     ];
@@ -660,7 +660,7 @@ mod tests {
 
     #[test]
     fn the_cancel_body_needs_its_running_steps_and_refuses_every_other_field() {
-        let own = workflow_body(r#"{"reason":"stop","running_steps":"WAITING_OR_CLAIMED_ONLY"}"#)
+        let own = workflow_body(r#"{"reason":"stop","running_steps":"LET_RUNNING_STEPS_FINISH"}"#)
             .expect("parses");
         assert!(matches!(
             workflow_action("cancel", &own),
@@ -678,7 +678,7 @@ mod tests {
                 continue;
             }
             let body = workflow_body(&format!(
-                r#"{{"reason":"stop","running_steps":"INCLUDE_RUNNING",{text}}}"#
+                r#"{{"reason":"stop","running_steps":"STOP_RUNNING_STEPS",{text}}}"#
             ))
             .expect("parses");
 
