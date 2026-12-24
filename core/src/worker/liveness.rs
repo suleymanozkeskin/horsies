@@ -206,6 +206,75 @@ impl WorkerLivenessTiming {
     }
 }
 
+/// The wait of the recovery loop between two turns: the shortest of the check
+/// interval, the claim lease and the beat interval, all above zero (the config
+/// bounds are one second and up). A claim lease that passes is then seen
+/// within one more lease. A beat count changes at most once per beat interval,
+/// so a turn at that rate sees each change ([`LostWorkerTimes`] says when a dead
+/// worker is recovered). Pure.
+pub fn recovery_turn_interval(
+    check_interval: Duration,
+    claim_lease: Duration,
+    beat_interval: Duration,
+) -> Duration {
+    check_interval.min(claim_lease).min(beat_interval)
+}
+
+/// The recovery turns that [`LostWorkerTimes::recovered_within`] counts: one until
+/// a reaper reads the last beat count, one until the turn that declares the death,
+/// and one for the run time of the turns themselves.
+pub const RECOVERY_TURNS_OF_A_LOST_WORKER: u32 = 3;
+
+/// The times from the last beat of a lost worker to the recovery of its work, as
+/// a worker with the same settings recovers it. The one home of the bound that
+/// `check` prints and that the page on heartbeats states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostWorkerTimes {
+    pub timing: WorkerLivenessTiming,
+    /// The wait between two recovery turns ([`recovery_turn_interval`]).
+    pub recovery_turn: Duration,
+}
+
+impl LostWorkerTimes {
+    /// The times of a worker of the validated `config`.
+    ///
+    /// Errors: the liveness timing of the config is refused.
+    pub fn from_recovery_config(config: &RecoveryConfig) -> Result<Self, LivenessTimingError> {
+        let timing = WorkerLivenessTiming::from_recovery_config(config)?;
+        Ok(Self {
+            timing,
+            recovery_turn: recovery_turn_interval(
+                Duration::from_micros(config.check_interval_micros),
+                Duration::from_micros(config.claim_lease_micros),
+                timing.beat_interval,
+            ),
+        })
+    }
+
+    /// The longest time from the last beat to the recovery of the running work:
+    /// the death span, the settle span and
+    /// [`RECOVERY_TURNS_OF_A_LOST_WORKER`] recovery turns.
+    ///
+    /// The turns before the death do not add up, because each one reads the clock:
+    /// the first read of the last count and the declaration each wait for one turn
+    /// at most. The reaper wakes at the end of the settle span, so no turn waits
+    /// there. The third turn covers the run time of the three turns that count, so
+    /// the bound holds while a turn takes at most a third of its interval. It also
+    /// needs a live worker with these settings that reaches the database. With a
+    /// `self_stop_after` of 150 s and a `liveness_margin` of 10 s the bound is 320 s;
+    /// measured: 276 s after a cut of the network, so at most 306 s after the last beat,
+    /// which is up to one beat interval older than the cut. Pure.
+    pub fn recovered_within(&self) -> Duration {
+        self.timing
+            .death_span()
+            .saturating_add(self.timing.settle_span())
+            .saturating_add(
+                self.recovery_turn
+                    .saturating_mul(RECOVERY_TURNS_OF_A_LOST_WORKER),
+            )
+    }
+}
+
 /// Why the end path of the worker asks the worker to stop by the liveness
 /// rule: an attempt end or a wake-up end that the worker cannot keep or
 /// cannot write within its self-stop bound. The worker then stops as at a
