@@ -1,0 +1,285 @@
+//! How many claims a served worker sends for one task at a time, and that no task waits
+//! for the claims that it no longer sends.
+//!
+//! The tests run in a process of their own: the count holds every worker of the process.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use super::serve_tests::{
+    assert_nothing_left, assert_stopped_clean, send_owed_notices, RunningWorker,
+};
+use super::tests::{
+    definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
+};
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::TaskPlacement;
+use crate::catalog::RunEndKind;
+use crate::db::CorePool;
+use crate::test_support::own_process::OwnProcess;
+use crate::test_support::TestDatabase;
+use crate::worker::config::CLAIM_POLL_INTERVAL;
+use crate::worker::executor::slots::scripted::{
+    child_answering_every_run, child_answering_every_run_after, TestDir,
+};
+
+const OWN_PROCESS: OwnProcess =
+    OwnProcess::of_module("worker::from_manifest::claim_count_tests", "cc_");
+
+/// The task claims that the workers of this process sent.
+static CLAIMS: AtomicU32 = AtomicU32::new(0);
+/// One worker at a time counts.
+static ONE_WORKER: Mutex<()> = Mutex::const_new(());
+
+const TASKS: u32 = 10;
+/// The attempts that a worker with a buffer claims ahead of its seat.
+const BUFFER: u32 = 3;
+/// Below the one seat and the buffer together.
+const QUEUE_CAP: u32 = 2;
+const CAPPED_QUEUE: &str = "capped";
+/// Far above every step that a claimed run still causes, far below the poll.
+const QUIET: Duration = Duration::from_millis(300);
+
+/// Counts one task claim of the claim loop.
+pub(super) fn claim_sent() {
+    let _before = CLAIMS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A worker of one isolated child on a database of its own.
+struct OneSeat {
+    database: TestDatabase,
+    dir: TestDir,
+    worker: RunningWorker,
+    pool: CorePool,
+    class: i16,
+}
+
+impl OneSeat {
+    /// `held_for`: how many seconds the child takes for each run.
+    async fn serve(buffer: u32, held_for: u32) -> Self {
+        Self::serve_under(buffer, held_for, None).await
+    }
+
+    /// `queue_cap`: the most attempts of the queue that are claimed at once.
+    async fn serve_under(buffer: u32, held_for: u32, queue_cap: Option<u32>) -> Self {
+        let database = TestDatabase::create_empty().await;
+        let dir = TestDir::new();
+        let pid_file = dir.file("child.pid");
+        let command = match held_for {
+            0 => child_answering_every_run(Path::new(&pid_file), 7),
+            seconds => child_answering_every_run_after(Path::new(&pid_file), 7, seconds),
+        };
+        let mut document = worker_document_on(database.url(), &command);
+        document["claim"]["prefetch_buffer"] = json!(buffer);
+        let mut definitions = definitions();
+        if let Some(tasks) = queue_cap {
+            document["claim"]["queues"] = json!({
+                "kind": "CUSTOM",
+                "queues": [{
+                    "name": CAPPED_QUEUE,
+                    "priority": 1,
+                    "max_concurrency": {"kind": "TASKS", "tasks": tasks},
+                }],
+            });
+            for task in &mut definitions.tasks {
+                let TaskPlacement::Queued { queue_name, .. } = &mut task.placement else {
+                    panic!("the task of the test app is queued");
+                };
+                *queue_name = CAPPED_QUEUE.to_owned();
+            }
+        }
+        let worker = RunningWorker::start(parsed(&document), definitions);
+        let class = registered_class(&database).await;
+        let pool = session_core_pool_for_test_url(database.url(), 2);
+        let served = Self {
+            database,
+            dir,
+            worker,
+            pool,
+            class,
+        };
+        let _first = served.run_to_its_end().await;
+        tokio::time::sleep(QUIET).await;
+        served
+    }
+
+    async fn send(&self) -> Uuid {
+        let sent = send_when_open(&self.pool, self.class, b"{}").await;
+        send_owed_notices(&self.database).await;
+        sent
+    }
+
+    async fn run_to_its_end(&self) -> Uuid {
+        let sent = self.send().await;
+        let record = ended_run(&self.pool, sent).await;
+        assert_eq!(record.outcome, RunEndKind::Completed);
+        sent
+    }
+
+    /// The time from the send of `run` to its claim, on the clock of the database.
+    async fn claim_delay(&self, run: Uuid) -> Duration {
+        let (sent, claimed): (DateTime<Utc>, DateTime<Utc>) = self
+            .database
+            .client()
+            .query_one(
+                "SELECT r.sent_at, e.claimed_at FROM horsies.horsies_task_runs r \
+                 JOIN horsies.horsies_task_run_ends e ON e.task_run_id = r.id WHERE r.id = $1",
+                &[&run],
+            )
+            .await
+            .map(|row| (row.get(0), row.get(1)))
+            .expect("read the claim time");
+        (claimed - sent).to_std().unwrap_or_default()
+    }
+
+    async fn stop(self) {
+        self.pool.close();
+        assert_stopped_clean(&self.worker.stop().await);
+        let pid_file = self.dir.file("child.pid");
+        assert_nothing_left(Path::new(&pid_file), &[&self.database]).await;
+        self.database.drop().await;
+    }
+}
+
+/// The claims for [`TASKS`] tasks, one at a time, less the most that the poll sent.
+async fn claims_of_one_task_at_a_time(buffer: u32) -> u32 {
+    let served = OneSeat::serve(buffer, 0).await;
+    let (before, began) = (CLAIMS.load(Ordering::Relaxed), Instant::now());
+    for _ in 0..TASKS {
+        let _run = served.run_to_its_end().await;
+        tokio::time::sleep(QUIET).await;
+    }
+    let claims = CLAIMS.load(Ordering::Relaxed) - before;
+    let polls = began.elapsed().as_secs() / CLAIM_POLL_INTERVAL.as_secs() + 1;
+    eprintln!("CLAIMS of {TASKS} tasks, buffer {buffer}: {claims}, polls at most {polls}");
+    served.stop().await;
+    claims.saturating_sub(u32::try_from(polls).expect("a short test"))
+}
+
+#[test]
+fn the_counts_run_in_a_process_of_their_own() {
+    OWN_PROCESS.run_module();
+}
+
+/// The claim that finds the task has room for more, so it sees that none waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_with_a_buffer_sends_one_claim_for_one_task() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let _alone = ONE_WORKER.lock().await;
+    for buffer in [BUFFER, 1] {
+        let claims = claims_of_one_task_at_a_time(buffer).await;
+        assert!(
+            claims <= TASKS,
+            "{claims} claims for {TASKS} tasks, buffer {buffer}"
+        );
+    }
+}
+
+/// The claim that finds the task fills its room, so the freed seat asks once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_with_no_buffer_sends_two_claims_for_one_task() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let _alone = ONE_WORKER.lock().await;
+    let claims = claims_of_one_task_at_a_time(0).await;
+    assert!(claims <= 2 * TASKS, "{claims} claims for {TASKS} tasks");
+}
+
+/// The claims before it saw an empty queue, and the seat is busy: the doorbell alone
+/// makes the worker claim the second task into its buffer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_arrives_after_an_empty_claim_is_claimed_at_its_doorbell() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let _alone = ONE_WORKER.lock().await;
+    let served = OneSeat::serve(BUFFER, 1).await;
+    let first = served.send().await;
+    tokio::time::sleep(QUIET).await;
+    let second = served.send().await;
+    for run in [first, second] {
+        let _record = ended_run(&served.pool, run).await;
+        let delay = served.claim_delay(run).await;
+        assert!(delay < CLAIM_POLL_INTERVAL / 4, "claimed after {delay:?}");
+    }
+    served.stop().await;
+}
+
+/// The cap of the queue is below the seat and the buffer together: the one claim takes no
+/// more attempts than the queue has permits. A cluster cap refuses a buffer at the boot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_claim_for_the_seat_and_the_buffer_keeps_the_cap_of_the_queue() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let _alone = ONE_WORKER.lock().await;
+    let served = OneSeat::serve_under(BUFFER, 1, Some(QUEUE_CAP)).await;
+    let mut sent = Vec::new();
+    for _ in 0..5 {
+        sent.push(served.send().await);
+    }
+    let mut most_claimed = 0;
+    let mut waiting = i64::MAX;
+    while waiting > 0 {
+        let row = served
+            .database
+            .client()
+            .query_one(
+                "SELECT count(*) FILTER (WHERE state IN (2, 3)), count(*) \
+                 FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1)",
+                &[&sent],
+            )
+            .await
+            .expect("count the claimed attempts");
+        most_claimed = most_claimed.max(row.get::<_, i64>(0));
+        waiting = row.get(1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(most_claimed, i64::from(QUEUE_CAP));
+    for run in sent {
+        let record = ended_run(&served.pool, run).await;
+        assert_eq!(record.outcome, RunEndKind::Completed);
+    }
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_whose_doorbell_is_lost_is_claimed_at_the_poll() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let _alone = ONE_WORKER.lock().await;
+    let served = OneSeat::serve(BUFFER, 0).await;
+    let sent = send_when_open(&served.pool, served.class, b"{}").await;
+    let lost = served
+        .database
+        .client()
+        .execute("DELETE FROM horsies.horsies_notice_outbox", &[])
+        .await
+        .expect("lose the notice");
+    let record = ended_run(&served.pool, sent).await;
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let delay = served.claim_delay(sent).await;
+    assert!(lost > 0, "the notice was still owed");
+    assert!(delay < 2 * CLAIM_POLL_INTERVAL, "claimed after {delay:?}");
+    served.stop().await;
+}
