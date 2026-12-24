@@ -279,6 +279,9 @@ async def _of_context(read: Callable[[horsies.AsyncWorkflowContext], object], ct
 CONTEXT_CALLS: Final[Mapping[str, Mapping[str, ContextCall]]] = {
     'run_step': {'ctx.run_step': ContextCall(lambda ctx: ctx.run_step(sample_task, 1))},
     'start_step': {'ctx.start_step': ContextCall(lambda ctx: ctx.start_step(sample_task, 1))},
+    'start_steps': {
+        'ctx.start_steps': ContextCall(lambda ctx: ctx.start_steps(sample_task, [horsies.StepItem(1), horsies.StepItem(2)])),
+    },
     'run_inline_step': {'ctx.run_inline_step': ContextCall(lambda ctx: ctx.run_inline_step(sample_task, 1))},
     'run_database_step': {'ctx.run_database_step': ContextCall(lambda ctx: ctx.run_database_step(sample_database_step, 1))},
     'run_child': {

@@ -35,7 +35,7 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     r'record_(begin|finish) .*(= |<)(cancelled|failed|released)\b.*': 'a recorded value ends with its value only',
     r'.*(outcome|answer)<(cancelled|failed)>.ended_at = absent': 'an ended step has its end time',
     r'(run_\w+|wait_\w+) .*(outcome|answer) = released': 'the body of a run that ended does not run again',
-    r'start_step answer.(child_workflow_run_id = present|task_run_id = absent)': 'a started step is a task run',
+    r'start_steps? answer(\[\])?.(child_workflow_run_id = present|task_run_id = absent)': 'a started step is a task run',
     r'start_child answer.(child_workflow_run_id = absent|task_run_id = present)': 'a started child is a workflow run',
     r'set \d+ ENDED': 'the state of an ended task run has its end, not a code',
     r'signal_or_start .*refusal<signal>.refusal(<run_ended>.end| = run_(ended|ending|of_another_definition))': (

@@ -32,6 +32,7 @@ mod parent_cancel_cascade;
 mod pending_step_end;
 mod raise_in_batch;
 mod release_reap;
+mod start_of_a_list;
 
 /// The walks run in a process of their own. A test of the telemetry installs a
 /// span sink in its process, and with a sink a path reads more facts: its
