@@ -21,13 +21,14 @@
 use std::borrow::Cow;
 use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use bytes::BytesMut;
 use deadpool_postgres::ClientWrapper;
 use futures_core::Stream;
 use tokio_postgres::types::{Format, IsNull, ToSql, Type};
-use tokio_postgres::{Row, RowStream};
+use tokio_postgres::{Row, RowStream, Statement};
 
 use crate::core::width::u64_of_usize;
 use crate::core::ByteSize;
@@ -695,6 +696,74 @@ pub(crate) async fn query_rows_unnamed(
         .collect();
     let rows = client
         .query_typed_raw(sql, metered.iter().map(as_parameter).zip(postgres_types))
+        .await
+        .map_err(at(Stage::Run))?;
+    read_rows(rows, sql, read).await.map_err(at(Stage::Run))
+}
+
+/// What a run of a leaf statement takes from the prepared leaf statements of
+/// its connection, and what it hands back for them.
+pub(crate) struct LeafRun<'a> {
+    /// The statement that the connection holds prepared for the text, when
+    /// it holds one.
+    pub(crate) held: Option<Statement>,
+    /// Empty before the run. A run that prepares the statement itself puts
+    /// it here, for the connection to hold.
+    pub(crate) prepared: &'a OnceLock<Statement>,
+}
+
+/// Runs a statement whose text names a leaf, as a prepared statement of the
+/// connection: with `leaf.held`, or, when the connection holds none, with a
+/// statement that this run prepares first and puts into `leaf.prepared`.
+/// Reads every row and the count of the command.
+///
+/// Only for [`StatementProtocol::PreparedPerConnection`]: PgBouncer
+/// transaction mode carries no named statement ([`query_rows_unnamed`]).
+///
+/// Errors: at [`Stage::Prepare`] the statement did not run and
+/// `leaf.prepared` is empty. At [`Stage::Run`] a statement that this run
+/// prepared is in `leaf.prepared`: it is valid on the connection.
+pub(crate) async fn query_rows_leaf(
+    client: &ClientWrapper,
+    leaf: LeafRun<'_>,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&(dyn ToSql + Sync)],
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<CountedRows, AttemptError> {
+    assert_eq!(
+        parameter_types.len(),
+        values.len(),
+        "leaf query parameter type count ({}) differs from bound values ({})",
+        parameter_types.len(),
+        values.len(),
+    );
+    let statement = match leaf.held {
+        Some(held) => held,
+        None => {
+            let postgres_types: Vec<Type> = parameter_types
+                .iter()
+                .map(|parameter_type| parameter_type.postgres_type())
+                .collect();
+            let prepared = client
+                .prepare_typed(sql, &postgres_types)
+                .await
+                .map_err(at(Stage::Prepare))?;
+            // This run is the only writer of the slot, so the slot is empty.
+            let _already_set = leaf.prepared.set(prepared.clone());
+            prepared
+        }
+    };
+    let metered: Vec<MeteredValue<'_>> = values
+        .iter()
+        .map(|value| MeteredValue {
+            value: *value,
+            meter: sent,
+        })
+        .collect();
+    let rows = client
+        .query_raw(&statement, metered.iter().map(as_parameter))
         .await
         .map_err(at(Stage::Run))?;
     read_rows(rows, sql, read).await.map_err(at(Stage::Run))
