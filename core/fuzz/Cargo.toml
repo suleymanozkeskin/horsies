@@ -47,6 +47,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "preload_frame"
+path = "fuzz_targets/preload_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "frame_stream"
 path = "fuzz_targets/frame_stream.rs"
 test = false
