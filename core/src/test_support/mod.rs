@@ -245,15 +245,14 @@ pub(crate) async fn raised_server_error(
 
 /// Sets the nesting depth of the workflow run `run`, which has no parent, so
 /// that a test needs no chain of parents. The schema binds a depth to a parent:
-/// the database of the test loses that constraint.
+/// the database of the test loses that rule (a second call finds it lifted).
 pub(crate) async fn set_run_depth(client: &tokio_postgres::Client, run: uuid::Uuid, depth: i16) {
-    client
-        .batch_execute(
-            "ALTER TABLE horsies.horsies_workflow_runs \
-             DROP CONSTRAINT IF EXISTS horsies_workflow_runs_parent_shape",
-        )
-        .await
-        .expect("drop the constraint of the depth");
+    broken_rows::lift_checks(
+        client,
+        "horsies_workflow_runs",
+        &["horsies_workflow_runs_parent_shape"],
+    )
+    .await;
     let updated = client
         .execute(
             "UPDATE horsies.horsies_workflow_runs SET depth = $2 WHERE id = $1",

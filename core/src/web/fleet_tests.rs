@@ -427,15 +427,17 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
     .await;
 
     let client = crate::test_support::connect(fx.pool.url()).await;
-    client
-        .batch_execute(
-            "ALTER TABLE horsies.horsies_worker_states \
-             DROP CONSTRAINT horsies_worker_states_counts, \
-             DROP CONSTRAINT horsies_worker_states_telemetry_known, \
-             DROP CONSTRAINT horsies_worker_states_child_list",
-        )
-        .await
-        .expect("relax snapshot checks");
+    // relax the snapshot checks
+    crate::test_support::broken_rows::lift_checks(
+        &client,
+        "horsies_worker_states",
+        &[
+            "horsies_worker_states_counts",
+            "horsies_worker_states_telemetry_known",
+            "horsies_worker_states_child_list",
+        ],
+    )
+    .await;
 
     // 1. Unknown child mode in child_modes refuses and names the worker.
     client
@@ -477,13 +479,13 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
     );
 
     // 3. A draining child with no drain clock refuses and names the worker.
-    client
-        .batch_execute(
-            "ALTER TABLE horsies.horsies_worker_states \
-             DROP CONSTRAINT horsies_worker_states_child_drain_clocks",
-        )
-        .await
-        .expect("relax the drain clock check");
+    // relax the drain clock check
+    crate::test_support::broken_rows::lift_checks(
+        &client,
+        "horsies_worker_states",
+        &["horsies_worker_states_child_drain_clocks"],
+    )
+    .await;
     client
         .execute(
             "UPDATE horsies.horsies_worker_states \
