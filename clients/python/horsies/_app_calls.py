@@ -956,7 +956,7 @@ class AsyncCallsAfterCommit:
 
 
 @final
-class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
+class AsyncCallerTransaction[C: AsyncDbConnection = AsyncStepConnection]:
 
     """An open caller transaction on the horsies database. Its two objects say when a call takes effect: `now` writes the
     call in the transaction, and `after_commit` holds the call, which horsies applies after the commit. A failed call

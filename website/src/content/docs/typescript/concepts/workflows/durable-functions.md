@@ -439,16 +439,24 @@ The step runs in the seat of the wake-up and holds one database connection until
 
 ### The SQL of a Database Step
 
-`tx.connection` is a connection of horsies, not a client of `pg`. It has one method, `query(text, params)`, with the placeholders `$1`, `$2` and so on. It gives `{ rows, rowCount }` with the type `unknown`. A row is an array of its values in column order.
+`tx.connection` is a connection of horsies, not a client of `pg`. It has one method, `query(text, params)`, with the placeholders `$1`, `$2` and so on. It gives a `StatementAnswer`, `{ rows, rowCount }`. A row is an array of its values in column order, and a value has the type `unknown`. `rowCount` is the number of rows that the command read or wrote, and `null` for a command that has no count, such as `SET`.
 
 | Subject | Rule |
 |---------|------|
 | Parameters | `null`, a boolean, a `bigint`, a finite number, a string, a `Uint8Array`, a `Date`, and an object or an array (as `jsonb`). Pass a value of another type as text and cast it: `$1::uuid`, `$1::numeric`. `null` goes as `text`: cast it for a column of another type (`$1::integer`). |
-| Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A `uuid` comes as text, a `timestamptz` as a `Date`, and an integer above 2^53 - 1 as a `bigint`. |
-| Rows of an answer | At most 10,000 for each statement. `rowCount` counts these rows. An `UPDATE` with no `RETURNING` answers none. |
+| Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A `uuid` comes as text, a `timestamptz` as a `Date`, and an integer above 2^53 - 1 as a `bigint`. A function that returns nothing (the type `void`, as `pg_notify`) answers `null`. |
+| Rows of an answer | At most 10,000 for each statement. An `UPDATE` with no `RETURNING` answers none, and its `rowCount` is the number of rows that it wrote. |
 | Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
 | Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
-| A failed statement | `query` throws an `Error` whose `code` is the SQLSTATE. PostgreSQL refuses each later statement of the transaction, and nothing of it can commit. Let the error leave the body, or return an error. **Do not catch it and return a value.** |
+| A failed statement | `query` throws a `DatabaseStatementFailed`. After a refusal of the database, nothing of the transaction can commit. Let the error leave the body, or return an error. **Do not catch it and return a value.** |
+
+The `cause` of `DatabaseStatementFailed` has one of three kinds:
+
+| `cause.kind` | Meaning |
+|--------------|---------|
+| `REFUSED_BY_DATABASE` | PostgreSQL refused the statement. `cause.sqlstate` is its SQLSTATE, for example `23505`. |
+| `CONNECTION_LOST` | The connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
+| `REFUSED_BY_HORSIES` | horsies refused the statement or its answer. `cause.code` is `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED` or `NO_OPEN_STEP` (the body has ended). |
 
 ## Members That Did Not Come First
 

@@ -6,7 +6,6 @@ from zoneinfo import ZoneInfo
 
 import horsies
 from horsies import (
-    PROCESS_LOSS_CODES,
     AllOf,
     AnyOf,
     AsyncAttempt,
@@ -16,6 +15,7 @@ from horsies import (
     BuiltInCode,
     Cap,
     Completed,
+    DatabaseStepResult,
     Definitions,
     EndHook,
     Err,
@@ -26,10 +26,11 @@ from horsies import (
     Ok,
     OnStopRequest,
     Once,
+    PROCESS_LOSS_CODES,
     Patch,
     PublishedValue,
-    QuorumOf,
     Queue,
+    QuorumOf,
     Retention,
     Retry,
     RunEndHookInput,
@@ -164,7 +165,7 @@ async def on_order_end(attempt: AsyncAttempt, hook: RunEndHookInput[In, Out, Pay
 
 
 @horsies.database_step_task("record_payment", timeout=timedelta(seconds=5))
-async def record_payment(tx: AsyncCallerTransaction, input: In) -> TaskResult[Out]:
+async def record_payment(tx: AsyncCallerTransaction, input: In) -> DatabaseStepResult[Out]:
     ignore(await tx.now.send(notify, input.customer))
     return Ok(Out(id=input.customer))
 

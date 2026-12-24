@@ -10,9 +10,10 @@
 use std::time::{Duration, Instant};
 
 use horsies::{
-    CallerConnection, CallerTransaction, DatabaseStepSpec, DatabaseStepTask, Definitions,
-    DurableFunction, DurableFunctionSpec, Execution, HorsiesError, NoError, Retry, RunDeadline,
-    RunStop, StartOutcome, StepEndReason, StepError, TestRuntime, TestRuntimeReason, TestSettings,
+    CallerTransaction, DatabaseStatementFailed, DatabaseStepSpec, DatabaseStepStop,
+    DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, Execution, HorsiesError,
+    NoError, Retry, RunDeadline, RunStop, SqlValue, StartOutcome, StatementFailureCause,
+    StatementRefusalCode, StepEndReason, StepError, TestRuntime, TestRuntimeReason, TestSettings,
     WaitAnswer, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
@@ -49,7 +50,10 @@ impl DatabaseStepTask for BoundedStatement {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(30)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, _input: String) -> Result<String, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        _input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         let started = Instant::now();
         let bounded = tokio::time::timeout(
             Duration::from_millis(200),
@@ -76,7 +80,10 @@ impl DatabaseStepTask for DropsStatements {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(30)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, _input: String) -> Result<String, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        _input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         let mut dropped = Vec::new();
         for statement in [
             "INSERT INTO seats SELECT 2 FROM pg_sleep(2)",
@@ -103,7 +110,10 @@ impl DatabaseStepTask for WorkBesideStatement {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(30)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, _input: String) -> Result<String, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        _input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         let started = Instant::now();
         let statement = tx.connection().execute("SELECT pg_sleep(2)", &[]);
         let beside = async {
@@ -129,11 +139,14 @@ enum SeatError {
 async fn seat_reserved(tx: &mut CallerTransaction<'_>) -> Result<String, SeatError> {
     match tx
         .connection()
-        .query("SELECT id FROM seats WHERE id = 1 FOR UPDATE NOWAIT", &[])
+        .execute("SELECT id FROM seats WHERE id = 1 FOR UPDATE NOWAIT", &[])
         .await
     {
         Ok(_rows) => Ok("reserved".to_owned()),
-        Err(refused) if refused.sqlstate == "55P03" => Err(SeatError::SeatTaken),
+        Err(DatabaseStatementFailed {
+            cause: StatementFailureCause::RefusedByDatabase { sqlstate },
+            ..
+        }) if sqlstate == "55P03" => Err(SeatError::SeatTaken),
         Err(other) => panic!("the seat statement failed: {other:?}"),
     }
 }
@@ -149,8 +162,11 @@ impl DatabaseStepTask for ReserveSeat {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(20)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, _input: String) -> Result<String, SeatError> {
-        seat_reserved(tx).await
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        _input: String,
+    ) -> Result<String, DatabaseStepStop<SeatError>> {
+        Ok(seat_reserved(tx).await?)
     }
 }
 
@@ -165,8 +181,11 @@ impl DatabaseStepTask for ReserveSeatWithLongTimeout {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(3_600)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, _input: String) -> Result<String, SeatError> {
-        seat_reserved(tx).await
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        _input: String,
+    ) -> Result<String, DatabaseStepStop<SeatError>> {
+        Ok(seat_reserved(tx).await?)
     }
 }
 
@@ -182,12 +201,15 @@ impl DatabaseStepTask for RunPastTimeout {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(1)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, input: String) -> Result<String, SeatError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        input: String,
+    ) -> Result<String, DatabaseStepStop<SeatError>> {
         let slept = tx.connection().execute("SELECT pg_sleep(30)", &[]).await;
         match (input.as_str(), slept) {
-            (_, Ok(count)) => Ok(format!("slept {count}")),
+            (_, Ok(answer)) => Ok(format!("slept {:?}", answer.row_count)),
             ("panics", Err(refused)) => panic!("the statement failed: {refused:?}"),
-            (_, Err(_refused)) => Err(SeatError::SeatTaken),
+            (_, Err(_refused)) => Err(SeatError::SeatTaken.into()),
         }
     }
 }
@@ -197,7 +219,7 @@ impl DatabaseStepTask for RunPastTimeout {
 const TIMED_STEPS: u32 = 12;
 
 /// The input of [`Flow`]: which step runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Step {
     Bounded,
     Dropped,
@@ -206,50 +228,57 @@ enum Step {
     ReserveLong,
     PastTimeout,
     Columns,
+    Fails(String),
 }
 
-/// A query of one column of each type that a statement answers, with the text of its value.
-const READ_COLUMNS: [(&str, &str); 14] = [
-    ("SELECT true", "true"),
-    ("SELECT 7::int2", "7"),
-    ("SELECT 7::int4", "7"),
-    ("SELECT 9007199254740993::int8", "9007199254740993"),
-    ("SELECT 'a b'::text", "a b"),
-    ("SELECT 'v'::varchar", "v"),
-    ("SELECT '\\x00ff'::bytea", "\\x00ff"),
-    (
-        "SELECT '00000000-0000-0000-0000-000000000007'::uuid",
-        "00000000-0000-0000-0000-000000000007",
-    ),
-    (
-        "SELECT TIMESTAMPTZ '2026-12-22 10:00:00.5+00'",
-        "2026-12-22T10:00:00.500+00:00",
-    ),
-    ("SELECT ARRAY[1, 2]::int4[]", "{1,2}"),
-    (
-        "SELECT ARRAY['a,b', '', 'say \"x\"']::text[]",
-        r#"{"a,b","","say \"x\""}"#,
-    ),
-    (
-        "SELECT ARRAY['00000000-0000-0000-0000-000000000007']::uuid[]",
-        "{00000000-0000-0000-0000-000000000007}",
-    ),
-    ("SELECT 12.50::numeric::text", "12.50"),
-    ("SELECT '{\"a\": 1}'::jsonb::text", "{\"a\": 1}"),
-];
+/// A query of one column of each type that a statement answers, with its value.
+fn read_columns() -> Vec<(&'static str, SqlValue)> {
+    let text = |text: &str| SqlValue::Text(text.to_owned());
+    vec![
+        ("SELECT true", SqlValue::Bool(true)),
+        ("SELECT 7::int2", SqlValue::Int64(7)),
+        ("SELECT 7::int4", SqlValue::Int64(7)),
+        (
+            "SELECT 9007199254740993::int8",
+            SqlValue::Int64(9_007_199_254_740_993),
+        ),
+        ("SELECT 1.5::float8", SqlValue::Float64(1.5)),
+        ("SELECT 'a b'::text", text("a b")),
+        ("SELECT 'v'::varchar", text("v")),
+        ("SELECT '\\x00ff'::bytea", SqlValue::Bytes(vec![0, 0xff])),
+        (
+            "SELECT '00000000-0000-0000-0000-000000000007'::uuid",
+            SqlValue::Uuid(uuid::Uuid::from_u128(7)),
+        ),
+        (
+            "SELECT TIMESTAMPTZ '2026-12-22 10:00:00.5+00'",
+            SqlValue::Timestamp(
+                "2026-12-22T10:00:00.5Z"
+                    .parse()
+                    .expect("a time in the text form"),
+            ),
+        ),
+        (
+            "SELECT '{\"a\": 1}'::jsonb",
+            SqlValue::Json("{\"a\": 1}".to_owned()),
+        ),
+        ("SELECT NULL::int4", SqlValue::Null),
+        // A function that returns nothing.
+        ("SELECT pg_notify('step_statements', 'x')", SqlValue::Null),
+        ("SELECT 12.50::numeric::text", text("12.50")),
+        ("SELECT (ARRAY[1, 2]::int4[])::text", text("{1,2}")),
+    ]
+}
 
-/// A query of one column that a statement does not answer as text, with the PostgreSQL name of its type.
-const UNREAD_COLUMNS: [(&str, &str); 7] = [
-    ("SELECT 1.5::float8", "float8"),
+/// A query of one column that no [`SqlValue`] holds, with the PostgreSQL name of its type.
+const UNREAD_COLUMNS: [(&str, &str); 4] = [
     ("SELECT 12.50::numeric", "numeric"),
     ("SELECT DATE '2026-12-22'", "date"),
-    ("SELECT '{}'::jsonb", "jsonb"),
-    ("SELECT NULL::jsonb", "jsonb"),
     ("SELECT ARRAY[true]", "_bool"),
     ("SELECT ARRAY[1, NULL]::int4[]", "_int4"),
 ];
 
-/// A body that reads each column of [`READ_COLUMNS`] and of [`UNREAD_COLUMNS`], and a NULL. Its output names each
+/// A body that reads each column of [`read_columns`] and of [`UNREAD_COLUMNS`], and sends each value back. Its output names each
 /// answer that differs from the expected one, so it is empty when all are as expected.
 struct ReadColumns;
 
@@ -261,27 +290,93 @@ impl DatabaseStepTask for ReadColumns {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(Duration::from_secs(20)).retry(Retry::none())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, _input: String) -> Result<String, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        _input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         let mut others = Vec::new();
-        for (sql, text) in READ_COLUMNS {
-            match tx.connection().query(sql, &[]).await {
-                Ok(rows) if rows == vec![vec![Some(text.to_owned())]] => {}
+        for (sql, value) in read_columns() {
+            match tx.connection().execute(sql, &[]).await {
+                Ok(answer) if answer.rows == [[value]] && answer.row_count == Some(1) => {}
                 other => others.push(format!("{sql}: {other:?}")),
             }
         }
-        match tx.connection().query("SELECT NULL::int4", &[]).await {
-            Ok(rows) if rows == vec![vec![None]] => {}
-            other => others.push(format!("NULL: {other:?}")),
+        for (_, value) in read_columns() {
+            // Each value goes back to the server with its own type. The server gives a `Null` the type of its cast.
+            let again = tx
+                .connection()
+                .execute("SELECT $1", std::slice::from_ref(&value))
+                .await;
+            match again {
+                Ok(answer) if answer.rows == [[value.clone()]] => {}
+                other => others.push(format!("{value:?} as a parameter: {other:?}")),
+            }
         }
         for (sql, type_name) in UNREAD_COLUMNS {
-            match tx.connection().query(sql, &[]).await {
+            match tx.connection().execute(sql, &[]).await {
                 Err(unread)
-                    if unread.message.contains(&format!("of type {type_name} "))
-                        && unread.message.contains("`column::text`") => {}
+                    if unread.cause
+                        == (StatementFailureCause::RefusedByHorsies {
+                            code: StatementRefusalCode::ColumnTypeNotSupported,
+                        })
+                        && unread
+                            .message
+                            .contains(&format!("has the type {type_name},")) => {}
                 other => others.push(format!("{sql}: {other:?}")),
             }
         }
+        match tx
+            .connection()
+            .execute("SET LOCAL work_mem = '4MB'", &[])
+            .await
+        {
+            Ok(answer) if answer.rows.is_empty() && answer.row_count.is_none() => {}
+            other => others.push(format!("a command with no count: {other:?}")),
+        }
         Ok(others.join("\n"))
+    }
+}
+
+/// The cause of each failed statement of [`FailsStatements`], with the input of its step.
+static CAUSES: std::sync::Mutex<Vec<(String, StatementFailureCause)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The causes of the failed statements of the step with the input `statements`.
+fn causes_of(statements: &str) -> Vec<StatementFailureCause> {
+    let causes = CAUSES.lock().expect("the causes");
+    causes
+        .iter()
+        .filter(|(of, _cause)| of == statements)
+        .map(|(_of, cause)| cause.clone())
+        .collect()
+}
+
+/// A body that runs each statement of its input, which `;` separates. A body that already met a failure in an earlier run
+/// of the step does nothing.
+struct FailsStatements;
+
+impl DatabaseStepTask for FailsStatements {
+    const NAME: &'static str = "statements_fail";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(20)).retry(Retry::none())
+    }
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        input: String,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
+        if !causes_of(&input).is_empty() {
+            return Ok("ran again".to_owned());
+        }
+        for sql in input.split(';') {
+            if let Err(failed) = tx.connection().execute(sql, &[]).await {
+                let mut causes = CAUSES.lock().expect("the causes");
+                causes.push((input.clone(), failed.cause));
+            }
+        }
+        Ok("ran once".to_owned())
     }
 }
 
@@ -328,6 +423,10 @@ impl DurableFunction for Flow {
                 ends.join(", ")
             }
             Step::Columns => described(&ctx.run_database_step(ReadColumns::call(text)).await),
+            Step::Fails(statements) => described(
+                &ctx.run_database_step(FailsStatements::call(statements))
+                    .await,
+            ),
         })
     }
 }
@@ -341,6 +440,7 @@ fn definitions() -> Definitions {
         .database_step_task::<ReserveSeatWithLongTimeout>()
         .database_step_task::<RunPastTimeout>()
         .database_step_task::<ReadColumns>()
+        .database_step_task::<FailsStatements>()
         .durable_function::<Flow>()
 }
 
@@ -430,7 +530,7 @@ async fn a_body_that_answers_a_refused_lock_with_its_declared_error_ends_with_th
             .await
             .expect("the seat is held");
         assert_eq!(
-            step_end(&database, step).await,
+            step_end(&database, step.clone()).await,
             "SEAT_TAKEN",
             "the step {step:?}"
         );
@@ -452,4 +552,55 @@ async fn every_step_whose_statement_runs_past_the_timeout_of_the_step_ends_with_
 async fn a_statement_answers_the_text_of_each_listed_column_type_and_refuses_the_others() {
     let database = TestDatabase::create().await;
     assert_eq!(step_end(&database, Step::Columns).await, "COMPLETED|");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_statement_that_the_database_refuses_has_its_sqlstate_and_a_later_one_is_not_sent() {
+    let database = TestDatabase::create().await;
+    let statements = "SELECT 1 / 0;SELECT 1";
+    let end = step_end(&database, Step::Fails(statements.to_owned())).await;
+    assert_eq!(
+        causes_of(statements),
+        vec![
+            StatementFailureCause::RefusedByDatabase {
+                sqlstate: "22012".to_owned(),
+            },
+            StatementFailureCause::RefusedByHorsies {
+                code: StatementRefusalCode::TransactionAborted,
+            },
+        ]
+    );
+    assert!(end.starts_with("STEP_TRANSACTION_ABORTED|"), "{end}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_statement_that_horsies_refuses_has_the_code_of_the_rule() {
+    let database = TestDatabase::create().await;
+    let statements = "COMMIT;SELECT 1.5::numeric";
+    let end = step_end(&database, Step::Fails(statements.to_owned())).await;
+    assert_eq!(
+        causes_of(statements),
+        vec![
+            StatementFailureCause::RefusedByHorsies {
+                code: StatementRefusalCode::TransactionControl,
+            },
+            StatementFailureCause::RefusedByHorsies {
+                code: StatementRefusalCode::ColumnTypeNotSupported,
+            },
+        ]
+    );
+    assert_eq!(end, "COMPLETED|ran once");
+}
+
+/// The step has no retry policy, and its value is that of the second run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_connection_commits_nothing_and_the_next_wake_up_runs_the_body_again() {
+    let database = TestDatabase::create().await;
+    let statements = "SELECT pg_terminate_backend(pg_backend_pid())";
+    let end = step_end(&database, Step::Fails(statements.to_owned())).await;
+    assert_eq!(
+        causes_of(statements),
+        vec![StatementFailureCause::ConnectionLost]
+    );
+    assert_eq!(end, "COMPLETED|ran again");
 }

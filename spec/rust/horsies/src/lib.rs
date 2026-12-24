@@ -187,6 +187,7 @@ mod graph;
 mod outcomes;
 mod reasons;
 mod runs;
+mod sql_values;
 mod testing;
 
 pub(crate) mod sealed {
@@ -209,6 +210,7 @@ pub use horsies_derive::{HorsiesError, task, workflow};
 pub use outcomes::*;
 pub use reasons::*;
 pub use runs::*;
+pub use sql_values::*;
 pub use testing::*;
 
 /// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second

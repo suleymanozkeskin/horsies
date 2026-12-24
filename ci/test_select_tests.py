@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import tempfile
 import unittest
@@ -33,6 +34,31 @@ class SelectionTests(unittest.TestCase):
         selection = self.select("core/src/broker/claims/take.rs")
         for name in self.test_map.smoke:
             self.assertIn(name, self.names(selection))
+
+    def test_a_group_whose_tests_another_selected_group_runs_is_left_out(self) -> None:
+        narrow = self.names(self.select("core/src/operations/commands/lost.rs"))
+        self.assertIn("core-operations-commands", narrow)
+        self.assertNotIn("core-operations", narrow)
+
+        both = select_tests.without_contained_groups(
+            (self.test_map.groups["core-operations-commands"], self.test_map.groups["core-operations"])
+        )
+        self.assertEqual([group.name for group in both], ["core-operations"])
+
+    def test_a_group_with_another_filter_or_another_command_stays(self) -> None:
+        commands = self.test_map.groups["core-operations-commands"]
+        outer = self.test_map.groups["core-operations"]
+        other_thread_count = dataclasses.replace(
+            outer, command=outer.command.replace("--test-threads 4", "--test-threads 1")
+        )
+        skips_a_test = dataclasses.replace(outer, command=f"{outer.command} --skip a_test")
+        for other in (self.test_map.groups["core-operations-sends"], other_thread_count, skips_a_test):
+            with self.subTest(other=other.command):
+                self.assertEqual(select_tests.without_contained_groups((commands, other)), (commands, other))
+
+    def test_a_group_does_not_remove_itself(self) -> None:
+        for group in self.test_map.groups.values():
+            self.assertEqual(select_tests.without_contained_groups((group,)), (group,))
 
     def test_smoke_set_has_each_mode_of_each_client_and_one_fault_row(self) -> None:
         expected = {

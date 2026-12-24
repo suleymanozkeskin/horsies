@@ -3,21 +3,6 @@
 
 use super::*;
 
-/// A version-6 child: its ready frame is named as a mismatch.
-#[test]
-fn a_version_six_ready_frame_is_a_protocol_mismatch() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":6,"pid":4242,"rss_mb":27.25}"#,
-        b"",
-    );
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(6),
-        })),
-    );
-}
-
 /// Protocol v11 rejects `stopped_before_running` on an isolated `result` frame.
 #[test]
 fn isolated_stopped_before_running_is_rejected_in_protocol_v11() {

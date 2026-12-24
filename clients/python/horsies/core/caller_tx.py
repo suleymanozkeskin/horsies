@@ -12,6 +12,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import StrEnum
 from typing import Any, Final, Literal, Protocol, cast, final
 
 import horsies._core as _core
@@ -558,19 +559,83 @@ def _exec_generic_sync(conn: _GenericSyncDriver, statement: _Statement) -> _Stat
 # --- Database-step SQL connections over CoreStepTx
 
 
-class StepDbError(RuntimeError):
-    """A database step refused a statement or a parameter. `code` names the cause: a step statement refusal code
-    (`NO_OPEN_STEP`, `TRANSACTION_CONTROL`, `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`) or the invalid-call code of
-    a refused parameter (`TIME_ZONE_MISSING`, `INPUT_REFUSED`)."""
+@final
+@dataclass(frozen=True, slots=True)
+class StatementAnswer:
+    """What a statement of a database step answers. `rows`: each row holds its values in column order; a statement with no
+    result set answers no row. `row_count`: the rows that the command read or wrote, also when it answers none of them
+    (`UPDATE` with no `RETURNING`); `None`: the command has no count (`CREATE TABLE`, `SET`)."""
 
-    code: str
+    rows: tuple[tuple[object, ...], ...]
+    row_count: int | None
 
-    def __init__(self, message: str, code: str) -> None:
+
+class StatementRefusalCode(StrEnum):
+    """The rules of horsies for a statement of a database step."""
+    NO_OPEN_STEP = 'NO_OPEN_STEP'
+    """The body of the step has ended. The statement did not run."""
+    TRANSACTION_CONTROL = 'TRANSACTION_CONTROL'
+    """The statement starts with a word that controls the transaction (`COMMIT`, `ROLLBACK`, `SAVEPOINT`). It did not run."""
+    TRANSACTION_ABORTED = 'TRANSACTION_ABORTED'
+    """An earlier statement of the transaction failed, or an earlier call in it was refused, so the transaction can only
+    roll back. The statement did not run."""
+    ANSWER_TOO_LARGE = 'ANSWER_TOO_LARGE'
+    """The statement ran and answered more than 10,000 rows."""
+    COLUMN_TYPE_NOT_SUPPORTED = 'COLUMN_TYPE_NOT_SUPPORTED'
+    """The statement ran and answered a column of a type that no value holds. Cast the column in the statement
+    (`ids::text`)."""
+    PARAMETER_REFUSED = 'PARAMETER_REFUSED'
+    """A parameter has a type or a value that no statement takes. The statement did not run."""
+    TIME_ZONE_MISSING = 'TIME_ZONE_MISSING'
+    """A `datetime` parameter has no time zone. The statement did not run."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class StatementRefusedByDatabase:
+    """The database refused the statement. The transaction of the step can only roll back. `sqlstate`: the SQLSTATE that the
+    database gave."""
+
+    sqlstate: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class StatementConnectionLost:
+    """The connection of the step was lost, or the statement was not sent on it. Nothing of the transaction of the step
+    commits, whatever the body does next. The step is not recorded and uses no attempt of its retry policy: the next
+    wake-up runs its body again."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class StatementRefusedByHorsies:
+    """horsies refused the statement, or the answer of a statement that ran. `code`: the rule that it broke."""
+
+    code: StatementRefusalCode
+
+
+type StatementFailureCause = StatementRefusedByDatabase | StatementConnectionLost | StatementRefusedByHorsies
+"""Why a statement of a database step failed."""
+
+
+@final
+class DatabaseStatementFailed(Exception):
+    """A statement of a database step that the database or horsies refused, or that a lost connection ended. `execute` of
+    the step connection raises it. `cause` says which of the three it is."""
+
+    cause: StatementFailureCause
+
+    def __init__(self, message: str, cause: StatementFailureCause) -> None:
         super().__init__(message)
-        self.code = code
+        self.cause = cause
 
 
-# SAFETY: a parameter of a database step is a user value of any type; the function maps it with `isinstance` checks to one wire type and raises `StepDbError` with its code for a value that has none.
+def _refused_statement(message: str, code: StatementRefusalCode) -> DatabaseStatementFailed:
+    return DatabaseStatementFailed(f'{code.value}: {message}', StatementRefusedByHorsies(code))
+
+
+# SAFETY: a parameter of a database step is a user value of any type; the function maps it with `isinstance` checks to one wire type and raises `DatabaseStatementFailed` with its code for a value that has none.
 def _encode_step_param(val: object) -> tuple[str, object]:
     if val is None:
         return ('NULL', None)
@@ -588,16 +653,14 @@ def _encode_step_param(val: object) -> tuple[str, object]:
         return ('UUID', val)
     if isinstance(val, datetime):
         if val.tzinfo is None or val.utcoffset() is None:
-            raise StepDbError('database step timestamp parameter must be timezone-aware', InvalidCallCode.TIME_ZONE_MISSING)
+            raise _refused_statement('a timestamp parameter must have a time zone', StatementRefusalCode.TIME_ZONE_MISSING)
         return ('TIMESTAMP', val.astimezone(timezone.utc))
     if isinstance(val, (dict, list)):
         try:
             return ('JSON', json.dumps(val, separators=(',', ':'), allow_nan=False))
         except (TypeError, ValueError) as err:
-            raise StepDbError(f'the JSON database step parameter cannot be encoded: {err}', InvalidCallCode.INPUT_REFUSED) from err
-    raise StepDbError(
-        f'unsupported database step parameter type {type(val).__name__}', InvalidCallCode.INPUT_REFUSED
-    )
+            raise _refused_statement(f'the JSON parameter cannot be encoded: {err}', StatementRefusalCode.PARAMETER_REFUSED) from err
+    raise _refused_statement(f'a parameter has the type {type(val).__name__}', StatementRefusalCode.PARAMETER_REFUSED)
 
 
 # SAFETY: a cell of a database step answer comes from the core as a decoded value of any wire type; only the `('JSON', text)` pair is decoded, every other cell is returned unchanged.
@@ -611,36 +674,32 @@ def _decode_step_cell(cell: object) -> object:
     return cell
 
 
-class DatabaseStepFailed(RuntimeError):
-    """A statement of a database step failed in the database. `sqlstate` is the SQLSTATE that the database gave, or
-    `None` when it gave none; `code` is the SQLSTATE when it gave one."""
-
-    sqlstate: str | None
-    code: str | None
-
-    def __init__(self, message: str, sqlstate: str | None) -> None:
-        super().__init__(message)
-        self.sqlstate = sqlstate
-        self.code = sqlstate
-
-
 # SAFETY: the generated stub of `horsies._core` types the step outcome as `dict[str, object]`; the function reads the keys `kind`, `rows`, `sqlstate`, `message` and `refusal` and checks each value's kind before use.
-def _unwrap_step_outcome(outcome: dict[str, object]) -> list[tuple[object, ...]]:
+def _unwrap_step_outcome(outcome: dict[str, object]) -> StatementAnswer:
     kind = required_field(outcome, 'kind', 'database_step.outcome')
     match kind:
         case 'ROWS':
             # SAFETY: `step_rows_to_py` in bridge/src/durable_context.rs sets `rows` to a list of cell lists when `kind` is `ROWS`.
             raw_rows = cast('list[list[object]]', required_field(outcome, 'rows', 'database_step.outcome'))
-            return [tuple(_decode_step_cell(c) for c in row) for row in raw_rows]
+            row_count = outcome.get('row_count')
+            if row_count is not None and not isinstance(row_count, int):
+                raise HorsiesDefect('database_step.outcome', f'core fact broken: the row count is {row_count!r}, not a number')
+            return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in raw_rows), row_count)
         case 'FAILED':
             msg_value = required_field(outcome, 'message', 'database_step.outcome')
             if not isinstance(msg_value, str):
                 raise HorsiesDefect('database_step.outcome', f'core fact broken: the failure message is {msg_value!r}, not text')
-            sqlstate = outcome.get('sqlstate')
-            raise DatabaseStepFailed(
-                f'{sqlstate}: {msg_value}' if sqlstate else msg_value,
-                sqlstate if isinstance(sqlstate, str) else None,
-            )
+            failure = required_field(outcome, 'failure', 'database_step.outcome')
+            match failure:
+                case 'SERVER_REFUSED':
+                    sqlstate = required_field(outcome, 'sqlstate', 'database_step.outcome')
+                    if not isinstance(sqlstate, str):
+                        raise HorsiesDefect('database_step.outcome', f'core fact broken: the SQLSTATE is {sqlstate!r}, not text')
+                    raise DatabaseStatementFailed(f'{sqlstate}: {msg_value}', StatementRefusedByDatabase(sqlstate))
+                case 'NOT_SENT' | 'OUTCOME_UNKNOWN':
+                    raise DatabaseStatementFailed(msg_value, StatementConnectionLost())
+                case other:
+                    raise HorsiesDefect('database_step.outcome', f'core fact broken: the step failure {other!r} is unknown')
         case 'REFUSED':
             refusal_value = required_field(outcome, 'refusal', 'database_step.outcome')
             msg_value = required_field(outcome, 'message', 'database_step.outcome')
@@ -648,7 +707,7 @@ def _unwrap_step_outcome(outcome: dict[str, object]) -> list[tuple[object, ...]]
                 raise HorsiesDefect('database_step.outcome', f'core fact broken: the refusal code is {refusal_value!r}, not text')
             if not isinstance(msg_value, str):
                 raise HorsiesDefect('database_step.outcome', f'core fact broken: the refusal message is {msg_value!r}, not text')
-            raise StepDbError(f'{refusal_value}: {msg_value}', refusal_value)
+            raise _refused_statement(msg_value, StatementRefusalCode(refusal_value))
         case other:
             raise HorsiesDefect(
                 'database_step.outcome', f'core fact broken: the step outcome kind {other!r} is neither ROWS, FAILED nor REFUSED'
@@ -702,8 +761,13 @@ class StepWork:
         return await asyncio.shield(work)
 
 
+@final
 class AsyncStepConnection:
-    """Async `AsyncDbConnection` adapter backed by the `StepWork` of a `DatabaseStepTask` body."""
+    """The connection of an `async def` body of a database step: its statements run in the transaction of the step, which
+    commits or rolls back with the step. A statement that controls the transaction (`COMMIT`, `ROLLBACK`, `SAVEPOINT`) is
+    refused. A parameter is `None`, a `bool`, an `int`, a `float`, a `str`, a `bytes`, a `UUID`, a `datetime` with a time
+    zone, or a `dict` or `list` (as `jsonb`). An answered value has one of these types: cast a column of another type in
+    the statement (`ids::text`). One statement answers at most 10,000 rows."""
 
     __slots__ = ('_work',)
     _work: StepWork
@@ -711,13 +775,15 @@ class AsyncStepConnection:
     def __init__(self, work: StepWork) -> None:
         self._work = work
 
-    async def execute(self, query: str, params: Sequence[object], /) -> list[tuple[object, ...]]:
+    async def execute(self, query: str, params: Sequence[object], /) -> StatementAnswer:
+        """Runs one statement and answers its rows and the row count of its command."""
         encoded = [_encode_step_param(p) for p in params]
         return _unwrap_step_outcome(await self._work.execute_statement(query, encoded))
 
 
-class BlockingStepConnection:
-    """Blocking `DbConnection` adapter backed by `CoreStepTx` for blocking `DatabaseStepTask` bodies."""
+@final
+class StepConnection:
+    """The connection of a `def` body of a database step, as `AsyncStepConnection` for an `async def` body."""
 
     __slots__ = ('_tx',)
     _tx: _core.CoreStepTx
@@ -725,7 +791,8 @@ class BlockingStepConnection:
     def __init__(self, tx: _core.CoreStepTx) -> None:
         self._tx = tx
 
-    def execute(self, query: str, params: Sequence[object], /) -> list[tuple[object, ...]]:
+    def execute(self, query: str, params: Sequence[object], /) -> StatementAnswer:
+        """Runs one statement and answers its rows and the row count of its command."""
         encoded = [_encode_step_param(p) for p in params]
         outcome = self._tx.execute_statement_blocking(query, encoded)
         return _unwrap_step_outcome(outcome)
