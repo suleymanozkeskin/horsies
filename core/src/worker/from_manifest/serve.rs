@@ -32,7 +32,7 @@
 //!   run needs. A
 //!   lost doorbell costs at most the linger time.
 //! - The recovery turn, at the shortest of the check interval, the claim lease
-//!   and the beat interval ([`super::boot::recovery_turn_interval`]): the reaper pass of the
+//!   and the beat interval ([`crate::worker::liveness::recovery_turn_interval`]): the reaper pass of the
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
 //!   change-waiter passes and the relay of the held commands of the horsies
 //!   database. A failed turn is logged; the next turn runs.
