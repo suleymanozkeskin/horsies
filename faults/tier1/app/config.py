@@ -102,9 +102,9 @@ RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
 WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
-# Runner-beat retry, fail-closed divisor, and migration-locking bounds mirroring core/src
+# Runner-beat retry and fail-closed divisor bounds mirroring core/src
 # (core/src/core/config/recovery.rs, core/src/worker/runner_beats.rs,
-# core/src/worker/executor/protocol/exit_codes.rs, core/src/broker/migrations.rs).
+# core/src/worker/executor/protocol/exit_codes.rs).
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FAIL_CLOSED_WINDOW_DIVISOR: Final = 2
 RUNNER_BEAT_LANDING_ALLOWANCE_MS: Final = 2_000
@@ -115,34 +115,6 @@ FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 RUN_LEASE_WATCH_TICK_MS: Final = 100
 RUN_LEASE_END_LOG_BOUND_MS: Final = 100
-MIGRATION_INSTALL_MAX_ATTEMPTS: Final = 5
-MIGRATION_LOCK_WAIT_FLOOR_MS: Final = 1
-MIGRATION_ONLINE_LOCK_VERSION: Final = 1014
-# Mirror core/src/broker/migrations.rs::run_again_backoff:
-#   50 ms + rand(0..=200 ms) * 2^(attempt - 1) for attempt = 1..(INSTALL_MAX_ATTEMPTS - 1).
-MIGRATION_RETRY_BASE_BACKOFF_MS: Final = 50
-MIGRATION_RETRY_JITTER_MAX_MS: Final = 200
-_MIGRATION_BACKOFF_PAUSES: Final = MIGRATION_INSTALL_MAX_ATTEMPTS - 1
-_MIGRATION_BACKOFF_SCALE_SUM: Final = sum(1 << (attempt - 1) for attempt in range(1, MIGRATION_INSTALL_MAX_ATTEMPTS))
-MIGRATION_EXHAUSTED_MIN_BACKOFF_S: Final = (
-    _MIGRATION_BACKOFF_PAUSES * MIGRATION_RETRY_BASE_BACKOFF_MS
-) / 1_000.0
-MIGRATION_EXHAUSTED_MAX_BACKOFF_S: Final = (
-    _MIGRATION_BACKOFF_PAUSES * MIGRATION_RETRY_BASE_BACKOFF_MS
-    + _MIGRATION_BACKOFF_SCALE_SUM * MIGRATION_RETRY_JITTER_MAX_MS
-) / 1_000.0
-# Lost-claim read bounds mirroring core/src/broker/run_claim_states.rs.
-# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
-RUN_CLAIM_STATES_CHECKOUT_WAIT_MS: Final = 2_000
-RUN_CLAIM_STATES_STATEMENT_BOUND_MS: Final = 5_000
-# L18 two-worker peer-threshold settings (peer has shorter running_stale_threshold_ms than owner).
-L18_OWNER_RUNNING_STALE_FAST_MS: Final = 120_000
-L18_OWNER_RUNNING_STALE_DEFAULT_MS: Final = 300_000
-L18_PEER_RUNNING_STALE_FAST_MS: Final = 40_000
-L18_PEER_RUNNING_STALE_DEFAULT_MS: Final = 120_000
-L18_PEER_OUTAGE_TOLERANCE_FAST_MS: Final = 3_000
-L18_PEER_OUTAGE_TOLERANCE_DEFAULT_MS: Final = 15_000
-L18_CANCEL_GRACE_MS: Final = 2_000
 # Finalize batcher and worker pool sizing bounds mirroring core/src/worker/finalize_batch.rs,
 # core/src/worker/reconnect_flush.rs, core/src/core/config/child_sizing.rs, core/src/db/pool.rs
 # and core/src/worker/runner_beats.rs (the runner heartbeat pool on the main URL).
@@ -676,7 +648,6 @@ def _worker_profile(
     shared_async_seats: int,
     shared_thread_count: int,
     shared_thread_seats: int,
-    running_stale_ms: int,
 ) -> horsies.Worker:
     """Build one redesigned worker profile for ``name`` from the timing values."""
     claim_lease_ms = timing.claim_lease_ms if timing.claim_lease_ms is not None else 60_000
@@ -698,7 +669,7 @@ def _worker_profile(
         ),
         claim_lease=timedelta(milliseconds=claim_lease_ms),
         beat_interval=timedelta(milliseconds=timing.runner_heartbeat_interval_ms),
-        self_stop_after=timedelta(milliseconds=running_stale_ms // FAIL_CLOSED_WINDOW_DIVISOR),
+        self_stop_after=timedelta(milliseconds=timing.running_stale_threshold_ms // FAIL_CLOSED_WINDOW_DIVISOR),
         liveness_margin=timedelta(milliseconds=timing.crashed_worker_recovery_grace_ms),
         shutdown_wait_limit=timedelta(seconds=timing.drain_timeout_s),
     )
@@ -706,13 +677,8 @@ def _worker_profile(
 
 def fault_worker_profiles(
     timing: ProfileTiming,
-    *,
-    running_stale_ms: int | None = None,
 ) -> dict[str, horsies.Worker]:
     """Worker profiles used by the ``worker`` and ``reaper`` containers."""
-    effective_running_stale_ms = (
-        timing.running_stale_threshold_ms if running_stale_ms is None else running_stale_ms
-    )
     return {
         'fault-worker': _worker_profile(
             'fault-worker',
@@ -722,7 +688,6 @@ def fault_worker_profiles(
             shared_async_seats=WORKER_SHARED_ASYNC_SEATS,
             shared_thread_count=WORKER_SHARED_THREAD_COUNT,
             shared_thread_seats=WORKER_SHARED_THREAD_SEATS,
-            running_stale_ms=effective_running_stale_ms,
         ),
         'fault-reaper': _worker_profile(
             'fault-reaper',
@@ -732,7 +697,6 @@ def fault_worker_profiles(
             shared_async_seats=REAPER_SHARED_ASYNC_SEATS,
             shared_thread_count=REAPER_SHARED_THREAD_COUNT,
             shared_thread_seats=REAPER_SHARED_THREAD_SEATS,
-            running_stale_ms=effective_running_stale_ms,
         ),
     }
 
@@ -740,53 +704,6 @@ def fault_worker_profiles(
 def resolve_web_pool_timeout_s(timing: ProfileTiming) -> int:
     """Resolve the monitoring web pool timeout under ``timing``. Pure."""
     return WEB_POOL_TIMEOUT_DEFAULT_S if timing.name == 'default-bounds' else WEB_POOL_TIMEOUT_FAST_S
-
-
-@dataclass(frozen=True, slots=True)
-class L18RoleConfig:
-    """Resolved owner/peer recovery and outage settings for L18."""
-
-    role: Literal['owner', 'peer']
-    running_stale_threshold_ms: int
-    outage_tolerance_ms: int
-
-    @property
-    def running_stale_s(self) -> float:
-        return self.running_stale_threshold_ms / 1_000.0
-
-    @property
-    def fail_closed_window_s(self) -> float:
-        return (self.running_stale_threshold_ms / 2.0) / 1_000.0
-
-
-def resolve_l18_role_config(timing: ProfileTiming, role: str) -> L18RoleConfig:
-    """Resolve ``L18RoleConfig`` for ``role`` (``'owner'`` or ``'peer'``) under ``timing``. Pure."""
-    normalized = role.strip().lower()
-    if normalized == 'owner':
-        return L18RoleConfig(
-            role='owner',
-            running_stale_threshold_ms=(
-                L18_OWNER_RUNNING_STALE_DEFAULT_MS
-                if timing.name == 'default-bounds'
-                else L18_OWNER_RUNNING_STALE_FAST_MS
-            ),
-            outage_tolerance_ms=timing.outage_tolerance_ms,
-        )
-    if normalized == 'peer':
-        return L18RoleConfig(
-            role='peer',
-            running_stale_threshold_ms=(
-                L18_PEER_RUNNING_STALE_DEFAULT_MS
-                if timing.name == 'default-bounds'
-                else L18_PEER_RUNNING_STALE_FAST_MS
-            ),
-            outage_tolerance_ms=(
-                L18_PEER_OUTAGE_TOLERANCE_DEFAULT_MS
-                if timing.name == 'default-bounds'
-                else L18_PEER_OUTAGE_TOLERANCE_FAST_MS
-            ),
-        )
-    raise ValueError(f'Unknown FAULT_L18_ROLE={role!r}; expected "owner" or "peer"')
 
 
 def _metrics_port() -> int | None:
@@ -805,7 +722,6 @@ def build_app_config(
     max_overflow: int = 5,
     pool_timeout_seconds: int | None = None,
     outage_tolerance: object | None = None,
-    l18_role: str | None = None,
     app_databases: dict[str, object] | None = None,
     retain_rerun_input_default: bool = False,
 ) -> Tier1AppConfig:
@@ -820,13 +736,6 @@ def build_app_config(
         retain_rerun_input_default,
     )
     timing = load_profile_timing(profile_name)
-    raw_role = (l18_role if l18_role is not None else os.environ.get('FAULT_L18_ROLE', '')).strip()
-    resolved_l18 = resolve_l18_role_config(timing, raw_role) if raw_role else None
-    running_stale_ms = (
-        resolved_l18.running_stale_threshold_ms
-        if resolved_l18 is not None
-        else timing.running_stale_threshold_ms
-    )
     resolved_db_url = with_connect_timeout(
         db_url or os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL),
         timing.connect_timeout_s,
@@ -842,7 +751,7 @@ def build_app_config(
         pool_size=pool_size,
         pooler_session_url=resolved_session_url or None,
     )
-    profiles = fault_worker_profiles(timing, running_stale_ms=running_stale_ms)
+    profiles = fault_worker_profiles(timing)
     metrics = _metrics_port()
     telemetry = horsies.Telemetry(
         logs=horsies.LogFormat.TEXT,

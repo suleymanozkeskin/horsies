@@ -4,9 +4,10 @@
 # Discovery is derived from the filesystem: a hand-enumerated file list
 # silently stops covering whatever is added next, and the workflow stays
 # green when it happens. Each file gets its own process because e2e files
-# cannot share one — worker fleets and module state leak across files.
-# Worker cleanup runs after every file, passing or failing, so a failed
-# file cannot leak live workers into the next one.
+# cannot share one — module state leaks across files.
+# The script stops no worker: the fixture that starts a worker also stops it,
+# and fails the test when a child process of the worker is left. Each test has
+# a database of its own, so a worker of a killed pytest serves no later test.
 #
 # Usage: scripts/run_e2e_suite.sh [pytest args...]
 #   Every argument is passed through to each per-file pytest invocation
@@ -18,11 +19,6 @@
 set -u
 
 E2E_DIR="clients/python/tests/e2e"
-
-cleanup_workers() {
-    pkill -TERM -f "horsies worker" 2>/dev/null || true
-    sleep 5
-}
 
 shopt -s nullglob
 discovered=("${E2E_DIR}"/test_*.py)
@@ -39,7 +35,6 @@ for file in "${discovered[@]}"; do
     echo "::group::${file}"
     uv run --project clients/python pytest "${file}" "$@"
     status=$?
-    cleanup_workers
     echo "::endgroup::"
     if [[ "${status}" -ne 0 ]]; then
         failed+=("${file}")

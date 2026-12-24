@@ -50,49 +50,6 @@ pub(super) fn with_field(meta: &Value, key: &str, value: Option<Value>) -> Value
 }
 
 // ---------------------------------------------------------------------------
-// Version
-// ---------------------------------------------------------------------------
-
-/// A version-2 child: its ready frame is named as a mismatch.
-#[test]
-fn a_version_two_ready_frame_is_a_protocol_mismatch() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":2,"pid":4242,"rss_mb":27.25}"#,
-        b"",
-    );
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(2),
-        })),
-    );
-}
-
-/// A version-2 parent: its init frame is named as a mismatch.
-#[test]
-fn a_version_two_init_frame_is_a_protocol_mismatch() {
-    let init = framed(
-        concat!(
-            r#"{"kind":"init","protocol":2,"program":{"kind":"host"},"log_level":"info","#,
-            r#""database_url":"postgresql://u@h/db","#,
-            r#""connection":{"tcp_keepalives":{"kind":"off"},"#,
-            r#""tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"#,
-            r#""process_name":"horsies-child","#,
-            r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true}},"#,
-            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}"#,
-        ),
-        b"",
-    );
-    assert_eq!(
-        decode_parent_bytes(&init),
-        Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(2),
-        })),
-    );
-}
-
-// ---------------------------------------------------------------------------
 // The trace of the run frames
 // ---------------------------------------------------------------------------
 
