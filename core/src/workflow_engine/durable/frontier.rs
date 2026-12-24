@@ -35,8 +35,8 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
-    query_leaf_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, execute_leaf_in, execute_unnamed_in, first_row, one_row,
+    query_in, query_leaf_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -1821,7 +1821,7 @@ impl DurableContext {
                  )",
                 self.leaves.steps_leaf
             );
-            execute_unnamed_in(
+            execute_leaf_in(
                 &mut tx,
                 self.log,
                 "durable_insert_queued_task_step",
@@ -1857,7 +1857,7 @@ impl DurableContext {
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
-            execute_unnamed_in(
+            execute_leaf_in(
                 &mut tx,
                 self.log,
                 "durable_task_bump_open_steps",
@@ -7618,7 +7618,7 @@ async fn load_active_segment_steps_in(
            AND step_seq > $3 \
          ORDER BY step_seq ASC"
     );
-    let rows = match query_unnamed_in(
+    let rows = match query_leaf_in(
         tx,
         log,
         LOAD_ACTIVE_SEGMENT_STEPS,

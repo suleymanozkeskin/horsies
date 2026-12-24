@@ -38,7 +38,9 @@ use super::{
     RetentionClassMeta, LOAD_RETENTION_CLASSES,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, query_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, query_leaf_on, query_unnamed_on, RowDecodeError, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
@@ -305,7 +307,7 @@ async fn probe_leaf(
         wake_ups_leaf = leaf.wake_ups,
     );
     let ids: Vec<Uuid> = runs.to_vec();
-    let result = query_unnamed_on(
+    let result = query_leaf_on(
         conn,
         log,
         PROBE_STATEMENT,
