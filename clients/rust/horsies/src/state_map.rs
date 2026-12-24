@@ -409,7 +409,7 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
             }
             declared_end(code, data.as_ref())
         }
-        PublicWorkflowRunEnd::BuiltInFailure {
+        PublicWorkflowRunEnd::SystemFailure {
             code,
             message,
             ended_at,
@@ -467,7 +467,7 @@ pub(crate) fn step_end_read(
             }
             declared_end(code, data.as_ref())
         }
-        PublicStepOutcome::BuiltInFailure { code, message } => {
+        PublicStepOutcome::SystemFailure { code, message } => {
             EndRead::Other(EndWire::BuiltInFailure {
                 cause: failure_cause_of(code),
                 detail: message.clone(),
@@ -858,7 +858,7 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
                 PublicStepOutcome::Succeeded { .. }
                 | PublicStepOutcome::Failed { .. }
                 | PublicStepOutcome::SignalConsumed { .. }
-                | PublicStepOutcome::BuiltInFailure { .. }
+                | PublicStepOutcome::SystemFailure { .. }
                 | PublicStepOutcome::Cancelled { .. }
                 | PublicStepOutcome::DeadlinePassed { .. }
                 | PublicStepOutcome::EndJoinNotMet { .. }

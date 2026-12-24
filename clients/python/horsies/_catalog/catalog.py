@@ -770,7 +770,7 @@ class RefusalCode(Enum):
     APPLY_REFUSED = 'APPLY_REFUSED'
     """The code of a domain or recovery class of refusal."""
 
-    STEP_LIMIT_REACHED = 'STEP_LIMIT_REACHED'
+    ITEM_LIMIT_REACHED = 'ITEM_LIMIT_REACHED'
     """The code of a domain or recovery class of refusal."""
 
     RERUN_SOURCE_IS_CHILD = 'RERUN_SOURCE_IS_CHILD'
@@ -2111,7 +2111,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'point',
     'by',
     'stand_in',
-    'max_steps',
+    'max_items',
     'wake_up_crash_limit',
     'error_code',
 )
