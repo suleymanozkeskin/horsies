@@ -2,6 +2,7 @@
 // has no `scheduler`.
 
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { test } from "bun:test";
 import { Client } from "pg";
 
@@ -49,6 +50,13 @@ async function storedSchedules(url: string): Promise<readonly (readonly unknown[
   }
 }
 
+async function waitStored(url: string, expected: readonly (readonly unknown[])[]): Promise<void> {
+  await harness.waitUntil(async () => (isDeepStrictEqual(await storedSchedules(url), expected) ? true : undefined), {
+    bound: harness.STEP_BOUND,
+    what: `the stored schedules ${JSON.stringify(expected)}`,
+  });
+}
+
 function start(workers: harness.Workers, build: ScheduleSetBuild): harness.WorkerProcess {
   return workers.start(`schedule_sets_${build}:shared_async`, { name: build });
 }
@@ -83,6 +91,15 @@ test("sch_03_a_service_changes_only_the_schedules_of_its_own_set", async () => {
       await startLive(workers, app, "reports");
       assert.deepEqual(await storedSchedules(url), [BILLING_ROW, REPORTS_ROW]);
       await helpersG.waitFires(app, WEEKLY, 1);
+
+      // An old build of the first service starts late, writes its own list and stops. The list of the live worker of
+      // the set comes back with no restart, although the worker of the other service is newer.
+      const oldBilling = await startLive(workers, app, "billing_empty");
+
+      assert.deepEqual(await storedSchedules(url), [REPORTS_ROW]);
+      await stopClean(oldBilling);
+      await waitStored(url, [BILLING_ROW, REPORTS_ROW]);
+      await waitNextFire(app, INVOICES);
 
       // The schedule of the first service still fires when only the worker of the second one runs.
       await stopClean(billing);

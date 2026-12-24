@@ -11,7 +11,8 @@ import pytest
 
 import horsies
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import exit_code_of_start, open_app, serving_worker_id
+from tests.e2e.scenarios.harness import exit_code_of_start, open_app, serving_worker_id, wait_until
+from tests.e2e.scenarios.helpers_a import STEP_BOUND
 from tests.e2e.scenarios.helpers_g import fires_of, history_of, pass_database_time, wait_fires
 from tests.e2e.scenarios.programs.schedule_sets import BILLING_SET, EVERY, INVOICES, REPORTS_SET, WEEKLY, no_set
 
@@ -34,6 +35,13 @@ def _stored_schedules(url: str) -> list[tuple[str, str]]:
     return [(str(schedule_set), str(name)) for schedule_set, name in rows]
 
 
+async def _wait_stored(url: str, expected: list[tuple[str, str]]) -> None:
+    async def read() -> bool | None:
+        return True if _stored_schedules(url) == expected else None
+
+    await wait_until(read, bound=STEP_BOUND, what=f'the stored schedules {expected}')
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_sch_03_a_service_changes_only_the_schedules_of_its_own_set(scenario: Scenario) -> None:
@@ -47,6 +55,15 @@ async def test_sch_03_a_service_changes_only_the_schedules_of_its_own_set(scenar
         await serving_worker_id(app, reports.pid)
         assert _stored_schedules(url) == [BILLING_ROW, REPORTS_ROW]
         await wait_fires(app, WEEKLY, 1)
+
+        # An old build of the first service starts late, writes its own list and stops. The list of the live worker of
+        # the set comes back with no restart, although the worker of the other service is newer.
+        old_billing = workers.start(f'{PROGRAM}:app_billing_empty', name='old-billing')
+        await serving_worker_id(app, old_billing.pid)
+        assert _stored_schedules(url) == [REPORTS_ROW]
+        assert old_billing.terminate() == 0, old_billing.log_tail()
+        await _wait_stored(url, [BILLING_ROW, REPORTS_ROW])
+        await wait_fires(app, INVOICES, len(await fires_of(app, INVOICES)) + 1)
 
         # The schedule of the first service still fires when only the worker of the second one runs.
         assert billing.terminate() == 0, billing.log_tail()

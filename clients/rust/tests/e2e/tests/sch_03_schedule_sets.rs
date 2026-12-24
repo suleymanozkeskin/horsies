@@ -3,9 +3,11 @@
 
 use horsies::{Client, FireRefusalCode, Reason, ReasonCode};
 use horsies_e2e::harness::{
-    Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, producer, worker_start,
+    Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, producer, wait_until,
+    worker_start,
 };
 use horsies_e2e::ledger;
+use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::schedule_sets::{
     self as program, BILLING_SET, EVERY, INVOICES, REPORTS_SET, SetBuild, WEEKLY,
 };
@@ -21,8 +23,8 @@ const ALLOWED_REFUSALS: [FireRefusalCode; 1] = [FireRefusalCode::IdRangeClosed];
 const BILLING_ROW: (&str, &str) = (BILLING_SET, INVOICES);
 const REPORTS_ROW: (&str, &str) = (REPORTS_SET, WEEKLY);
 
-/// The stored code schedules are exactly `expected`, each with its set.
-async fn assert_stored(url: &str, expected: &[(&str, &str)]) {
+/// The set and the name of each stored code schedule.
+async fn stored_schedules(url: &str) -> Vec<(String, String)> {
     let client = ledger::connect(url)
         .await
         .expect("connect for the schedules");
@@ -34,12 +36,30 @@ async fn assert_stored(url: &str, expected: &[(&str, &str)]) {
         )
         .await
         .expect("read the stored schedules");
-    let stored: Vec<(String, String)> = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
-    let stored: Vec<(&str, &str)> = stored
+    rows.iter().map(|row| (row.get(0), row.get(1))).collect()
+}
+
+fn owned(schedules: &[(&str, &str)]) -> Vec<(String, String)> {
+    schedules
         .iter()
-        .map(|(set, name)| (set.as_str(), name.as_str()))
-        .collect();
-    assert_eq!(stored, expected);
+        .map(|(set, name)| ((*set).to_owned(), (*name).to_owned()))
+        .collect()
+}
+
+/// The stored code schedules are exactly `expected`, each with its set.
+async fn assert_stored(url: &str, expected: &[(&str, &str)]) {
+    assert_eq!(stored_schedules(url).await, owned(expected));
+}
+
+/// Waits until the stored code schedules are exactly `expected`.
+async fn wait_stored(url: &str, expected: &[(&str, &str)]) {
+    let wanted = owned(expected);
+    wait_until(
+        async || (stored_schedules(url).await == wanted).then_some(()),
+        STEP_BOUND,
+        &format!("the stored schedules {expected:?}"),
+    )
+    .await;
 }
 
 fn start(scenario: &mut Scenario, build: SetBuild) -> WorkerRef {
@@ -87,6 +107,14 @@ async fn sch_03_a_service_changes_only_the_schedules_of_its_own_set() {
     let _reports = start_live(&mut scenario, &app, SetBuild::Reports).await;
     assert_stored(&url, &[BILLING_ROW, REPORTS_ROW]).await;
     let _fires = wait_fires(&app, WEEKLY, 1, &ALLOWED_REFUSALS).await;
+
+    // An old build of the first service starts late, writes its own list and stops. The list of the live worker of the
+    // set comes back with no restart, although the worker of the other service is newer.
+    let old_billing = start_live(&mut scenario, &app, SetBuild::BillingEmpty).await;
+    assert_stored(&url, &[REPORTS_ROW]).await;
+    stop_clean(&mut scenario, old_billing);
+    wait_stored(&url, &[BILLING_ROW, REPORTS_ROW]).await;
+    wait_next_fire(&app, INVOICES).await;
 
     // The schedule of the first service still fires when only the worker of the second one runs.
     stop_clean(&mut scenario, billing);
