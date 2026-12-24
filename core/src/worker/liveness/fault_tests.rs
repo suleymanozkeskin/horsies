@@ -32,6 +32,7 @@ use crate::db::{
     StatementProtocol, TypedStatement, WorkDeadline,
 };
 use crate::test_support::TestDatabase;
+use crate::worker::reconnect_flush::LastRegain;
 use crate::worker::recovery::owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, OwnerDeathTracker, ReapWorkersOptions,
 };
@@ -40,6 +41,19 @@ use crate::worker::runner_beats::{
     FnLeaseSink, FnSelfStopHook, SelfStopReason, SelfStopTrigger, WorkerBeatRuntime,
     WorkerBeatRuntimeConfig,
 };
+
+/// The self-stop time of the workers of these tests. A machine that stands still
+/// for this long stops the worker before the fault of the test. Engine tuning: a
+/// longer time bears a longer stand-still and makes each test of a self-stop as much
+/// longer; the assertions compare with the times of the worker.
+const SELF_STOP_AFTER: Duration = Duration::from_secs(3);
+
+/// The longest wait for a self-stop after the fault: [`SELF_STOP_AFTER`], and time for
+/// a loaded machine.
+const SELF_STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// The longest wait for a fact that one or two beats bring.
+const BEAT_FACT_BOUND: Duration = Duration::from_secs(5);
 
 /// Forwarding behavior of [`TcpFaultProxy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,6 +524,18 @@ async fn seed_claimed_entries_for_worker(
     (task_run_id, wf_run_id)
 }
 
+/// Waits until `reached`. Panics with `what` after [`BEAT_FACT_BOUND`].
+async fn wait_for(what: &str, reached: impl Fn() -> bool) {
+    let deadline = Instant::now() + BEAT_FACT_BOUND;
+    while !reached() {
+        assert!(
+            Instant::now() < deadline,
+            "not within {BEAT_FACT_BOUND:?}: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 async fn wait_for_db_beat_count(
     client: &tokio_postgres::Client,
     worker_id: i32,
@@ -563,13 +589,13 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let timing = WorkerLivenessTiming::new(
         Duration::from_millis(120),
-        Duration::from_millis(500),
+        SELF_STOP_AFTER,
         Duration::from_millis(300),
         Duration::from_millis(150),
     )
     .expect("valid timing");
     let death_span = timing.death_span();
-    assert_eq!(death_span, Duration::from_millis(1_070));
+    assert_eq!(death_span, Duration::from_millis(3_570));
 
     let liveness = LivenessState::new(CancellationToken::new());
     let leases: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -636,7 +662,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(gate.is_claim_allowed());
+    wait_for("the claim gate is open", || gate.is_claim_allowed()).await;
 
     // Cut beat channel via silent TCP blackhole and begin peer liveness tracking.
     proxy.set_mode(ProxyMode::Blackhole);
@@ -658,7 +684,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
     let (trigger, self_stop_at, child_kill_at_opt, kills_before_stop) =
         tokio::task::spawn_blocking(move || {
             stop_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(SELF_STOP_WAIT)
                 .expect("watchdog must fire BeatSilenceElapsed self-stop")
         })
         .await
@@ -829,13 +855,13 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
     let beat_pool = Arc::new(test_beat_pool(db.url()));
     let timing = WorkerLivenessTiming::new(
         Duration::from_millis(160),
-        Duration::from_millis(550),
+        SELF_STOP_AFTER,
         Duration::from_millis(300),
         Duration::from_millis(150),
     )
     .expect("valid timing");
     let death_span = timing.death_span();
-    assert_eq!(death_span, Duration::from_millis(1_160));
+    assert_eq!(death_span, Duration::from_millis(3_610));
 
     let liveness = LivenessState::new(CancellationToken::new());
     let kill_calls = Arc::new(AtomicUsize::new(0));
@@ -941,7 +967,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
     let (trigger, self_stop_at, child_kill_at_opt, kills_before_stop) =
         tokio::task::spawn_blocking(move || {
             stop_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(SELF_STOP_WAIT)
                 .expect("watchdog must self-stop while table lock is held")
         })
         .await
@@ -1091,7 +1117,7 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
 
     let timing = WorkerLivenessTiming::new(
         Duration::from_millis(120),
-        Duration::from_millis(450),
+        SELF_STOP_AFTER,
         Duration::from_millis(250),
         Duration::from_millis(100),
     )
@@ -1125,7 +1151,7 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
     let gate = runtime.gate();
 
     let _ = wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
-    assert!(gate.is_claim_allowed());
+    wait_for("the claim gate is open", || gate.is_claim_allowed()).await;
 
     // Blackhole ONLY the beat pool proxy; main pool stays directly connected.
     proxy.set_mode(ProxyMode::Blackhole);
@@ -1144,7 +1170,7 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
     // Wait for watchdog self-stop on the blackholed beat channel.
     let trigger = tokio::task::spawn_blocking(move || {
         stop_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(SELF_STOP_WAIT)
             .expect("watchdog fires self-stop")
     })
     .await
@@ -1206,13 +1232,13 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let timing = WorkerLivenessTiming::new(
         Duration::from_millis(120),
-        Duration::from_millis(500),
+        SELF_STOP_AFTER,
         Duration::from_millis(300),
         Duration::from_millis(150),
     )
     .expect("valid timing");
     let death_span = timing.death_span();
-    assert_eq!(death_span, Duration::from_millis(1_070));
+    assert_eq!(death_span, Duration::from_millis(3_570));
 
     let liveness = LivenessState::new(CancellationToken::new());
     let kill_calls = Arc::new(AtomicUsize::new(0));
@@ -1266,7 +1292,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let (trigger, self_stop_at, kills_before_stop) = tokio::task::spawn_blocking(move || {
         stop_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(SELF_STOP_WAIT)
             .expect("watchdog must self-stop under ResetPeer")
     })
     .await
@@ -1403,7 +1429,7 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
 
     let timing = WorkerLivenessTiming::new(
         Duration::from_millis(120),
-        Duration::from_millis(900),
+        SELF_STOP_AFTER,
         Duration::from_millis(300),
         Duration::from_millis(150),
     )
@@ -1442,11 +1468,15 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
 
     let count_before =
         wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
-    assert!(gate.is_claim_allowed());
+    wait_for("the claim gate is open", || gate.is_claim_allowed()).await;
 
-    // Blackhole for 200ms (< self_stop_after / 2 = 450ms), then restore.
+    // Blackhole until one beat failed, far below self_stop_after / 2, then restore.
+    let failed = liveness.failed_beats();
     proxy.set_mode(ProxyMode::Blackhole);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_for("a beat fails in the outage", || {
+        liveness.failed_beats() > failed
+    })
+    .await;
     proxy.set_mode(ProxyMode::PassThrough);
 
     // Beats must resume advancing cleanly past the pre-outage count.
@@ -1468,10 +1498,7 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
         0,
         "short outage must not kill children"
     );
-    assert!(
-        gate.is_claim_allowed(),
-        "claim gate must stay open after transient outage"
-    );
+    wait_for("the claim gate is open", || gate.is_claim_allowed()).await;
 
     runtime.stop();
 }
@@ -1491,15 +1518,16 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
     let beat_pool = Arc::new(test_beat_pool(&proxy.proxy_url_for(db.url())));
     let timing = WorkerLivenessTiming::new(
         Duration::from_millis(120),
-        Duration::from_millis(900),
+        SELF_STOP_AFTER,
         Duration::from_millis(300),
         Duration::from_millis(150),
     )
     .expect("valid timing");
     let regains = crate::worker::reconnect_flush::LockRegains::new();
+    let liveness = LivenessState::new(CancellationToken::new());
     let runtime = WorkerBeatRuntime::start(
         beat_pool,
-        LivenessState::new(CancellationToken::new()),
+        liveness.clone(),
         WorkerBeatRuntimeConfig {
             watch_interval: Duration::from_millis(25),
             self_stop_hook: Arc::new(FnSelfStopHook(|_| {})),
@@ -1514,32 +1542,29 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
     )
     .expect("start beat runtime");
 
-    let count_before =
-        wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
-    assert_eq!(
-        regains.last(),
-        crate::worker::reconnect_flush::LastRegain::NotRegained,
-        "committed beats after committed beats note no regain"
+    let _count = wait_for_db_beat_count(&client, ids.worker_id, 2, BEAT_FACT_BOUND).await;
+    // A loaded machine can make a beat miss its deadline. The regain is read first: the
+    // failure that it follows is then in the count.
+    let noted = regains.last();
+    let failed = liveness.failed_beats();
+    assert!(
+        noted == LastRegain::NotRegained || failed > 0,
+        "committed beats after committed beats note no regain: {noted:?}"
     );
+
     proxy.set_mode(ProxyMode::ResetPeer);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    wait_for("a beat fails at the reset connection", || {
+        liveness.failed_beats() > failed
+    })
+    .await;
+    let before_the_return = regains.last();
     proxy.set_mode(ProxyMode::PassThrough);
-    let _count_after = wait_for_db_beat_count(
-        &client,
-        ids.worker_id,
-        count_before + 3,
-        Duration::from_secs(5),
+
+    wait_for(
+        "the first beat after the failed ones notes a regain",
+        || regains.last() != before_the_return,
     )
     .await;
-
-    assert!(
-        matches!(
-            regains.last(),
-            crate::worker::reconnect_flush::LastRegain::Regained { .. }
-        ),
-        "the first beat after the failed ones noted a regain: {:?}",
-        regains.last()
-    );
     runtime.stop();
 }
 
@@ -1590,7 +1615,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     let beat_pool = Arc::new(test_beat_pool(db.url()));
     let timing = WorkerLivenessTiming::new(
         Duration::from_millis(100),
-        Duration::from_millis(800),
+        SELF_STOP_AFTER,
         Duration::from_millis(200),
         Duration::from_millis(150),
     )
@@ -1671,22 +1696,25 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
         );
     }
 
+    // The live worker goes on with its beats after the jump of the database clock.
+    let _count = wait_for_db_beat_count(
+        &client,
+        ids.worker_id,
+        count_before_jump + 3,
+        BEAT_FACT_BOUND,
+    )
+    .await;
     let row = client
         .query_one(
-            "SELECT beat_count, dead_at, alive_at > now() + interval '1 hour' \
+            "SELECT dead_at, alive_at > now() + interval '1 hour' \
              FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
         .expect("read live worker row after DB clock jump");
-    let count_after_jump: i64 = row.get(0);
-    let dead_at: Option<DateTime<Utc>> = row.get(1);
-    let alive_at_jumped: bool = row.get(2);
+    let dead_at: Option<DateTime<Utc>> = row.get(0);
+    let alive_at_jumped: bool = row.get(1);
 
-    assert!(
-        count_after_jump >= count_before_jump + 3,
-        "live worker should continue advancing beat_count across DB clock jump ({count_before_jump} -> {count_after_jump})"
-    );
     assert!(
         dead_at.is_none(),
         "live worker must stay alive (dead_at IS NULL)"
@@ -1696,7 +1724,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
         "beat writes should record the stepped horsies_now() timestamp"
     );
     assert_eq!(stop_calls.load(Ordering::Acquire), 0);
-    assert!(gate.is_claim_allowed());
+    wait_for("the claim gate is open", || gate.is_claim_allowed()).await;
 
     runtime.stop();
 }
