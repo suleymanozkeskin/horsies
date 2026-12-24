@@ -112,6 +112,10 @@ before you upgrade a 0.8 deployment.
   place of the exception classes of the core. Migration: match the outcomes.
   The TypeScript lint rule `horsies/no-dropped-result` flags a dropped
   outcome. In Python, set pyright `reportUnusedCallResult = "error"`.
+- **A wait goes on while a workflow run is paused.** `app.wait(run)` gives
+  `StillOpen` with the state `PAUSED` only when `max_wait` has passed. In
+  0.8.2 `handle.get()` on a paused workflow answered at once, with
+  `WORKFLOW_PAUSED`. Migration: read a pause with `app.state(run)`.
 - **New definitions of tasks and workflows.** Python has `@horsies.task`,
   `@horsies.graph` and `@horsies.durable_function`. TypeScript has
   `defineTask`, `defineGraph`, `defineDurableFunction` and `implement`. Rust
@@ -156,11 +160,12 @@ before you upgrade a 0.8 deployment.
   A body in a shared child process that does not stop after its timeout ends
   with `TASK_STUCK`, in place of `TASK_TIMEOUT`. A stored input that cannot
   be read ends with `STORED_INPUT_UNREADABLE`, in place of
-  `WORKER_SERIALIZATION_ERROR`. An old code in a retry policy passes
-  `horsies check` and never starts a retry. Migration: name
-  `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and `PROCESS_LOSS_CODES` in the retry
-  policy of a task that may run again after a crash, and replace the other
-  old codes.
+  `WORKER_SERIALIZATION_ERROR`. `BuiltInCode` holds only the codes that 0.9.0
+  writes, so a type checker reports an old code in a retry policy.
+  Migration: name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and
+  `PROCESS_LOSS_CODES` in the retry policy of a task that may run again after
+  a crash, and replace the other old codes. The migration page has tables of
+  the old codes.
 - **A retry policy counts attempts.** `Retry.fixed` and `Retry.exponential`
   take `max_attempts`, which counts the first attempt too, from 2 to 32,767.
   `max_retries` of 0.8.2 counted the retries. `jitter_pct`, from 0 to 100,
@@ -294,10 +299,13 @@ before you upgrade a 0.8 deployment.
   has the interpreter, the runtime flags, the script and the arguments of the
   worker. `serve()` refuses an entry that cannot run again
   (`WORKER_ENTRY_NOT_RERUNNABLE`): `python -c`, a script from standard input
-  or an interactive interpreter. TypeScript has the same rule. The setting
-  `preload` of a worker profile is removed. Migration: start the worker from
-  a script file, a module or the command `horsies worker`, and put no side
-  effect before `serve()`.
+  or an interactive interpreter. TypeScript has the same rule. Migration:
+  start the worker from a script file, a module or the command
+  `horsies worker`, and put no side effect before `serve()`.
+- **Python: `preload` of a worker profile is `Worker(child_preload=)`.** It
+  takes `ChildPreload.LIBRARY` (the default), `ChildPreload.APP` or
+  `ChildPreload.NO_PRELOAD`. `serve()` refuses an app that the child
+  processes cannot share (`APP_PRELOAD_REFUSED`).
 - **Child process start hook.** `Worker(child_process_start=
   ChildProcessStart(function, max_duration=))` replaces the hooks
   `on_child_start` and `onChildStart` of the app. Migration: pass the hook to

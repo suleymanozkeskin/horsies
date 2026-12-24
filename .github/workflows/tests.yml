@@ -10,6 +10,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      postgres_majors:
+        description: The PostgreSQL majors of the core tests, as a JSON list of strings
+        required: false
+        default: '["16"]'
+        type: string
   # tests-full.yml calls this workflow, so the release runs these jobs and no
   # copy of them. The called run has the event of its caller, so every job runs.
   workflow_call:
