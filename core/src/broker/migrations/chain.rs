@@ -30,6 +30,11 @@
 //! version. The stored-code enums of the core are pinned against the chain
 //! (see the `written_codes` test of this module): a new variant fails the
 //! pin until the pin states the chain's minimum that goes with it.
+//!
+//! A new stored form, for example a new codec header byte, ships with a
+//! migration too. A worker ends a task run whose stored form it does not know,
+//! unless the database holds a version above its own
+//! (`horsies_count_failed_begin`).
 
 #![deny(
     clippy::too_many_lines,

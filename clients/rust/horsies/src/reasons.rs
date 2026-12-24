@@ -160,6 +160,8 @@ pub enum DeployCode {
     RunLimitDefinitionConflict,
     /// A task is registered with another run limit or another scope than the database stores for its name.
     TaskRunLimitConflict,
+    /// A run limit of these definitions waits for itself together with the workflow versions that another live worker serves. `detail` names the cycle.
+    RunLimitWaitCycleWithAnotherBuild,
     /// A workflow is registered in the other form (graph or durable function) than the database stores for its name.
     WorkflowFormConflict,
     /// A workflow version differs from the definition that the database stores under its number. `detail` names the

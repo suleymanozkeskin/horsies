@@ -29,6 +29,8 @@ BOOT_STEPS: Final = (
     'app_outbox_relays', 'notices', 'children', 'serving',
 )
 """The steps of a worker boot, in their order. The worker logs one line for each step."""
+STOP_GRACE_LINE_START: Final = 'worker boot: a graceful stop takes at most '
+"""The boot line that is no step: it names the stop grace that the process supervisor has to give."""
 
 
 def json_lines_of(worker: WorkerProcess) -> list[JsonObject]:
@@ -99,7 +101,9 @@ async def test_obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api
         assert drain_lines[0]['worker_id'] == worker_text, drain_lines[0]
 
         boot_lines = [line for line in lines if str(line.get('message', '')).startswith(BOOT_LINE_START)]
-        assert [line['message'] for line in boot_lines] == [f'{BOOT_LINE_START}{step}' for step in BOOT_STEPS], boot_lines
+        step_lines = [line for line in boot_lines if not str(line['message']).startswith(STOP_GRACE_LINE_START)]
+        assert len(boot_lines) - len(step_lines) == 1, boot_lines
+        assert [line['message'] for line in step_lines] == [f'{BOOT_LINE_START}{step}' for step in BOOT_STEPS], boot_lines
         assert all(line['logger'] == WORKER_LOGGER for line in boot_lines), boot_lines
 
         assert worker.leaked_children() == [], f'w1 left child processes: {worker.leaked_children()}'

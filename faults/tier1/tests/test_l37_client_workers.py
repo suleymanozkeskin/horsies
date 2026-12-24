@@ -120,6 +120,9 @@ from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
     BURST_POLL_S as L3_BURST_POLL_S,
 )
 from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
+    BURST_WINDOW_S as L3_BURST_WINDOW_S,
+)
+from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
     IDLE_POOL_SETTLE_S as L3_IDLE_POOL_SETTLE_S,
 )
 from faults.tier1.tests.test_l03_claim_reply_reset_peer import (

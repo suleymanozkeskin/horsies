@@ -33,6 +33,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
             RawTaskResult::Err(TaskError::from_built_in_code(code, message))
         }
         BuiltInCode::UnhandledException
+        | BuiltInCode::TaskRunRecordUnreadable
         | BuiltInCode::ResultTooLarge
         | BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
@@ -91,11 +92,16 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::RunSuccessCaseNotMet
         | BuiltInCode::RunOutputSkipped
         | BuiltInCode::ValueTooLargeToRecord
-        | BuiltInCode::ValueTooLargeToPublish => RawTaskResult::Err(TaskError::built_in(
-            OperationalCode::UnhandledException,
-            format!("a body cannot end with the built-in code {}", code.as_str()),
-        )),
+        | BuiltInCode::ValueTooLargeToPublish => end_of_a_refused_code(code),
     }
+}
+
+/// The end of a body that claims `code`, an end that only the core gives. Pure.
+fn end_of_a_refused_code(code: BuiltInCode) -> RawTaskResult {
+    RawTaskResult::Err(TaskError::built_in(
+        OperationalCode::UnhandledException,
+        format!("a body cannot end with the built-in code {}", code.as_str()),
+    ))
 }
 
 #[cfg(test)]

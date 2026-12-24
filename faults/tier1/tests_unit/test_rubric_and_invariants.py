@@ -4158,7 +4158,7 @@ def test_parse_fleet_metrics_healthy_and_failed() -> None:
         'horsies_schema_version 1016',
     ]
     healthy = parse_fleet_metrics('\n'.join(healthy_lines))
-    assert healthy.healthy_queries_count == 7
+    assert healthy.healthy_queries_count == len(FLEET_QUERY_NAMES)
     assert healthy.failed_queries_count == 0
     assert healthy.total_errors == 0
     assert healthy.schema_version_present is True
@@ -4169,9 +4169,9 @@ def test_parse_fleet_metrics_healthy_and_failed() -> None:
         *[f'horsies_exporter_collect_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
     ]
     failed = parse_fleet_metrics('\n'.join(failed_lines))
-    assert failed.failed_queries_count == 7
+    assert failed.failed_queries_count == len(FLEET_QUERY_NAMES)
     assert failed.healthy_queries_count == 0
-    assert failed.total_errors == 14
+    assert failed.total_errors == 2 * len(FLEET_QUERY_NAMES)
     assert failed.schema_version_present is False
     assert failed.schema_version_value is None
 
@@ -4214,7 +4214,7 @@ def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity() -> N
     assert fast.pause_request_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
     assert fast.pause_request_upper_bound_s == pytest.approx(15.0)
     assert fast.web_metrics_pause_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
-    assert fast.web_metrics_pause_upper_bound_s == pytest.approx(26.0)
+    assert fast.web_metrics_pause_upper_bound_s == pytest.approx(28.0)
 
     default_b = derive_l15_bounds(DEFAULT_BOUNDS_TIMING)
     assert default_b.pool_timeout_s == WEB_POOL_TIMEOUT_DEFAULT_S == 30
@@ -9105,6 +9105,38 @@ def test_l1_refuse_and_l17_prove_on_every_profile() -> None:
     for entry in _manifest_entries():
         if entry['id'] in ('L1-refuse', 'L17'):
             assert 'profile=default-bounds' not in entry['requires'], entry['id']
+
+
+def test_lost_attempt_end_span_follows_the_core() -> None:
+    """A lost attempt ends one settle span (beat interval + child kill wait) after the death span."""
+    from faults.tier1.app.config import load_profile_timing
+
+    liveness_rs = (
+        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'worker' / 'liveness.rs'
+    ).read_text(encoding='utf-8')
+    assert 'self.beat_interval.saturating_add(self.child_kill_wait)' in liveness_rs
+
+    # The profile sets self_stop_after to 150 s and liveness_margin to 10 s, so its death span is
+    # not the one of the default settings of a worker (185 s).
+    default = load_profile_timing('default-bounds')
+    assert default.death_span_s == 195.0
+    assert default.settle_span_ms == 35_000
+    assert default.lost_attempt_end_span_s == 230.0
+
+
+def test_caller_work_bound_pinned_to_core() -> None:
+    """Pin CALLER_WORK_BOUND_MS against core/src/broker/pools.rs."""
+    from faults.tier1.app.config import CALLER_WORK_BOUND_MS
+
+    pools_rs = (
+        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'broker' / 'pools.rs'
+    ).read_text(encoding='utf-8')
+    bound_match = re.search(
+        r'const CALLER_WORK_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        pools_rs,
+    )
+    assert bound_match is not None, 'CALLER_WORK_BOUND not found in core/src/broker/pools.rs'
+    assert int(bound_match.group(1)) * 1_000 == CALLER_WORK_BOUND_MS
 
 
 def test_finalizing_marker_bound_pinned_to_core() -> None:

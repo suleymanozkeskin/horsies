@@ -328,8 +328,13 @@ impl Watch {
         match &mut state.record {
             Record::Memory(sites) => sites.push(seen),
             Record::Children(file) => {
-                let line = serde_json::to_string(&seen).expect("a site writes as JSON");
-                writeln!(file, "{line}").expect("the child records its site");
+                let mut line = serde_json::to_string(&seen).expect("a site writes as JSON");
+                line.push('\n');
+                // Every child appends to this file. One write keeps a line whole: the
+                // text and its line end in two writes let the line of another child
+                // between them.
+                file.write_all(line.as_bytes())
+                    .expect("the child records its site");
             }
         }
         steps

@@ -1102,7 +1102,7 @@ jobs:
       - name: Run the unit tests of the cross-client harnesses
         id: crossclient-unit
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh crossclient-unit uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/perf/ crossclient/test_*.py -v --tb=short
+        run: group-verify-step.sh crossclient-unit .github/scripts/crossclient-unit.sh
 
       - name: Upload the logs
         if: always()

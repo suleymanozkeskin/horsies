@@ -59,6 +59,7 @@ from faults.tier2.harness.verdicts import (
     L26_FINALIZING_MARKER_END_S,
     L26_HELD_END_REPORT_SLACK_S,
     L26_HELD_TASK_COUNT,
+    L26_PROBE_STATEMENT_BOUND_S,
     L26_TOTAL_HELD_ENDS,
     L26_WF_NODE_COUNT,
     L26FrozenPrimaryObservation,
@@ -143,7 +144,7 @@ def _clean_l26_obs(*, profile: str = 'default-bounds') -> L26FrozenPrimaryObserv
         regain_bound_s=bounds.regain_bound_s,
         stmt_min_elapsed_s=bounds.stmt_min_elapsed_s,
         stmt_max_elapsed_s=bounds.stmt_max_elapsed_s,
-        frozen_stmt_elapsed_s=bounds.probe_pool_timeout_s + 6.1,
+        frozen_stmt_elapsed_s=L26_PROBE_STATEMENT_BOUND_S + 6.1,
         frozen_stmt_timed_out=False,
         frozen_stmt_succeeded=False,
         frozen_stmt_failed_retryable=True,
@@ -194,8 +195,8 @@ def test_l26_constants_derived_from_core_pinned_config() -> None:
 def test_derive_l26_frozen_primary_bounds_both_profiles() -> None:
     fast = derive_l26_frozen_primary_bounds(load_profile_timing('fast'))
     assert fast.probe_pool_timeout_s == 1
-    assert fast.stmt_min_elapsed_s == 0.75
-    assert fast.stmt_max_elapsed_s == 13.0
+    assert fast.stmt_min_elapsed_s == 29.75
+    assert fast.stmt_max_elapsed_s == 42.0
     assert fast.discard_probe_min_elapsed_s == 0.75
     assert fast.discard_probe_max_elapsed_s == 4.5
     assert fast.target_worker_outage_s == 6.0
@@ -208,8 +209,8 @@ def test_derive_l26_frozen_primary_bounds_both_profiles() -> None:
 
     default = derive_l26_frozen_primary_bounds(load_profile_timing('default-bounds'))
     assert default.probe_pool_timeout_s == 5
-    assert default.stmt_min_elapsed_s == 4.75
-    assert default.stmt_max_elapsed_s == 17.0
+    assert default.stmt_min_elapsed_s == 29.75
+    assert default.stmt_max_elapsed_s == 42.0
     assert default.discard_probe_min_elapsed_s == 4.75
     assert default.discard_probe_max_elapsed_s == 8.5
     assert default.target_worker_outage_s == 47.5
@@ -518,7 +519,7 @@ def test_outage_upper_bound_is_tolerance_not_regain_bound() -> None:
         ('probe1_hung_past_safety', {'frozen_stmt_timed_out': True, 'frozen_stmt_elapsed_s': 27.0, 'frozen_stmt_failed_retryable': False, 'frozen_stmt_outcome_kind': None, 'discard_probe_elapsed_s': None}),
         ('probe1_non_retryable', {'frozen_stmt_failed_retryable': False}),
         ('probe1_wrong_outcome_kind', {'frozen_stmt_outcome_kind': L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR}),
-        ('probe1_past_bound', {'frozen_stmt_elapsed_s': 17.5}),
+        ('probe1_past_bound', {'frozen_stmt_elapsed_s': 42.5}),
         ('probe2_hung_past_safety', {'discard_probe_timed_out': True, 'discard_probe_elapsed_s': 27.0, 'discard_probe_failed_retryable': False, 'discard_probe_outcome_kind': None}),
         ('probe2_kept_dead_conn_past_threshold', {'discard_probe_elapsed_s': 10.2}),
         ('probe2_non_retryable', {'discard_probe_failed_retryable': False}),

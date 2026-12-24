@@ -735,6 +735,10 @@ fn registration_request(
     (req, wf_rc, task_rc)
 }
 
+/// The most wake-ups of one drive. Engine tuning of the tests: far above the
+/// wake-ups of the largest test graph, and passed within a minute.
+const MOST_WAKE_UPS_OF_A_DRIVE: usize = 2_000;
+
 impl GraphTestHarness {
     /// Delivers `command` to the run `run` as a wake-up of its parent does. The
     /// delivery takes one fact from the parent: the leaf, which holds a whole tree of
@@ -1294,6 +1298,11 @@ impl GraphTestHarness {
     }
 
     /// Alternates wake-ups and task executions until neither has work ready.
+    ///
+    /// # Panics
+    ///
+    /// When the runs take more than [`MOST_WAKE_UPS_OF_A_DRIVE`] wake-ups: a run is
+    /// due again at once each time.
     pub(crate) fn drive_until_quiescent<'a>(
         &'a self,
         codec: Option<&'a dyn ValueCodec>,
@@ -1313,6 +1322,10 @@ impl GraphTestHarness {
 
             while let Some((run_id, outcome)) = self.pump_one_wake_up(codec).await {
                 report.wake_ups_executed += 1;
+                assert!(
+                    report.wake_ups_executed <= MOST_WAKE_UPS_OF_A_DRIVE,
+                    "run {run_id} never rests; its last wake-up ended {outcome:?}"
+                );
                 report.wake_up_outcomes.push((run_id, outcome));
                 progressed = true;
             }
