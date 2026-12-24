@@ -34,6 +34,10 @@ export type ChangeToken = T.ChangeToken;
 /** Where the next page of a list starts. A cursor of another list refuses `CURSOR_OF_ANOTHER_LIST`. */
 export type PageCursor = T.PageCursor;
 
+/** The link of a trace id in a task detail of the web UI: an `http` or `https` URL with one `{trace_id}`, such as
+ * `https://traces.example.com/trace/{trace_id}`. Another text refuses `TEXT_FORM_MALFORMED`. */
+export type TraceLink = T.TraceLink;
+
 /** A run of one task, with the types of its input, value and declared errors. Made by `task.ref(id)` or given by an
  * outcome. A call by this ref checks the task of the run (`RUN_OF_ANOTHER_DEFINITION`) and decodes its values. */
 export type TaskRunRef<I, O, E> = T.TaskRunRef<I, O, E>;
@@ -124,6 +128,7 @@ import { WorkerId as engine_WorkerId } from "../engine/ids.ts";
 import { FeedPosition as engine_FeedPosition } from "../engine/ids.ts";
 import { ChangeToken as engine_ChangeToken } from "../engine/ids.ts";
 import { PageCursor as engine_PageCursor } from "../engine/ids.ts";
+import { TraceLink as engine_TraceLink } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
 import { DeferredCall as engine_DeferredCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
@@ -176,6 +181,7 @@ export const WorkerId: T.WorkerIdApi = engine_WorkerId;
 export const FeedPosition: T.FeedPositionApi = engine_FeedPosition;
 export const ChangeToken: T.ChangeTokenApi = engine_ChangeToken;
 export const PageCursor: T.PageCursorApi = engine_PageCursor;
+export const TraceLink: T.TraceLinkApi = engine_TraceLink;
 
 /** A ref from the id alone names the form of the run, because the two forms take different calls. No
  * definition check; values are left encoded. A call by it refuses a run of the other form
