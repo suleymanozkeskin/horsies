@@ -278,17 +278,17 @@ pub const RULES: [Rule; 39] = [
     ),
     rule(
         "WAIT_TARGETS_NOT_DECLARED",
-        "A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, without declaring its possible targets in waits_on.",
-        Replace("name every step, child or node target directly at the call site, or declare the possible targets in waits_on"),
+        "A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in waits_on.",
+        Replace("name every step, child or node target directly at the call site, or declare the possible targets and the definition of every observed run in waits_on"),
         NoFloorList,
         Clients::All,
     ),
     rule(
         "ERROR_DATA_MEMBER_RESERVED",
-        "The data of a declared error has a member `kind`. The error is one flat object whose `kind` is its code, so the member would replace the code.",
-        Replace("rename the member: `kind` holds the code of the error"),
+        "The data of a declared error has a member with the name of the fact that holds its code (`kind` in TypeScript, `code` in Python), so the member would replace the code.",
+        Replace("rename the member: its name belongs to the code of the error"),
         NoFloorList,
-        Clients::Only(&[Language::TypeScript]),
+        Clients::Only(&[Language::Python, Language::TypeScript]),
     ),
     rule(
         "WAIT_TARGET_NOT_NAMED",

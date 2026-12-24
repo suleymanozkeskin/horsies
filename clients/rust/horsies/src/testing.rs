@@ -144,6 +144,8 @@ pub enum TestStep {
 
 /// A test runtime. It exists only inside [`TestRuntime::run`], which makes a fresh horsies schema, registers the
 /// definitions, runs the test body, and drops the schema after the body ends (also after an early `?`).
+///
+/// It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker.
 // The scope form; there is no close on drop (a drop cannot wait for I/O).
 pub struct TestRuntime {
     app: Client,
@@ -254,7 +256,7 @@ impl TestRuntime {
         )
         .with_give_up_after(settings.give_up_after);
         let registry = Arc::new(definitions.into_registry());
-        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&cluster));
+        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&registry.cluster));
         let app = Client::over_test_runtime(link, registry, Arc::clone(&specs));
         Ok(TestRuntime {
             app,

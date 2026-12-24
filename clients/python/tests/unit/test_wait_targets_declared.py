@@ -165,3 +165,68 @@ def test_a_body_that_names_each_target_has_no_finding_beside_a_waits_on() -> Non
     checked = horsies.check(horsies.Definitions(tasks=(_target_task, _unrelated_task), workflows=(_named_step,)))
     assert isinstance(checked, horsies.Ok), checked
     assert checked.value.findings == ()
+
+
+# --- A body that observes a run: a read of it, or a wait for its change
+
+
+@horsies.durable_function('wt_py_reads', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(minutes=5))
+async def _reads_a_run(
+    ctx: horsies.AsyncWorkflowContext, run: horsies.DurableRunRef[int, int, Never]
+) -> horsies.WorkflowResult[int]:
+    horsies.ignore(await ctx.state(run))
+    return horsies.Ok(1)
+
+
+@horsies.durable_function('wt_py_waits', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(minutes=5))
+async def _waits_for_an_end(
+    ctx: horsies.AsyncWorkflowContext, run: horsies.DurableRunRef[int, int, Never]
+) -> horsies.WorkflowResult[int]:
+    await ctx.wait_first(horsies.ChangeOf.end(run), until=timedelta(minutes=1))
+    return horsies.Ok(1)
+
+
+@horsies.durable_function(
+    'wt_py_waits_declared', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(minutes=5), waits_on=(_child_target,)
+)
+async def _waits_for_a_declared_end(
+    ctx: horsies.AsyncWorkflowContext, run: horsies.DurableRunRef[int, int, Never]
+) -> horsies.WorkflowResult[int]:
+    await ctx.wait_first(horsies.ChangeOf.end(run), until=timedelta(minutes=1))
+    return horsies.Ok(1)
+
+
+@horsies.durable_function(
+    'wt_py_waits_for_another', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(minutes=5), waits_on=(_child_target,)
+)
+async def _waits_for_a_run_that_is_not_listed(
+    ctx: horsies.AsyncWorkflowContext, run: horsies.TaskRunId
+) -> horsies.WorkflowResult[int]:
+    await ctx.wait_first(horsies.ChangeOf.end(_target_task.ref(run)), until=timedelta(minutes=1))
+    return horsies.Ok(1)
+
+
+def _undeclared(workflow: horsies.AnyWorkflow) -> list[str]:
+    """The details of the problems of `workflow`; each one is `WAIT_TARGETS_NOT_DECLARED`."""
+    match horsies.check(horsies.Definitions(tasks=(_target_task,), workflows=(_child_target, workflow))):
+        case horsies.Ok():
+            return []
+        case horsies.Err(error=invalid):
+            assert {problem.code for problem in invalid.problems} == {horsies.CheckProblemCode.WAIT_TARGETS_NOT_DECLARED}
+            return [problem.detail for problem in invalid.problems]
+
+
+def test_a_body_that_observes_a_run_and_lists_no_definition_is_refused() -> None:
+    [read] = _undeclared(_reads_a_run)
+    [wait] = _undeclared(_waits_for_an_end)
+    assert '(ctx.state)' in read
+    assert '(ChangeOf.end)' in wait
+
+
+def test_a_body_that_observes_a_run_of_a_listed_definition_passes() -> None:
+    assert _undeclared(_waits_for_a_declared_end) == []
+
+
+def test_a_body_that_writes_a_definition_which_it_does_not_list_is_refused() -> None:
+    [detail] = _undeclared(_waits_for_a_run_that_is_not_listed)
+    assert "waits_on does not list 'wt_py_target_task'" in detail

@@ -24,7 +24,8 @@ use sqlx::postgres::PgPoolOptions;
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 
-const DEFAULT_DB_URL: &str = "postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_rust_default";
+const DEFAULT_DB_URL: &str =
+    "postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_rust_default";
 const DEFAULT_SHARED_DIR: &str = "/fault-shared";
 const GATE_POLL_MS: u64 = 20;
 const HEALTHCHECK_WAIT_SLICE_S: u64 = 5;
@@ -2045,7 +2046,7 @@ async fn run_sqlx_tx(client: &Client, request: &TxRequest) -> Result<TxOutcome, 
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: connect_error(format!("{error}")),
-            });
+            })
         }
     };
     let outcome = run_sqlx_tx_on(client, &pool, request).await;
@@ -2063,7 +2064,7 @@ async fn run_sqlx_tx_on(
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: sqlx_phase_error(TxPhase::Begin, &error),
-            });
+            })
         }
     };
     if let OrderInsert::Insert {
@@ -2108,7 +2109,7 @@ async fn run_tokio_pg_tx(client: &Client, request: &TxRequest) -> Result<TxOutco
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: connect_error(format!("{error}")),
-            });
+            })
         }
     };
     let connection_task = tokio::spawn(connection);
@@ -2132,7 +2133,7 @@ async fn run_tokio_pg_tx_on(
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: tokio_pg_phase_error(TxPhase::Begin, &error),
-            });
+            })
         }
     };
     if let OrderInsert::Insert {

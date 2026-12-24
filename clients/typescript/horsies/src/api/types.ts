@@ -1961,6 +1961,59 @@ export interface ScheduleFireRefusedEvent {
   readonly schedule: string;
   readonly fire: FireRefused;
 }
+/** The run of a refused held call: the run that the call would have made, or the run that a signal was sent to.
+ * `RUNS_OF_BATCH`: the call is a batch, and its runs are in the outcome that held it. `CALL_NOT_READABLE`: the stored
+ * signal does not read. */
+export type HeldCallRun =
+  | { readonly kind: "TASK_RUN"; readonly id: TaskRunId }
+  | { readonly kind: "WORKFLOW_RUN"; readonly id: WorkflowRunId }
+  | { readonly kind: "RUNS_OF_BATCH" }
+  | { readonly kind: "CALL_NOT_READABLE" };
+/** The definition that a refused held call names. `WORKFLOW_OF_ANY_VERSION`: a signal, whose run ref does not name the
+ * version. `NOT_REGISTERED`: no registered definition has the name (and version). `NOT_NAMED`: the call holds a run ref
+ * made from an id. `CALL_NOT_READABLE`: the stored call does not read. */
+export type HeldCallDefinition =
+  | { readonly kind: "TASK"; readonly name: string }
+  | { readonly kind: "WORKFLOW"; readonly name: string; readonly version: number }
+  | { readonly kind: "WORKFLOW_OF_ANY_VERSION"; readonly name: string }
+  | { readonly kind: "NOT_REGISTERED"; readonly name: string }
+  | { readonly kind: "NOT_NAMED" }
+  | { readonly kind: "CALL_NOT_READABLE" };
+export type HeldCallRefusalCode =
+  | "KEY_CONFLICT"
+  | "RUN_LIMIT_FULL"
+  | "ID_RANGE_CLOSED"
+  | "VALUE_ERASED"
+  | "RERUN_REFUSED_SOURCE_COMPLETED"
+  | "RERUN_REFUSED_SOURCE_NOT_ENDED"
+  | "RERUN_SOURCE_IS_CHILD"
+  | "RUN_NOT_FOUND"
+  | "RUN_DROPPED_BY_RETENTION"
+  | "RUN_NOT_FOUND_MAY_STILL_COMMIT"
+  | "RUN_OF_ANOTHER_DEFINITION"
+  | "RUN_ALREADY_ENDED"
+  | "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING"
+  | "SIGNAL_BUFFER_FULL"
+  | "SIGNAL_DEDUP_KEY_CONFLICT"
+  | "KEY_RUN_ENDING"
+  | "KEY_RUN_ENDED_INSIDE_WINDOW"
+  | "KEY_RUN_ENDED_KEY_KEPT_FOREVER"
+  | "RUN_ID_TAKEN"
+  | "CALL_NOT_READABLE";
+/** A call held by `tx.afterCommit` was refused at its apply. The transaction of the caller committed, and nothing of the
+ * call was written. `item`: the refused item of a batch, from 0 (absent: the whole call). `code`: the code of the reason
+ * that `app.callAnswer` gives, and for `APPLY_REFUSED` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
+ * defects of the stored call. */
+export interface HeldCallRefusedEvent {
+  readonly kind: "HELD_CALL_REFUSED_EVENT";
+  readonly callId: string;
+  readonly verb: CallName;
+  readonly run: HeldCallRun;
+  readonly definition: HeldCallDefinition;
+  readonly item?: number | undefined;
+  readonly code: HeldCallRefusalCode | DeployCode | InvalidCallCode;
+  readonly refusedAt: Date;
+}
 export interface VersionMovedEvent {
   readonly kind: "VERSION_MOVED_EVENT";
   readonly run: WorkflowRunId;
@@ -1990,7 +2043,12 @@ export type WorkflowRunEvent =
   | DuplicateInboxItemDroppedEvent
   | VersionMovedEvent
   | VersionMoveRefusedEvent;
-export type FeedEvent = TaskRunEvent | WorkflowRunEvent | ChildProcessIncidentEvent | ScheduleFireRefusedEvent;
+export type FeedEvent =
+  | TaskRunEvent
+  | WorkflowRunEvent
+  | ChildProcessIncidentEvent
+  | ScheduleFireRefusedEvent
+  | HeldCallRefusedEvent;
 /** An event with its own `position`: pass it as `after` to resume at the next event. */
 export interface EventAtPosition<E> {
   readonly event: E;
@@ -3493,7 +3551,8 @@ export interface Queue {
   readonly name: string;
 }
 
-/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. */
+/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. A call can name only a retention
+ * that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for those only. */
 export interface Retention {
   readonly [brand]: "Retention";
 }
@@ -3597,7 +3656,8 @@ export type DeadlineApi = {
 };
 
 
-/** The key of a keyed call. While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
+/** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
+ * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
  * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export interface Once {
@@ -4183,7 +4243,8 @@ export interface SendOptions {
   readonly delay?: Duration | Date | undefined;
   /** 1 to 100. Absent: the priority of the queue. */
   readonly priority?: number | undefined;
-  /** Absent: the retention of the task. */
+  /** Absent: the retention of the task. A registered definition must use the value, or the send is refused
+   * (`RETENTION_CLASS_NOT_REGISTERED`). */
   readonly retention?: Retention | undefined;
   /** Absent: the queue of the task. */
   readonly queue?: Queue | undefined;
@@ -4198,6 +4259,8 @@ export interface StartOptions {
   readonly deadline?: Duration | undefined;
   readonly delay?: Duration | Date | undefined;
   readonly priority?: number | undefined;
+  /** Absent: the retention of the version. A registered definition must use the value, or the start is refused
+   * (`RETENTION_CLASS_NOT_REGISTERED`). */
   readonly retention?: Retention | undefined;
   readonly key?: never;
 }
@@ -5841,6 +5904,8 @@ export interface TestClock {
   advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>>;
   now(): Promise<Ok<Date> | Err<TestClockNowFaults>>;
 }
+/** The test runtime in the process, on a real PostgreSQL test database.
+ * It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker. */
 export interface TestRuntime {
   readonly app: Horsies;
   readonly clock: TestClock;

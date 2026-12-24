@@ -208,6 +208,8 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) body_inline_tasks: Vec<&'static str>,
     /// The tasks and workflows of the runs that the body starts outside itself.
     pub(crate) body_sent_targets: Vec<WaitTargetData>,
+    /// Whether the body reads another run or waits for its change.
+    pub(crate) body_observed_runs: crate::definitions::UnnamedTargets,
     /// How far the scan of the body read it.
     pub(crate) body_read: crate::definitions::BodyRead,
 }
@@ -223,6 +225,7 @@ impl DurableFunctionSpecData {
         self.scanned_targets = facts.scanned_targets();
         self.body_inline_tasks = facts.inline_targets().to_vec();
         self.body_sent_targets = facts.sent_targets();
+        self.body_observed_runs = facts.observed_runs();
         self.body_read = facts.read();
     }
 }
@@ -388,6 +391,14 @@ impl WorkflowEntry {
         match &self.kind {
             WorkflowKindEntry::Durable { spec, .. } => spec.body_read,
             WorkflowKindEntry::Graph { spec, .. } => spec.body_read,
+        }
+    }
+
+    /// Whether the body of a durable function reads another run or waits for its change; never for a graph.
+    pub(crate) fn body_observed_runs(&self) -> crate::definitions::UnnamedTargets {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.body_observed_runs,
+            WorkflowKindEntry::Graph { .. } => crate::definitions::UnnamedTargets::None,
         }
     }
 

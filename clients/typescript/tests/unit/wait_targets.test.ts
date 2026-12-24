@@ -11,6 +11,7 @@ import {
   Definitions,
   Duration,
   h,
+  ignore,
   implement,
   ok,
   Queue,
@@ -20,6 +21,7 @@ import {
 import type { NodeMethod, TargetMethod } from "../../horsies/src/check/body_rules.ts";
 import type { CallTarget, ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
+import { makeTaskRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import {
   durableStepTargets,
@@ -236,6 +238,28 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     const checked = check(defs);
     assert.equal(checked.kind, "ERR");
     assert.ok(checked.error.problems.some((p) => p.code === "WAIT_TARGETS_NOT_DECLARED"));
+  });
+
+  it("refuses a body that observes a run and lists no definition, and accepts it with waitsOn", () => {
+    const observing = (flow: typeof undeclaredFlow) =>
+      check(
+        Definitions({
+          tasks: [implement(targetTask, async (_attempt, x) => ok(x))],
+          workflows: [
+            implement(flow, async (ctx, x) => {
+              ignore(await ctx.state(targetTask.ref(makeTaskRunIdFromUuid("018f0000-0000-7000-8000-000000000001"))));
+
+              return ok(x);
+            }),
+          ],
+        }),
+      );
+
+    const checked = observing(undeclaredFlow);
+    assert.equal(checked.kind, "ERR");
+    assert.deepEqual(checked.error.problems.map((problem) => problem.code), ["WAIT_TARGETS_NOT_DECLARED"]);
+    assert.match(checked.error.problems[0]?.detail ?? "", /ctx\.state/u);
+    assert.equal(observing(declaredFlow).kind, "OK");
   });
 
   it("accepts an unnameable call with waitsOn and keeps its edges stable when an unrelated task is added", () => {

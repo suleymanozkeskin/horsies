@@ -96,6 +96,12 @@ export type AskedPatch =
   /** A variable or another expression; `written` is its text. */
   | { readonly kind: "HELD_ELSEWHERE"; readonly written: string };
 
+/** The context methods that read another run. */
+const OBSERVING_METHODS: ReadonlySet<string> = new Set(["state", "published"]);
+
+/** A member of `ChangeOf`, which waits for a change of another run: `ChangeOf.end`, `horsies.ChangeOf.published`. */
+const CHANGE_OF_MEMBER = /(?:^|\.)ChangeOf\.\w+$/u;
+
 /** The calls of the first parameter that the core scan facts are made from: the context of a durable body, the builder of a
  * graph, or the attempt of a task. */
 export interface BodyCallFacts {
@@ -103,6 +109,9 @@ export interface BodyCallFacts {
   readonly inlineStepCalls: readonly ContextTargetCall[];
   readonly sendCalls: readonly ContextSendCall[];
   readonly askedPatches: readonly AskedPatch[];
+  /** The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf.end(..)`), by the
+   * text of the called member. */
+  readonly observingCalls: readonly string[];
   /** The calls of a graph builder that make a node with a target. */
   readonly nodeCalls: readonly ContextTargetCall[];
   /** The members of the first parameter that the body names (`stopRequest` of `attempt.stopRequest()`), once each. */
@@ -488,6 +497,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const inlineStepCalls: ContextTargetCall[] = [];
   const sendCalls: ContextSendCall[] = [];
   const askedPatches: AskedPatch[] = [];
+  const observingCalls: string[] = [];
   const nodeCalls: ContextTargetCall[] = [];
   const memberNames = new Set<string>();
   // The parameter that names the context is the declaration, not a use of it.
@@ -544,6 +554,10 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
       return undefined;
     }
 
+    if (input.bodyKind === "DURABLE_BODY" && CHANGE_OF_MEMBER.test(path)) {
+      observingCalls.push(path);
+    }
+
     const code = isNewDateWithoutArgument(node, path) ? groups[0]?.code : matchRules(groups, path, site);
 
     if (code !== undefined) {
@@ -581,6 +595,8 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
       }
     } else if (isSendMethod(method)) {
       sendCalls.push({ method, target: callTargetOf(args[0], declared.names) });
+    } else if (OBSERVING_METHODS.has(method)) {
+      observingCalls.push(path);
     } else if (method === "patchApplies") {
       askedPatches.push(askedPatchOf(args[0]));
     }
@@ -664,7 +680,11 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
 
   findings.sort(comparePositions);
 
-  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, nodeCalls, memberNames, contextUse } };
+  return {
+    kind: "SCANNED",
+    findings,
+    facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, nodeCalls, memberNames, contextUse },
+  };
 }
 
 function comparePositions(left: BodyFinding, right: BodyFinding): number {

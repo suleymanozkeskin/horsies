@@ -195,6 +195,18 @@ def app_databases_of_env() -> tuple[horsies.AppDatabase, ...]:
     )
 
 
+def refused_call_line(event: horsies.HeldCallRefusedEvent) -> str:
+    """The line that the notice handler writes for a refused held call."""
+    return f'{event.run!r} {event.verb.value} {event.definition!r} {event.item} {event.code}'
+
+
+def _record_refused_call(event: horsies.FeedEvent) -> None:
+    path = environment.optional_variable('HORSIES_REFUSED_CALLS_FILE')
+    if path and isinstance(event, horsies.HeldCallRefusedEvent):
+        with pathlib.Path(path).open('a', encoding='utf-8') as file:
+            file.write(f'{refused_call_line(event)}\n')
+
+
 def _build_worker_app() -> horsies.AsyncHorsies:
     worker = horsies.Worker(
         'e2e-caller-tx',
@@ -209,6 +221,7 @@ def _build_worker_app() -> horsies.AsyncHorsies:
         app_databases=app_databases_of_env(),
     )
     assert isinstance(created, horsies.Ok), f'AsyncHorsies.create failed: {created}'
+    created.value.ops.on_notice(_record_refused_call)
     return created.value
 
 

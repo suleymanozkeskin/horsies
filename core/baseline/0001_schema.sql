@@ -2648,7 +2648,10 @@ CREATE FUNCTION horsies_feed_workflow_event_data(p_data bytea, p_step_seq intege
 --     number the event seq; data the event data; reason the operator reason of a command event);
 --     9 child process incident (no subject; code the execution mode; detail exit_kind; number the
 --     incident id); 10 schedule fire refused (no subject; code the refusal cause; number the schedule name id; at the
---     fire time).
+--     fire time); 11 held call refused (subject the call, the command_id; other the run that the call would have made or
+--     the receiving run of a signal, none for a batch; code the kind of the caller command; detail the refusal tag of its
+--     answer; number the refused item of a batch, -1 for the whole call; data the definition of the call, then the text
+--     of its code; at applied_at).
 CREATE TABLE horsies_feed_pending (
     xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction
     seq bigint NOT NULL,                  -- from horsies_feed_pending_seq: the place of the row in its transaction

@@ -58,6 +58,7 @@ Rules of a definition:
   A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
 - A declared error is a subclass of `horsies.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
   The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not a `BuiltInCode`, `WORKFLOW_STOPPED`, an `OutcomeKind`, or a reason name or `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
+  `error.code` tells the code of the instance. Give no field the name `code`: `check` refuses it (`ERROR_DATA_MEMBER_RESERVED`).
 - Required arguments: the name, `execution` and `timeout` (1 s to 49.7 days).
   Defaults: `queue=Queue.DEFAULT`, `retry=Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
   `horsies check` prints every default that a definition uses.
@@ -403,7 +404,7 @@ async def send_with_the_order(app: AsyncHorsies, order_id: str) -> None:
 ```
 
 - `tx.now.send` gives `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. A call in a caller transaction gives no `Maybe...`. The types are `AsyncCallerTransaction` and `CallerTransaction` (blocking).
-- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.call_answer(call)`.
+- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.call_answer(call)`. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`.
 - `app.transaction(connection, database='name')` wraps a connection to a separate app database declared in `AppDatabase`.
   It has only `tx.after_commit`, with every call. Each call writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
 

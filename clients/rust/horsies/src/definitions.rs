@@ -116,7 +116,8 @@ impl Queue {
     }
 }
 
-/// How long the record of an ended run is kept: whole days (1 to 18,250), or forever.
+/// How long the record of an ended run is kept: whole days (1 to 18,250), or forever. A call can name only a retention
+/// that a registered definition uses (`RetentionClassNotRegistered`): horsies keeps storage for those only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
     kept: RetentionLength,
@@ -585,7 +586,8 @@ impl Deadline {
     }
 }
 
-/// An idempotency key: while the key's run is open, and for `keep` after its end (or forever), the same request
+/// An idempotency key. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
+/// While the key's run is open, and for `keep` after its end (or forever), the same request
 /// gives that run (`already_sent`) and another request gives `KeyConflict`.
 #[derive(Debug, Clone)]
 pub struct Once {
@@ -1144,6 +1146,8 @@ pub struct BodyFacts {
     unnamed_calls: &'static [UnnamedCall],
     /// The places where the body gives its context or its builder to other code.
     passed_on: &'static [PlaceInFile],
+    /// The calls that read another run or wait for its change.
+    observing_sites: usize,
 }
 
 impl BodyFacts {
@@ -1160,6 +1164,7 @@ impl BodyFacts {
             started_workflows: &[],
             unnamed_calls: &[],
             passed_on: &[],
+            observing_sites: 0,
         }
     }
 
@@ -1186,6 +1191,7 @@ impl BodyFacts {
             started_workflows: &[],
             unnamed_calls,
             passed_on,
+            observing_sites: 0,
         }
     }
 
@@ -1210,6 +1216,7 @@ impl BodyFacts {
             started_workflows: &[],
             unnamed_calls: &[],
             passed_on: &[],
+            observing_sites: 0,
         }
     }
 
@@ -1227,6 +1234,22 @@ impl BodyFacts {
             started_workflows,
             ..self
         }
+    }
+
+    /// These facts with the count of the calls that observe another run: `state` and `published` of the context, and the
+    /// members of `ChangeOf`.
+    #[doc(hidden)]
+    pub const fn with_observing_sites(self, observing_sites: usize) -> BodyFacts {
+        BodyFacts {
+            observing_sites,
+            ..self
+        }
+    }
+
+    /// Whether the body observes another run. The core quarantines a run that observes a run whose definition its version
+    /// does not list, also a run that it started itself.
+    pub(crate) fn observed_runs(&self) -> UnnamedTargets {
+        UnnamedTargets::of(self.observing_sites)
     }
 
     /// The tasks and workflows of the runs that the body starts outside itself, for the check
@@ -1889,7 +1912,8 @@ macro_rules! workflow_call_options {
                 self.options.priority = Some(priority);
                 self
             }
-            /// The retention of the run (no call: the version's retention). Standalone starts only.
+            /// The retention of the run (no call: the version's retention). Standalone starts only; a class that no
+            /// registered definition declares gives `DeployError` `RetentionClassNotRegistered`.
             pub fn retention(mut self, retention: Retention) -> $name<$($param),*> {
                 self.options.retention = Some(retention);
                 self
@@ -2862,6 +2886,7 @@ impl DurableDraft {
                 scanned_targets: ScannedTargets::NONE,
                 body_inline_tasks: Vec::new(),
                 body_sent_targets: Vec::new(),
+                body_observed_runs: UnnamedTargets::None,
                 body_read: BodyRead::Finished,
             },
         }

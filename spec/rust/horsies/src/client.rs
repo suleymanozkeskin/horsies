@@ -638,7 +638,8 @@ pub enum CheckProblemCode {
     /// The subject names the schedule and the key field.
     ScheduleLimitKeyInvalid,
     /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its
-    /// context or its builder on, without declaring its possible targets in `waits_on`.
+    /// context or its builder on, or a durable body observes another run, without declaring the possible targets in
+    /// `waits_on`.
     WaitTargetsNotDeclared,
     /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
     NameTextInvalid,

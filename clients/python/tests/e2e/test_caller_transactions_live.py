@@ -294,6 +294,23 @@ async def test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_
         drop_temp_database(app_admin_url, app_db_name)
 
 
+def _refused_calls_file(env: LiveEnv) -> pathlib.Path:
+    """The file where the notice handler of the worker writes one line for each refused held call."""
+    return env.marker_dir.parent / 'refused-calls.log'
+
+
+async def _refused_call_lines(env: LiveEnv, run_text: str) -> list[str]:
+    """The lines of the notice handler that name `run_text`, once there is one, within the answer wait."""
+    deadline = time.monotonic() + _ANSWER_WAIT.total_seconds()
+    path = _refused_calls_file(env)
+    while True:
+        text = path.read_text(encoding='utf-8') if path.exists() else ''
+        lines = [line for line in text.splitlines() if run_text in line]
+        if lines or time.monotonic() >= deadline:
+            return lines
+        await asyncio.sleep(0.1)
+
+
 @pytest.fixture(scope='module')
 def live_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveEnv]:
     admin_url, db_name, db_url = create_temp_database()
@@ -314,7 +331,11 @@ def live_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveEnv]:
     try:
         with _worker_process(
             'tests.e2e.caller_tx_apps:caller_tx_app',
-            {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': app_db_url},
+            {
+                'DATABASE_URL': db_url,
+                'HORSIES_APP_DATABASE_URL': app_db_url,
+                'HORSIES_REFUSED_CALLS_FILE': str(_refused_calls_file(env)),
+            },
             folder / 'worker.log',
         ):
             asyncio.run(_wait_for_worker(env))
@@ -585,6 +606,32 @@ async def test_a_keyed_send_with_another_input_answers_a_key_conflict(live_env: 
         assert isinstance(answer, horsies.KeyConflict), answer
         assert answer.run.id == first_answer.run.id
         assert _markers(live_env, f'{label}-other') == []
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('form', FORMS, ids=lambda form: form.name)
+async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: LiveEnv, form: Form) -> None:
+    """A held keyed send that ends in `KeyConflict` gives `on_notice` one `HeldCallRefusedEvent`; a held call that
+    horsies applied gives none."""
+    label = f'send-refused-notice-{form.name}'
+    async with _app_of(live_env) as app:
+        held: list[horsies.SendHeld[horsies.AnyTaskRunRef, horsies.DeferredSendKeyed[horsies.AnyTaskRunRef]]] = []
+        for data in (_effect(live_env, label), _effect(live_env, f'{label}-other')):
+            outcome = await _in_psycopg_transaction(
+                app, live_env, form, True, lambda tx, data=data: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
+            )
+            assert isinstance(outcome, horsies.SendHeld), outcome
+            await _answer_of(app, outcome.call, live_env)
+            held.append(outcome)
+        applied, refused = held
+        assert isinstance(await _answer_of(app, refused.call, live_env), horsies.KeyConflict)
+        lines = await _refused_call_lines(live_env, repr(refused.run.id))
+        assert lines == [
+            f'{refused.run.id!r} SEND {horsies.HeldCallTask(name=tx_effect.name)!r} None KEY_CONFLICT'
+        ], lines
+        written = _refused_calls_file(live_env).read_text(encoding='utf-8')
+        assert repr(applied.run.id) not in written, written
 
 
 @pytest.mark.e2e

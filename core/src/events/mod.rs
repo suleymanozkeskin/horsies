@@ -42,13 +42,14 @@ mod tests;
 
 pub use feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, EndRequestReasonNotice, FailureNotice,
-    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, HookNumber, InboxItemNotice,
-    IncidentModeNotice, IncidentSuspectsNotice, MoveDetailText, NoticeName, OptionalCount,
-    OptionalExitKind, OptionalReason, OptionalStep, OriginNotice, ReasonText, RunRefNotice,
-    SignalDeliveryNotice, SmallNumber, StepKindNotice, StepNumber, StepStateNotice,
-    SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice, TaskRunNotice,
-    WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_HOOK,
-    MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS,
+    FeedEventNotice, FireRefusalNotice, HeldCallDefinitionNotice, HeldCallReasonNotice,
+    HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice, HookNotStartedNotice, HookNumber,
+    InboxItemNotice, IncidentModeNotice, IncidentSuspectsNotice, MoveDetailText, NoticeName,
+    OptionalCount, OptionalExitKind, OptionalItem, OptionalReason, OptionalStep, OriginNotice,
+    ReasonText, RunRefNotice, SignalDeliveryNotice, SmallNumber, StepKindNotice, StepNumber,
+    StepStateNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice,
+    TaskRunNotice, WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_DECLARED_CODE_CHARS,
+    MAX_EVENT_HOOK, MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS,
     MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES, MAX_EVENT_SUSPECT_RUNS,
     MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
 };
@@ -73,7 +74,7 @@ pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason};
 
 /// The version of the event contract: its event types, their fields and the
 /// closed types that the fields hold.
-pub const EVENT_CONTRACT_VERSION: u32 = 25;
+pub const EVENT_CONTRACT_VERSION: u32 = 26;
 
 /// The event contract, as `horsies-codegen` renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +119,12 @@ pub const EVENT_VALUE_TYPES: &[NamedType] = &[
     <CommandNotice as EventNamedValue>::NAMED,
     <TaskRunNotice as EventNamedValue>::NAMED,
     <WorkflowRunNotice as EventNamedValue>::NAMED,
+    <OptionalItem as EventNamedValue>::NAMED,
+    <HeldCallVerbNotice as EventNamedValue>::NAMED,
+    <HeldCallRunNotice as EventNamedValue>::NAMED,
+    <HeldCallDefinitionNotice as EventNamedValue>::NAMED,
+    <HeldCallReasonNotice as EventNamedValue>::NAMED,
+    <HeldCallRefusalNotice as EventNamedValue>::NAMED,
     <FeedEventNotice as EventNamedValue>::NAMED,
 ];
 

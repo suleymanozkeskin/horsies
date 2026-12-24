@@ -132,10 +132,14 @@ mod relay_tests;
 mod retention_served_tests;
 #[cfg(test)]
 mod schema_stop_tests;
+mod seat_filler;
+#[cfg(test)]
+mod seat_filler_tests;
 #[cfg(test)]
 mod seat_notify_probe;
 #[cfg(test)]
 mod seat_notify_tests;
+mod seat_places;
 #[cfg(test)]
 mod segment_limit_tests;
 mod serve;

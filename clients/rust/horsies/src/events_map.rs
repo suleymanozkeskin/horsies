@@ -6,23 +6,25 @@ use horsies_core::catalog::{
 };
 use horsies_core::events::{
     CommandIssuerNotice, CommandNotice, EndRequestReasonNotice, FailureNotice, FeedEventNotice,
-    FeedNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
-    IncidentSuspectsNotice, OptionalCount, OptionalExitKind, OptionalReason, OptionalStep,
-    OriginNotice, RunRefNotice, SignalDeliveryNotice, StepKindNotice, StepStateNotice,
-    SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, WorkflowEndCauseNotice,
-    WorkflowRunNotice,
+    FeedNotice, FireRefusalNotice, HeldCallDefinitionNotice, HeldCallReasonNotice,
+    HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice, HookNotStartedNotice,
+    InboxItemNotice, IncidentModeNotice, IncidentSuspectsNotice, OptionalCount, OptionalExitKind,
+    OptionalItem, OptionalReason, OptionalStep, OriginNotice, RunRefNotice, SignalDeliveryNotice,
+    StepKindNotice, StepStateNotice, SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice,
+    WorkflowEndCauseNotice, WorkflowRunNotice,
 };
 use horsies_core::text_forms::WorkerIdText;
 
 use crate::definitions::ExecutionKind;
 use crate::outcomes::SignalDelivery;
-use crate::reasons::RunId;
+use crate::reasons::{CallName, RunId};
 use crate::runs::{
     AttemptFailureCode, DeclaredErrorCode, EndHookNotStartedCause, EndRequestReason,
-    EndRequestReasonErased, FeedEvent, FireRefusalCode, FireRefused, InboxItemKind,
-    IncidentSuspects, Origin, QuarantineId, StateChangeCause, StepKind, StepStateCode,
-    SuspectGroup, TaskRunEndCause, TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId,
-    WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
+    EndRequestReasonErased, FeedEvent, FireRefusalCode, FireRefused, HeldCallDefinition,
+    HeldCallReason, HeldCallRefusalCode, HeldCallRun, InboxItemKind, IncidentSuspects, Origin,
+    QuarantineId, StateChangeCause, StepKind, StepStateCode, SuspectGroup, TaskRunEndCause,
+    TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId, WorkflowRunEndCause, WorkflowRunEvent,
+    WorkflowRunId,
 };
 
 pub(crate) fn feed_event_of_notice(notice: &FeedNotice) -> FeedEvent {
@@ -70,6 +72,26 @@ pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
                 skipped_before: skipped_before.get(),
             },
         },
+        FeedEventNotice::HeldCallRefused {
+            call,
+            verb,
+            run,
+            definition,
+            item,
+            refusal,
+            refused_at,
+        } => FeedEvent::HeldCallRefused {
+            call_id: *call,
+            verb: held_call_verb_of(*verb),
+            run: held_call_run_of(*run),
+            definition: held_call_definition_of(definition),
+            item: match item {
+                OptionalItem::Absent => None,
+                OptionalItem::Present { value } => Some(value.get()),
+            },
+            code: held_call_code_of(*refusal),
+            refused_at: *refused_at,
+        },
     }
 }
 
@@ -78,7 +100,8 @@ pub(crate) fn workflow_run_event_of_notice(notice: &FeedNotice) -> WorkflowRunEv
         FeedEventNotice::WorkflowRun { event } => workflow_run_event_of(event),
         other @ (FeedEventNotice::TaskRun { .. }
         | FeedEventNotice::ChildProcessIncident { .. }
-        | FeedEventNotice::ScheduleFireRefused { .. }) => crate::link::defect(
+        | FeedEventNotice::ScheduleFireRefused { .. }
+        | FeedEventNotice::HeldCallRefused { .. }) => crate::link::defect(
             "history".to_owned(),
             format!("workflow history returned non-workflow event: {other:?}"),
         ),
@@ -97,6 +120,102 @@ fn run_id_of_notice(run: RunRefNotice) -> RunId {
     match run {
         RunRefNotice::Task { id } => RunId::Task(task_run_id_of(id)),
         RunRefNotice::Workflow { id } => RunId::Workflow(workflow_run_id_of(id)),
+    }
+}
+
+fn held_call_verb_of(verb: HeldCallVerbNotice) -> CallName {
+    match verb {
+        HeldCallVerbNotice::Send => CallName::Send,
+        HeldCallVerbNotice::SendBatch => CallName::SendBatch,
+        HeldCallVerbNotice::Start => CallName::Start,
+        HeldCallVerbNotice::StartBatch => CallName::StartBatch,
+        HeldCallVerbNotice::Signal => CallName::Signal,
+        HeldCallVerbNotice::SignalOrStart => CallName::SignalOrStart,
+        HeldCallVerbNotice::Rerun => CallName::Rerun,
+    }
+}
+
+fn held_call_run_of(run: HeldCallRunNotice) -> HeldCallRun {
+    match run {
+        HeldCallRunNotice::Run {
+            run: RunRefNotice::Task { id },
+        } => HeldCallRun::TaskRun(task_run_id_of(id)),
+        HeldCallRunNotice::Run {
+            run: RunRefNotice::Workflow { id },
+        } => HeldCallRun::WorkflowRun(workflow_run_id_of(id)),
+        HeldCallRunNotice::RunsOfBatch => HeldCallRun::RunsOfBatch,
+        HeldCallRunNotice::NotReadable => HeldCallRun::CallNotReadable,
+    }
+}
+
+fn held_call_definition_of(definition: &HeldCallDefinitionNotice) -> HeldCallDefinition {
+    match definition {
+        HeldCallDefinitionNotice::Task { name } => HeldCallDefinition::Task {
+            name: name.as_str().to_owned(),
+        },
+        HeldCallDefinitionNotice::Workflow { name, version } => HeldCallDefinition::Workflow {
+            name: name.as_str().to_owned(),
+            version: crate::link::narrowed::<_, u16>("events_map.rs", version.get()),
+        },
+        HeldCallDefinitionNotice::WorkflowOfAnyVersion { name } => {
+            HeldCallDefinition::WorkflowOfAnyVersion {
+                name: name.as_str().to_owned(),
+            }
+        }
+        HeldCallDefinitionNotice::NotRegistered { name } => HeldCallDefinition::NotRegistered {
+            name: name.as_str().to_owned(),
+        },
+        HeldCallDefinitionNotice::NotNamed => HeldCallDefinition::NotNamed,
+        HeldCallDefinitionNotice::NotReadable => HeldCallDefinition::CallNotReadable,
+    }
+}
+
+fn held_call_reason_of(reason: HeldCallReasonNotice) -> HeldCallReason {
+    match reason {
+        HeldCallReasonNotice::KeyConflict => HeldCallReason::KeyConflict,
+        HeldCallReasonNotice::RunLimitFull => HeldCallReason::RunLimitFull,
+        HeldCallReasonNotice::IdRangeClosed => HeldCallReason::IdRangeClosed,
+        HeldCallReasonNotice::ValueErased => HeldCallReason::ValueErased,
+        HeldCallReasonNotice::RerunRefusedSourceCompleted => {
+            HeldCallReason::RerunRefusedSourceCompleted
+        }
+        HeldCallReasonNotice::RerunRefusedSourceNotEnded => {
+            HeldCallReason::RerunRefusedSourceNotEnded
+        }
+        HeldCallReasonNotice::RerunSourceIsChild => HeldCallReason::RerunSourceIsChild,
+        HeldCallReasonNotice::RunNotFound => HeldCallReason::RunNotFound,
+        HeldCallReasonNotice::RunDroppedByRetention => HeldCallReason::RunDroppedByRetention,
+        HeldCallReasonNotice::RunNotFoundMayStillCommit => {
+            HeldCallReason::RunNotFoundMayStillCommit
+        }
+        HeldCallReasonNotice::RunOfAnotherDefinition => HeldCallReason::RunOfAnotherDefinition,
+        HeldCallReasonNotice::RunAlreadyEnded => HeldCallReason::RunAlreadyEnded,
+        HeldCallReasonNotice::SignalRefusedWorkflowRunEnding => {
+            HeldCallReason::SignalRefusedWorkflowRunEnding
+        }
+        HeldCallReasonNotice::SignalBufferFull => HeldCallReason::SignalBufferFull,
+        HeldCallReasonNotice::SignalDedupKeyConflict => HeldCallReason::SignalDedupKeyConflict,
+        HeldCallReasonNotice::KeyRunEnding => HeldCallReason::KeyRunEnding,
+        HeldCallReasonNotice::KeyRunEndedInsideWindow => HeldCallReason::KeyRunEndedInsideWindow,
+        HeldCallReasonNotice::KeyRunEndedKeyKeptForever => {
+            HeldCallReason::KeyRunEndedKeyKeptForever
+        }
+        HeldCallReasonNotice::RunIdTaken => HeldCallReason::RunIdTaken,
+        HeldCallReasonNotice::CallNotReadable => HeldCallReason::CallNotReadable,
+    }
+}
+
+fn held_call_code_of(refusal: HeldCallRefusalNotice) -> HeldCallRefusalCode {
+    match refusal {
+        HeldCallRefusalNotice::Reason { code } => {
+            HeldCallRefusalCode::Reason(held_call_reason_of(code))
+        }
+        HeldCallRefusalNotice::Deploy { code } => {
+            HeldCallRefusalCode::Deploy(crate::mirror::deploy_code_of_core(code))
+        }
+        HeldCallRefusalNotice::InvalidCall { code } => {
+            HeldCallRefusalCode::InvalidCall(crate::mirror::invalid_call_code_of_core(code))
+        }
     }
 }
 

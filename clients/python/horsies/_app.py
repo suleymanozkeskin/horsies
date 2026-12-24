@@ -16,7 +16,6 @@ from horsies._catalog import wire_ops as wo
 from horsies._definitions import (
     AnyTask,
     AnyWorkflow,
-    Cap,
     Deadline,
     Definitions,
     Once,

@@ -73,8 +73,8 @@ CheckProblemCode = [
   { add = "RECORD_UNION_MEMBERS_OVERLAP", source = "a union of records has two members a decoder cannot tell apart (one input fits both and the decoder takes the first member); check refuses the union" },
   { add = "UNION_MEMBERS_SHARE_JSON_FORM", source = "a union has two members with one JSON form (a timedelta beside an int, bytes beside a text), so a value of one member reads back as another value; the sibling of RECORD_UNION_MEMBERS_OVERLAP for members that are no records; clients = python" },
   { add = "SCHEDULE_LIMIT_KEY_INVALID", source = "a code schedule whose input lacks the target's InputField run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object); the subject names the schedule and the key field" },
-  { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body or a graph builder with an unnameable step, child or node target, an unreadable body, or a context or a builder passed on must declare its possible targets in waits_on; check refuses it otherwise; the version's wait edges are named sites plus waits_on" },
-  { add = "ERROR_DATA_MEMBER_RESERVED", source = "the data of a declared error has a member kind; a TypeScript error is one flat object whose kind is its code, so the member replaces the code and the reader sees another error; clients = typescript" },
+  { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body or a graph builder with an unnameable step, child or node target, an unreadable body, or a context or a builder passed on, or a durable body that observes another run, must declare the possible targets in waits_on; check refuses it otherwise; the version's wait edges are named sites plus waits_on" },
+  { add = "ERROR_DATA_MEMBER_RESERVED", source = "the data of a declared error has a member with the name of the fact that holds its code: kind in TypeScript (the error is one flat object, so the member replaces the code and the reader sees another error), code in Python; clients = python, typescript" },
   { add = "ENDED_NODE_REQUIRED_BY_END_JOIN", source = "a node waits for the end of another node that completes_when needs to complete, so the node never runs after a failure; the sibling of OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN; found on the graphs of the check inputs; all clients" },
   { add = "WAIT_TARGET_NOT_NAMED", source = "a finding of horsies check, never a refusal at create: a body or a graph builder that declares waits_on has a call whose target the scan cannot name; WAIT_TARGETS_NOT_DECLARED is the refusal with no waits_on" },
   { add = "STOP_REQUEST_NOT_READ", source = "a finding of horsies check, never a refusal at create: a task with LEAVE_TO_BODY whose body has no call of stop_request; a body can give its attempt to code that the scan does not read, so it is not proven wrong" },
@@ -385,7 +385,7 @@ OUTCOME_DISCARDED_WITHOUT_IGNORE = ["python"]
 NODE_INPUT_TYPE_MISMATCH = ["python"]  # a dynamic Python graph builder can write a static node input of the wrong type
 BODY_SOURCE_NOT_AVAILABLE = ["python", "typescript"]  # a Rust body always carries its tokens at compile time (the attribute is required)
 DECLARED_ERROR_IS_FINAL = ["python"]
-ERROR_DATA_MEMBER_RESERVED = ["typescript"]  # a Python error is an object with a code of its own, and a Rust error an enum variant with one
+ERROR_DATA_MEMBER_RESERVED = ["python", "typescript"]  # a Rust error gives its code by a method, which no field replaces
 UNION_MEMBERS_SHARE_JSON_FORM = ["python"]  # a TypeScript schema has no union of value kinds, and the Rust client cannot read the shape of a type
 SCHEDULE_OPTION_NOT_FOR_TARGET = ["rust"]  # a Python and a TypeScript schedule type takes no option that its target refuses
 BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND = ["rust"]
@@ -1607,10 +1607,10 @@ APP_DATABASE_NAME_REPEATED = "List each app database name once."
 RECORD_UNION_MEMBERS_OVERLAP = "Give the members of the union a required literal field with a different value in each member, or make their required fields differ."
 UNION_MEMBERS_SHARE_JSON_FORM = "Keep one of the two members, or wrap each member in a record of its own with a required literal field."
 SCHEDULE_LIMIT_KEY_INVALID = "Give the schedule input the key field of the target's run limit, with a canonical key text."
-WAIT_TARGETS_NOT_DECLARED = "Name each step, child or node target directly at its call site, or list every possible target in `waits_on`."
+WAIT_TARGETS_NOT_DECLARED = "Name each step, child or node target directly at its call site, or list every possible target in `waits_on`. List there also the definition of every run that the body observes."
 NAME_TEXT_INVALID = "Change the name to the allowed form; the detail states the rule that it breaks."
 ON_STOP_REQUEST_ON_SHARED_TASK = "Remove `on_stop_request`, or run the task isolated."
-ERROR_DATA_MEMBER_RESERVED = "Rename the member: `kind` holds the code of the error."
+ERROR_DATA_MEMBER_RESERVED = "Rename the member that the detail names: its name belongs to the code of the error."
 ENDED_NODE_REQUIRED_BY_END_JOIN = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
 WAIT_TARGET_NOT_NAMED = "Name the target directly at its call, or make sure that `waits_on` lists every target that this call can have."
 STOP_REQUEST_NOT_READ = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."

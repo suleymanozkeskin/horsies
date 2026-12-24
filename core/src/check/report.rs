@@ -314,7 +314,8 @@ mod tests {
                 CheckReportLine::stderr("  --> app/flows.py:42:9".to_owned()),
                 CheckReportLine::stderr(
                     "  = fix: Name each step, child or node target directly at its call site, or \
-                     list every possible target in `waits_on`."
+                     list every possible target in `waits_on`. List there also the definition of \
+                     every run that the body observes."
                         .to_owned()
                 ),
             ]

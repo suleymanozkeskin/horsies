@@ -58,7 +58,8 @@ export type Cap = T.Cap;
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export type Queue = T.Queue;
 
-/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. */
+/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. A call can name only a retention
+ * that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for those only. */
 export type Retention = T.Retention;
 
 /** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
@@ -70,7 +71,8 @@ export type Retry<X extends T.AnyErrorDefinition> = T.Retry<X>;
  * `Date` is that time. */
 export type Deadline = T.Deadline;
 
-/** The key of a keyed call. While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
+/** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
+ * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
  * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export type Once = T.Once;
@@ -124,6 +126,8 @@ export type RunFilter = T.RunFilter;
  * `await using` block. */
 export type Horsies = T.Horsies;
 
+/** The test runtime in the process, on a real PostgreSQL test database.
+ * It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker. */
 export type TestRuntime = T.TestRuntime;
 
 import { Duration as engine_Duration } from "../engine/units.ts";
@@ -218,7 +222,7 @@ export const definePublishedValue: T.definePublishedValueApi = engine_definePubl
 export const RunLimit: T.RunLimitApi = engine_RunLimit;
 
 /** Declares a signal. `reply` absent: the signal takes no reply. `bufferLimit` (1 to 10,000): how many signals of it
- * may wait in the buffer of one run. */
+ * may wait in the buffer of one run. `matchKey` (absent: `"NOT_TAKEN"`): whether each send and each wait gives a match key. */
 export const defineSignal: T.defineSignalApi = engine_defineSignal;
 
 /** The built-in end request of a durable-function run (`app.requestEnd`). It is not a signal definition, so a graph

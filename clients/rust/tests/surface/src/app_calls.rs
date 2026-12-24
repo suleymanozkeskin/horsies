@@ -1057,6 +1057,19 @@ pub async fn queues_limits_feed(
                     horsies::FeedEvent::ScheduleFireRefused { schedule, fire } => {
                         let _ = fire.code;
                     }
+                    horsies::FeedEvent::HeldCallRefused {
+                        call_id,
+                        verb,
+                        run,
+                        definition,
+                        item,
+                        code,
+                        refused_at,
+                    } => match code {
+                        horsies::HeldCallRefusalCode::Reason(_) => {}
+                        horsies::HeldCallRefusalCode::Deploy(_) => {}
+                        horsies::HeldCallRefusalCode::InvalidCall(_) => {}
+                    },
                 }
             }
         }

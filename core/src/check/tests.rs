@@ -96,9 +96,9 @@ fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
             .filter(|code| code.location_kind() == kind)
             .count()
     };
-    assert_eq!(count(K::Definition), 73);
-    assert_eq!(count(K::Body), 25);
-    assert_eq!(count(K::Node), 21);
+    assert_eq!(count(K::Definition), 74);
+    assert_eq!(count(K::Body), 27);
+    assert_eq!(count(K::Node), 24);
     assert_eq!(count(K::Configuration), 22);
     assert_eq!(count(K::DefinitionsList), 4);
     assert_eq!(count(K::Import), 1);

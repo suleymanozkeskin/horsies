@@ -498,8 +498,8 @@ def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, un
     if is_async and owner in TWIN_OF_ONE_CALL:
         return (
             "let (runtime, mut transaction) = self.next_call();\n        "
-            f"let mut calls = transaction.{TWIN_OF_ONE_CALL[owner]}();\n        "
-            f'runtime.run("{owner}::{name}", calls.{name}({arguments}))'
+            f"let mut twin = transaction.{TWIN_OF_ONE_CALL[owner]}();\n        "
+            f'runtime.run("{owner}::{name}", twin.{name}({arguments}))'
         )
     if is_async:
         return f'self.runtime.run("{owner}::{name}", self.inner.{name}({arguments}))'
