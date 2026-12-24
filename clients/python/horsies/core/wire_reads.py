@@ -1804,11 +1804,7 @@ def decode_feed_position_reply(answered: bool, meta: bytes, values: bytes) -> Fe
 
 
 type _FilterTarget = (
-    wo.ListRunsReqFilterTaskRunsTarget
-    | wo.ListRunsReqFilterWorkflowRunsTarget
-    | wo.ListRunsReqFilterQuarantinedTarget
-    | wo.ListRunsReqFilterNotCompletedWorkflowRunsTarget
-    | wo.ListRunsReqFilterLiveTaskRunsTarget
+    wo.ListRunsReqFilterOpenTaskRunsTarget | wo.ListRunsReqFilterEndedWorkflowRunsTarget
 )
 
 
@@ -1816,14 +1812,14 @@ def _name_of_target(target: _FilterTarget) -> str | None:
     """The name of the task or the workflow that a filter names; `None` for a filter of every one. Pure."""
     match target:
         case (
-            wo.ListRunsReqFilterTaskRunsTargetTask(name=name)
-            | wo.ListRunsReqFilterWorkflowRunsTargetAllVersions(name=name)
-            | wo.ListRunsReqFilterWorkflowRunsTargetOneVersion(name=name)
+            wo.ListRunsReqFilterOpenTaskRunsTargetTask(name=name)
+            | wo.ListRunsReqFilterEndedWorkflowRunsTargetAllVersions(name=name)
+            | wo.ListRunsReqFilterEndedWorkflowRunsTargetOneVersion(name=name)
         ):
             return name
         case (
-            wo.ListRunsReqFilterTaskRunsTargetEveryTask()
-            | wo.ListRunsReqFilterWorkflowRunsTargetEveryWorkflow()
+            wo.ListRunsReqFilterOpenTaskRunsTargetEveryTask()
+            | wo.ListRunsReqFilterEndedWorkflowRunsTargetEveryWorkflow()
         ):
             return None
         case _:
@@ -1835,11 +1831,11 @@ def _refused_filter(wire_filter: wo.ListRunsReqFilter) -> InvalidCall | None:
     the wire encoder takes. Pure."""
     match wire_filter:
         case (
-            wo.ListRunsReqFilterTaskRuns()
-            | wo.ListRunsReqFilterWorkflowRuns()
-            | wo.ListRunsReqFilterQuarantined()
-            | wo.ListRunsReqFilterNotCompletedWorkflowRuns()
-            | wo.ListRunsReqFilterLiveTaskRuns()
+            wo.ListRunsReqFilterOpenTaskRuns()
+            | wo.ListRunsReqFilterEndedTaskRuns()
+            | wo.ListRunsReqFilterOpenWorkflowRuns()
+            | wo.ListRunsReqFilterEndedWorkflowRuns()
+            | wo.ListRunsReqFilterQuarantinedWorkflowRuns()
         ):
             return text_refusal(
                 CallName.LIST_RUNS, 'filter', _name_of_target(wire_filter.target)
