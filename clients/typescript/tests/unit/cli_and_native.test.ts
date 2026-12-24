@@ -307,13 +307,13 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
 
       const invalidRes = runCli(["check", invalidMod]);
 
-      assert.equal(invalidRes.status, 2, invalidRes.stdout);
+      assert.equal(invalidRes.status, 8, invalidRes.stdout);
       assert.match(invalidRes.stderr, /^\[PROBLEM\] NAME_INVALID \(.*\): /mu);
       assert.match(invalidRes.stderr, /^ {2}--> .*invalid_defs\.ts:\d+:\d+$/mu);
 
       const missingExportRes = runCli(["check", emptyMod]);
 
-      assert.equal(missingExportRes.status, 5);
+      assert.equal(missingExportRes.status, 6);
       assert.match(missingExportRes.stderr, /no 'definitions' export found/);
 
       const unknownCmdRes = runCli(["bogus", validMod]);
