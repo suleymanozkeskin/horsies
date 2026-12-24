@@ -260,7 +260,7 @@ async fn a_drain_of_an_unknown_worker_answers_404_and_without_the_intent_header_
         post_drain(&handler, worker_id, r#"{"reason":"gone"}"#, false).await;
 
     assert_eq!(unknown, StatusCode::NOT_FOUND, "{unknown_body}");
-    assert_eq!(unknown_body["code"], "OBJECT_NOT_FOUND");
+    assert_eq!(unknown_body["code"], "WORKER_NOT_FOUND");
     assert_eq!(no_intent, StatusCode::FORBIDDEN, "{no_intent_body}");
     assert_eq!(no_intent_body["code"], "INTENT_HEADER_MISSING");
 }
@@ -426,7 +426,7 @@ async fn the_holders_of_an_unknown_limit_answer_404_and_a_bad_key_400() {
     let (bad_key, _) = get(&handler, "/api/run-limits/no_such_limit/runs?key=SOME").await;
 
     assert_eq!(unknown, StatusCode::NOT_FOUND, "{unknown_body}");
-    assert_eq!(unknown_body["code"], "OBJECT_NOT_FOUND");
+    assert_eq!(unknown_body["code"], "RUN_LIMIT_NOT_REGISTERED");
     assert_eq!(bad_key, StatusCode::BAD_REQUEST);
 }
 
@@ -803,7 +803,7 @@ async fn a_stream_asked_above_the_feed_answers_409_and_a_bad_position_400() {
     let (bad, _) = get(&handler, "/api/events?after=nonsense").await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "FEED_POSITION_AHEAD");
+    assert_eq!(body["code"], "FEED_POSITION_AHEAD_OF_READER");
     assert_eq!(bad, StatusCode::BAD_REQUEST);
 }
 

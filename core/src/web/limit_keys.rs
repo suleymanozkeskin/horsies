@@ -199,7 +199,7 @@ async fn busiest_keys(
         None => match read_run_limit_facts(pool, LOG, &limit_name).await {
             Ok(Some(_)) => Ok(Json(BusiestKeysView::NoKeyInUse)),
             Ok(None) => Err(ApiError::not_found(
-                ApiCode::ObjectNotFound,
+                ApiCode::RunLimitNotRegistered,
                 format!("no run limit has the name {limit_name:?}"),
             )),
             Err(error) => Err(failed(error)),
