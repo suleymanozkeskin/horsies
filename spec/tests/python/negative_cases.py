@@ -706,3 +706,13 @@ async def list_of_changes_needs_until(ctx: AsyncWorkflowContext, run: DurableRun
 
 async def early_signal_of_a_list_needs_until(ctx: AsyncWorkflowContext, steps: list[horsies.Pending[Out]]) -> object:
     return await ctx.wait_all_list(steps, on_signal=[Ping.arrival()])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P58: an early signal needs `until`
+
+
+def graph_end_of_a_sleep(g: GraphBuilder) -> object:
+    pause = g.sleep("pause", timedelta(seconds=5))
+    return g.end(output=pause, completes_when=horsies.AllOf(pause))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P59: a sleep has no value
+
+
+def graph_end_of_a_join(g: GraphBuilder) -> object:
+    gate = g.join("gate", horsies.AllOf(g.sleep("pause", timedelta(seconds=5))))
+    return g.end(output=gate, completes_when=horsies.AllOf(gate))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P60: a join has no value

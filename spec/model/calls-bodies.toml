@@ -622,7 +622,7 @@ capability = ["GRA-6"]
 surfaces = ["graph_builder"]
 name = "end"
 family = "builder"
-inputs = [{ name = "output", type = "WorkNode[T, E]" }, { name = "completes_when", type = "Join" }]
+inputs = [{ name = "output", type = "WorkNode[T, E] or SignalWaitNode[T]" }, { name = "completes_when", type = "Join" }]
 returns = "GraphEnd[T]"
 
 [[call]]
