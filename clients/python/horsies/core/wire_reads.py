@@ -1743,7 +1743,7 @@ def decode_list_limit_runs_reply(answered: bool, meta: bytes, values: bytes) -> 
     ans = wo.decode_list_limit_runs_answer(meta, values)
     items = tuple(_decode_run_summary(r.summary) for r in ans.runs)
     nxt = None if ans.next is None else PageCursor._from_raw(ans.next)
-    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position), False))
+    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position)))
 
 
 def build_register_feed_call(name: str, *, start: FeedStart | FeedPosition, max_lag: timedelta) -> tuple[bytes, bytes]:
