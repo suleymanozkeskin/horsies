@@ -12,6 +12,11 @@
 //! build latches the refusal ([`SchemaStop`]); the latch stays for the life
 //! of the client. A read that failed, or that did not decode, latches
 //! nothing, and the next call may read again.
+//!
+//! A read that waited the whole checkout wait of the pool and got no
+//! connection ends its call ([`SchemaCheckRefused::NoConnection`]): the first
+//! statement of the call would wait the same time again, and the caller set one
+//! wait. After any other failed read the call goes on.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,7 +31,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::broker::core_rows::{column, first_row, StatementLog};
-use crate::db::{CheckoutClass, CorePool, TypedStatement};
+use crate::db::{
+    CheckoutClass, CheckoutFailure, CorePool, NotSentCause, StatementFailure, TypedStatement,
+};
 use crate::worker::liveness::{SchemaRead, SchemaStop};
 
 /// The shortest time between two reads of the schema chain by one client.
@@ -51,6 +58,17 @@ enum WatchState {
     Latched(SchemaStop),
 }
 
+impl WatchState {
+    /// Takes back a read that gave nothing: the chain was read last at
+    /// `previous`. A latched watch stays latched.
+    fn restore(&mut self, previous: Instant) {
+        match self {
+            WatchState::ReadAt(read_at) => *read_at = previous,
+            WatchState::Latched(_) => {}
+        }
+    }
+}
+
 /// What a call finds when it asks whether a read is due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReadDue {
@@ -70,6 +88,19 @@ enum ReadOutcome {
     Read(SchemaRead),
     /// The read failed or did not decode: nothing is known.
     NotRead,
+    /// No connection of the pool became free within its checkout wait, so the
+    /// read was not sent: nothing is known.
+    NoConnection { waited: Duration },
+}
+
+/// Why a call that asks for the schema check goes no further.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SchemaCheckRefused {
+    /// The chain has a minimum above this build. Every later call meets it.
+    Stopped(SchemaStop),
+    /// The due read waited `waited`, the whole checkout wait of the pool, and
+    /// got no connection. A later call reads again.
+    NoConnection { waited: Duration },
 }
 
 /// The watch of one client: the schema version of this build and the state.
@@ -109,22 +140,24 @@ impl SchemaWatch {
 
     /// Settles a read that this call took, and answers the call: a stop
     /// latches; a read that gave nothing restores the instant of the read
-    /// before.
-    fn settle(&self, previous: Instant, outcome: ReadOutcome) -> Result<(), SchemaStop> {
+    /// before, so the next call reads again.
+    fn settle(&self, previous: Instant, outcome: ReadOutcome) -> Result<(), SchemaCheckRefused> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match outcome {
             ReadOutcome::Read(read) => match SchemaStop::of_read(read, self.own_version) {
                 Some(stop) => {
                     *state = WatchState::Latched(stop);
-                    Err(stop)
+                    Err(SchemaCheckRefused::Stopped(stop))
                 }
                 None => Ok(()),
             },
             ReadOutcome::NotRead => {
-                if let WatchState::ReadAt(_) = *state {
-                    *state = WatchState::ReadAt(previous);
-                }
+                state.restore(previous);
                 Ok(())
+            }
+            ReadOutcome::NoConnection { waited } => {
+                state.restore(previous);
+                Err(SchemaCheckRefused::NoConnection { waited })
             }
         }
     }
@@ -146,22 +179,36 @@ impl SchemaWatch {
     /// interval, one read otherwise.
     ///
     /// Errors: the [`SchemaStop`] of a latched refusal, or of a definitive
-    /// read that shows a minimum above this build. A failed read is not an
-    /// error: the call goes on, and its own statements meet the failure.
+    /// read that shows a minimum above this build; or a read that got no
+    /// connection within the checkout wait of `pool`. Another failed read is not
+    /// an error: the call goes on, and its own statements meet the failure.
     pub(crate) async fn check(
         &self,
         pool: &CorePool,
         log: StatementLog,
         now: Instant,
-    ) -> Result<(), SchemaStop> {
+    ) -> Result<(), SchemaCheckRefused> {
         match self.take_read_due(now) {
-            ReadDue::Latched(stop) => Err(stop),
+            ReadDue::Latched(stop) => Err(SchemaCheckRefused::Stopped(stop)),
             ReadDue::NotDue => Ok(()),
             ReadDue::Due { previous } => {
                 let outcome = read_schema_maxima(pool, log).await;
                 self.settle(previous, outcome)
             }
         }
+    }
+}
+
+/// What a read gave that failed with `failure`. Pure.
+fn outcome_of_failed_read(failure: &StatementFailure) -> ReadOutcome {
+    match failure {
+        StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { waited, .. }),
+            ..
+        } => ReadOutcome::NoConnection { waited: *waited },
+        StatementFailure::NotSent { .. }
+        | StatementFailure::StatementRefused { .. }
+        | StatementFailure::OutcomeUnknown { .. } => ReadOutcome::NotRead,
     }
 }
 
@@ -181,7 +228,7 @@ async fn read_schema_maxima(pool: &CorePool, log: StatementLog) -> ReadOutcome {
         Ok(rows) => rows,
         Err(failure) => {
             tracing::warn!(%failure, "the run-time read of the schema chain failed: {failure}");
-            return ReadOutcome::NotRead;
+            return outcome_of_failed_read(&failure);
         }
     };
     let Some(row) = first_row(rows) else {
