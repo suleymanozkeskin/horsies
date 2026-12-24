@@ -25,17 +25,19 @@ use std::time::Duration;
 
 use tokio_postgres::types::WrongType;
 
-use super::{duration_to_micros_i64, ClaimedAttempt, LOAD_RETENTION_CLASSES};
+use super::{commit_or_error, duration_to_micros_i64, ClaimedAttempt, LOAD_RETENTION_CLASSES};
 use crate::broker::contract_breach::BreachKind;
 use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_on, RowDecodeError, StatementLog,
+    checkout_batch, column, one_row, query_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::terminalization::stored_error_message;
 use crate::catalog::BuiltInCode;
-use crate::db::{CorePool, ParameterType, RefusalCause, StatementFailure, TypedStatement};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, TypedStatement,
+};
 
 /// SQLSTATE `data_corrupted`: the server cannot give the stored bytes of a row.
 const DATA_CORRUPTED: &str = "XX001";
@@ -164,8 +166,10 @@ pub(crate) enum FailedBeginOutcome {
 /// The notices that it owes are drained after the commit.
 ///
 /// Errors: [`BrokerError`] when the statement fails or its answer is none of the
-/// listed outcomes. The statement is one autocommit transaction: after a lost
-/// reply it may have committed, and the claim is lost then.
+/// listed outcomes, and nothing is written then. The statement runs in a `READ
+/// COMMITTED` transaction, because an end reads the runs that wait for it after it
+/// waited for a lock. After a lost reply of the `COMMIT` it may have committed, and
+/// the claim is lost then.
 pub(crate) async fn count_failed_begin(
     pool: &CorePool,
     log: StatementLog,
@@ -192,10 +196,12 @@ pub(crate) async fn count_failed_begin(
         .value(&error_message)
         .value(&delay_us)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let rows = query_in(&mut tx, log, &bound, deadline).await?;
     let row = one_row(rows, statement)?;
     let answer: String = column(&row, statement, "outcome")?;
     let outcome = failed_begin_outcome_of(&answer)?;
+    commit_or_error(tx, deadline).await?;
     match outcome {
         FailedBeginOutcome::Counted
         | FailedBeginOutcome::NotCounted
