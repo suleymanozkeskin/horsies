@@ -18,7 +18,8 @@ import pytest
 import uvloop
 
 import horsies
-from tests.extension.test_extension_bridge_invariants import CLOSED_PORT_GIVE_UP, _EXT_DEFS, _ext_echo, _ext_flow, _run_py
+from tests.extension.test_extension_bridge_invariants import _EXT_DEFS, _ext_echo, _ext_flow, _run_py
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 CONCURRENT_AWAITS = 1_000

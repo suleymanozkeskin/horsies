@@ -15,14 +15,10 @@ from horsies._reasons import CallName, HorsiesDefect, LostReply, ReasonSubject, 
 from horsies.core.outcome_map import WriteVerb, failed_write
 from horsies.core.refusals import CallAgainWire, LostWriteWire
 from tests.flow_support import Num, ok_task
+from tests.give_up_bounds import LOST_REPLY_GIVE_UP, REPAIR_GIVE_UP
 
 _LIMIT = horsies.RunLimit('lr_limit', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
 _QUEUE = horsies.Queue('lr_queue', priority=10)
-# The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
-# loses every reply commits at its first try, and ends when the bound passes.
-_LOST_REPLY_GIVE_UP = timedelta(milliseconds=300)
-# For a runtime that also repairs a reply that is lost once: the repair runs only when the first try ends inside the bound.
-_REPAIR_GIVE_UP = timedelta(seconds=1)
 
 
 @horsies.signal('lr_ping', buffer_limit=10)
@@ -119,7 +115,7 @@ def test_mismatched_lost_reply_retry_is_a_defect_with_subject_and_cause(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url: str) -> None:
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=_LOST_REPLY_GIVE_UP)
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=LOST_REPLY_GIVE_UP)
     assert isinstance(created, horsies.Ok), created
     async with created.value as rt:
         sent = await rt.app.send(ok_task, Num(n=1))
@@ -235,7 +231,7 @@ async def _idle(rt: horsies.TestRuntime) -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_lost_keyed_rerun_names_its_run_and_the_same_call_again_answers_that_run(db_url: str) -> None:
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=_REPAIR_GIVE_UP)
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=REPAIR_GIVE_UP)
     assert isinstance(created, horsies.Ok), created
     async with created.value as rt:
         sent = await rt.app.send(_lr_task, Num(n=1))

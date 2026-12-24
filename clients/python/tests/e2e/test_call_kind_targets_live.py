@@ -18,12 +18,10 @@ import horsies
 from tests.e2e import call_kind_apps as apps
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
 from tests.extension.test_extension_bridge_invariants import _run_py
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
-# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
-# only ends the retries.
-CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
 LOCATOR = 'tests.e2e.call_kind_apps:cck_app'
 BAD_PRIORITY_LOCATOR = 'tests.e2e.call_kind_apps:cck_bad_priority_app'
 

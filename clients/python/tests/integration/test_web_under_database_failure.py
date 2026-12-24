@@ -7,24 +7,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncGenerator
-from datetime import timedelta
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP, LOST_REPLY_GIVE_UP
 from tests.integration.test_web_ui_routes import PAUSE_BODY, Web, open_runtime, web_app
 from tests.json_support import json_object
 
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_web_unreachable?sslmode=disable'
 """Nothing listens on port 1."""
-
-CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
-"""Each try on a closed port is refused at once, so the first refusal comes long before this bound. The bound only ends
-the retries."""
-
-CUT_DATABASE_GIVE_UP = timedelta(milliseconds=300)
-"""The core reads this bound only after a try failed, so a request that the database answers does not meet it."""
 
 COPY_CHUNK_BYTES = 65_536
 
@@ -133,7 +126,7 @@ async def test_a_database_that_is_cut_and_returns_gives_503_while_it_is_cut_and_
 ) -> None:
     async with await open_runtime(db_url):  # the schema stays installed while the runtime is open
         async with _proxy_to(db_url) as (proxy, through_url):
-            app, web = await web_app(through_url, allow_commands=True, give_up_after=CUT_DATABASE_GIVE_UP)
+            app, web = await web_app(through_url, allow_commands=True, give_up_after=LOST_REPLY_GIVE_UP)
             async with app:
                 warm_status, _ = await web.get('/api/tasks')
                 await proxy.cut()

@@ -17,12 +17,10 @@ import pytest
 import horsies
 from horsies import _codes, _reasons
 from tests.flow_support import FlowError, Num, open_runtime, run_idle
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 from tests.task_support import WEEK, shared_task
 
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
-# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
-# only ends the retries.
-CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
 ALPHA = horsies.Queue('alpha', priority=5)
 
 

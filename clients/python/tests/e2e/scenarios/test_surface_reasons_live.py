@@ -40,6 +40,7 @@ from tests.e2e.scenarios.programs.surface_reasons import (
     gate_name,
     program,
 )
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.surface_reasons:app'
 CRASH_ONE_LOCATOR: Final = 'tests.e2e.scenarios.programs.surface_reasons:app_crash_one'
@@ -49,9 +50,6 @@ OUTBOX_LOCATOR: Final = 'tests.e2e.scenarios.programs.surface_reasons:app_outbox
 BOUND: Final = timedelta(seconds=90)
 READER_LAG: Final = timedelta(minutes=10)
 FEED_WAIT: Final = timedelta(milliseconds=500)
-# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
-# only ends the retries.
-CLOSED_PORT_GIVE_UP: Final = timedelta(milliseconds=100)
 UTC: Final = ZoneInfo('UTC')
 
 

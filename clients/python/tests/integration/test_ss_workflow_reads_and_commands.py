@@ -15,14 +15,12 @@ import pytest
 
 import horsies
 from tests.flow_support import Num, node_of, open_runtime, run_idle, run_state_of, start_graph
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 from tests.ss_support import unknown_task_run_ref, unknown_workflow_run_ref, uuid_of
 from tests.task_support import WEEK, shared_graph, shared_task
 
 HOLD = horsies.Queue('ss2_hold', priority=40)
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
-# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
-# only ends the retries.
-CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
 
 
 @shared_task('ss2_held', queue=HOLD, retention=WEEK)

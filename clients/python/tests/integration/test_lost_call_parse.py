@@ -14,11 +14,9 @@ from typing import Any, Never, cast
 import pytest
 
 import horsies
+from tests.give_up_bounds import LOST_REPLY_GIVE_UP
 
 Q = horsies.Queue('lost_parse', priority=1)
-# The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
-# loses every reply commits at its first try, and ends when the bound passes.
-LOST_REPLY_GIVE_UP = timedelta(milliseconds=300)
 
 
 class _Refused(horsies.Error, code='LOST_PARSE_REFUSED'):

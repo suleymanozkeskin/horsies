@@ -21,12 +21,9 @@ import pytest
 import horsies
 import horsies._core as _core
 from horsies._catalog import wire_ops as wo
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
-
-# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
-# only ends the retries.
-CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
 
 Q_EXT = horsies.Queue('ext_q', priority=1)
 Q_WF = horsies.Queue('ext_wf', priority=2)

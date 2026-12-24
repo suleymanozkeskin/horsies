@@ -19,6 +19,7 @@ import pytest
 
 import horsies
 from tests.flow_support import Num, ok_task, run_idle, run_state_of
+from tests.give_up_bounds import LOST_REPLY_GIVE_UP
 
 _WEEK = horsies.Retention.days(7)
 _QUEUE = horsies.Queue('sca_queue', priority=10)
@@ -28,9 +29,6 @@ _OTHER_LIMIT_NAME = 'sca_limit_other'
 _LIMIT = horsies.RunLimit(_LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
 _OTHER_LIMIT = horsies.RunLimit(_OTHER_LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
 _ENDS_AT_THE_NEXT_STEP = horsies.RunningSteps.STOP_RUNNING_STEPS
-# The core reads this bound only after a try failed, so a slow call that gets its answer does not meet it. A call that
-# loses every reply commits at its first try, and ends when the bound passes.
-_LOST_REPLY_GIVE_UP = timedelta(milliseconds=300)
 
 
 @horsies.signal('sca_nudge', buffer_limit=4)
@@ -128,7 +126,7 @@ _DEFS = horsies.Definitions(
 
 
 async def _open(db_url: str) -> horsies.TestRuntime:
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=_LOST_REPLY_GIVE_UP)
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=LOST_REPLY_GIVE_UP)
     assert isinstance(created, horsies.Ok), created
     return created.value
 
