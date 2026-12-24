@@ -52,6 +52,7 @@ export const ATTEMPT_ENDED_BY = [
   'STOPPED_BY_WORKFLOW_CODE',
   'TASK_RUN_CANCEL_BY_RUN',
   'REFUSED_BY_RUN_LIMIT',
+  'TASK_RUN_RECORD_UNREADABLE',
 ] as const;
 export type AttemptEndedBy = (typeof ATTEMPT_ENDED_BY)[number];
 

@@ -777,7 +777,8 @@ fn prepare_items(
             | AttemptEndedBy::DeadlineExpiry
             | AttemptEndedBy::StoppedByWorkflowCode
             | AttemptEndedBy::TaskRunCancelByRun
-            | AttemptEndedBy::RefusedByRunLimit => false,
+            | AttemptEndedBy::RefusedByRunLimit
+            | AttemptEndedBy::TaskRunRecordUnreadable => false,
         };
         if requires_fence && item.fence.is_none() {
             return Err(TerminalizationError::MissingFence {

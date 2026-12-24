@@ -173,7 +173,8 @@ impl AttemptStopCause {
                 AttemptEndedBy::Worker
                 | AttemptEndedBy::Recovery
                 | AttemptEndedBy::DeadlineExpiry
-                | AttemptEndedBy::RefusedByRunLimit,
+                | AttemptEndedBy::RefusedByRunLimit
+                | AttemptEndedBy::TaskRunRecordUnreadable,
             )
             | None => None,
         }

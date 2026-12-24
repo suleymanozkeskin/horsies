@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -21,8 +21,8 @@ use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::loss_tests::send_attempts_when_open;
 use crate::worker::from_manifest::serve_tests::{assert_stopped_clean, RunningWorker};
 use crate::worker::from_manifest::test_child::{core_test_child_command, ECHO_TASK, PAUSE_TASK};
-use crate::worker::from_manifest::tests::{registered_class, POLL};
-use crate::worker::from_manifest::wake_up_seat_tests::manifest_of;
+use crate::worker::from_manifest::tests::{parsed, registered_class, POLL};
+use crate::worker::from_manifest::wake_up_seat_tests::manifest_document_of;
 use crate::worker::from_manifest::wake_up_tests::{
     assert_nothing_left, start_when_open, workflow_class,
 };
@@ -30,6 +30,10 @@ use crate::worker::from_manifest::wake_up_tests::{
 /// How long the worker is idle before the work, to learn the statements of
 /// its loops.
 const IDLE_WINDOW: Duration = Duration::from_millis(1_500);
+/// The claim lease of the worker. A claim whose reply was lost waits for the end
+/// of its lease, so the lease is shorter than the bound of the walk
+/// ([`super::END_BOUND`]).
+const CLAIM_LEASE: Duration = Duration::from_secs(20);
 /// The longest that the rows of ended work stay after its end.
 const SETTLE_BOUND: Duration = Duration::from_secs(10);
 
@@ -283,7 +287,10 @@ impl Served {
         let pids = TestDir::new();
         plan_for_children(pids.path(), database.name(), child_work);
         let command = core_test_child_command(pids.path());
-        let manifest = manifest_of(&database, &command, &scenario.children, &[]);
+        let mut manifest = manifest_document_of(database.url(), &command, &scenario.children, &[]);
+        manifest["claim"]["claim_lease"] =
+            json!({"kind": "MICROSECONDS", "micros": CLAIM_LEASE.as_micros()});
+        let manifest = parsed(&manifest);
         let watch = SiteWatch::install(database.name(), worker_work);
         let worker = RunningWorker::start(manifest, (scenario.definitions)());
         let bench = Bench {

@@ -36,8 +36,8 @@ use crate::broker::core_rows::{query_unnamed_in, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
-use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
+use crate::workflow_engine::value_refusal::ValueRefusal;
 
 /// The statement that reads the static inputs of the nodes of a pass.
 const READ_STATIC_INPUTS: &str = "graph_steps_read_static_inputs";
@@ -54,8 +54,8 @@ pub(super) enum NodeStart {
     /// The step stays ready: its start needs the lock of a limit key that this
     /// slice did not take. The next slice takes the lock first.
     StaysReady,
-    /// The step stays ready, and the run is quarantined with this detail.
-    Refused(QuarantineDetail),
+    /// The step stays ready: a value of its start is refused.
+    Refused(ValueRefusal),
 }
 
 /// Whether the slice starts more nodes.
@@ -65,7 +65,7 @@ enum MoreStarts {
     /// The slice has no room for one more start.
     NoRoom,
     /// A node was refused.
-    Refused(QuarantineDetail),
+    Refused(ValueRefusal),
 }
 
 /// The starts of one slice.
@@ -89,10 +89,10 @@ impl StartPhase {
         }
     }
 
-    /// The detail of the node that was refused, when one was.
-    pub(super) fn into_refusal(self) -> Option<QuarantineDetail> {
+    /// The refusal of the node that was refused, when one was.
+    pub(super) fn into_refusal(self) -> Option<ValueRefusal> {
         match self.more {
-            MoreStarts::Refused(detail) => Some(detail),
+            MoreStarts::Refused(refusal) => Some(refusal),
             MoreStarts::Possible | MoreStarts::NoRoom => None,
         }
     }
@@ -144,7 +144,7 @@ impl StartPhase {
                 self.room.count(SlicePiece::with_statements(0));
                 let _was_new = self.for_next_slice.insert(step_seq);
             }
-            NodeStart::Refused(detail) => self.more = MoreStarts::Refused(detail),
+            NodeStart::Refused(refusal) => self.more = MoreStarts::Refused(refusal),
         }
     }
 }
@@ -347,7 +347,7 @@ fn note_prepared_root(
             NodeStart::EndedAtOnce
         }
         DispatchStepResult::StaysReady => NodeStart::StaysReady,
-        DispatchStepResult::Quarantine(detail) => NodeStart::Refused(detail),
+        DispatchStepResult::Refused(refusal) => NodeStart::Refused(refusal),
     }
 }
 

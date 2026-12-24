@@ -1,4 +1,4 @@
 # Written by scripts/gen_build_text.py. Do not edit.
 """The build that the native module `horsies._core` must come from."""
 
-BUILD_TEXT = '0.9.0 a42ef9d658cb650b'
+BUILD_TEXT = '0.9.0 6a2545d37011a588'

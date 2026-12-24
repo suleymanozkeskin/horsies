@@ -49,7 +49,7 @@ use crate::catalog::{
 };
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, CODEC_HEADER_PLAIN,
+    decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError, CODEC_HEADER_PLAIN,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
@@ -69,13 +69,16 @@ use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, lookup_error_code_id_in, resolved_signal_event_at,
     stored_error_code_of, DurableWorkflowEvent,
 };
-use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
+use crate::workflow_engine::engine_clock::{
+    read_clock_and_stored_value_limit_in, read_engine_time,
+};
 use crate::workflow_engine::graph_runtime::{
     encode_graph_shape, encode_static_inputs, validate_graph_blueprint, ChildAtParentEnd,
     DecodedGraphShape, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuilderRegistry,
     GraphNodeKind, GraphTaskNodeSpec, GraphValidationProblem, DEFAULT_SHAPE_TRIES,
 };
 use crate::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
+use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookRun};
 use crate::workflow_engine::hooks::read::shape_node_hooks;
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, StoredHookInput};
@@ -99,8 +102,9 @@ use crate::workflow_engine::run_ending::{
 use crate::workflow_engine::signals::workflow_run_leaves_in;
 use crate::workflow_engine::start_statement::broken_run_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
+use crate::workflow_engine::value_refusal::ValueRefusal;
 use crate::workflow_engine::wake_up::{
-    rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome,
+    rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome, OwedWork,
     RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest, WakeUpReleaseOutcome,
     YieldWakeUpRequest,
 };
@@ -878,6 +882,7 @@ enum PostSliceAction {
     },
     ReArm {
         next_due_at: DateTime<Utc>,
+        owed_work: OwedWork,
         steps_recorded: i32,
     },
     Suspend {
@@ -1122,17 +1127,15 @@ pub async fn run_graph_wake_up(
             );
         };
 
-        let plain_input = match build_input_on(&mut conn, log, codec, &initial_run, deadline)
-            .await?
-        {
-            Ok(plain) => plain,
-            Err(reason_text) => {
-                drop(conn);
-                let detail =
-                    QuarantineDetail::record_unreadable(UnreadableRecord::RunInput, &reason_text);
-                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
-            }
-        };
+        let plain_input =
+            match build_input_on(&mut conn, log, codec, &initial_run, deadline).await? {
+                Ok(plain) => plain,
+                Err(refusal) => {
+                    drop(conn);
+                    let stopped = stop_build(pool, log, begun, &run_leaf, refusal, notice_pump);
+                    return Box::pin(stopped).await;
+                }
+            };
 
         let Some(origin_code) = WorkflowOrigin::from_db_code(initial_run.origin) else {
             return Err(RowDecodeError::Shape {
@@ -1288,8 +1291,9 @@ pub async fn run_graph_wake_up(
             Ok(encoded) => encoded,
             Err(not_encoded) => {
                 drop(conn);
-                let detail = not_encoded.quarantine();
-                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
+                let refusal = not_encoded.refusal();
+                let stopped = stop_build(pool, log, begun, &run_leaf, refusal, notice_pump);
+                return Box::pin(stopped).await;
             }
         };
         let encoded_shape = encode_graph_shape(&pinned_blueprint, &node_hooks)?;
@@ -1925,7 +1929,15 @@ enum DispatchStepResult {
     /// The step stays ready: its start learned a limit key that this slice did
     /// not lock. The next slice locks the key first and starts the step.
     StaysReady,
-    Quarantine(QuarantineDetail),
+    /// The step stays ready: a value of its start is refused.
+    Refused(ValueRefusal),
+}
+
+impl DispatchStepResult {
+    /// The start of a step that quarantines its run with `detail`. Pure.
+    const fn quarantine(detail: QuarantineDetail) -> Self {
+        Self::Refused(ValueRefusal::Quarantine(detail))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2147,6 +2159,36 @@ fn skip_all_unstarted_steps(
 // Post-Commit Finalization, Quarantine, End & Child Cascade Helpers
 // ---------------------------------------------------------------------------
 
+/// Ends the wake-up `begun`, whose graph build met the refused value `refusal`
+/// before it wrote anything: the quarantine of the run, or a run that is due again
+/// after a failure of the codec.
+///
+/// Errors: a statement failed.
+async fn stop_build(
+    pool: &CorePool,
+    log: StatementLog,
+    begun: &BegunWakeUp,
+    run_leaf: &str,
+    refusal: ValueRefusal,
+    notice_pump: Option<&Arc<OpenPools>>,
+) -> Result<GraphWakeUpReport, BrokerError> {
+    match refusal {
+        ValueRefusal::Quarantine(detail) => {
+            Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await
+        }
+        ValueRefusal::CodecFailed(failure) => {
+            let now = read_engine_time(pool, log).await?;
+            let again = PostSliceAction::ReArm {
+                next_due_at: failure.due_again(begun, now),
+                owed_work: OwedWork::WaitsForTheDueTime,
+                steps_recorded: 0,
+            };
+            let released = finalize_release_action(pool, log, begun, run_leaf, again, notice_pump);
+            Box::pin(released).await
+        }
+    }
+}
+
 async fn finalize_release_action(
     pool: &CorePool,
     log: StatementLog,
@@ -2172,6 +2214,7 @@ async fn finalize_release_action(
         }
         PostSliceAction::ReArm {
             next_due_at,
+            owed_work,
             steps_recorded,
         } => {
             let rel = rearm_wake_up(
@@ -2184,6 +2227,7 @@ async fn finalize_release_action(
                     claim_generation: begun.claim_generation,
                     steps_recorded,
                     next_due_at,
+                    owed_work,
                     next_route_id: None,
                 },
             )
@@ -2655,14 +2699,14 @@ async fn load_workflow_version_meta_on(
 /// with `codec`; for a hook workflow run (origin 6), the end hook input text
 /// that its stored reference resolves to, read in a snapshot on `conn` (in no
 /// transaction). Errors: a failed statement (outer); a value that cannot be
-/// read, with its cause (inner).
+/// used (inner).
 async fn build_input_on(
     conn: &mut crate::db::PooledConnection,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     run: &WorkflowRunLeafRow,
     deadline: WorkDeadline,
-) -> Result<Result<Vec<u8>, String>, BrokerError> {
+) -> Result<Result<Vec<u8>, ValueRefusal>, BrokerError> {
     let Some(origin) = WorkflowOrigin::from_db_code(run.origin) else {
         let subject = format!("workflow run {}", run.id);
         return Err(ContractBreach::outside_its_set(subject, "origin", run.origin).into());
@@ -2683,25 +2727,63 @@ async fn build_input_on(
             let mut tx = conn.begin(IsolationLevel::RepeatableRead, deadline).await?;
             let text = resolve_end_hook_input_text_in(&mut tx, log, stored, codec, deadline).await;
             roll_back(tx, deadline).await?;
-            Ok(text?.map_err(|cause| cause.to_string()))
+            Ok(text?.map_err(|refused| hook_input_refusal(run.id, refused)))
         }
-        StoredInputForm::Value(context) => Ok(decode_build_input(codec, &run.input, &context)),
+        StoredInputForm::Value(context) => Ok(decode_build_input(codec, &run.input, &context)
+            .map_err(|refused| build_input_refusal(run.id, refused))),
     }
 }
 
+/// Why the stored input of a run gives the builder no text.
+enum BuildInputRefused {
+    /// The row holds no byte.
+    Empty,
+    NotDecoded(ValueCodecError),
+}
+
+/// The plain text of the stored input `input`. Pure but for the codec.
 fn decode_build_input(
     codec: Option<&dyn ValueCodec>,
     input: &[u8],
     context: &CodecContext,
-) -> Result<Vec<u8>, String> {
-    if input.is_empty() {
-        return Err("stored workflow input is empty".to_owned());
+) -> Result<Vec<u8>, BuildInputRefused> {
+    match input.split_first() {
+        None => Err(BuildInputRefused::Empty),
+        Some((&CODEC_HEADER_PLAIN, plain)) => Ok(plain.to_vec()),
+        Some(_) => {
+            decode_stored_bytes(codec, input, context).map_err(BuildInputRefused::NotDecoded)
+        }
     }
-    if input[0] == CODEC_HEADER_PLAIN {
-        return Ok(input[1..].to_vec());
+}
+
+/// The refusal of the build of the run `run` for its own stored input. Pure.
+fn build_input_refusal(run: Uuid, refused: BuildInputRefused) -> ValueRefusal {
+    let unreadable =
+        |cause: &str| QuarantineDetail::record_unreadable(UnreadableRecord::RunInput, cause);
+    match refused {
+        BuildInputRefused::Empty => {
+            ValueRefusal::Quarantine(unreadable("stored workflow input is empty"))
+        }
+        BuildInputRefused::NotDecoded(cause) => {
+            ValueRefusal::of_codec(cause, format!("the input of run {run}"), |cause| {
+                unreadable(&format!("failed to decode workflow input: {cause}"))
+            })
+        }
     }
-    decode_stored_bytes(codec, input, context)
-        .map_err(|err| format!("failed to decode workflow input: {err}"))
+}
+
+/// The refusal of the build of the hook run `run`, whose subject has the value
+/// that `refused` names. Pure.
+fn hook_input_refusal(run: Uuid, refused: EndHookInputTextError) -> ValueRefusal {
+    let detail =
+        QuarantineDetail::record_unreadable(UnreadableRecord::RunInput, &refused.to_string());
+    match refused {
+        EndHookInputTextError::ValueNotDecoded { value, cause } => {
+            let what = format!("the {value:?} value in the end hook input of run {run}");
+            ValueRefusal::of_codec(cause, what, |_| detail)
+        }
+        EndHookInputTextError::ValueErased { .. } => ValueRefusal::Quarantine(detail),
+    }
 }
 
 async fn load_inbox_on(

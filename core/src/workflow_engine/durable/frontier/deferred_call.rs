@@ -24,15 +24,13 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
-
 use super::turn_outcome_of_release;
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::db::CorePool;
 use crate::worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use crate::workflow_engine::durable::{DeferredCallCause, DurableTurnOutcome};
-use crate::workflow_engine::engine_clock::READ_ENGINE_CLOCK;
+use crate::workflow_engine::engine_clock::read_engine_time;
 use crate::workflow_engine::wake_up::{
     suspend_wake_up, yield_wake_up, BegunWakeUp, SuspendWakeUpRequest, YieldWakeUpRequest,
 };
@@ -111,7 +109,7 @@ async fn suspend_to_call_again(
     begun: &BegunWakeUp,
     steps_recorded: i32,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let next_due_at = Some(read_database_time(pool, log).await? + CALL_AGAIN_DELAY);
+    let next_due_at = Some(read_engine_time(pool, log).await? + CALL_AGAIN_DELAY);
     let request = SuspendWakeUpRequest {
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
@@ -127,18 +125,4 @@ async fn suspend_to_call_again(
         next_due_at,
     };
     turn_outcome_of_release(begun, released, suspended)
-}
-
-/// Reads the database time that the due time of a wake-up is compared with.
-async fn read_database_time(
-    pool: &CorePool,
-    log: StatementLog,
-) -> Result<DateTime<Utc>, BrokerError> {
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &READ_ENGINE_CLOCK, deadline).await?;
-    let statement = READ_ENGINE_CLOCK.bind().finish();
-    let rows = query_on(&mut conn, log, &statement, deadline).await?;
-    // A select with no `FROM`: one row always.
-    let row = one_row(rows, &READ_ENGINE_CLOCK)?;
-    Ok(column(&row, &READ_ENGINE_CLOCK, "db_now")?)
 }
