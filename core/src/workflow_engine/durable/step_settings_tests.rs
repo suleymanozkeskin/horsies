@@ -21,14 +21,15 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::handle_for_test_url;
 
-/// The three settings as one text.
+/// The four settings as one text.
 const READ_SETTINGS: &str = "concat_ws(' ', current_setting('jit'), \
-     current_setting('plan_cache_mode'), current_setting('enable_seqscan'))";
+     current_setting('plan_cache_mode'), current_setting('enable_seqscan'), \
+     current_setting('enable_bitmapscan'))";
 
 /// The settings of the test database: `plan_cache_mode` is a choice of the
 /// database, the others have the default of PostgreSQL.
-const OF_THE_SERVER: &str = "on force_custom_plan on";
-const OF_THE_CORE: &str = "off force_generic_plan off";
+const OF_THE_SERVER: &str = "on force_custom_plan on on";
+const OF_THE_CORE: &str = "off force_generic_plan off off";
 
 /// How the body of the step ends.
 #[derive(Debug, Clone, Copy)]

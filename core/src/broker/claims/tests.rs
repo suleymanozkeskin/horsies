@@ -36,7 +36,9 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 
 mod batch_plans;
 mod claim_plans;
+mod claims_under_dead_rows;
 mod early_plan;
+mod failed_begin_isolation;
 mod function_plans;
 mod left_in_routes;
 mod unreached_release;
