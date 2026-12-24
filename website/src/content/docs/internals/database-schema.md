@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 61 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 67 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -1769,7 +1769,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 66 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 67 functions. A function that a client calls is part of the install, not an API. The names are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1795,6 +1795,7 @@ The schema has 66 functions. A function that a client calls is part of the insta
 - `horsies_hold_claim_of_inline_step`
 - `horsies_hold_leaf`
 - `horsies_id_range_admit`
+- `horsies_id_range_admit_one`
 - `horsies_insert_version_move_refused_at_ending`
 - `horsies_keep_wake_up_for_fresh_confirmation`
 - `horsies_lease_expiry_pass`

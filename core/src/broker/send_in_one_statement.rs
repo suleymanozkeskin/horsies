@@ -41,6 +41,7 @@ use crate::broker::send_defaults_cache::TaskSendDefaults;
 use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSendDue};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::db::{CorePool, ParameterType, Row, StatementFailure, TypedStatement, WorkDeadline};
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
@@ -102,7 +103,7 @@ pub(crate) enum NotAsked {
 /// not compared.
 static SEND_ITEMS: TypedStatement = TypedStatement::new(
     "enqueue_send_in_one_statement",
-    "WITH call AS MATERIALIZED ( \
+    concat!("WITH call AS MATERIALIZED ( \
          SELECT c.db_now, c.called_at, greatest(c.called_at, c.db_now) AS counts_from, \
                 s.stored_value_limit \
          FROM (SELECT horsies.horsies_now() AS db_now, \
@@ -148,8 +149,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
      ), id_range AS MATERIALIZED ( \
          SELECT DISTINCT p.range_id \
          FROM item i \
-         LEFT JOIN horsies.horsies_partition_ranges p \
-           ON p.retention_class_id = i.class_id AND p.lower_id <= i.id AND p.upper_id > i.id \
+         LEFT JOIN ", range_of_id!("i.class_id", "i.id"), " \
          WHERE i.has_range \
      ), fits AS MATERIALIZED ( \
          SELECT 1 \
@@ -235,7 +235,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
      SELECT i.id, i.due_at, i.deadline, t.route_id \
      FROM item i JOIN target t ON t.target = i.target CROSS JOIN writes \
      WHERE (SELECT count(*) FROM notice) > 0 \
-     ORDER BY i.place",
+     ORDER BY i.place"),
     &[
         ParameterType::UuidArray,        // $1 id
         ParameterType::Int8Array,        // $2 target, counted from 1
