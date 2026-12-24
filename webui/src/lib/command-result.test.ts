@@ -22,7 +22,7 @@ describe('what became of a command', () => {
   });
 
   it.each([
-    ['a lost commit reply', new ApiError({ status: 503, code: 'OUTCOME_UNKNOWN', detail: 'the reply was lost' }), 'the reply was lost'],
+    ['a lost commit reply', new ApiError({ status: 503, code: 'LOST_REPLY', detail: 'the reply was lost' }), 'the reply was lost'],
     ['a proxy that gave up', new ApiError({ status: 504, code: null, detail: null }), 'HTTP 504'],
     ['a request with no answer', new NetworkError(new TypeError('failed')), 'no answer came back'],
   ])('is lost for %s', (_name, error, why) => {

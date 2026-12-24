@@ -48,7 +48,7 @@ use crate::core::task::DeadlineScope;
 use crate::core::value_codec::NoValueCodec;
 use crate::db::CorePool;
 use crate::refusal::CallField;
-use crate::test_support::TestDatabase;
+use crate::test_support::{PreparedDatabase, TestDatabase, WORKERS_START_NOW_SQL};
 use crate::workflow_engine::durable::CodedArgument;
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::wake_up::{
@@ -93,246 +93,261 @@ pub(super) struct DurableFixture {
     pub(super) task_route_id: i32,
 }
 
-impl DurableFixture {
-    pub(super) async fn new() -> Self {
-        let db = TestDatabase::create().await;
-        let mut client = crate::test_support::connect(db.url()).await;
-        client
-            .batch_execute(INSTALL_TEST_CLOCK_SQL)
-            .await
-            .expect("install test clock");
+/// The database of the fixture, prepared once per process: the test clock, the
+/// registered definitions and their partitions.
+static PREPARED_DURABLE_DATABASE: PreparedDatabase<RegisteredIds> = PreparedDatabase::new();
 
-        let wf_rc = RetentionClassDeclaration {
-            family: RetentionFamily::Workflow,
-            kind: RetentionKind::Period { days: 14 },
-        };
-        let task_rc = RetentionClassDeclaration {
-            family: RetentionFamily::Task,
-            kind: RetentionKind::Period { days: 14 },
-        };
+const WORKFLOW_RETENTION: RetentionClassDeclaration = RetentionClassDeclaration {
+    family: RetentionFamily::Workflow,
+    kind: RetentionKind::Period { days: 14 },
+};
 
-        let ids = register_worker(
-            &mut client,
-            &RegistrationRequest {
-                worker: WorkerIdentity {
-                    pid: 7701,
-                    hostname: "durable-test".to_owned(),
-                    process_name: "durable-test-worker".to_owned(),
-                    capabilities: vec![1, 2, 3],
-                    death_span: TEST_DEATH_SPAN,
-                    settle_span: TEST_SETTLE_SPAN,
-                    claim_lease: TEST_CLAIM_LEASE,
-                    configuration: crate::broker::registries::StartedConfiguration::NoProfile,
-                },
-                prefetch_buffer: 0,
-                retention_classes: vec![wf_rc, task_rc],
-                error_codes: vec![
-                    "TASK_CANCELLED".to_owned(),
-                    "CANCELLED_BY_RUN".to_owned(),
-                    ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING.to_owned(),
-                    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE.to_owned(),
-                    ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD.to_owned(),
-                    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH.to_owned(),
-                    BuiltInCode::TaskTimeout.as_str().to_owned(),
-                    BuiltInCode::UnhandledException.as_str().to_owned(),
-                    BuiltInCode::RunLimitFull.as_str().to_owned(),
-                    BuiltInCode::ChildDepthLimitReached.as_str().to_owned(),
-                    BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
-                        .as_str()
-                        .to_owned(),
-                    BuiltInCode::InlineStepStoppedByDatabaseFailure
-                        .as_str()
-                        .to_owned(),
-                    BuiltInCode::ResultTooLarge.as_str().to_owned(),
-                    BuiltInCode::WorkerSerializationError.as_str().to_owned(),
-                    "APP_DECLARED_ERR".to_owned(),
-                ],
-                queues: vec![QueueDeclaration {
-                    name: "default".to_owned(),
-                    priority: 50,
-                    permit_limit: Some(16),
-                    stripe_count: Some(2),
-                }],
-                run_limits: vec![RunLimitDeclaration {
-                    name: "refuse_one".to_owned(),
-                    initial_max_open: 1,
-                    place_reuse_after: None,
-                    when_full: RunLimitWhenFull::Refuse,
-                    key_field: None,
-                    scope: RunLimitScope::WholeLimit,
-                }],
-                tasks: vec![
-                    TaskDeclaration {
-                        name: "work.echo".to_owned(),
-                        placement: TaskPlacement::Queued {
-                            queue_name: "default".to_owned(),
-                            execution_mode: ExecutionMode::Isolated,
-                            run_limit: None,
-                            retention: Some(RetentionKind::Period { days: 14 }),
-                        },
-                        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-                        published_value_names: vec![],
-                    },
-                    TaskDeclaration {
-                        name: "work.inline".to_owned(),
-                        placement: TaskPlacement::Queued {
-                            queue_name: "default".to_owned(),
-                            execution_mode: ExecutionMode::Isolated,
-                            run_limit: None,
-                            retention: Some(RetentionKind::Period { days: 14 }),
-                        },
-                        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-                        published_value_names: vec![],
-                    },
-                    TaskDeclaration {
-                        name: "work.db".to_owned(),
-                        placement: TaskPlacement::DatabaseStep,
-                        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-                        published_value_names: vec![],
-                    },
-                    TaskDeclaration {
-                        name: "work.retry".to_owned(),
-                        placement: TaskPlacement::Queued {
-                            queue_name: "default".to_owned(),
-                            execution_mode: ExecutionMode::Isolated,
-                            run_limit: None,
-                            retention: Some(RetentionKind::Period { days: 14 }),
-                        },
-                        options: TaskOptionsSpec::from_encoded(RETRY_ATTEMPTS_OPTIONS.to_vec()),
-                        published_value_names: vec![],
-                    },
-                ],
-                workflows: vec![
-                    WorkflowDeclaration {
-                        name: "dur.parent".to_owned(),
-                        form: WorkflowForm::DurableFunction,
-                        signals: vec![SignalDeclaration {
-                            name: "approval".to_owned(),
-                            buffer_limit: 8,
-                        }],
-                        published_value_names: vec!["status".to_owned()],
-                    },
-                    WorkflowDeclaration {
-                        name: "dur.child".to_owned(),
-                        form: WorkflowForm::DurableFunction,
-                        signals: vec![SignalDeclaration {
-                            name: "approval".to_owned(),
-                            buffer_limit: 8,
-                        }],
-                        published_value_names: vec![],
-                    },
-                    WorkflowDeclaration {
-                        name: "dur.child_limited".to_owned(),
-                        form: WorkflowForm::DurableFunction,
-                        signals: vec![],
-                        published_value_names: vec![],
-                    },
-                ],
-                workflow_versions: vec![
-                    WorkflowVersionDeclaration {
-                        workflow_name: "dur.parent".to_owned(),
-                        body: WorkflowVersionBody::DurableFunction {
-                            segment_limit: TEST_DURABLE_SEGMENT_STEPS,
-                            observed_definitions: vec![WaitTarget::Workflow(
-                                "dur.child".to_owned(),
-                            )],
-                            sent_definitions: vec![
-                                WaitTarget::Task("work.echo".to_owned()),
-                                WaitTarget::Workflow("dur.child".to_owned()),
-                            ],
-                        },
-                        version: 1,
-                        wake_up_queue: "default".to_owned(),
-                        wake_up_priority: 50,
-                        execution_mode: ExecutionMode::Isolated,
-                        run_limit: None,
-                        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
-                        run_hooks: vec![],
-                        step_definitions: parent_steps(),
-                        signals: vec!["approval".to_owned()],
-                        retention: Some(RetentionKind::Period { days: 14 }),
-                    },
-                    WorkflowVersionDeclaration {
-                        workflow_name: "dur.parent".to_owned(),
-                        body: WorkflowVersionBody::DurableFunction {
-                            segment_limit: TEST_DURABLE_SEGMENT_STEPS,
-                            observed_definitions: vec![],
-                            sent_definitions: vec![],
-                        },
-                        version: 2,
-                        wake_up_queue: "default".to_owned(),
-                        wake_up_priority: 50,
-                        execution_mode: ExecutionMode::Isolated,
-                        run_limit: None,
-                        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
-                        run_hooks: vec![],
-                        step_definitions: parent_steps(),
-                        signals: vec!["approval".to_owned()],
-                        retention: Some(RetentionKind::Period { days: 14 }),
-                    },
-                    WorkflowVersionDeclaration {
-                        workflow_name: "dur.child".to_owned(),
-                        body: WorkflowVersionBody::DurableFunction {
-                            segment_limit: TEST_DURABLE_SEGMENT_STEPS,
-                            observed_definitions: vec![],
-                            sent_definitions: vec![],
-                        },
-                        version: 1,
-                        wake_up_queue: "default".to_owned(),
-                        wake_up_priority: 50,
-                        execution_mode: ExecutionMode::Isolated,
-                        run_limit: None,
-                        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
-                        run_hooks: vec![],
-                        step_definitions: task_steps(),
-                        signals: vec!["approval".to_owned()],
-                        retention: Some(RetentionKind::Period { days: 14 }),
-                    },
-                    WorkflowVersionDeclaration {
-                        workflow_name: "dur.child_limited".to_owned(),
-                        body: WorkflowVersionBody::DurableFunction {
-                            segment_limit: TEST_DURABLE_SEGMENT_STEPS,
-                            observed_definitions: vec![],
-                            sent_definitions: vec![],
-                        },
-                        version: 1,
-                        wake_up_queue: "default".to_owned(),
-                        wake_up_priority: 50,
-                        execution_mode: ExecutionMode::Isolated,
-                        run_limit: Some(RunLimitBinding {
-                            limit_name: "refuse_one".to_owned(),
-                            scope: RunLimitScope::WholeLimit,
-                        }),
-                        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
-                        run_hooks: vec![],
-                        step_definitions: task_steps(),
-                        signals: vec![],
-                        retention: Some(RetentionKind::Period { days: 14 }),
-                    },
-                ],
-                code_schedules: vec![],
-                cluster_settings: ClusterSettingsDeclaration {
-                    stored_value_limit: 8_388_608,
-                    cluster_cap: None,
-                    worker_snapshot_days: 7,
-                    incident_record_days: 30,
-                    request_record_days: 1,
-                    batches_at_once: 4,
-                    lock_entries_for_other_apps:
-                        crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
-                },
-            },
-        )
+const TASK_RETENTION: RetentionClassDeclaration = RetentionClassDeclaration {
+    family: RetentionFamily::Task,
+    kind: RetentionKind::Period { days: 14 },
+};
+
+async fn set_up_durable_database(url: String) -> RegisteredIds {
+    let mut client = crate::test_support::connect(&url).await;
+    client
+        .batch_execute(INSTALL_TEST_CLOCK_SQL)
+        .await
+        .expect("install test clock");
+    let ids = register_worker(&mut client, &durable_registration())
         .await
         .expect("register worker");
+    let pool = session_core_pool_for_test_url(&url, 1);
+    ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("ensure partition coverage");
+    ids
+}
 
-        let pool = Arc::new(session_core_pool_for_test_url(db.url(), 8));
-        ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
+/// The one worker of the fixture with its definitions.
+fn durable_registration() -> RegistrationRequest {
+    let wf_rc = WORKFLOW_RETENTION;
+    let task_rc = TASK_RETENTION;
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: 7701,
+            hostname: "durable-test".to_owned(),
+            process_name: "durable-test-worker".to_owned(),
+            capabilities: vec![1, 2, 3],
+            death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
+            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![wf_rc, task_rc],
+        error_codes: vec![
+            "TASK_CANCELLED".to_owned(),
+            "CANCELLED_BY_RUN".to_owned(),
+            ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING.to_owned(),
+            ERROR_CODE_STOPPED_BY_WORKFLOW_CODE.to_owned(),
+            ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD.to_owned(),
+            ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH.to_owned(),
+            BuiltInCode::TaskTimeout.as_str().to_owned(),
+            BuiltInCode::UnhandledException.as_str().to_owned(),
+            BuiltInCode::RunLimitFull.as_str().to_owned(),
+            BuiltInCode::ChildDepthLimitReached.as_str().to_owned(),
+            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
+                .as_str()
+                .to_owned(),
+            BuiltInCode::InlineStepStoppedByDatabaseFailure
+                .as_str()
+                .to_owned(),
+            BuiltInCode::ResultTooLarge.as_str().to_owned(),
+            BuiltInCode::WorkerSerializationError.as_str().to_owned(),
+            "APP_DECLARED_ERR".to_owned(),
+        ],
+        queues: vec![QueueDeclaration {
+            name: "default".to_owned(),
+            priority: 50,
+            permit_limit: Some(16),
+            stripe_count: Some(2),
+        }],
+        run_limits: vec![RunLimitDeclaration {
+            name: "refuse_one".to_owned(),
+            initial_max_open: 1,
+            place_reuse_after: None,
+            when_full: RunLimitWhenFull::Refuse,
+            key_field: None,
+            scope: RunLimitScope::WholeLimit,
+        }],
+        tasks: vec![
+            TaskDeclaration {
+                name: "work.echo".to_owned(),
+                placement: TaskPlacement::Queued {
+                    queue_name: "default".to_owned(),
+                    execution_mode: ExecutionMode::Isolated,
+                    run_limit: None,
+                    retention: Some(RetentionKind::Period { days: 14 }),
+                },
+                options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                published_value_names: vec![],
+            },
+            TaskDeclaration {
+                name: "work.inline".to_owned(),
+                placement: TaskPlacement::Queued {
+                    queue_name: "default".to_owned(),
+                    execution_mode: ExecutionMode::Isolated,
+                    run_limit: None,
+                    retention: Some(RetentionKind::Period { days: 14 }),
+                },
+                options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                published_value_names: vec![],
+            },
+            TaskDeclaration {
+                name: "work.db".to_owned(),
+                placement: TaskPlacement::DatabaseStep,
+                options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                published_value_names: vec![],
+            },
+            TaskDeclaration {
+                name: "work.retry".to_owned(),
+                placement: TaskPlacement::Queued {
+                    queue_name: "default".to_owned(),
+                    execution_mode: ExecutionMode::Isolated,
+                    run_limit: None,
+                    retention: Some(RetentionKind::Period { days: 14 }),
+                },
+                options: TaskOptionsSpec::from_encoded(RETRY_ATTEMPTS_OPTIONS.to_vec()),
+                published_value_names: vec![],
+            },
+        ],
+        workflows: vec![
+            WorkflowDeclaration {
+                name: "dur.parent".to_owned(),
+                form: WorkflowForm::DurableFunction,
+                signals: vec![SignalDeclaration {
+                    name: "approval".to_owned(),
+                    buffer_limit: 8,
+                }],
+                published_value_names: vec!["status".to_owned()],
+            },
+            WorkflowDeclaration {
+                name: "dur.child".to_owned(),
+                form: WorkflowForm::DurableFunction,
+                signals: vec![SignalDeclaration {
+                    name: "approval".to_owned(),
+                    buffer_limit: 8,
+                }],
+                published_value_names: vec![],
+            },
+            WorkflowDeclaration {
+                name: "dur.child_limited".to_owned(),
+                form: WorkflowForm::DurableFunction,
+                signals: vec![],
+                published_value_names: vec![],
+            },
+        ],
+        workflow_versions: vec![
+            WorkflowVersionDeclaration {
+                workflow_name: "dur.parent".to_owned(),
+                body: WorkflowVersionBody::DurableFunction {
+                    segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                    observed_definitions: vec![WaitTarget::Workflow("dur.child".to_owned())],
+                    sent_definitions: vec![
+                        WaitTarget::Task("work.echo".to_owned()),
+                        WaitTarget::Workflow("dur.child".to_owned()),
+                    ],
+                },
+                version: 1,
+                wake_up_queue: "default".to_owned(),
+                wake_up_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_hooks: vec![],
+                step_definitions: parent_steps(),
+                signals: vec!["approval".to_owned()],
+                retention: Some(RetentionKind::Period { days: 14 }),
+            },
+            WorkflowVersionDeclaration {
+                workflow_name: "dur.parent".to_owned(),
+                body: WorkflowVersionBody::DurableFunction {
+                    segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                version: 2,
+                wake_up_queue: "default".to_owned(),
+                wake_up_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_hooks: vec![],
+                step_definitions: parent_steps(),
+                signals: vec!["approval".to_owned()],
+                retention: Some(RetentionKind::Period { days: 14 }),
+            },
+            WorkflowVersionDeclaration {
+                workflow_name: "dur.child".to_owned(),
+                body: WorkflowVersionBody::DurableFunction {
+                    segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                version: 1,
+                wake_up_queue: "default".to_owned(),
+                wake_up_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_hooks: vec![],
+                step_definitions: task_steps(),
+                signals: vec!["approval".to_owned()],
+                retention: Some(RetentionKind::Period { days: 14 }),
+            },
+            WorkflowVersionDeclaration {
+                workflow_name: "dur.child_limited".to_owned(),
+                body: WorkflowVersionBody::DurableFunction {
+                    segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                version: 1,
+                wake_up_queue: "default".to_owned(),
+                wake_up_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: Some(RunLimitBinding {
+                    limit_name: "refuse_one".to_owned(),
+                    scope: RunLimitScope::WholeLimit,
+                }),
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_hooks: vec![],
+                step_definitions: task_steps(),
+                signals: vec![],
+                retention: Some(RetentionKind::Period { days: 14 }),
+            },
+        ],
+        code_schedules: vec![],
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 8_388_608,
+            cluster_cap: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 30,
+            request_record_days: 1,
+            batches_at_once: 4,
+            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        },
+    }
+}
+
+impl DurableFixture {
+    pub(super) async fn new() -> Self {
+        let (db, ids) = PREPARED_DURABLE_DATABASE
+            .copy(set_up_durable_database)
+            .await;
+        db.client()
+            .batch_execute(WORKERS_START_NOW_SQL)
             .await
-            .expect("ensure partition coverage");
+            .expect("the worker starts now");
+        let pool = Arc::new(session_core_pool_for_test_url(db.url(), 8));
 
-        let wf_rc_id = ids.retention_classes[&wf_rc];
-        let task_rc_id = ids.retention_classes[&task_rc];
+        let wf_rc_id = ids.retention_classes[&WORKFLOW_RETENTION];
+        let task_rc_id = ids.retention_classes[&TASK_RETENTION];
 
         let parent_vid = ids.workflow_versions[&("dur.parent".to_owned(), 1)];
         let child_vid = ids.workflow_versions[&("dur.child".to_owned(), 1)];

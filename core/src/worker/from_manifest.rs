@@ -69,6 +69,8 @@ pub(crate) mod child_exits;
 #[cfg(test)]
 mod children_failure_tests;
 #[cfg(test)]
+mod claim_count_tests;
+#[cfg(test)]
 mod claim_release_tests;
 pub(crate) mod claimed;
 mod claimed_ahead;
@@ -76,6 +78,8 @@ mod claimed_ahead;
 mod claimed_ahead_tests;
 #[cfg(test)]
 mod closing_drain_tests;
+#[cfg(test)]
+mod cluster_permit_tests;
 mod confirmations;
 #[cfg(test)]
 mod death_span_tests;

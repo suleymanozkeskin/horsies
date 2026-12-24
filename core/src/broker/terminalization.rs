@@ -12,33 +12,38 @@
 //!   (`CodecRole::Output` and `CodecRole::ErrorData`), automatically
 //!   ending an attempt with an oversized result or oversized `error_data` with
 //!   `RESULT_TOO_LARGE`, so neither fails the batch;
-//! - global advisory lock order: shared workflow run locks (`LOCK_NS_WORKFLOW_RUN`)
-//!   ascending before exclusive run-limit key locks (`LOCK_NS_LIMIT_KEY`) ascending;
-//! - batched leaf-existence check (`to_regclass`) isolating any missing retention
-//!   leaf to `EndTaskRunItemOutcome::MissingLeaf` without aborting sibling items;
-//! - deterministic ascending `(route_id, priority)` pre-insertion into
-//!   `horsies_route_priorities` and ascending `task_run_id` processing order;
-//! - replication wait (`horsies_commit_waits_for_replication()`) before `COMMIT`
-//!   whenever any item reconciled as `AlreadyApplied` (lost-reply idempotency);
+//! - one statement for the batch: the function takes the shared locks of the
+//!   workflow runs before the locks of the run limit keys, each ascending, and
+//!   writes the `(route_id, priority)` pairs of the retries before it locks a
+//!   queue row;
+//! - an item whose retention leaf is missing answers
+//!   `EndTaskRunItemOutcome::MissingLeaf`, and the other items are written;
+//! - the items in ascending `task_run_id` order;
+//! - a commit that waits for the standbys when an item is `AlreadyApplied`;
 //! - post-commit [`NoticePump`] wake when notices were owed.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+mod batch_statement;
+#[cfg(test)]
+mod batch_statement_tests;
+
+use self::batch_statement::{
+    answer_of_rows, broken_answer, BatchAnswer, EndColumns, CALL_END_TASK_RUN_BATCH,
+};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, query_in, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{query_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::run_limits::acquire_limit_key_locks;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode};
 use crate::core::defaults::{
-    DECLARED_ERROR_CODE_MAX_BYTES, END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM, LOCK_NS_WORKFLOW_RUN,
+    DECLARED_ERROR_CODE_MAX_BYTES, END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM,
 };
 use crate::core::lifecycle::{
     AttemptEndDecodeError, AttemptEndOutcome, AttemptFence, ExitFacts, ExitFactsError,
@@ -49,107 +54,9 @@ use crate::core::value_codec::{
     STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
 };
 use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline,
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
-
-static PEEK_END_BATCH_METADATA: TypedStatement = TypedStatement::new(
-    "terminalization_peek_end_batch_metadata",
-    "SELECT \
-         q.task_run_id, \
-         q.route_id, \
-         q.priority, \
-         CASE WHEN q.origin = 4 AND q.workflow_run_id IS NOT NULL \
-              THEN horsies.horsies_workflow_run_lock_key(q.workflow_run_id) \
-              ELSE NULL \
-         END AS wf_lock_key, \
-         CASE WHEN q.run_limit_id IS NOT NULL AND q.limit_key_digest IS NOT NULL \
-              THEN horsies.horsies_run_limit_lock_key(q.run_limit_id, q.limit_key_digest) \
-              ELSE NULL \
-         END AS limit_lock_key \
-     FROM horsies.horsies_attempt_queue q \
-     WHERE q.task_run_id = ANY($1::uuid[])",
-    &[ParameterType::UuidArray],
-);
-
-static ACQUIRE_WORKFLOW_SHARED_LOCKS: TypedStatement = TypedStatement::new(
-    "terminalization_acquire_workflow_shared_locks",
-    "WITH sorted AS MATERIALIZED ( \
-         SELECT DISTINCT k \
-         FROM unnest($2::integer[]) AS u(k) \
-         ORDER BY k \
-     ) \
-     SELECT pg_advisory_xact_lock_shared($1, k) FROM sorted",
-    &[ParameterType::Int4, ParameterType::Int4Array],
-);
-
-static CHECK_LEAVES_EXIST: TypedStatement = TypedStatement::new(
-    "terminalization_check_leaves_exist",
-    "SELECT leaf_name, to_regclass('horsies.' || leaf_name) IS NOT NULL AS exists \
-     FROM unnest($1::text[]) AS u(leaf_name)",
-    &[ParameterType::TextArray],
-);
-
-static PREINSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
-    "terminalization_preinsert_route_priorities",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
-     SELECT r, p \
-     FROM unnest($1::integer[], $2::smallint[]) AS t(r, p) \
-     ORDER BY r, p \
-     ON CONFLICT (route_id, priority) DO NOTHING",
-    &[ParameterType::Int4Array, ParameterType::Int2Array],
-);
-
-static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
-    "terminalization_call_end_task_run_batch",
-    "SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at \
-     FROM horsies.horsies_end_task_run_batch( \
-         p_task_run_ids => $1, \
-         p_retention_class_ids => $2, \
-         p_ended_bys => $3, \
-         p_outcomes => $4, \
-         p_worker_ids => $5, \
-         p_claim_generations => $6, \
-         p_attempts => $7, \
-         p_ended_hows => $8, \
-         p_exit_kinds => $9, \
-         p_exit_values => $10, \
-         p_error_codes => $11, \
-         p_error_messages => $12, \
-         p_results => $13, \
-         p_error_datas => $14, \
-         p_retries => $15, \
-         p_retry_delay_us => $16, \
-         p_retry_route_ids => $17, \
-         p_next_suspect_counts => $18, \
-         p_key_digests => $19, \
-         p_lookup_key_digests => $20, \
-         p_run_locked_at => $21 \
-     )",
-    &[
-        ParameterType::UuidArray,
-        ParameterType::Int2Array,
-        ParameterType::Int2Array,
-        ParameterType::Int2Array,
-        ParameterType::Int4Array,
-        ParameterType::Int8Array,
-        ParameterType::Int2Array,
-        ParameterType::Int2Array,
-        ParameterType::Int2Array,
-        ParameterType::Int4Array,
-        ParameterType::TextArray,
-        ParameterType::TextArray,
-        ParameterType::ByteaArray,
-        ParameterType::ByteaArray,
-        ParameterType::BoolArray,
-        ParameterType::Int8Array,
-        ParameterType::Int4Array,
-        ParameterType::Int2Array,
-        ParameterType::UuidArray,
-        ParameterType::BoolArray,
-        ParameterType::Timestamptz,
-    ],
-);
 
 static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
     "terminalization_call_end_direct_step_task_batch",
@@ -210,12 +117,6 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
         ParameterType::UuidArray,
         ParameterType::Timestamptz,
     ],
-);
-
-static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
-    "terminalization_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
-    &[],
 );
 
 /// Locks the entries of ends that need more than one batch, in the ascending
@@ -1143,339 +1044,78 @@ pub async fn end_task_run_batch_in_tx(
 
     let mut prepared = prepare_items(codec, items, options)?;
 
-    // Step 1: Peek live queue rows to collect advisory lock keys, retry routes,
-    // and which items will insert into partitioned end/superseded tables.
-    let all_ids: Vec<Uuid> = prepared.iter().map(|p| p.task_run_id).collect();
-    let peek_stmt = PEEK_END_BATCH_METADATA.bind().value(&all_ids).finish();
-    let peek_rows = query_in(tx, log, &peek_stmt, deadline).await?;
+    prepared.sort_by_key(|item| item.task_run_id);
+    end_prepared_in_tx(tx, log, &prepared, options, deadline).await
+}
 
-    struct PeekedRow {
-        route_id: i32,
-        priority: i16,
+/// The end of `prepared`, which is in ascending task run id order, in `tx`.
+async fn end_prepared_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    prepared: &[PreparedEndItem],
+    options: EndBatchOptions,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
+    let columns = EndColumns::of(prepared);
+    let run_locked_at = options.time.run_locked_at();
+    let rows = query_in(tx, log, &columns.statement(&run_locked_at), deadline).await?;
+    match answer_of_rows(&rows, prepared)? {
+        BatchAnswer::Ended(outcome) => Ok(outcome),
+        BatchAnswer::NeedsTransaction => Err(broken_answer(
+            "it asked for a READ COMMITTED transaction inside one".to_owned(),
+        )),
     }
+}
 
-    let mut peeked: HashMap<Uuid, PeekedRow> = HashMap::with_capacity(peek_rows.len());
-    let mut wf_lock_keys: BTreeSet<i32> = BTreeSet::new();
-    let mut limit_lock_keys: Vec<i32> = Vec::new();
-    for row in &peek_rows {
-        let task_run_id: Uuid = column(row, &PEEK_END_BATCH_METADATA, "task_run_id")?;
-        let route_id: i32 = column(row, &PEEK_END_BATCH_METADATA, "route_id")?;
-        let priority: i16 = column(row, &PEEK_END_BATCH_METADATA, "priority")?;
-        let wf_key: Option<i32> = column(row, &PEEK_END_BATCH_METADATA, "wf_lock_key")?;
-        let limit_key: Option<i32> = column(row, &PEEK_END_BATCH_METADATA, "limit_lock_key")?;
-        peeked.insert(task_run_id, PeekedRow { route_id, priority });
-        if let Some(k) = wf_key {
-            wf_lock_keys.insert(k);
-        }
-        if let Some(k) = limit_key {
-            limit_lock_keys.push(k);
-        }
+/// Ends a batch (up to [`END_BATCH_MAXIMUM`] items) on `connection` and commits
+/// it: one statement in autocommit. Two cases take a `READ COMMITTED`
+/// transaction: a `COMMIT` with a duty ([`CorePool::commit_has_a_duty`]), and
+/// a session at another isolation level, where the statement writes nothing.
+///
+/// It pokes no [`NoticePump`]: the caller does when `emitted_notices` is true.
+///
+/// Errors: a refused item or a refused statement, and nothing is written; a
+/// statement or a `COMMIT` with an unknown outcome, and then the whole batch
+/// is written or nothing of it. A repeat of the batch is safe: an item that was
+/// written answers [`EndTaskRunItemOutcome::AlreadyApplied`].
+pub(crate) async fn end_task_run_batch_on(
+    pool: &CorePool,
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    items: &[EndTaskRunItem],
+    options: EndBatchOptions,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
+    if items.is_empty() {
+        return Ok(EndTaskRunBatchOutcome::default());
     }
-
-    // Step 2: Acquire advisory locks in global lock order:
-    // workflow run shared locks (1213354823) BEFORE run-limit key locks (1213354828).
-    if !wf_lock_keys.is_empty() {
-        let sorted_wf: Vec<i32> = wf_lock_keys.into_iter().collect();
-        let lock_stmt = ACQUIRE_WORKFLOW_SHARED_LOCKS
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&sorted_wf)
-            .finish();
-        let _ = query_in(tx, log, &lock_stmt, deadline).await?;
-    }
-    if !limit_lock_keys.is_empty() {
-        acquire_limit_key_locks(tx, log, &limit_lock_keys, deadline).await?;
-    }
-
-    // Step 3: Batch-check retention partition leaf existence for all items currently
-    // present in horsies_attempt_queue so a single missing leaf never aborts sibling items.
-    let class_ids: Vec<i16> = {
-        let mut set = BTreeSet::new();
-        for item in &prepared {
-            if peeked.contains_key(&item.task_run_id) {
-                set.insert(item.retention_class_id);
-            }
-        }
-        set.into_iter().collect()
-    };
-    let class_meta = if class_ids.is_empty() {
-        HashMap::new()
-    } else {
-        load_retention_classes_in(tx, log, &class_ids, deadline).await?
-    };
-    let mut required_leaves_by_item: HashMap<Uuid, Vec<String>> = HashMap::new();
-    let mut unique_leaf_names: BTreeSet<String> = BTreeSet::new();
-
-    for item in &prepared {
-        if !peeked.contains_key(&item.task_run_id) {
-            continue;
-        }
-        if let Some(&meta) = class_meta.get(&item.retention_class_id) {
-            let mut leaves = Vec::with_capacity(2);
-            let ends_leaf = retention_leaf_name(
-                "horsies_task_run_ends",
-                item.task_run_id,
-                item.retention_class_id,
-                meta,
-            )?;
-            unique_leaf_names.insert(ends_leaf.clone());
-            leaves.push(ends_leaf);
-
-            if item.retry {
-                let sup_leaf = retention_leaf_name(
-                    "horsies_task_run_superseded_attempts",
-                    item.task_run_id,
-                    item.retention_class_id,
-                    meta,
-                )?;
-                unique_leaf_names.insert(sup_leaf.clone());
-                leaves.push(sup_leaf);
-            }
-            required_leaves_by_item.insert(item.task_run_id, leaves);
-        }
-    }
-
-    let mut leaf_exists: HashMap<String, bool> = HashMap::with_capacity(unique_leaf_names.len());
-    if !unique_leaf_names.is_empty() {
-        let leaf_list: Vec<String> = unique_leaf_names.into_iter().collect();
-        let leaf_stmt = CHECK_LEAVES_EXIST.bind().value(&leaf_list).finish();
-        let leaf_rows = query_in(tx, log, &leaf_stmt, deadline).await?;
-        for row in &leaf_rows {
-            let name: String = column(row, &CHECK_LEAVES_EXIST, "leaf_name")?;
-            let exists: bool = column(row, &CHECK_LEAVES_EXIST, "exists")?;
-            leaf_exists.insert(name, exists);
-        }
-    }
-
-    // Step 4: Pre-insert distinct retry (route_id, priority) pairs in ascending
-    // order so concurrent retry batches cannot deadlock on horsies_route_priorities.
-    let mut retry_route_priorities: BTreeSet<(i32, i16)> = BTreeSet::new();
-    for item in &prepared {
-        if item.retry {
-            if let Some(p) = peeked.get(&item.task_run_id) {
-                let target_route = item.retry_route_id.unwrap_or(p.route_id);
-                retry_route_priorities.insert((target_route, p.priority));
-            }
-        }
-    }
-    if !retry_route_priorities.is_empty() {
-        let mut routes = Vec::with_capacity(retry_route_priorities.len());
-        let mut priorities = Vec::with_capacity(retry_route_priorities.len());
-        for (r, p) in retry_route_priorities {
-            routes.push(r);
-            priorities.push(p);
-        }
-        let rp_stmt = PREINSERT_ROUTE_PRIORITIES
-            .bind()
-            .value(&routes)
-            .value(&priorities)
-            .finish();
-        let _ = query_in(tx, log, &rp_stmt, deadline).await?;
-    }
-
-    // Step 5: Execute horsies_end_task_run_batch in ascending task_run_id order
-    // (one set-based round-trip packing feed events per batch).
-    prepared.sort_by_key(|p| p.task_run_id);
-
-    let mut indexed_results: BTreeMap<usize, (Uuid, EndTaskRunItemOutcome)> = BTreeMap::new();
-    let mut emitted_notices = false;
-    let mut waited_for_replication = false;
-    let mut executable: Vec<&PreparedEndItem> = Vec::with_capacity(prepared.len());
-
-    for item in &prepared {
-        if let Some(leaves) = required_leaves_by_item.get(&item.task_run_id) {
-            if let Some(missing) = leaves
-                .iter()
-                .find(|leaf| !leaf_exists.get(*leaf).copied().unwrap_or(false))
-            {
-                indexed_results.insert(
-                    item.input_index,
-                    (
-                        item.task_run_id,
-                        EndTaskRunItemOutcome::MissingLeaf {
-                            leaf_name: missing.clone(),
-                        },
-                    ),
-                );
-                continue;
-            }
-        }
-        executable.push(item);
-    }
-
-    if !executable.is_empty() {
-        let len = executable.len();
-        let mut task_run_ids = Vec::with_capacity(len);
-        let mut retention_class_ids = Vec::with_capacity(len);
-        let mut ended_bys = Vec::with_capacity(len);
-        let mut outcomes = Vec::with_capacity(len);
-        let mut worker_ids = Vec::with_capacity(len);
-        let mut claim_generations = Vec::with_capacity(len);
-        let mut attempts = Vec::with_capacity(len);
-        let mut ended_hows = Vec::with_capacity(len);
-        let mut exit_kinds = Vec::with_capacity(len);
-        let mut exit_values = Vec::with_capacity(len);
-        let mut error_codes: Vec<Option<&str>> = Vec::with_capacity(len);
-        let mut error_messages: Vec<Option<&str>> = Vec::with_capacity(len);
-        let mut results: Vec<Option<&[u8]>> = Vec::with_capacity(len);
-        let mut error_datas: Vec<Option<&[u8]>> = Vec::with_capacity(len);
-        let mut retries = Vec::with_capacity(len);
-        let mut retry_delay_us = Vec::with_capacity(len);
-        let mut retry_route_ids = Vec::with_capacity(len);
-        let mut next_suspect_counts = Vec::with_capacity(len);
-        let mut key_digests = Vec::with_capacity(len);
-        let mut lookup_key_digests = Vec::with_capacity(len);
-        let mut by_id: HashMap<Uuid, &PreparedEndItem> = HashMap::with_capacity(len);
-
-        for &item in &executable {
-            task_run_ids.push(item.task_run_id);
-            retention_class_ids.push(item.retention_class_id);
-            ended_bys.push(item.ended_by);
-            outcomes.push(item.outcome);
-            worker_ids.push(item.worker_id);
-            claim_generations.push(item.claim_generation);
-            attempts.push(item.attempt);
-            ended_hows.push(item.ended_how);
-            exit_kinds.push(item.exit_kind);
-            exit_values.push(item.exit_value);
-            error_codes.push(item.error_code.as_deref());
-            error_messages.push(item.error_message.as_deref());
-            results.push(item.result.as_deref());
-            error_datas.push(item.error_data.as_deref());
-            retries.push(item.retry);
-            retry_delay_us.push(item.retry_delay_us);
-            retry_route_ids.push(item.retry_route_id);
-            next_suspect_counts.push(item.next_suspect_count);
-            key_digests.push(item.key_digest);
-            lookup_key_digests.push(item.lookup_key_digest);
-            by_id.insert(item.task_run_id, item);
-        }
-
+    let mut prepared = prepare_items(codec, items, options)?;
+    prepared.sort_by_key(|item| item.task_run_id);
+    if !pool.commit_has_a_duty() {
+        let columns = EndColumns::of(&prepared);
         let run_locked_at = options.time.run_locked_at();
-        let stmt = CALL_END_TASK_RUN_BATCH
-            .bind()
-            .value(&task_run_ids)
-            .value(&retention_class_ids)
-            .value(&ended_bys)
-            .value(&outcomes)
-            .value(&worker_ids)
-            .value(&claim_generations)
-            .value(&attempts)
-            .value(&ended_hows)
-            .value(&exit_kinds)
-            .value(&exit_values)
-            .value(&error_codes)
-            .value(&error_messages)
-            .value(&results)
-            .value(&error_datas)
-            .value(&retries)
-            .value(&retry_delay_us)
-            .value(&retry_route_ids)
-            .value(&next_suspect_counts)
-            .value(&key_digests)
-            .value(&lookup_key_digests)
-            .value(&run_locked_at)
-            .finish();
-
-        let rows = query_in(tx, log, &stmt, deadline).await?;
-        if rows.len() != len {
-            return Err(ContractBreach::impossible(
-                "horsies_end_task_run_batch",
-                format!("it answered {} rows for {len} items", rows.len()),
-            )
-            .into());
-        }
-
-        for row in &rows {
-            let task_run_id: Uuid = column(row, &CALL_END_TASK_RUN_BATCH, "task_run_id")?;
-            let item = by_id.get(&task_run_id).copied().ok_or_else(|| {
-                ContractBreach::impossible(
-                    "horsies_end_task_run_batch",
-                    format!("it answered task run {task_run_id}, which no item names"),
-                )
-            })?;
-            let decoded = AttemptEndOutcome::decode_row(row).map_err(|source| {
-                TerminalizationError::Decode {
-                    task_run_id: item.task_run_id,
-                    source,
-                }
-            })?;
-
-            let outcome = match decoded {
-                AttemptEndOutcome::Applied {
-                    ended_at,
-                    next_attempt,
-                    retry_due_at,
-                } => {
-                    emitted_notices = true;
-                    EndTaskRunItemOutcome::Applied {
-                        ended_at,
-                        next_attempt,
-                        retry_due_at,
-                        converted_to_result_too_large: item.converted_to_result_too_large,
-                    }
-                }
-                AttemptEndOutcome::AlreadyApplied {
-                    ended_at,
-                    next_attempt,
-                    retry_due_at,
-                } => {
-                    waited_for_replication = true;
-                    EndTaskRunItemOutcome::AlreadyApplied {
-                        ended_at,
-                        next_attempt,
-                        retry_due_at,
-                    }
-                }
-                AttemptEndOutcome::LostClaim { ended_at } => {
-                    EndTaskRunItemOutcome::LostClaim { ended_at }
-                }
-                AttemptEndOutcome::SourceStateConflict { ended_at } => {
-                    EndTaskRunItemOutcome::SourceStateConflict { ended_at }
-                }
-                AttemptEndOutcome::TaskAbsent => EndTaskRunItemOutcome::TaskAbsent,
-            };
-
-            if indexed_results
-                .insert(item.input_index, (item.task_run_id, outcome))
-                .is_some()
-            {
-                return Err(ContractBreach::impossible(
-                    "horsies_end_task_run_batch",
-                    format!("it answered task run {} twice", item.task_run_id),
-                )
-                .into());
-            }
+        let statement = columns.statement(&run_locked_at);
+        let rows = query_on(connection, log, &statement, deadline).await?;
+        match answer_of_rows(&rows, &prepared)? {
+            BatchAnswer::Ended(outcome) => return Ok(outcome),
+            BatchAnswer::NeedsTransaction => {}
         }
     }
-
-    if indexed_results.len() != items.len() {
-        return Err(ContractBreach::impossible(
-            "horsies_end_task_run_batch",
-            format!(
-                "it answered {} distinct items of {}",
-                indexed_results.len(),
-                items.len()
-            ),
-        )
-        .into());
-    }
-
-    if waited_for_replication {
-        let _ = query_in(
-            tx,
-            log,
-            &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
-            deadline,
-        )
+    let mut tx = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
         .await?;
+    match end_prepared_in_tx(&mut tx, log, &prepared, options, deadline).await {
+        Ok(outcome) => {
+            tx.commit(deadline).await?;
+            Ok(outcome)
+        }
+        Err(refused) => {
+            // The refusal is the answer; a failed ROLLBACK discards the connection.
+            let _rolled_back = tx.rollback(deadline).await;
+            Err(refused)
+        }
     }
-
-    Ok(EndTaskRunBatchOutcome {
-        results: indexed_results.into_values().collect(),
-        emitted_notices,
-        waited_for_replication,
-    })
 }
 
 /// Ends any number of task runs in the caller's transaction: at most
@@ -1526,11 +1166,11 @@ pub(crate) async fn end_task_runs_in_tx(
     Ok(ended)
 }
 
-/// Executes a unified end batch (up to [`END_BATCH_MAXIMUM`] = 64 items) in one
-/// synchronous `READ COMMITTED` transaction on `pool` via `horsies_end_task_run`.
+/// Ends a batch of up to [`END_BATCH_MAXIMUM`] items on a connection of `pool`
+/// ([`end_task_run_batch_on`]).
 ///
-/// Restores caller input order in [`EndTaskRunBatchOutcome::results`] and pokes
-/// `notice_pump` after commit when any item applied.
+/// The answer holds the items in the order of the caller. `notice_pump` is
+/// poked after the commit when an item applied.
 pub async fn end_task_run_batch(
     pool: &CorePool,
     log: StatementLog,
@@ -1557,21 +1197,8 @@ pub async fn end_task_run_batch(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::Statement)?;
-
     let outcome =
-        match end_task_run_batch_in_tx(&mut tx, log, codec, items, options, deadline).await {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                let _ = tx.rollback(deadline).await;
-                return Err(err);
-            }
-        };
-
-    tx.commit(deadline).await?;
+        end_task_run_batch_on(pool, &mut conn, log, codec, items, options, deadline).await?;
 
     if outcome.emitted_notices {
         if let Some(open_pools) = notice_pump {
@@ -1796,7 +1423,7 @@ mod tests {
         }
     }
 
-    async fn seed_error_codes(fx: &TaskSendFixture) {
+    pub(super) async fn seed_error_codes(fx: &TaskSendFixture) {
         let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
         codes.push("TASK_CANCELLED");
         codes.push("CANCELLED_BY_RUN");
@@ -1815,7 +1442,7 @@ mod tests {
         }
     }
 
-    async fn send_and_begin(
+    pub(super) async fn send_and_begin(
         fx: &TaskSendFixture,
         tag: &str,
         max_attempts: i16,
@@ -1825,7 +1452,7 @@ mod tests {
         send_and_begin_in_class(fx, fx.period_14d_class, tag, max_attempts, deadline, once).await
     }
 
-    async fn send_and_begin_in_class(
+    pub(super) async fn send_and_begin_in_class(
         fx: &TaskSendFixture,
         retention_class_id: i16,
         tag: &str,
@@ -1856,6 +1483,11 @@ mod tests {
             other => panic!("expected Sent, got {other:?}"),
         };
 
+        begin_sent(fx, task_run_id).await
+    }
+
+    /// Begins the first attempt of a task run that no worker claimed.
+    pub(super) async fn begin_sent(fx: &TaskSendFixture, task_run_id: Uuid) -> AttemptFence {
         let gen: i64 = sql::query_scalar(
             "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, \
@@ -2324,7 +1956,7 @@ mod tests {
 
     /// Drops every leaf of the end table that belongs to retention class
     /// `retention_class_id`, so an end of that class finds no leaf.
-    async fn drop_end_leaves_of_class(fx: &TaskSendFixture, retention_class_id: i16) {
+    pub(super) async fn drop_end_leaves_of_class(fx: &TaskSendFixture, retention_class_id: i16) {
         let pattern = format!("horsies\\_task\\_run\\_ends\\_c{retention_class_id}\\_%");
         let leaves: Vec<String> = sql::query_scalar(
             "SELECT c.relname::text FROM pg_class c \
@@ -3022,11 +2654,10 @@ mod tests {
         assert_eq!(truncate_utf8_to_bytes("ééé", 3), "é");
     }
 
-    /// Ending an attempt that held a queue permit on a capped queue owes one
-    /// route notice for its returned permit; ending an attempt on an uncapped
-    /// queue owes no route notice.
+    /// Ending an attempt that held a permit of its queue tells the workers of the
+    /// queue, once; ending an attempt on an uncapped queue tells no free permit.
     #[tokio::test]
-    async fn a_capped_plain_task_end_owes_one_route_notice_for_its_returned_permit() {
+    async fn a_capped_plain_task_end_owes_one_notice_of_the_free_permit_of_its_queue() {
         use crate::broker::claims::{
             begin_attempt_batch, claim_attempts, BeginAttemptItem, ClaimAttemptsRequest,
             ClaimRouteInput, SkippedTaskNameIds,
@@ -3131,19 +2762,18 @@ mod tests {
                 .fetch_all(&fx.pool)
                 .await
                 .expect("read outbox after capped end");
-        let expected_channel = format!("horsies_route_{capped_route}");
-        let route_notices: Vec<&(String, String)> = notices
+        let expected_channel = format!("horsies_permits_queue_{}", fx.ids.queues["capped"]);
+        let permit_notices: Vec<&(String, String)> = notices
             .iter()
             .filter(|(ch, _)| ch == &expected_channel)
             .collect();
         assert_eq!(
-            route_notices.len(),
+            permit_notices.len(),
             1,
-            "capped end must owe one route notice for its returned permit: {notices:?}"
+            "the end tells the free permit once: {notices:?}"
         );
-        assert_eq!(route_notices[0].1, capped_route.to_string());
+        assert_eq!(permit_notices[0].1, "permit");
 
-        // Uncapped plain task end owes no route notice.
         let uncapped_fence = send_and_begin(&fx, "uncapped", 1, None, None).await;
         sql::query("DELETE FROM horsies.horsies_notice_outbox")
             .execute(&fx.pool)
@@ -3167,24 +2797,24 @@ mod tests {
             uncapped_end.results[0].1,
             EndTaskRunItemOutcome::Applied { .. }
         ));
-        let uncapped_routes: Vec<(String, String)> = sql::query_as(
+        let uncapped_notices: Vec<(String, String)> = sql::query_as(
             "SELECT channel, payload FROM horsies.horsies_notice_outbox \
-             WHERE channel LIKE 'horsies_route_%'",
+             WHERE channel LIKE 'horsies\\_route\\_%' OR channel LIKE 'horsies\\_permits\\_%'",
         )
         .fetch_all(&fx.pool)
         .await
         .expect("read outbox after uncapped end");
         assert!(
-            uncapped_routes.is_empty(),
-            "uncapped end must owe no route notice: {uncapped_routes:?}"
+            uncapped_notices.is_empty(),
+            "no permit is free: {uncapped_notices:?}"
         );
     }
 
-    /// Ending a workflow step task on a capped queue owes both the task route
-    /// notice (for the returned permit) and the wake-up route notice (from
+    /// Ending a workflow step task on a capped queue owes both the notice of the
+    /// free permit of the queue and the wake-up route notice (from
     /// arming the owning workflow run).
     #[tokio::test]
-    async fn a_capped_workflow_step_end_owes_its_task_route_and_wake_up_route_notices() {
+    async fn a_capped_workflow_step_end_owes_its_free_permit_and_wake_up_route_notices() {
         use crate::workflow_engine::graph_runtime::{
             GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
         };
@@ -3305,13 +2935,13 @@ mod tests {
             .into_iter()
             .map(|row| (row.get(0), row.get(1)))
             .collect();
-        let task_channel = format!("horsies_route_{task_route_id}");
+        let permit_channel = format!("horsies_permits_queue_{qid}");
         let wake_up_channel = format!("horsies_route_{wake_up_route_id}");
         assert!(
             notices
                 .iter()
-                .any(|(ch, pl)| ch == &task_channel && pl == &task_route_id.to_string()),
-            "capped step end must owe task route notice {task_channel}: {notices:?}"
+                .any(|(ch, pl)| ch == &permit_channel && pl == "permit"),
+            "the end tells the free permit on {permit_channel}: {notices:?}"
         );
         assert!(
             notices

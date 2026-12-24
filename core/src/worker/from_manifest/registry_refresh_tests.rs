@@ -26,7 +26,9 @@ use super::tests::{registered_class, until};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
 use super::AppDefinitions;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::pools::{
+    session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
+};
 use crate::broker::registries::refresh::RegistryDuty;
 use crate::broker::registries::{
     register_worker, ExecutionMode, QueueDeclaration, RegistrationRequest, TaskOptionsSpec,
@@ -207,6 +209,7 @@ async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_reg
         .expect("the worker registers");
     let refresh = RegistryRefresh {
         main: Arc::new(session_core_pool_for_test_url(database.url(), 1)),
+        session_work: Arc::new(session_core_pool_for_test_url(database.url(), 1)),
         log: StatementLog::Off,
         worker_id: ids.worker_id,
         declaration: Arc::new(declaration),
@@ -231,4 +234,42 @@ async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_reg
         assert_eq!(refresh.main.statements_sent() - before, 1, "{pass}");
     }
     refresh.main.close();
+}
+
+/// A worker with a separate session database: its main pool can be behind PgBouncer in
+/// transaction mode, where the names of the prepared statements of two processes meet on
+/// one server connection. The refresh writes the declaration on the session pool.
+#[tokio::test]
+async fn a_refresh_that_writes_takes_the_session_pool() {
+    let database = TestDatabase::create().await;
+    let tasks = [(ECHO_TASK, ExecutionMode::Isolated)];
+    let serving = app_definitions(&tasks, Vec::new());
+    let declaration = other_declaration(&serving);
+    let mut client = database.connect().await;
+    let ids = register_worker(&mut client, &declaration)
+        .await
+        .expect("the worker registers");
+    let other = register_other_worker(&database, &serving).await;
+    let _marked = client
+        .execute(
+            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
+            &[&other],
+        )
+        .await
+        .expect("declare the other worker dead");
+    let refresh = RegistryRefresh {
+        main: Arc::new(transaction_mode_core_pool_for_test_url(database.url(), 1)),
+        session_work: Arc::new(session_core_pool_for_test_url(database.url(), 1)),
+        log: StatementLog::Off,
+        worker_id: ids.worker_id,
+        declaration: Arc::new(declaration),
+        codec: None,
+    };
+
+    let duty = refresh_registrations(&refresh).await.expect("the refresh");
+
+    assert_eq!(duty, RegistryDuty::WholeDeclaration);
+    assert_eq!(registrants(&database).await, (ids.worker_id, ids.worker_id));
+    refresh.main.close();
+    refresh.session_work.close();
 }

@@ -37,7 +37,11 @@ use crate::db::{CheckoutClass, CheckoutFailure, CorePool};
 /// What the registry refresh of one worker writes again.
 #[derive(Clone)]
 pub(super) struct RegistryRefresh {
+    /// The pool of the read that finds the duty.
     pub(super) main: Arc<CorePool>,
+    /// The pool of the write, whose connections keep their session: the write
+    /// prepares its statements by name.
+    pub(super) session_work: Arc<CorePool>,
     pub(super) log: StatementLog,
     pub(super) worker_id: i32,
     /// The declaration that the worker registered with.
@@ -49,7 +53,7 @@ pub(super) struct RegistryRefresh {
 /// Why one refresh pass wrote nothing.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RefreshFailed {
-    #[error("no connection of the main pool for the registry refresh: {0}")]
+    #[error("no connection for the registry refresh: {0}")]
     Checkout(CheckoutFailure),
     /// The bound also covers the commit, so the write may be done.
     #[error("the registry refresh did not end within its bound of {bound:?}")]
@@ -78,17 +82,17 @@ pub(super) async fn refresh_registrations(
     }
 }
 
-/// Does the duty of the worker on a connection of its main pool, within the
-/// caller work bound of the pool, as a registration.
+/// Does the duty of the worker on a connection that keeps its session, within
+/// the caller work bound of the pool, as a registration.
 async fn write_again(refresh: &RegistryRefresh) -> Result<RegistryDuty, RefreshFailed> {
-    let bound = refresh.main.caller_work_bound();
+    let bound = refresh.session_work.caller_work_bound();
     let mut connection = refresh
-        .main
+        .session_work
         .checkout(CheckoutClass::Batch)
         .await
         .map_err(RefreshFailed::Checkout)?;
     let write = do_registry_duty(
-        connection.client_mut(),
+        connection.session_client_mut(),
         refresh.worker_id,
         &refresh.declaration,
         refresh.codec.as_deref(),

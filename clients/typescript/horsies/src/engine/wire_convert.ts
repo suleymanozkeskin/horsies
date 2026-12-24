@@ -2,6 +2,7 @@
 // and the frozen v9 TypeScript public types.
 
 import { decodeEvent, isEventDecodeError } from "../_catalog/events.ts";
+import { parseExactJson } from "../_catalog/wire_common.ts";
 import type {
   AnyEvent as WireEvent,
   CommandNotice,
@@ -839,7 +840,7 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
 /** Decode a JSON-encoded wire event (from `onNotice` or `feed.read`) into v9 `FeedEvent`. */
 export function decodeFeedEventFromJson(jsonText: string): FeedEvent | null {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const raw = JSON.parse(jsonText) as EventWireValue;
+  const raw = parseExactJson(jsonText) as EventWireValue;
   const decoded = decodeEvent(raw);
 
   if (isEventDecodeError(decoded)) {

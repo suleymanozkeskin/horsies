@@ -184,7 +184,6 @@ core/src/broker/send_in_one_statement.rs	CLOCK_SKEW_MICROS	i64	MAX_CLIENT_CLOCK_
 core/src/broker/send_in_one_statement.rs	EXACT_MICROS_MAXIMUM	i64	1 << 53	no
 core/src/broker/task_waits.rs	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/src/broker/task_waits.rs	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
-core/src/broker/terminalization.rs	ERROR_CODE_NOT_REGISTERED_SQLSTATE	&str	"22H02"	no
 core/src/broker/workflow_reads.rs	WORKFLOW_LIST_CURSOR_LIST_TAG	u8	4	no
 core/src/broker/workflow_reads.rs	WORKFLOW_LIST_CURSOR_VERSION	u8	1	no
 core/src/broker/workflow_waits.rs	DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
@@ -543,7 +542,7 @@ core/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/feed_tap.rs	TAP_GROUPS_MAXIMUM	usize	1_024	no
 core/src/db/leaf_statements.rs	CLASSES_HELD	usize	16	no
 core/src/db/leaf_statements.rs	LEAVES_IN_WORK_OF_ONE_CLASS	usize	2	no
-core/src/db/leaf_statements.rs	TEXTS_OF_ONE_LEAF	usize	7	no
+core/src/db/leaf_statements.rs	TEXTS_OF_ONE_LEAF	usize	30	no
 core/src/db/listener.rs	DEFAULT_PAYLOAD_QUEUE_CAPACITY	usize	4096	no
 core/src/db/listener.rs	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
 core/src/db/listener.rs	LISTENER_STATEMENT_BOUND	Duration	Duration::from_secs(5)	no
@@ -695,6 +694,7 @@ core/src/test_support/allocator.rs	HELD_BYTES	Cell<isize>	const { Cell::new(0) }
 core/src/test_support/allocator.rs	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/database.rs	MAX_PREFIX_BYTES	usize	24	no
 core/src/test_support/database.rs	TERMINATE_WAIT_MS	i64	10_000	no
+core/src/test_support/isolation.rs	LOCK_WAIT_LIMIT	Duration	Duration::from_secs(20)	no
 core/src/test_support/listening.rs	LISTEN_WAIT	Duration	Duration::from_secs(20)	no
 core/src/test_support/listening.rs	POLL	Duration	Duration::from_millis(10)	no
 core/src/test_support/listening.rs	READ_AFTER_LISTEN	Duration	Duration::from_millis(150)	no
@@ -712,6 +712,7 @@ core/src/test_support/sql.rs	DEFAULT_ACQUIRE_TIMEOUT	Duration	Duration::from_sec
 core/src/test_support/sql.rs	DEFAULT_MAX_CONNECTIONS	u32	10	no
 core/src/test_support/sql.rs	LISTENER_QUEUE_CAPACITY	usize	1024	no
 core/src/test_support/sql.rs	MAX_TRANSACTION_DEPTH	u32	16	no
+core/src/test_support/task_send_fixture.rs	CORE_POOL_CONNECTIONS	u32	6	no
 core/src/test_support/telemetry.rs	MOST_TEST_EVENTS	NonZeroUsize	match NonZeroUsize::new(4_096) {	no
 core/src/testing/wire.rs	TEST_WIRE_META_MAXIMUM	usize	256	no
 core/src/text_forms/signal.rs	MATCH_KEY	u8	1	no
@@ -911,6 +912,7 @@ core/src/worker/from_manifest/site_walk/scenarios.rs	PAUSE_PAST_THE_CANCEL	&[u8]
 core/src/worker/from_manifest/site_walk/scenarios.rs	RUN_COMPLETED	i16	7	no
 core/src/worker/from_manifest/site_walk/sites.rs	SITES_PER_PAIR	u32	3	no
 core/src/worker/from_manifest/snapshots.rs	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
+core/src/worker/from_manifest/step_rest.rs	FIRST_PERMIT_REPEAT	Duration	Duration::from_millis(5)	no
 core/src/worker/from_manifest/test_child.rs	BOOT_FAILURE_EXIT_CODE	i32	3	no
 core/src/worker/from_manifest/test_child.rs	FILE_POLL	Duration	Duration::from_millis(20)	no
 core/src/worker/from_manifest/test_child.rs	FLOW_SLEEP	Duration	Duration::from_secs(1)	no

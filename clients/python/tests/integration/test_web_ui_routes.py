@@ -19,7 +19,7 @@ INTENT = [(b'x-horsies-intent', b'action')]
 """Every command carries this header; a request without it is refused before any command runs."""
 
 PAUSE_BODY = b'{"reason":"operator"}'
-CANCEL_WORKFLOW_BODY = b'{"reason":"operator","running_steps":"WAITING_OR_CLAIMED_ONLY"}'
+CANCEL_WORKFLOW_BODY = b'{"reason":"operator","running_steps":"LET_RUNNING_STEPS_FINISH"}'
 CANCEL_TASK_BODY = b'{"reason":"operator","scope":"ONLY_IF_NOT_RUNNING"}'
 
 

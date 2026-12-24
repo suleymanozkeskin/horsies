@@ -125,7 +125,9 @@ macro_rules! core_planner_settings {
             $set,
             " plan_cache_mode = force_generic_plan; ",
             $set,
-            " enable_seqscan = off"
+            " enable_seqscan = off; ",
+            $set,
+            " enable_bitmapscan = off"
         )
     };
 }
@@ -137,7 +139,7 @@ pub(crate) use core_planner_settings;
 macro_rules! server_planner_settings {
     () => {
         "SET LOCAL jit TO DEFAULT; SET LOCAL plan_cache_mode TO DEFAULT; \
-         SET LOCAL enable_seqscan TO DEFAULT"
+         SET LOCAL enable_seqscan TO DEFAULT; SET LOCAL enable_bitmapscan TO DEFAULT"
     };
 }
 pub(crate) use server_planner_settings;
@@ -160,6 +162,21 @@ pub(crate) use server_planner_settings;
 ///   20,000 due attempts and no `ANALYZE`, PostgreSQL 18.7, median of 9 claims:
 ///   107 to 111 ms without the setting, 1.1 to 1.3 ms with it. After an `ANALYZE`:
 ///   1.4 to 1.5 ms without it, 1.0 to 1.7 ms with it.
+/// - `enable_bitmapscan = off`: the reads at the front of a queue (a claim, an
+///   expiry pass, the notices) go past the index entries of rows that ended. An
+///   index scan marks such an entry as dead, so the next read skips it. A bitmap
+///   scan never does, and returns each of them again up to the next `VACUUM`. For a
+///   queue that was analysed while it was almost empty the two cost nearly the same,
+///   so an `ANALYZE` can change from one to the other. Measured: 250 tasks per
+///   second, PostgreSQL 18.7, `autovacuum_naptime` 1 min: a claim of 3 tasks read
+///   989 pages and 14,777 index entries with a bitmap scan, 30 to 33 pages with an
+///   index scan at 35,000 dead rows. Every index of the core is a B-tree, so each
+///   read has an index scan in its place. PostgreSQL marks an entry only when no
+///   transaction of the server is older than the end of its row, also one in another
+///   database. While such a transaction is open, both scans read every entry of an
+///   ended row again, and the index scan costs more: 10 waiting entries and 15,000
+///   ended ones took 5.0 to 6.7 ms and 13,260 pages, with a bitmap scan 3.5 ms and
+///   2,107 pages. After it ends, the next index scan marks them.
 /// - `default_transaction_isolation = 'read committed'`: a statement that the core
 ///   sends alone runs at the level that the core's own `BEGIN` names, whatever
 ///   default the server, the database or the role has.
@@ -1566,11 +1583,24 @@ impl PooledConnection {
     /// ([`crate::broker::registries::register_worker`]). The caller bounds
     /// the work and discards the connection when the work was cut.
     ///
+    /// The driver prepares each statement by a name that it counts itself
+    /// (`s0`, `s1`), so the connection must keep its session.
+    ///
     /// # Panics
     ///
-    /// When the guard holds no connection: only its drop takes it, and no
-    /// method runs after the drop.
-    pub(crate) fn client_mut(&mut self) -> &mut tokio_postgres::Client {
+    /// - When the pool sends unnamed statements only: it can be behind PgBouncer
+    ///   in transaction mode, where another process can hold the same names on the
+    ///   same server connection (SQLSTATE 42P05). Such work takes the session pool.
+    /// - When the guard holds no connection: only its drop takes it, and no
+    ///   method runs after the drop.
+    pub(crate) fn session_client_mut(&mut self) -> &mut tokio_postgres::Client {
+        assert_eq!(
+            self.protocol,
+            StatementProtocol::PreparedPerConnection,
+            "the driver client of the pool {:?} was taken for named statements, and its \
+             connections may not keep their session",
+            self.plan.role,
+        );
         match &mut self.object {
             Some(object) => &mut object.client,
             None => panic!("a checkout guard ran a method after its drop took its connection"),

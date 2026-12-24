@@ -90,6 +90,10 @@ pub(crate) const CLAIM_UNCAPPED: RoundTrips = 1;
 /// consumes the stripes; `COMMIT`.
 pub(crate) const CLAIM_ONE_CAPPED_POOL: RoundTrips = 5;
 
+/// A claim on capped queues that have no due entry: the one statement that finds the pool
+/// looks for due entries without a lock, and it finds none.
+pub(crate) const CLAIM_CAPPED_NOTHING_DUE: RoundTrips = 1;
+
 /// The input read before the begin of a plain attempt: one statement of the
 /// leaf of its retention class and period. The class is cached.
 pub(crate) const INPUT_READ_PLAIN: RoundTrips = 1;
@@ -109,9 +113,13 @@ pub(crate) const BEGIN_PLAIN: RoundTrips = 1;
 /// statement; `COMMIT`.
 pub(crate) const BEGIN_STEP: RoundTrips = 4;
 
-/// The end batch of one item: `BEGIN`; the peek at the queue row for the lock
-/// keys; the check that the leaves exist; the end function; `COMMIT`.
-pub(crate) const END_BATCH_ONE_ITEM: RoundTrips = 5;
+/// The end batch of one item, plain, limited, a retry or a step: the end function in
+/// autocommit, which takes the locks and checks the leaves itself.
+pub(crate) const END_BATCH_ONE_ITEM: RoundTrips = 1;
+
+/// The same end on a session that is not at READ COMMITTED: the end function, which
+/// writes nothing; `BEGIN`; the end function; `COMMIT`.
+pub(crate) const END_BATCH_AT_ANOTHER_LEVEL: RoundTrips = 4;
 
 /// The first read of a wait for a task run that is live, with the definition
 /// check: the probe of the attempt queue joins the task name.

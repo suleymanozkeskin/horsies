@@ -340,7 +340,7 @@ def test_async_send_and_start_record_ok_refused_conflict_and_lost_reply(monkeypa
             ((('horsies.queue', 'payments'), ('horsies.result', 'INVALID_CALL'), ('horsies.task.name', 'charge')), 1),
             ((('horsies.queue', 'payments'), ('horsies.result', 'RUN_LIMIT_FULL'), ('horsies.task.name', 'charge')), 1),
             ((('horsies.queue', 'payments'), ('horsies.result', 'KEY_CONFLICT'), ('horsies.task.name', 'charge')), 1),
-            ((('horsies.queue', 'payments'), ('horsies.result', 'OUTCOME_UNKNOWN'), ('horsies.task.name', 'charge')), 1),
+            ((('horsies.queue', 'payments'), ('horsies.result', 'LOST_REPLY'), ('horsies.task.name', 'charge')), 1),
         }
 
         send_dur = {tuple(sorted(a.items())): dp.count for a, dp in _hist_points(metrics, cat_pm.TASK_SEND_DURATION_NAME)}
@@ -353,7 +353,7 @@ def test_async_send_and_start_record_ok_refused_conflict_and_lost_reply(monkeypa
         assert start_counts == {
             ((('horsies.result', 'ok'), ('horsies.workflow.name', 'order')), 2),
             ((('horsies.result', 'RUN_LIMIT_FULL'), ('horsies.workflow.name', 'order')), 1),
-            ((('horsies.result', 'OUTCOME_UNKNOWN'), ('horsies.workflow.name', 'order')), 1),
+            ((('horsies.result', 'LOST_REPLY'), ('horsies.workflow.name', 'order')), 1),
         }
 
         start_dur = {tuple(sorted(a.items())): dp.count for a, dp in _hist_points(metrics, cat_pm.WORKFLOW_START_DURATION_NAME)}

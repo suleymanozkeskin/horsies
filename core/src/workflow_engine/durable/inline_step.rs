@@ -83,8 +83,8 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
-    RowDecodeError, StatementLog,
+    checkout_batch, execute_in, execute_leaf_in, execute_unnamed_in, query_leaf_in,
+    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
@@ -117,27 +117,31 @@ use crate::worker::retry::{
     StoredOptions,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
-use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
+use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState, StepAtCall};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
-use crate::workflow_engine::durable::step_hooks::read_step_hook_plan_in;
+use crate::workflow_engine::durable::step_hooks::{
+    read_declared_step_hook_plan_in, read_step_hook_plan_in,
+};
 use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
     declared_error_code_of, lookup_engine_error_code_id_in, lookup_error_code_id_in,
     DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState, HeldRunNotActive,
 };
-use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
+use crate::workflow_engine::quarantine::WakeUpFence;
 
+#[cfg(test)]
+mod run_lock_tests;
 mod run_stop_end;
 use run_stop_end::end_attempt_stopped_by_its_run_tx;
 
-static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
-    "durable_inline_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
-    &[ParameterType::Int4, ParameterType::Uuid],
-);
+/// Statement used only for the checkout of a connection by name: the first
+/// statement of each transaction of an inline step is a lock statement of the
+/// run ([`lock_run_rows_in`], [`lock_claimed_run_rows_in`]), whose text names
+/// the run leaf.
+static LOCK_RUN_CHECKOUT: TypedStatement = TypedStatement::new(LOCK_RUN_STATEMENT, "SELECT 1", &[]);
 
 /// The claim time of attempt `attempt` of a step that runs inside its
 /// wake-up (an inline step or a database step). The first attempt is claimed
@@ -266,6 +270,16 @@ pub struct InlineStepRequest {
     pub root_origin: RootOrigin,
     /// The step's end hooks, written with the step row at its first attempt.
     pub end_hooks: DeclaredEndHooks,
+}
+
+/// The inline step that a call of the body runs: its request, and where its
+/// step was in the record when the call came.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InlineStepToRun<'a> {
+    pub(crate) req: &'a InlineStepRequest,
+    /// A new step has no row and no attempt before this call. A step that was
+    /// open before has its row, perhaps with attempts that a retry superseded.
+    pub(crate) step: StepAtCall,
 }
 
 /// What an inline step body knows of the attempt that it runs in: the facts
@@ -445,7 +459,7 @@ pub(crate) async fn execute_inline_step<F, Fut>(
     pool: &CorePool,
     log: StatementLog,
     codec: &dyn ValueCodec,
-    req: &InlineStepRequest,
+    to_run: InlineStepToRun<'_>,
     wake_up: &WakeUpOfInlineStep<'_>,
     _written: NoPendingEnd,
     mut body: F,
@@ -454,13 +468,14 @@ where
     F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
 {
+    let InlineStepToRun { req, step } = to_run;
     let phase = wake_up.phase;
     let max_attempts = req.config.retry.max_attempts();
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
 
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let classes =
         load_retention_classes_on(&mut conn, log, &[req.retention_class_id], deadline).await?;
     let Some(&meta) = classes.get(&req.retention_class_id) else {
@@ -504,6 +519,7 @@ where
             let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
             let to_begin = AttemptToBegin {
                 req,
+                step,
                 run_leaf: &run_leaf,
                 steps_leaf: &steps_leaf,
                 sup_leaf: &sup_leaf,
@@ -582,6 +598,7 @@ where
         }
         let begun = BegunInlineAttempt {
             req,
+            step,
             run_leaf: &run_leaf,
             steps_leaf: &steps_leaf,
             outcomes_leaf: &outcomes_leaf,
@@ -1088,6 +1105,9 @@ fn failure_with_data(
 #[derive(Clone, Copy)]
 struct BegunInlineAttempt<'a> {
     req: &'a InlineStepRequest,
+    /// Where the step was when the call came. The begin of the call wrote the
+    /// row of a new step with the end hooks of the call.
+    step: StepAtCall,
     run_leaf: &'a str,
     steps_leaf: &'a str,
     outcomes_leaf: &'a str,
@@ -1201,11 +1221,247 @@ async fn write_attempt_end(
     }
 }
 
+/// The name of the lock statement of an inline step in logs and decode errors.
+const LOCK_RUN_STATEMENT: &str = "durable_inline_lock_run";
+
+/// The row of a run as the lock statement of an inline step read it, with the
+/// time of the database after its locks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LockedRun {
+    state: i16,
+    next_ended_rank: i32,
+    wake_up_state: i16,
+    wake_up_worker_id: Option<i32>,
+    wake_up_generation: Option<i64>,
+    /// The clock of the database, read after the row lock and the exclusive lock
+    /// of the run were held.
+    locked_at: DateTime<Utc>,
+}
+
+impl LockedRun {
+    /// Whether the wake-up of `req` holds the claim of the run. Pure.
+    fn is_claimed_by(&self, req: &InlineStepRequest) -> bool {
+        self.wake_up_state == 2
+            && self.wake_up_worker_id == Some(req.worker_id)
+            && self.wake_up_generation == Some(req.claim_generation)
+    }
+}
+
+/// What the lock statement of an inline step found ([`lock_run_rows_in`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunLock {
+    /// The run has no row. No lock is held.
+    RunAbsent,
+    /// The transaction holds the row lock and the exclusive lock of the run.
+    Held(LockedRun),
+}
+
+/// The name of the lock statement of a wake-up that must hold the claim of its
+/// run ([`lock_claimed_run_rows_in`]) in logs and decode errors.
+const LOCK_CLAIMED_RUN_STATEMENT: &str = "durable_inline_lock_claimed_run";
+
+/// What the lock statement found for a wake-up that must hold the claim of its
+/// run ([`lock_claimed_run_rows_in`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimedRunLock {
+    /// No row of the run has the claim of the wake-up: the claim is lost, or the
+    /// run has no row. No lock is held, and the statement waited for none.
+    ClaimNotHeld,
+    /// The wake-up holds the claim, and the transaction holds the row lock and
+    /// the exclusive lock of the run.
+    Held(LockedRun),
+}
+
+/// The claim that the lock statement of an inline step asks of the row that it
+/// locks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimOfLockedRow {
+    /// None. The statement locks the row of the run under each claim, and it
+    /// waits for the locks of the wake-up that holds the claim.
+    Any,
+    /// The claim of one wake-up: its worker is the parameter `$4` and its claim
+    /// generation is `$5`. A row with another claim is not locked, and the
+    /// statement waits for no lock of it. The condition is the one of
+    /// [`LockedRun::is_claimed_by`].
+    OfTheWakeUp,
+}
+
+/// The lock statement of an inline step over `run_leaf`: the row lock of the
+/// run, then the exclusive lock of the run, then the clock of the database.
+/// Parameters: the run, its class, the namespace of the exclusive lock of a
+/// run, and for [`ClaimOfLockedRow::OfTheWakeUp`] the worker and the claim
+/// generation of the wake-up. Pure.
+fn lock_run_sql(run_leaf: &str, claim: ClaimOfLockedRow) -> String {
+    let claim_condition = match claim {
+        ClaimOfLockedRow::Any => "",
+        ClaimOfLockedRow::OfTheWakeUp => {
+            " AND wake_up_state = 2 AND wake_up_worker_id = $4 AND wake_up_generation = $5"
+        }
+    };
+    format!(
+        "WITH run AS MATERIALIZED ( \
+             SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
+             FROM horsies.{run_leaf} \
+             WHERE id = $1 AND retention_class_id = $2{claim_condition} \
+             FOR UPDATE \
+         ), locked AS MATERIALIZED ( \
+             SELECT run.*, \
+                    pg_advisory_xact_lock($3, horsies.horsies_workflow_run_lock_key($1)) AS run_lock \
+             FROM run \
+         ) \
+         SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation, \
+                horsies.horsies_clock_timestamp() AS locked_at \
+         FROM locked"
+    )
+}
+
+/// The run of the inline step `req`: its id and its retention class. Pure.
+const fn run_of(req: &InlineStepRequest) -> WorkflowRunLocation {
+    WorkflowRunLocation {
+        workflow_run_id: req.workflow_run_id,
+        retention_class_id: req.retention_class_id,
+    }
+}
+
+/// Takes the row lock of `run`, whose row is in `run_leaf`, and then the exclusive
+/// lock of the run, and reads the clock of the database after both: one statement,
+/// which does the three in this order. A run with no row takes no lock.
+///
+/// Each part reads the rows of the part before it: the row lock comes with the
+/// row, the exclusive lock is taken for that row, and the clock is read for the
+/// row that has its lock. So the lock order of a run (its row, then its
+/// exclusive lock) holds, and the time is one under both locks. The statement
+/// reads nothing after it waited for the exclusive lock, so the snapshot of its
+/// start decides nothing: the next statement of the transaction has a new one.
+///
+/// It checks no claim: the caller compares the claim of the row
+/// ([`LockedRun::is_claimed_by`]), so a run with no row and a lost claim stay two
+/// answers. The statement waits for the locks of the run also when another
+/// wake-up holds the claim.
+///
+/// Errors: a failed statement. A run leaf that does not exist gives `42P01`.
+async fn lock_run_rows_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    (run, run_leaf): (WorkflowRunLocation, &str),
+    deadline: WorkDeadline,
+) -> Result<Vec<tokio_postgres::Row>, StatementFailure> {
+    query_leaf_in(
+        tx,
+        log,
+        LOCK_RUN_STATEMENT,
+        &lock_run_sql(run_leaf, ClaimOfLockedRow::Any),
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+        ],
+        &[
+            &run.workflow_run_id,
+            &run.retention_class_id,
+            &LOCK_NS_WORKFLOW_RUN,
+        ],
+        deadline,
+    )
+    .await
+}
+
+/// The answer of the lock statement ([`lock_run_rows_in`]) from its rows. Pure.
+///
+/// Errors: a row that does not decode.
+fn run_lock_of(rows: &[tokio_postgres::Row]) -> Result<RunLock, BrokerError> {
+    match rows.first() {
+        None => Ok(RunLock::RunAbsent),
+        Some(row) => Ok(RunLock::Held(locked_run_of(row, LOCK_RUN_STATEMENT)?)),
+    }
+}
+
+/// As [`lock_run_rows_in`], only while the wake-up `fence` holds the claim of the
+/// run: the statement compares the claim before it locks. A wake-up that lost
+/// its claim gets no row. It takes no lock, and it does not wait for the locks
+/// of the wake-up that holds the claim now. When the claim changes while the
+/// statement waits for the row lock, the server compares the claim again with
+/// the row as it is after the wait.
+///
+/// Errors: a failed statement. A run leaf that does not exist gives `42P01`.
+async fn lock_claimed_run_rows_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    (run, run_leaf): (WorkflowRunLocation, &str),
+    fence: WakeUpFence,
+    deadline: WorkDeadline,
+) -> Result<Vec<tokio_postgres::Row>, StatementFailure> {
+    query_unnamed_in(
+        tx,
+        log,
+        LOCK_CLAIMED_RUN_STATEMENT,
+        &lock_run_sql(run_leaf, ClaimOfLockedRow::OfTheWakeUp),
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Int4,
+            ParameterType::Int8,
+        ],
+        &[
+            &run.workflow_run_id,
+            &run.retention_class_id,
+            &LOCK_NS_WORKFLOW_RUN,
+            &fence.worker_id,
+            &fence.claim_generation,
+        ],
+        deadline,
+    )
+    .await
+}
+
+/// The answer of the lock statement of a claimed run
+/// ([`lock_claimed_run_rows_in`]) from its rows. Pure.
+///
+/// Errors: a row that does not decode.
+fn claimed_run_lock_of(rows: &[tokio_postgres::Row]) -> Result<ClaimedRunLock, BrokerError> {
+    match rows.first() {
+        None => Ok(ClaimedRunLock::ClaimNotHeld),
+        Some(row) => Ok(ClaimedRunLock::Held(locked_run_of(
+            row,
+            LOCK_CLAIMED_RUN_STATEMENT,
+        )?)),
+    }
+}
+
+/// The row of a run from a row of the lock statement `statement`. Pure.
+///
+/// Errors: a column that does not decode.
+fn locked_run_of(
+    row: &tokio_postgres::Row,
+    statement: &'static str,
+) -> Result<LockedRun, BrokerError> {
+    Ok(LockedRun {
+        state: get_col(row, statement, "state")?,
+        next_ended_rank: get_col(row, statement, "next_ended_rank")?,
+        wake_up_state: get_col(row, statement, "wake_up_state")?,
+        wake_up_worker_id: get_col(row, statement, "wake_up_worker_id")?,
+        wake_up_generation: get_col(row, statement, "wake_up_generation")?,
+        locked_at: get_col(row, statement, "locked_at")?,
+    })
+}
+
+/// The claim of the wake-up of the inline step `req` on its run. Pure.
+const fn fence_of(req: &InlineStepRequest) -> WakeUpFence {
+    WakeUpFence {
+        worker_id: req.worker_id,
+        claim_generation: req.claim_generation,
+    }
+}
+
 /// The attempt that a wake-up begins, and the leaves of its run that the begin
 /// reads and writes.
 #[derive(Clone, Copy)]
 struct AttemptToBegin<'a> {
     req: &'a InlineStepRequest,
+    /// Where the step was when the call came: it decides whether the begin
+    /// makes the step or sets the live facts of its row.
+    step: StepAtCall,
     run_leaf: &'a str,
     steps_leaf: &'a str,
     sup_leaf: &'a str,
@@ -1321,67 +1577,28 @@ async fn begin_inline_attempt_tx(
 ) -> Result<InlineBeginStatus, DurableBodyError> {
     let AttemptToBegin {
         req,
+        step,
         run_leaf,
-        steps_leaf,
-        sup_leaf,
-        task_run_id,
-        task_name_id,
-        options_id,
-        max_attempts,
-        encoded_input,
+        ..
     } = *to_begin;
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 
     let res = async {
-        let lock_sql = format!(
-            "SELECT state, wake_up_state, wake_up_worker_id, wake_up_generation \
-             FROM horsies.{run_leaf} \
-             WHERE id = $1 AND retention_class_id = $2 \
-             FOR UPDATE"
-        );
-        let run_rows = match query_unnamed_in(
-            &mut tx,
-            log,
-            "durable_inline_begin_lock_run",
-            &lock_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&req.workflow_run_id, &req.retention_class_id],
-            deadline,
-        )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(err) if is_undefined_table(&err) => return Ok(InlineBeginStatus::RunAbsent),
-            Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+        let lock_rows =
+            match lock_run_rows_in(&mut tx, log, (run_of(req), run_leaf), deadline).await {
+                Ok(rows) => rows,
+                Err(err) if is_undefined_table(&err) => return Ok(InlineBeginStatus::RunAbsent),
+                Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+            };
+        let locked = match run_lock_of(&lock_rows)? {
+            RunLock::Held(run) => run,
+            RunLock::RunAbsent => return Ok(InlineBeginStatus::RunAbsent),
         };
-        let Some(rrow) = run_rows.first() else {
-            return Ok(InlineBeginStatus::RunAbsent);
-        };
-
-        let _ = query_in(
-            &mut tx,
-            log,
-            &LOCK_WORKFLOW_RUN_EXCL
-                .bind()
-                .value(&LOCK_NS_WORKFLOW_RUN)
-                .value(&req.workflow_run_id)
-                .finish(),
-            deadline,
-        )
-        .await?;
-
-        let state: i16 = get_col(rrow, "durable_inline_begin_lock_run", "state")?;
-        let wu_state: i16 = get_col(rrow, "durable_inline_begin_lock_run", "wake_up_state")?;
-        let wu_worker: Option<i32> =
-            get_col(rrow, "durable_inline_begin_lock_run", "wake_up_worker_id")?;
-        let wu_gen: Option<i64> =
-            get_col(rrow, "durable_inline_begin_lock_run", "wake_up_generation")?;
-        if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
-        {
+        if !locked.is_claimed_by(req) {
             return Ok(InlineBeginStatus::LostClaim);
         }
         let committed = match earlier {
@@ -1393,7 +1610,7 @@ async fn begin_inline_attempt_tx(
         if let Some(begun) = committed {
             return Ok(begun);
         }
-        match held_run_state(req.workflow_run_id, req.claim_generation, state)? {
+        match held_run_state(req.workflow_run_id, req.claim_generation, locked.state)? {
             HeldRunState::Active => {}
             HeldRunState::Paused => {
                 return Err(DurableBodyError::RunNotActive {
@@ -1407,185 +1624,35 @@ async fn begin_inline_attempt_tx(
             }
         }
 
-        let db_now = read_run_locked_clock_in(&mut tx, log, deadline).await?;
+        let db_now = locked.locked_at;
         let began_at = db_now.max(req.wake_up_claimed_at);
 
-        // The superseded attempts before this one (none for attempt 1), and the due
-        // time of the retry that the last of them left.
-        let attempts_before_sql = format!(
-            "SELECT count(*)::smallint AS cnt, max(retry_due_at) AS retry_due_at \
-             FROM horsies.{sup_leaf} \
-             WHERE task_run_id = $1 AND retention_class_id = $2"
-        );
-        let attempts_before = match query_unnamed_in(
-            &mut tx,
-            log,
-            "durable_inline_attempts_before",
-            &attempts_before_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&task_run_id, &req.retention_class_id],
-            deadline,
-        )
-        .await
-        {
-            Ok(rows) => rows.into_iter().next(),
-            Err(err) if is_undefined_table(&err) => None,
-            Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+        // A new step has no attempt before this one and no row. A step that an
+        // earlier wake-up left open has its row, and its attempts before this
+        // one are read.
+        let before = match step {
+            StepAtCall::New => AttemptsBefore::NONE,
+            StepAtCall::OpenBefore => {
+                read_attempts_before_in(&mut tx, log, to_begin, deadline).await?
+            }
         };
-        let (prior_attempts, retry_due_at): (i16, Option<DateTime<Utc>>) = match &attempts_before {
-            Some(row) => (
-                get_col(row, "durable_inline_attempts_before", "cnt")?,
-                get_col(row, "durable_inline_attempts_before", "retry_due_at")?,
-            ),
-            None => (0, None),
-        };
-        let attempt = prior_attempts.saturating_add(1).clamp(1, 32_767);
-        if let Some(retry_due_at) = retry_due_at.filter(|due| *due > db_now) {
+        let attempt = before.next_attempt();
+        if let Some(retry_due_at) = before.retry_due_at.filter(|due| *due > db_now) {
             return Ok(InlineBeginStatus::NotDue { retry_due_at });
         }
-
-        // Check whether step row already exists (e.g. retrying attempt k > 1).
-        let check_step_sql = format!(
-            "SELECT state FROM horsies.{steps_leaf} \
-             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3"
-        );
-        let existing_step = query_unnamed_in(
-            &mut tx,
-            log,
-            "durable_inline_check_step",
-            &check_step_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Int4,
-                ParameterType::Int2,
-            ],
-            &[&req.workflow_run_id, &req.step_seq, &req.retention_class_id],
-            deadline,
-        )
-        .await?;
-
-        if existing_step.is_empty() {
-            // Attempt 1: insert task run + feed, insert step row with live inline facts,
-            // and increment open_steps.
-            let _ = execute_in(
-                &mut tx,
-                log,
-                &INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED
-                    .bind()
-                    .value(&task_run_id)
-                    .value(&req.workflow_run_id)
-                    .value(&began_at)
-                    .value(&task_name_id)
-                    .value(&options_id)
-                    .value(&req.step_seq)
-                    .value(&max_attempts)
-                    .value(&req.retention_class_id)
-                    .value(&encoded_input)
-                    .value(&req.trace_id)
-                    .value(&req.trace_carrier)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-
-            let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
-            let ins_step_sql = format!(
-                "INSERT INTO horsies.{steps_leaf} ( \
-                     workflow_run_id, task_run_id, input_digest, \
-                     started_at, recorded_at, inline_attempt_claimed_at, inline_attempt_began_at, \
-                     inline_attempt_claim_generation, step_seq, segment, span_id, wake_up_span_id, \
-                     kind, state, retention_class_id, static_input, hook_target_ids \
-                 ) VALUES ( \
-                     $1, $2, $3, \
-                     $4, $4, $5, $4, \
-                     $6, $7, $8, horsies.horsies_step_span_id($1, $7), horsies.horsies_active_wake_up_span_id($1, $9), \
-                     2::smallint, 3::smallint, $9, $10, $11 \
-                 )"
-            );
-            execute_unnamed_in(
-                &mut tx,
-                log,
-                "durable_inline_insert_step",
-                &ins_step_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Uuid,
-                    ParameterType::Uuid,
-                    ParameterType::Timestamptz,
-                    ParameterType::Timestamptz,
-                    ParameterType::Int8,
-                    ParameterType::Int4,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Bytea,
-                    ParameterType::Int4Array,
-                ],
-                &[
-                    &req.workflow_run_id,
-                    &task_run_id,
-                    &req.input_digest,
-                    &began_at,
-                    &step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
-                    &req.claim_generation,
-                    &req.step_seq,
-                    &req.segment,
-                    &req.retention_class_id,
-                    &meta_bytes,
-                    &req.end_hooks.stored_ids(),
-                ],
-                deadline,
-            )
-            .await?;
-
-            let bump_open_sql = format!(
-                "UPDATE horsies.{run_leaf} \
-                 SET open_steps = open_steps + 1 \
-                 WHERE id = $1 AND retention_class_id = $2"
-            );
-            execute_unnamed_in(
-                &mut tx,
-                log,
-                "durable_inline_bump_open_steps",
-                &bump_open_sql,
-                &[ParameterType::Uuid, ParameterType::Int2],
-                &[&req.workflow_run_id, &req.retention_class_id],
-                deadline,
-            )
-            .await?;
-        } else {
-            // Retry attempt k > 1: set live inline_attempt_* columns on the started step.
-            let upd_live_sql = format!(
-                "UPDATE horsies.{steps_leaf} \
-                 SET inline_attempt_claimed_at = $4, \
-                     inline_attempt_began_at = $5, \
-                     inline_attempt_claim_generation = $6 \
-                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                   AND state = 3"
-            );
-            execute_unnamed_in(
-                &mut tx,
-                log,
-                "durable_inline_set_retry_live_facts",
-                &upd_live_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Timestamptz,
-                    ParameterType::Timestamptz,
-                    ParameterType::Int8,
-                ],
-                &[
-                    &req.workflow_run_id,
-                    &req.step_seq,
-                    &req.retention_class_id,
-                    &step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
-                    &began_at,
-                    &req.claim_generation,
-                ],
-                deadline,
-            )
-            .await?;
+        let times = AttemptTimes {
+            claimed_at: step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
+            began_at,
+        };
+        match step {
+            StepAtCall::New => {
+                insert_step_task_run_in(&mut tx, log, to_begin, began_at, deadline).await?;
+                insert_step_row_in(&mut tx, log, to_begin, times, deadline).await?;
+                count_open_step_in(&mut tx, log, to_begin, deadline).await?;
+            }
+            StepAtCall::OpenBefore => {
+                set_live_facts_of_open_step_in(&mut tx, log, to_begin, times, deadline).await?;
+            }
         }
 
         time.for_a_new_attempt(req)?;
@@ -1602,6 +1669,269 @@ async fn begin_inline_attempt_tx(
             let _ = roll_back(tx, deadline).await;
             Err(err)
         }
+    }
+}
+
+/// The attempts of a step before the one that begins: the attempts that a retry
+/// superseded, and the due time of the retry that the last of them left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AttemptsBefore {
+    superseded: i16,
+    /// `None` when no attempt before left a retry.
+    retry_due_at: Option<DateTime<Utc>>,
+}
+
+impl AttemptsBefore {
+    /// No attempt before: the first attempt of the step begins.
+    const NONE: Self = Self {
+        superseded: 0,
+        retry_due_at: None,
+    };
+
+    /// The number of the attempt that begins: one above the superseded ones,
+    /// inside the range of the attempt number of a task run. Pure.
+    fn next_attempt(self) -> i16 {
+        self.superseded.saturating_add(1).clamp(1, 32_767)
+    }
+}
+
+/// The times of an attempt that begins: of the claim that it runs under, and of
+/// its begin.
+#[derive(Debug, Clone, Copy)]
+struct AttemptTimes {
+    claimed_at: DateTime<Utc>,
+    began_at: DateTime<Utc>,
+}
+
+/// Reads the attempts before the one that begins, of a step that an earlier
+/// wake-up left open: the superseded attempts of its task run. A step that the
+/// call makes has none ([`AttemptsBefore::NONE`]), and its begin does not read.
+///
+/// Errors: a failed statement, or a row that does not decode.
+async fn read_attempts_before_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    deadline: WorkDeadline,
+) -> Result<AttemptsBefore, DurableBodyError> {
+    const STATEMENT: &str = "durable_inline_attempts_before";
+    let sup_leaf = to_begin.sup_leaf;
+    let sql = format!(
+        "SELECT count(*)::smallint AS cnt, max(retry_due_at) AS retry_due_at \
+         FROM horsies.{sup_leaf} \
+         WHERE task_run_id = $1 AND retention_class_id = $2"
+    );
+    let rows = match query_leaf_in(
+        tx,
+        log,
+        STATEMENT,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&to_begin.task_run_id, &to_begin.req.retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) if is_undefined_table(&err) => return Ok(AttemptsBefore::NONE),
+        Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+    };
+    match rows.first() {
+        Some(row) => Ok(AttemptsBefore {
+            superseded: get_col(row, STATEMENT, "cnt")?,
+            retry_due_at: get_col(row, STATEMENT, "retry_due_at")?,
+        }),
+        None => Ok(AttemptsBefore::NONE),
+    }
+}
+
+/// Writes the task run of a new step, with its feed event, as sent at `began_at`.
+///
+/// Errors: a failed statement.
+async fn insert_step_task_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    began_at: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let req = to_begin.req;
+    let bound = INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED
+        .bind()
+        .value(&to_begin.task_run_id)
+        .value(&req.workflow_run_id)
+        .value(&began_at)
+        .value(&to_begin.task_name_id)
+        .value(&to_begin.options_id)
+        .value(&req.step_seq)
+        .value(&to_begin.max_attempts)
+        .value(&req.retention_class_id)
+        .value(&to_begin.encoded_input)
+        .value(&req.trace_id)
+        .value(&req.trace_carrier)
+        .finish();
+    let _inserted = execute_in(tx, log, &bound, deadline).await?;
+    Ok(())
+}
+
+/// Writes the row of a new step as started, with the live facts of its first
+/// attempt and the end hooks of the call.
+///
+/// Errors: a failed statement. A row of the step that is there already is
+/// refused by the primary key (`23505`): the wake-up read no row of the step
+/// under its claim, so only a second writer under the same claim makes one.
+async fn insert_step_row_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    times: AttemptTimes,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let req = to_begin.req;
+    let steps_leaf = to_begin.steps_leaf;
+    let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
+    let ins_step_sql = format!(
+        "INSERT INTO horsies.{steps_leaf} ( \
+             workflow_run_id, task_run_id, input_digest, \
+             started_at, recorded_at, inline_attempt_claimed_at, inline_attempt_began_at, \
+             inline_attempt_claim_generation, step_seq, segment, span_id, wake_up_span_id, \
+             kind, state, retention_class_id, static_input, hook_target_ids \
+         ) VALUES ( \
+             $1, $2, $3, \
+             $4, $4, $5, $4, \
+             $6, $7, $8, horsies.horsies_step_span_id($1, $7), horsies.horsies_active_wake_up_span_id($1, $9), \
+             2::smallint, 3::smallint, $9, $10, $11 \
+         )"
+    );
+    execute_leaf_in(
+        tx,
+        log,
+        "durable_inline_insert_step",
+        &ins_step_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Uuid,
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Timestamptz,
+            ParameterType::Int8,
+            ParameterType::Int4,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Bytea,
+            ParameterType::Int4Array,
+        ],
+        &[
+            &req.workflow_run_id,
+            &to_begin.task_run_id,
+            &req.input_digest,
+            &times.began_at,
+            &times.claimed_at,
+            &req.claim_generation,
+            &req.step_seq,
+            &req.segment,
+            &req.retention_class_id,
+            &meta_bytes,
+            &req.end_hooks.stored_ids(),
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Counts the new step as open on the row of its run.
+///
+/// Errors: a failed statement.
+async fn count_open_step_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let req = to_begin.req;
+    let run_leaf = to_begin.run_leaf;
+    let bump_open_sql = format!(
+        "UPDATE horsies.{run_leaf} \
+         SET open_steps = open_steps + 1 \
+         WHERE id = $1 AND retention_class_id = $2"
+    );
+    execute_leaf_in(
+        tx,
+        log,
+        "durable_inline_bump_open_steps",
+        &bump_open_sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&req.workflow_run_id, &req.retention_class_id],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Sets the live facts of the attempt that begins on the row of a step that an
+/// earlier wake-up left open.
+///
+/// Errors: a failed statement; [`ContractBreach`] when the update changes no
+/// row. The wake-up read the step as started under its claim, and only the
+/// wake-up that holds the claim writes the step: a step that is not started now
+/// has a second writer. The caller rolls its transaction back, so no attempt
+/// begins with no live facts in the record.
+async fn set_live_facts_of_open_step_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    times: AttemptTimes,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let req = to_begin.req;
+    let steps_leaf = to_begin.steps_leaf;
+    let upd_live_sql = format!(
+        "UPDATE horsies.{steps_leaf} \
+         SET inline_attempt_claimed_at = $4, \
+             inline_attempt_began_at = $5, \
+             inline_attempt_claim_generation = $6 \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+           AND state = 3 \
+         RETURNING step_seq"
+    );
+    let started_rows = query_leaf_in(
+        tx,
+        log,
+        "durable_inline_set_retry_live_facts",
+        &upd_live_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Timestamptz,
+            ParameterType::Int8,
+        ],
+        &[
+            &req.workflow_run_id,
+            &req.step_seq,
+            &req.retention_class_id,
+            &times.claimed_at,
+            &times.began_at,
+            &req.claim_generation,
+        ],
+        deadline,
+    )
+    .await?;
+    match started_rows.len() {
+        1 => Ok(()),
+        rows => Err(ContractBreach::impossible(
+            format!(
+                "step {} of workflow run {}",
+                req.step_seq, req.workflow_run_id
+            ),
+            format!(
+                "was started when its wake-up read it, and the begin of its next attempt \
+                 found {rows} started rows of it"
+            ),
+        )
+        .into()),
     }
 }
 
@@ -1681,56 +2011,25 @@ async fn finish_inline_success_tx(
         task_name_id,
         attempt,
         began_at,
+        ..
     } = *begun;
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 
     let res = async {
-        let lock_sql = format!(
-            "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-             FROM horsies.{run_leaf} \
-             WHERE id = $1 AND retention_class_id = $2 \
-             FOR UPDATE"
-        );
-        let rows = query_unnamed_in(
-            &mut tx,
-            log,
-            "durable_inline_end_lock_run",
-            &lock_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&req.workflow_run_id, &req.retention_class_id],
-            deadline,
-        )
-        .await?;
-        let Some(rrow) = rows.first() else {
-            return Ok(InlineStepOutcome::RunAbsent);
+        let lock_rows = lock_run_rows_in(&mut tx, log, (run_of(req), run_leaf), deadline).await?;
+        let locked = match run_lock_of(&lock_rows)? {
+            RunLock::Held(run) => run,
+            RunLock::RunAbsent => return Ok(InlineStepOutcome::RunAbsent),
         };
-        let _ = query_in(
-            &mut tx,
-            log,
-            &LOCK_WORKFLOW_RUN_EXCL
-                .bind()
-                .value(&LOCK_NS_WORKFLOW_RUN)
-                .value(&req.workflow_run_id)
-                .finish(),
-            deadline,
-        )
-        .await?;
-
-        let next_rank: i32 = get_col(rrow, "durable_inline_end_lock_run", "next_ended_rank")?;
-        let wu_state: i16 = get_col(rrow, "durable_inline_end_lock_run", "wake_up_state")?;
-        let wu_worker: Option<i32> =
-            get_col(rrow, "durable_inline_end_lock_run", "wake_up_worker_id")?;
-        let wu_gen: Option<i64> =
-            get_col(rrow, "durable_inline_end_lock_run", "wake_up_generation")?;
-        if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
-        {
+        if !locked.is_claimed_by(req) {
             return Ok(InlineStepOutcome::LostClaim);
         }
-        let hooks = lock_inline_step_hooks_in(&mut tx, log, steps_leaf, req, deadline).await?;
+        let next_rank = locked.next_ended_rank;
+        let hooks = lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?;
 
         let end_res = end_direct_step_task_in_tx(
             &mut tx,
@@ -1782,7 +2081,7 @@ async fn finish_inline_success_tx(
              ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5) \
              ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_insert_success_outcome",
@@ -1817,7 +2116,7 @@ async fn finish_inline_success_tx(
              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                AND state = 3"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_mark_step_succeeded",
@@ -1846,7 +2145,7 @@ async fn finish_inline_success_tx(
                  next_ended_rank = next_ended_rank + 1 \
              WHERE id = $1 AND retention_class_id = $2"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_dec_open_steps",
@@ -1856,9 +2155,8 @@ async fn finish_inline_success_tx(
             deadline,
         )
         .await?;
-        let _reports = hooks
-            .start_for_ended_in(&mut tx, log, &[req.step_seq], ended_at, deadline)
-            .await?;
+        let ended = (req.step_seq, ended_at);
+        start_inline_step_hooks_in(&mut tx, log, hooks.as_ref(), ended, deadline).await?;
 
         Ok(begun.succeeded(result, ended_at, next_rank))
     }
@@ -1885,7 +2183,7 @@ async fn release_attempt_tx(
     begun: &BegunInlineAttempt<'_>,
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, DurableBodyError> {
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
@@ -1903,7 +2201,8 @@ async fn release_attempt_tx(
 }
 
 /// The writes of [`release_attempt_tx`], under the row lock and the exclusive
-/// lock of the run. A wake-up that lost its claim writes nothing.
+/// lock of the run. A wake-up that lost its claim writes nothing, and it waits
+/// for no lock of the run.
 async fn release_attempt_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1911,42 +2210,12 @@ async fn release_attempt_in(
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, BrokerError> {
     let req = begun.req;
-    let lock_sql = format!(
-        "SELECT id FROM horsies.{run_leaf} \
-         WHERE id = $1 AND retention_class_id = $2 AND wake_up_state = 2 \
-           AND wake_up_worker_id = $3 AND wake_up_generation = $4 \
-         FOR UPDATE",
-        run_leaf = begun.run_leaf,
-    );
-    let claimed = query_unnamed_in(
-        tx,
-        log,
-        "durable_inline_release_lock_run",
-        &lock_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4,
-            ParameterType::Int8,
-        ],
-        &[
-            &req.workflow_run_id,
-            &req.retention_class_id,
-            &req.worker_id,
-            &req.claim_generation,
-        ],
-        deadline,
-    )
-    .await?;
-    if claimed.is_empty() {
-        return Ok(InlineStepOutcome::LostClaim);
+    let run = (run_of(req), begun.run_leaf);
+    let lock_rows = lock_claimed_run_rows_in(tx, log, run, fence_of(req), deadline).await?;
+    match claimed_run_lock_of(&lock_rows)? {
+        ClaimedRunLock::Held(_) => {}
+        ClaimedRunLock::ClaimNotHeld => return Ok(InlineStepOutcome::LostClaim),
     }
-    let lock = LOCK_WORKFLOW_RUN_EXCL
-        .bind()
-        .value(&LOCK_NS_WORKFLOW_RUN)
-        .value(&req.workflow_run_id)
-        .finish();
-    let _ = query_in(tx, log, &lock, deadline).await?;
     let release_sql = format!(
         "UPDATE horsies.{steps_leaf} \
          SET inline_attempt_claimed_at = NULL, \
@@ -2162,61 +2431,30 @@ async fn finish_inline_failure_tx(
         task_name_id,
         attempt,
         began_at,
+        ..
     } = *begun;
     let error_code_text = &failure.error_code;
     let error_code = error_code_text.as_str();
     let error_message = failure.error_message.as_deref();
     let seat_end = failure.cause.seat_end();
 
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 
     let res = async {
-        let lock_sql = format!(
-            "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-             FROM horsies.{run_leaf} \
-             WHERE id = $1 AND retention_class_id = $2 \
-             FOR UPDATE"
-        );
-        let rows = query_unnamed_in(
-            &mut tx,
-            log,
-            "durable_inline_fail_lock_run",
-            &lock_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&req.workflow_run_id, &req.retention_class_id],
-            deadline,
-        )
-        .await?;
-        let Some(rrow) = rows.first() else {
-            return Ok(InlineStepOutcome::RunAbsent);
+        let lock_rows = lock_run_rows_in(&mut tx, log, (run_of(req), run_leaf), deadline).await?;
+        let locked = match run_lock_of(&lock_rows)? {
+            RunLock::Held(run) => run,
+            RunLock::RunAbsent => return Ok(InlineStepOutcome::RunAbsent),
         };
-        let _ = query_in(
-            &mut tx,
-            log,
-            &LOCK_WORKFLOW_RUN_EXCL
-                .bind()
-                .value(&LOCK_NS_WORKFLOW_RUN)
-                .value(&req.workflow_run_id)
-                .finish(),
-            deadline,
-        )
-        .await?;
-
-        let next_rank: i32 = get_col(rrow, "durable_inline_fail_lock_run", "next_ended_rank")?;
-        let wu_state: i16 = get_col(rrow, "durable_inline_fail_lock_run", "wake_up_state")?;
-        let wu_worker: Option<i32> =
-            get_col(rrow, "durable_inline_fail_lock_run", "wake_up_worker_id")?;
-        let wu_gen: Option<i64> =
-            get_col(rrow, "durable_inline_fail_lock_run", "wake_up_generation")?;
-        if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
-        {
+        if !locked.is_claimed_by(req) {
             return Ok(InlineStepOutcome::LostClaim);
         }
-        let hooks = lock_inline_step_hooks_in(&mut tx, log, steps_leaf, req, deadline).await?;
+        let next_rank = locked.next_ended_rank;
+        let hooks = lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?;
 
         let retry_cfg = match failure.after {
             AfterFailure::RetryAfter(delay) => Some(EndTaskRunRetry {
@@ -2227,7 +2465,10 @@ async fn finish_inline_failure_tx(
             AfterFailure::EndStep => None,
         };
 
-        let _ = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
+        // The id of the code, which this statement registers when the code is
+        // new: the end of the attempt needs a registered code, and the outcome
+        // of a step that ends stores the id.
+        let err_id = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
 
         let end_res = end_direct_step_task_in_tx(
             &mut tx,
@@ -2298,7 +2539,7 @@ async fn finish_inline_failure_tx(
                  WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                    AND state = 3"
             );
-            execute_unnamed_in(
+            execute_leaf_in(
                 &mut tx,
                 log,
                 "durable_inline_clear_live_after_retry",
@@ -2317,7 +2558,6 @@ async fn finish_inline_failure_tx(
         }
 
         // Terminal failure: persist step outcome envelope and mark step failed (state = 5).
-        let err_id = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
         let env = failure.envelope();
 
         let ins_out_sql = format!(
@@ -2327,7 +2567,7 @@ async fn finish_inline_failure_tx(
              ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
              ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_insert_failed_outcome",
@@ -2364,7 +2604,7 @@ async fn finish_inline_failure_tx(
              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                AND state = 3"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_mark_step_failed",
@@ -2394,7 +2634,7 @@ async fn finish_inline_failure_tx(
                  next_ended_rank = next_ended_rank + 1 \
              WHERE id = $1 AND retention_class_id = $2"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_fail_update_run",
@@ -2404,9 +2644,8 @@ async fn finish_inline_failure_tx(
             deadline,
         )
         .await?;
-        let _reports = hooks
-            .start_for_ended_in(&mut tx, log, &[req.step_seq], ended_at, deadline)
-            .await?;
+        let ended = (req.step_seq, ended_at);
+        start_inline_step_hooks_in(&mut tx, log, hooks.as_ref(), ended, deadline).await?;
 
         Ok(begun.failed(failure, ended_at, next_rank))
     }
@@ -3287,24 +3526,60 @@ fn lost_attempt_retries(
     }
 }
 
-/// Reads the hook list of the inline step from its row and takes the limit
-/// key locks of its targets, before the end's first in-flight write. A step
-/// with no hook gives an empty plan.
+/// The plan of the hooks that the end of the attempt `begun` starts, with the
+/// limit key locks of its targets taken, before the end's first in-flight
+/// write. `None`: the call made the step with no end hook, and nothing is read.
+///
+/// The begin of the call wrote the row of a new step with the end hooks of the
+/// call, so the plan of a new step comes from the call. A step that an earlier
+/// wake-up left open keeps the hooks of the call that made it: its plan comes
+/// from its row, also when that row has no hook.
+///
+/// Errors: as [`read_step_hook_plan_in`]; a failed lock statement.
 async fn lock_inline_step_hooks_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    steps_leaf: &str,
-    req: &InlineStepRequest,
+    begun: &BegunInlineAttempt<'_>,
     deadline: WorkDeadline,
-) -> Result<StepHookPlan, BrokerError> {
-    let run = WorkflowRunLocation {
-        workflow_run_id: req.workflow_run_id,
-        retention_class_id: req.retention_class_id,
+) -> Result<Option<StepHookPlan>, BrokerError> {
+    let req = begun.req;
+    let run = run_of(req);
+    let plan = match (begun.step, &req.end_hooks) {
+        (StepAtCall::New, DeclaredEndHooks::NoHooks) => return Ok(None),
+        (StepAtCall::New, declared @ DeclaredEndHooks::Listed(_)) => {
+            let of_the_call = (req.step_seq, declared);
+            read_declared_step_hook_plan_in(tx, log, run, of_the_call, deadline).await?
+        }
+        (StepAtCall::OpenBefore, DeclaredEndHooks::NoHooks | DeclaredEndHooks::Listed(_)) => {
+            let step = BTreeSet::from([req.step_seq]);
+            read_step_hook_plan_in(tx, log, begun.steps_leaf, run, &step, deadline).await?
+        }
     };
-    let step = BTreeSet::from([req.step_seq]);
-    let plan = read_step_hook_plan_in(tx, log, steps_leaf, run, &step, deadline).await?;
     plan.lock_limit_keys_in(tx, log, deadline).await?;
-    Ok(plan)
+    Ok(Some(plan))
+}
+
+/// Starts the hook runs of the step `step_seq`, which the transaction ended at
+/// `ended_at`, from the plan of [`lock_inline_step_hooks_in`]. A step with no
+/// plan starts none.
+///
+/// Errors: a failed statement of a hook start.
+async fn start_inline_step_hooks_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    hooks: Option<&StepHookPlan>,
+    (step_seq, ended_at): (i32, DateTime<Utc>),
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    match hooks {
+        None => Ok(()),
+        Some(plan) => {
+            let _reports = plan
+                .start_for_ended_in(tx, log, &[step_seq], ended_at, deadline)
+                .await?;
+            Ok(())
+        }
+    }
 }
 
 fn get_col<T>(

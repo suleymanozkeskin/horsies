@@ -279,7 +279,7 @@ describe("producer metrics of the core catalog", () => {
         [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "INVALID_CALL" }), 1],
         [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "RUN_LIMIT_FULL" }), 1],
         [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "KEY_CONFLICT" }), 1],
-        [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "OUTCOME_UNKNOWN" }), 1],
+        [attrKey({ [TASK_ATTRIBUTE]: "charge", [QUEUE_ATTRIBUTE]: "payments", [RESULT_ATTRIBUTE]: "LOST_REPLY" }), 1],
       ]),
     );
 
@@ -318,7 +318,7 @@ describe("producer metrics of the core catalog", () => {
       new Map([
         [attrKey({ [WORKFLOW_ATTRIBUTE]: "order", [RESULT_ATTRIBUTE]: "ok" }), 2],
         [attrKey({ [WORKFLOW_ATTRIBUTE]: "order", [RESULT_ATTRIBUTE]: "RUN_LIMIT_FULL" }), 1],
-        [attrKey({ [WORKFLOW_ATTRIBUTE]: "order", [RESULT_ATTRIBUTE]: "OUTCOME_UNKNOWN" }), 1],
+        [attrKey({ [WORKFLOW_ATTRIBUTE]: "order", [RESULT_ATTRIBUTE]: "LOST_REPLY" }), 1],
       ]),
     );
 

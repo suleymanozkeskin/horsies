@@ -19,7 +19,9 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
+use rand::RngExt;
 use tokio::time::Instant;
 
 use super::seat_places::WakeUpsWait;
@@ -61,6 +63,40 @@ pub(super) struct StepRest {
     left: BTreeMap<ClaimTurn, LeftInRoutes>,
     /// When a step runs every turn, whatever the doorbells told.
     every_turn_at: Instant,
+    /// The turns that claim again soon, because a free permit was in a locked row.
+    repeats: BTreeMap<ClaimTurn, PermitRepeat>,
+}
+
+/// The next claim of a turn whose permit was free in a row that another session held locked.
+/// That session is a claim, an end or a registration, so it lets go soon; it rings no doorbell
+/// when it used no permit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PermitRepeat {
+    /// How many claims in a row found the row locked.
+    found_locked: u32,
+    /// `None` after the last repeat: the step that runs every turn claims next.
+    at: Option<Instant>,
+}
+
+/// The pause before the first repeat. Engine tuning: a shorter one asks more often while the row
+/// is held, a longer one lets a due entry wait longer. No promise depends on it: each pause is
+/// twice the one before, and the repeats end where the poll comes first.
+const FIRST_PERMIT_REPEAT: Duration = Duration::from_millis(5);
+
+impl PermitRepeat {
+    /// The repeat after `found_locked` claims in a row found the row locked, the last one at
+    /// `now`. `share` (0 to 1) spreads the workers that were refused together over the second half
+    /// of the pause. No repeat comes when the pause reaches [`CLAIM_POLL_INTERVAL`]: the poll is
+    /// the repair then. Pure.
+    fn after(found_locked: u32, now: Instant, share: f64) -> Self {
+        let doubled = 2_u32.saturating_pow(found_locked.saturating_sub(1));
+        let pause = FIRST_PERMIT_REPEAT.saturating_mul(doubled);
+        Self {
+            found_locked,
+            at: (pause < CLAIM_POLL_INTERVAL)
+                .then(|| now + pause.mul_f64(0.5 + share.clamp(0.0, 1.0) / 2.0)),
+        }
+    }
 }
 
 /// What the claim loop does after a claim step.
@@ -78,6 +114,7 @@ impl StepRest {
         Self {
             left: BTreeMap::new(),
             every_turn_at: now,
+            repeats: BTreeMap::new(),
         }
     }
 
@@ -122,6 +159,7 @@ impl StepRest {
         for left in self.left.values_mut() {
             *left = LeftInRoutes::NotRead;
         }
+        self.repeats.clear();
         self.every_turn_at = now + CLAIM_POLL_INTERVAL;
         self
     }
@@ -129,12 +167,56 @@ impl StepRest {
     /// Notes what a run of `turn` left, in place of what its run before left.
     pub(super) fn note(&mut self, turn: ClaimTurn, left: LeftInRoutes) {
         let _before: Option<LeftInRoutes> = self.left.insert(turn, left);
+        match left {
+            LeftInRoutes::FreePermitHeld(_) => {
+                let before = self
+                    .repeats
+                    .get(&turn)
+                    .map_or(0, |repeat| repeat.found_locked);
+                let share = rand::rng().random_range(0.0..=1.0);
+                let next = PermitRepeat::after(before.saturating_add(1), Instant::now(), share);
+                let _replaced = self.repeats.insert(turn, next);
+            }
+            LeftInRoutes::MoreCanBeDue
+            | LeftInRoutes::NoneDue(_)
+            | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::NotRead => {
+                let _ended = self.repeats.remove(&turn);
+            }
+        }
+    }
+
+    /// Notes what a run of the turn ahead of the free seats left. When it saw the end of
+    /// the due entries, the budgets `read` have none either: it read all their modes. So a
+    /// budget whose own turn before it stopped at its room runs again only for a reason: a
+    /// doorbell, the later due time, or the step that runs every turn. An earlier due time
+    /// that the budget knew stays: it can have come between the two turns.
+    ///
+    /// A claim passes over an entry that another session holds locked. When that session
+    /// rolls back, no doorbell rings for the entry, and the step that runs every turn finds
+    /// it. This holds for the end that a turn of the budget saw itself, too.
+    pub(super) fn note_ahead(&mut self, left: LeftInRoutes, read: &[ExecutionMode]) {
+        match left {
+            LeftInRoutes::NoneDue(next) => {
+                for &budget in read {
+                    let turn = ClaimTurn::AttemptsOf(budget);
+                    let known = self.left.get(&turn).copied().and_then(later_due_time);
+                    self.note(turn, LeftInRoutes::NoneDue(earlier_of(next, known)));
+                }
+            }
+            LeftInRoutes::MoreCanBeDue
+            | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::FreePermitHeld(_)
+            | LeftInRoutes::NotRead => {}
+        }
+        self.note(ClaimTurn::AttemptsAhead, left);
     }
 
     /// Forgets what `turn` left, because it had no room to run: a later step
     /// runs it again, and an earlier due time of it ends no wait.
     pub(super) fn forget(&mut self, turn: ClaimTurn) {
         let _before: Option<LeftInRoutes> = self.left.remove(&turn);
+        let _ended = self.repeats.remove(&turn);
     }
 
     /// What the claim loop does after the step, which took `claimed` entries
@@ -160,6 +242,7 @@ impl StepRest {
         self.left.values().any(|left| match left {
             LeftInRoutes::MoreCanBeDue
             | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::FreePermitHeld(_)
             | LeftInRoutes::NotRead => true,
             LeftInRoutes::NoneDue(_) => false,
         })
@@ -173,6 +256,7 @@ impl StepRest {
             | Some(
                 LeftInRoutes::MoreCanBeDue
                 | LeftInRoutes::QueueWithoutPermit(_)
+                | LeftInRoutes::FreePermitHeld(_)
                 | LeftInRoutes::NotRead,
             ) => true,
             Some(LeftInRoutes::NoneDue(_)) => false,
@@ -186,18 +270,21 @@ impl StepRest {
             Some(
                 LeftInRoutes::MoreCanBeDue
                 | LeftInRoutes::QueueWithoutPermit(_)
+                | LeftInRoutes::FreePermitHeld(_)
                 | LeftInRoutes::NotRead,
             ) => WakeUpsWait::MaybeDue,
             None | Some(LeftInRoutes::NoneDue(_)) => WakeUpsWait::NoneDue,
         }
     }
 
-    /// The end of a wait for work: the first later due time of any turn, or the
+    /// The end of a wait for work: the first later due time of any turn, the next claim after a
+    /// locked row of a free permit, or the
     /// time at which every turn runs, when that comes before. Pure.
     pub(super) fn wait_end(&self) -> Instant {
         self.left
             .values()
             .filter_map(|left| later_due_time(*left))
+            .chain(self.repeats.values().filter_map(|repeat| repeat.at))
             .fold(self.every_turn_at, Instant::min)
     }
 
@@ -233,6 +320,7 @@ impl StepRest {
             | Some(
                 LeftInRoutes::MoreCanBeDue
                 | LeftInRoutes::QueueWithoutPermit(_)
+                | LeftInRoutes::FreePermitHeld(_)
                 | LeftInRoutes::NotRead,
             ) => true,
             Some(LeftInRoutes::NoneDue(NextDue::At(due_at))) => *due_at <= now,
@@ -241,13 +329,24 @@ impl StepRest {
     }
 }
 
+/// The earlier one of `next` and of a due time that was known before it. Pure.
+fn earlier_of(next: NextDue, known: Option<Instant>) -> NextDue {
+    match (next, known) {
+        (NextDue::At(at), Some(known)) => NextDue::At(at.min(known)),
+        (NextDue::NoneWaits, Some(known)) => NextDue::At(known),
+        (next, None) => next,
+    }
+}
+
 /// The later due time that a turn left, if it knows one. Pure.
 const fn later_due_time(left: LeftInRoutes) -> Option<Instant> {
     match left {
         LeftInRoutes::NoneDue(NextDue::At(due_at))
-        | LeftInRoutes::QueueWithoutPermit(NextDue::At(due_at)) => Some(due_at),
+        | LeftInRoutes::QueueWithoutPermit(NextDue::At(due_at))
+        | LeftInRoutes::FreePermitHeld(NextDue::At(due_at)) => Some(due_at),
         LeftInRoutes::NoneDue(NextDue::NoneWaits)
         | LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits)
+        | LeftInRoutes::FreePermitHeld(NextDue::NoneWaits)
         | LeftInRoutes::MoreCanBeDue
         | LeftInRoutes::NotRead => None,
     }
@@ -306,6 +405,90 @@ mod tests {
         let mut asked = RungTurns::default();
         asked.note_every_turn();
         assert_eq!(drained(base).choose(&BUDGETS, &asked, base), every_turn());
+    }
+
+    /// The claim ahead read the same routes after the claim for the seats, so its empty
+    /// queue is an empty queue for both. Any other answer of it says nothing about them.
+    #[test]
+    fn the_end_of_the_due_entries_that_the_claim_ahead_saw_holds_for_the_budgets_it_read() {
+        let now = Instant::now();
+        let after = |ahead: LeftInRoutes, read: &[ExecutionMode]| {
+            let mut rest = drained(now);
+            rest.note(ClaimTurn::AttemptsOf(ASYNC), LeftInRoutes::MoreCanBeDue);
+            rest.note_ahead(ahead, read);
+            rest
+        };
+        let seen = after(NONE_WAITS, &[ASYNC]);
+        assert!(!seen.needs_a_seat());
+        assert!(!seen.can_claim_ahead());
+        let later = after(due_in(now, 1), &[ASYNC]);
+        assert!(!later.can_find_work(ClaimTurn::AttemptsOf(ASYNC), now));
+        let due = now + Duration::from_secs(1);
+        assert!(later.can_find_work(ClaimTurn::AttemptsOf(ASYNC), due));
+        assert!(after(NONE_WAITS, &[ISOLATED]).needs_a_seat());
+        // a due time that passed between the two turns runs the turn at once
+        for (ahead, known) in [(NONE_WAITS, 0), (due_in(now, 5), 0), (due_in(now, 0), 5)] {
+            let mut rest = drained(now);
+            rest.note(ClaimTurn::AttemptsOf(ASYNC), due_in(now, known));
+            rest.note_ahead(ahead, &[ASYNC]);
+            assert!(
+                rest.can_find_work(ClaimTurn::AttemptsOf(ASYNC), now),
+                "{ahead:?}"
+            );
+        }
+        for ahead in [
+            LeftInRoutes::MoreCanBeDue,
+            LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits),
+            LeftInRoutes::NotRead,
+        ] {
+            assert!(after(ahead, &[ASYNC]).needs_a_seat(), "{ahead:?}");
+        }
+    }
+
+    /// The pauses double and end before the poll, which is the repair after them.
+    #[test]
+    fn the_repeats_after_a_locked_permit_row_pause_longer_each_time_and_end_at_the_poll() {
+        let now = Instant::now();
+        let pause = |found, share| {
+            PermitRepeat::after(found, now, share)
+                .at
+                .map(|at| at.duration_since(now))
+        };
+        let millis = |count| Some(Duration::from_millis(count));
+        assert_eq!((pause(1, 1.0), pause(2, 1.0)), (millis(5), millis(10)));
+        assert_eq!(pause(2, 0.0), millis(5), "at least half of the pause");
+        let all: Vec<Duration> = (1..=40).map_while(|found| pause(found, 1.0)).collect();
+        assert_eq!(all.len(), 10);
+        assert!(all.iter().all(|one| *one < CLAIM_POLL_INTERVAL));
+        assert_eq!(pause(11, 0.0), None);
+        assert_eq!(pause(u32::MAX, 0.0), None);
+    }
+
+    #[test]
+    fn a_locked_permit_row_ends_the_wait_early_until_a_claim_finds_it_free() {
+        let now = Instant::now();
+        let turn = ClaimTurn::AttemptsOf(ASYNC);
+        let mut rest = drained(now);
+        rest.note(turn, LeftInRoutes::FreePermitHeld(NextDue::NoneWaits));
+        assert!(rest.wait_end() < now + Duration::from_secs(1));
+        let chosen = rest.choose(&BUDGETS, &RungTurns::default(), now);
+        assert!(chosen.has(turn));
+        rest.note(turn, LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits));
+        assert_eq!(rest.wait_end(), rest.every_turn_at);
+    }
+
+    /// A queue whose permits are all taken keeps its note: a claim runs again when the
+    /// seat of the run that held the permit is free.
+    #[test]
+    fn a_claim_ahead_that_left_out_a_queue_with_no_permit_keeps_the_reason_to_claim() {
+        let now = Instant::now();
+        let without = LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits);
+        let mut rest = drained(now);
+        rest.note(ClaimTurn::AttemptsOf(ASYNC), without);
+        rest.note_ahead(without, &[ASYNC]);
+        assert!(rest.needs_a_seat());
+        let chosen = rest.choose(&BUDGETS, &RungTurns::default(), now);
+        assert!(chosen.has(ClaimTurn::AttemptsOf(ASYNC)));
     }
 
     #[test]

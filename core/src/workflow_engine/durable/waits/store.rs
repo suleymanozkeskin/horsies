@@ -34,6 +34,7 @@ use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::recorded_calls::{
     locate_workflow_target_in, LocatedWorkflowTarget, WorkflowRunTarget,
 };
+use crate::workflow_engine::durable::replay::StoredSignal;
 use crate::workflow_engine::durable::waits::answers::delete_member_answers_in_tx;
 use crate::workflow_engine::durable::waits::observe_members::{
     resolve_observe_member, WaitingStep,
@@ -536,13 +537,16 @@ pub(super) struct WaitAnswerWrite<'a> {
 /// Records the answer of an open wait: the step 3 -> 4, its outcome row, the
 /// open wait row, the stored member answers and the waiter rows deleted, and a
 /// taken signal consumed with its event "signal consumed" (kind 11).
+///
+/// Answers the stored values of the signal that the wait took; `None` when the answer is
+/// no signal.
 pub(super) async fn write_wait_answer_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &LeafNames,
     write: &WaitAnswerWrite<'_>,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
+) -> Result<Option<StoredSignal>, BrokerError> {
     tx.watch_spans(write.run.workflow_run_id, write.run.retention_class_id);
     let step_sql = format!(
         "UPDATE horsies.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
@@ -605,9 +609,11 @@ pub(super) async fn write_wait_answer_in_tx(
         .await?;
     match write.answer {
         WaitOutcomeValue::TakenSignal { signal_seq } => {
-            consume_signal(tx, log, leaves, write, *signal_seq, deadline).await
+            consume_signal(tx, log, leaves, write, *signal_seq, deadline)
+                .await
+                .map(Some)
         }
-        WaitOutcomeValue::Framed(_) => Ok(()),
+        WaitOutcomeValue::Framed(_) => Ok(None),
     }
 }
 
@@ -677,6 +683,10 @@ async fn insert_wait_outcome(
     Ok(())
 }
 
+const CONSUME_SIGNAL: &str = "durable_waits_consume_signal";
+
+/// Marks the signal as taken by the wait step of `write`, writes the event, and answers the
+/// stored values of the signal: the call that waits needs them, and reads nothing for them.
 async fn consume_signal(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -684,18 +694,20 @@ async fn consume_signal(
     write: &WaitAnswerWrite<'_>,
     signal_seq: i64,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
+) -> Result<StoredSignal, BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{} SET consumed_by_step_seq = $4 \
-         WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3 \
-           AND consumed_by_step_seq IS NULL \
-         RETURNING signal_name_id, dedup_digest, arrived_at",
+        "UPDATE horsies.{} s SET consumed_by_step_seq = $4 \
+         FROM horsies.horsies_signal_names n \
+         WHERE s.workflow_run_id = $1 AND s.signal_seq = $2 AND s.retention_class_id = $3 \
+           AND s.consumed_by_step_seq IS NULL AND n.signal_name_id = s.signal_name_id \
+         RETURNING s.signal_name_id, n.name, s.payload, s.match_key_text, s.match_key_digest, \
+             s.arrived_at, s.dedup_digest",
         leaves.signals_leaf
     );
     let rows = query_unnamed_in(
         tx,
         log,
-        "durable_waits_consume_signal",
+        CONSUME_SIGNAL,
         &sql,
         &[
             ParameterType::Uuid,
@@ -721,12 +733,11 @@ async fn consume_signal(
             "it was consumed before its wait took it",
         )
     })?;
-    let name_id: i32 = row_value(&row, "durable_waits_consume_signal", "signal_name_id")?;
-    let dedup: Uuid = row_value(&row, "durable_waits_consume_signal", "dedup_digest")?;
-    let arrived_at: DateTime<Utc> = row_value(&row, "durable_waits_consume_signal", "arrived_at")?;
+    let name_id: i32 = row_value(&row, CONSUME_SIGNAL, "signal_name_id")?;
+    let signal = taken_signal_of(&row, signal_seq)?;
     let mut data = Vec::with_capacity(28);
     data.extend_from_slice(&name_id.to_be_bytes());
-    data.extend_from_slice(dedup.as_bytes());
+    data.extend_from_slice(signal.dedup_digest.as_bytes());
     data.extend_from_slice(&signal_seq.to_be_bytes());
     let _event_seq = insert_durable_workflow_event_in(
         tx,
@@ -734,7 +745,7 @@ async fn consume_signal(
         &leaves.events_leaf,
         (write.run.workflow_run_id, write.run.retention_class_id),
         &DurableWorkflowEvent {
-            at: resolved_signal_event_at(write.ended_at, arrived_at),
+            at: resolved_signal_event_at(write.ended_at, signal.arrived_at),
             kind: WorkflowEventKind::SignalConsumed,
             code: None,
             step_seq: Some(write.step_seq),
@@ -744,7 +755,20 @@ async fn consume_signal(
         deadline,
     )
     .await?;
-    Ok(())
+    Ok(signal)
+}
+
+/// The stored values of the signal `signal_seq`, from the answer of [`CONSUME_SIGNAL`].
+fn taken_signal_of(row: &Row, signal_seq: i64) -> Result<StoredSignal, RowDecodeError> {
+    Ok(StoredSignal {
+        signal_seq,
+        name: row_value(row, CONSUME_SIGNAL, "name")?,
+        payload: row_value(row, CONSUME_SIGNAL, "payload")?,
+        match_key_text: row_value(row, CONSUME_SIGNAL, "match_key_text")?,
+        match_key_digest: row_value(row, CONSUME_SIGNAL, "match_key_digest")?,
+        arrived_at: row_value(row, CONSUME_SIGNAL, "arrived_at")?,
+        dedup_digest: row_value(row, CONSUME_SIGNAL, "dedup_digest")?,
+    })
 }
 
 const OPEN_SIGNAL_WAIT_STATEMENT: &str = "durable_open_signal_wait";

@@ -35,8 +35,8 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
-    query_leaf_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, execute_leaf_in, execute_unnamed_in, first_row, one_row,
+    query_in, query_leaf_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -90,8 +90,8 @@ use crate::workflow_engine::durable::database_step::{
 };
 use crate::workflow_engine::durable::inline_step::{
     execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineAttemptFacts,
-    InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest, LostInlineLeaves,
-    LostInlineRun, RunStepCounters, WakeUpOfInlineStep,
+    InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest, InlineStepToRun,
+    LostInlineLeaves, LostInlineRun, RunStepCounters, WakeUpOfInlineStep,
 };
 use crate::workflow_engine::durable::linger::{read_linger, LingerReading, LingerWindow};
 use crate::workflow_engine::durable::origin::{
@@ -1406,13 +1406,15 @@ impl DurableContext {
 }
 
 /// Where the step of an inline or database step call was when the call
-/// came.
+/// came. The wake-up read the steps of its run under its claim, and only the
+/// wake-up that holds the claim writes a step: so the record has what this
+/// value says while the wake-up holds its claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StepAtCall {
+pub(crate) enum StepAtCall {
     /// The step was started in an earlier wake-up and has a retry (or a
     /// recovered attempt) to run: the run row counts it open.
     OpenBefore,
-    /// The call makes the step.
+    /// The call makes the step: the record has no row of it.
     New,
 }
 
@@ -1819,7 +1821,7 @@ impl DurableContext {
                  )",
                 self.leaves.steps_leaf
             );
-            execute_unnamed_in(
+            execute_leaf_in(
                 &mut tx,
                 self.log,
                 "durable_insert_queued_task_step",
@@ -1855,7 +1857,7 @@ impl DurableContext {
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
-            execute_unnamed_in(
+            execute_leaf_in(
                 &mut tx,
                 self.log,
                 "durable_task_bump_open_steps",
@@ -4020,11 +4022,15 @@ impl DurableContext {
             },
             work: &self.work,
         };
+        let to_run = InlineStepToRun {
+            req: &req,
+            step: open_before_this_call,
+        };
         let out = execute_inline_step(
             self.database.pool_to_write(RunWrite::InlineStep).await?,
             self.log,
             self.codec.as_ref(),
-            &req,
+            to_run,
             &wake_up,
             written,
             body,
@@ -7612,7 +7618,7 @@ async fn load_active_segment_steps_in(
            AND step_seq > $3 \
          ORDER BY step_seq ASC"
     );
-    let rows = match query_unnamed_in(
+    let rows = match query_leaf_in(
         tx,
         log,
         LOAD_ACTIVE_SEGMENT_STEPS,

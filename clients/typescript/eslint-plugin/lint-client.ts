@@ -198,13 +198,13 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/caller_tx.ts",
-    function: "encodeStepParam",
+    function: "jsonTextOfParam",
     reason:
-      "refuses a database step parameter with the error class that a driver uses; the step connection works like the driver of the user.",
+      "refuses a database step parameter that has no JSON form with the error class of a failed statement, as `encodeStepParam` does.",
   },
   {
     file: "engine/caller_tx.ts",
-    function: "jsonTextOfParam",
+    function: "encodeStepParam",
     reason:
       "refuses a database step parameter with the error class that a driver uses; the step connection works like the driver of the user.",
   },

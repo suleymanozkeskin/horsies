@@ -1250,6 +1250,29 @@ pub mod graph_signal_wait_of_end_request {
     }
 }
 
+#[cfg(feature = "graph_end_of_a_sleep_node")]
+pub mod graph_end_of_a_sleep_node {
+    use horsies::{AllOf, GraphBuilder, GraphEnd};
+    use std::time::Duration;
+    /// A sleep has no value, so it is no output of a graph (E0277).
+    pub fn case(g: &mut GraphBuilder) -> GraphEnd<()> {
+        let pause = g.sleep("pause", Duration::from_secs(60));
+        g.end(&pause, AllOf::new().completed(&pause))
+    }
+}
+
+#[cfg(feature = "graph_end_of_a_join_node")]
+pub mod graph_end_of_a_join_node {
+    use horsies::{AllOf, GraphBuilder, GraphEnd};
+    use std::time::Duration;
+    /// A join has no value, so it is no output of a graph (E0277).
+    pub fn case(g: &mut GraphBuilder) -> GraphEnd<()> {
+        let pause = g.sleep("pause", Duration::from_secs(60));
+        let gate = g.join("gate", AllOf::new().completed(&pause));
+        g.end(&gate, AllOf::new().completed(&gate))
+    }
+}
+
 #[cfg(feature = "wait_all_of_an_arrival")]
 pub mod wait_all_of_an_arrival {
     use crate::fixtures::*;
