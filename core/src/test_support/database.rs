@@ -377,14 +377,27 @@ pub(crate) async fn copy_database(template: &str) -> String {
 /// refuses the read: the test cannot run.
 pub(crate) async fn close_sessions_of(name: &str) {
     let admin = admin_connection().await;
-    let left: i64 = admin
-        .query_one(
-            "SELECT count(*) FILTER (WHERE NOT pg_terminate_backend(pid, $2)) \
-             FROM pg_stat_activity WHERE datname = $1",
+    // `pg_terminate_backend` answers false for a session that did not end in time, and
+    // also for one that had ended by itself before the call.
+    let not_ended_by_the_call: Vec<i32> = admin
+        .query(
+            "SELECT asked.pid FROM (SELECT pid, pg_terminate_backend(pid, $2) AS ended \
+                 FROM pg_stat_activity WHERE datname = $1) AS asked \
+             WHERE NOT asked.ended",
             &[&name, &TERMINATE_WAIT_MS],
         )
         .await
         .unwrap_or_else(|error| panic!("end the sessions of {name}: {error}"))
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let left: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid = ANY($2)",
+            &[&name, &not_ended_by_the_call],
+        )
+        .await
+        .unwrap_or_else(|error| panic!("read the sessions of {name}: {error}"))
         .get(0);
     assert_eq!(
         left, 0,
