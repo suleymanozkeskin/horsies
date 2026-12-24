@@ -347,17 +347,17 @@ async fn scenario(mode: Mode) {
     running_names.extend(others.iter().map(|other| task_name(*other).to_owned()));
     running_names.sort();
     assert_eq!(
-        run_states(&app, TaskRunStateCode::Running).await,
+        run_states(&app, horsies::TaskRunOpenCode::Running).await,
         running_names,
         "running task runs"
     );
     assert_eq!(
-        run_states(&app, TaskRunStateCode::Claimed).await,
+        run_states(&app, horsies::TaskRunOpenCode::Claimed).await,
         Vec::<String>::new(),
         "claimed task runs"
     );
     assert_eq!(
-        run_states(&app, TaskRunStateCode::Waiting).await,
+        run_states(&app, horsies::TaskRunOpenCode::Waiting).await,
         vec![task_name(mode).to_owned(), task_name(mode).to_owned()],
         "waiting task runs"
     );

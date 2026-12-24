@@ -139,7 +139,7 @@ describe("ADP-24 the feature surface", () => {
             batchRuns.map((run) => run.id.toText()),
             JSON.stringify(replay),
           );
-          const listed = await app.ops.listRuns(H.RunFilter.taskRuns(), { pageSize: 100 });
+          const listed = await app.ops.listRuns(H.RunFilter.openTaskRuns(), { pageSize: 100 });
 
           assert.equal(listed.kind, "FOUND", JSON.stringify(listed));
 

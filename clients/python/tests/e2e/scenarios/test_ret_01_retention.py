@@ -358,7 +358,7 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
             # guarantee: H2
             assert isinstance(read, int), f'a new reader was blocked beside the waiting detach: {read}'
             listed = await asyncio.wait_for(
-                app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10), NOT_DELAYED_BOUND.total_seconds()
+                app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=10), NOT_DELAYED_BOUND.total_seconds()
             )
             assert isinstance(listed, horsies.Found), listed
 

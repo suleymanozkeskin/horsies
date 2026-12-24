@@ -636,7 +636,7 @@ export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
   }
 
   for (const taskCode of ["WAITING", "WAITS_FOR_WORKFLOW_RUN"] as const) {
-    const waiting = await everyRunPage(app, H.RunFilter.taskRuns({ state: taskCode }), `task runs in ${taskCode}`);
+    const waiting = await everyRunPage(app, H.RunFilter.openTaskRuns({ states: [taskCode] }), `task runs in ${taskCode}`);
 
     assert.equal(waiting.length, 0, `task runs still ${taskCode}: ${JSON.stringify(waiting)}`);
   }

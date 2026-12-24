@@ -693,7 +693,7 @@ async def test_ops_queues_limits_schedules_and_feed(db_url: str) -> None:
         now2 = await rt.app.ops.database_time()
         assert isinstance(now2, horsies.Found)
         listed = await rt.app.ops.list_runs(
-            horsies.RunFilter.task_runs(task=_double_task, before=now2.value + timedelta(seconds=1)),
+            horsies.RunFilter.ended_task_runs(task=_double_task, before=now2.value + timedelta(seconds=1)),
             page_size=20,
         )
         assert isinstance(listed, horsies.Found)

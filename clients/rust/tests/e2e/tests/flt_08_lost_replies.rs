@@ -104,7 +104,7 @@ async fn drive_until_ended(rt: &TestRuntime, runs: &[AnyWorkflow]) {
 async fn listed_task_runs(app: &Client) -> BTreeSet<String> {
     let found = app
         .ops()
-        .list_runs(RunFilter::task_runs(), PageRequest::first(LIST_PAGE))
+        .list_runs(RunFilter::open_task_runs(), PageRequest::first(LIST_PAGE))
         .await
         .expect("list task runs");
     found

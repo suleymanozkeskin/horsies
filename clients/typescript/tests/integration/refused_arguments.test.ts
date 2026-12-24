@@ -226,7 +226,7 @@ describe("an argument that the wire cannot carry", () => {
         await assertRefused({
           steps: [() => app.steps(run, { pageSize }), ...count],
           history: [() => app.history(run, { pageSize }), ...count],
-          "ops.listRuns": [() => app.ops.listRuns(RunFilter.taskRuns(), { pageSize }), ...count],
+          "ops.listRuns": [() => app.ops.listRuns(RunFilter.openTaskRuns(), { pageSize }), ...count],
           "limits.listRuns": [() => app.limits.listRuns(LIMIT.name, { pageSize }), ...count],
           "schedules.fires": [() => app.schedules.fires("any", { pageSize }), ...count],
         });
@@ -252,8 +252,10 @@ describe("an argument that the wire cannot carry", () => {
       await assertRefused({
         drainWorker: [() => app.ops.drainWorker(worker, { reason: LONE }), "NOT_APPLIED", "TEXT_NOT_UTF8", "reason"],
         installOutbox: [() => app.ops.installOutbox(LONE), "OUTBOX_NOT_INSTALLED", "TEXT_NOT_UTF8", "database"],
-        "listRuns, a task": [() => app.ops.listRuns(RunFilter.taskRuns({ task: LONE }), { pageSize }), ...filter],
+        "listRuns, a task": [() => app.ops.listRuns(RunFilter.openTaskRuns({ task: LONE }), { pageSize }), ...filter],
         "listRuns, live": [() => app.ops.listRuns(RunFilter.openTaskRuns({ task: LONE, states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize }), ...filter],
+        // @ts-expect-error -- SAFETY: the type takes no empty list; a program with no type check gets the refusal.
+        "listRuns, no state": [() => app.ops.listRuns(RunFilter.openTaskRuns({ states: [] }), { pageSize }), "NOT_READ", "COUNT_OUT_OF_RANGE", "filter"],
         "listRuns, a workflow": [() => app.ops.listRuns(RunFilter.workflowRuns({ workflow: LONE }), { pageSize }), ...filter],
         "listRuns, quarantined": [() => app.ops.listRuns(RunFilter.quarantinedWorkflowRuns({ workflow: LONE }), { pageSize }), ...filter],
       });
@@ -436,7 +438,7 @@ describe("an argument that the wire cannot carry", () => {
           "schedules.fire": [() => app.schedules.fire("any", { fireTime: time, reason: "r" }), "NOT_FIRED", over, "fireTime"],
           "schedules.fires, from": [() => app.schedules.fires("any", { pageSize, from: time }), "NOT_READ", over, "from"],
           "schedules.fires, to": [() => app.schedules.fires("any", { pageSize, to: time }), "NOT_READ", over, "to"],
-          "ops.listRuns": [() => app.ops.listRuns(RunFilter.taskRuns({ before: time }), { pageSize }), "NOT_READ", over, "filter"],
+          "ops.listRuns": [() => app.ops.listRuns(RunFilter.openTaskRuns({ before: time }), { pageSize }), "NOT_READ", over, "filter"],
         });
       }
     });

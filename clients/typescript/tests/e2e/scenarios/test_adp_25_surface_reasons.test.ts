@@ -1561,7 +1561,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const failedEnd = await app.wait(failedTask.run, { maxWait: BOUND });
 
         mustBe(failedEnd, "NOT_COMPLETED");
-        const taskRows = await listRunRows(app, H.RunFilter.taskRuns({ task: prog.raiseTask }));
+        const taskRows = await listRunRows(app, H.RunFilter.endedTaskRuns({ task: prog.raiseTask }));
         const failedRows = taskRows.filter((row) => invariants.isSameId(row.run, failedTask.run.id));
 
         assert.equal(failedRows.length, 1, JSON.stringify(failedRows));
@@ -1991,7 +1991,7 @@ test("surface_02_call_name_enum_and_live_subject_calls", async () => {
 
     try {
       called(await unreachable.feed.currentPosition(), "FEED_POSITION");
-      called(await unreachable.ops.listRuns(H.RunFilter.taskRuns(), { pageSize: 10 }), "LIST_RUNS");
+      called(await unreachable.ops.listRuns(H.RunFilter.openTaskRuns(), { pageSize: 10 }), "LIST_RUNS");
       called(await unreachable.ops.health(), "HEALTH");
       called(await unreachable.ops.databaseTime(), "DATABASE_TIME");
     } finally {

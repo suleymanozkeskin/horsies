@@ -290,11 +290,11 @@ pub async fn stop_worker(app: &Client, worker: &mut WorkerProcess) {
 }
 
 /// The task names of the task runs that are in `state` now.
-pub async fn run_states(app: &Client, state: TaskRunStateCode) -> Vec<String> {
+pub async fn run_states(app: &Client, state: horsies::TaskRunOpenCode) -> Vec<String> {
     let found = app
         .ops()
         .list_runs(
-            RunFilter::task_runs().task_state(state),
+            RunFilter::open_task_runs().states(&[state]),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await;

@@ -957,7 +957,7 @@ async def test_ops_list_runs_all_run_filters(db_url: str) -> None:
         before = now_res.value + timedelta(seconds=5)
 
         filters = [
-            horsies.RunFilter.task_runs(task=_int_double, before=before),
+            horsies.RunFilter.open_task_runs(task=_int_double, before=before),
             horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}), task=_int_double),
             horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=_int_double, before=before),
             horsies.RunFilter.workflow_runs(workflow=_int_simple_flow, before=before),

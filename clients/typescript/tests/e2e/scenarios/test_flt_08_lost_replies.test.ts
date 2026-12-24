@@ -89,7 +89,7 @@ async function driveUntilEnded(rt: H.TestRuntime, runs: readonly invariants.AnyW
 }
 
 async function listedTaskRuns(app: H.Horsies): Promise<H.TaskRunId[]> {
-  const found = await app.ops.listRuns(H.RunFilter.taskRuns(), { pageSize: LIST_PAGE });
+  const found = await app.ops.listRuns(H.RunFilter.openTaskRuns(), { pageSize: LIST_PAGE });
 
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 

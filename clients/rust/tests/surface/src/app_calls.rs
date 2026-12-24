@@ -1065,21 +1065,27 @@ fn on_event(event: &horsies::FeedEvent) {}
 
 pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
     let ops = app.ops();
-    let filters = [
-        RunFilter::task_runs()
+    let filters: [RunFilter; 5] = [
+        RunFilter::open_task_runs()
             .definition(Charge::definition())
-            .task_state(TaskRunStateCode::Running)
-            .end(RunEndKind::Failed),
-        RunFilter::workflow_runs()
+            .states(&[horsies::TaskRunOpenCode::Running])
+            .into(),
+        RunFilter::open_workflow_runs()
             .definition(Fulfill::definition())
-            .workflow_state(WorkflowRunStateCode::Paused),
+            .states(&[horsies::OpenWorkflowRunState::Paused])
+            .into(),
         RunFilter::quarantined_workflow_runs()
             .name("fulfill")
             .reasons(&[QuarantineReason::WorkflowCodeRaised])
-            .before(at),
-        RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
-        RunFilter::ended_workflow_runs(horsies::ChildRuns::LeftOut).ends(horsies::NOT_COMPLETED_ENDS).definition(Batch::definition()),
-        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]),
+            .before(at)
+            .into(),
+        RunFilter::ended_task_runs()
+            .ends(horsies::NOT_COMPLETED_ENDS)
+            .into(),
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::LeftOut)
+            .ends(&[RunEndKind::Failed])
+            .definition(Batch::definition())
+            .into(),
     ];
     for filter in filters {
         if let Ok(page) = ops.list_runs(filter, PageRequest::first(100)).await {

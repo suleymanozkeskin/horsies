@@ -65,7 +65,7 @@ async def _open_task_runs(app: horsies.AsyncHorsies) -> tuple[str, ...] | Engine
     """The open task runs that a worker or a timer will move, each as its task name and state text. A task run that waits for
     its workflow run (`WAITS_FOR_WORKFLOW_RUN`, for example a retry of a step whose run the engine blocked) waits for an outside
     cause of that run: the judge reads the state of the workflow run, not of this task run."""
-    found = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=PAGE_SIZE)
+    found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=PAGE_SIZE)
     if not isinstance(found, horsies.Found):
         return EngineFailure('ops.list_runs', repr(found))
     return tuple(
@@ -87,7 +87,7 @@ IN_FLIGHT_CODES: Final[frozenset[horsies.TaskRunStateCode]] = frozenset(
 
 async def in_flight_task_runs(app: horsies.AsyncHorsies) -> int | EngineFailure:
     """How many task runs have an attempt that a worker holds now (claimed, running, or being stopped)."""
-    found = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=PAGE_SIZE)
+    found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=PAGE_SIZE)
     if not isinstance(found, horsies.Found):
         return EngineFailure('ops.list_runs', repr(found))
     return sum(

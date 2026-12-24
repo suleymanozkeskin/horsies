@@ -689,12 +689,12 @@ pub async fn check_no_stuck_run(app: &Client) {
         assert!(found.is_empty(), "workflow runs still {code:?}: {found:?}");
     }
     for task_code in [
-        TaskRunStateCode::Waiting,
-        TaskRunStateCode::WaitsForWorkflowRun,
+        horsies::TaskRunOpenCode::Waiting,
+        horsies::TaskRunOpenCode::WaitsForWorkflowRun,
     ] {
         let waiting = every_page(
             app,
-            RunFilter::task_runs().task_state(task_code),
+            RunFilter::open_task_runs().states(&[task_code]),
             &format!("the task runs in state {task_code:?}"),
         )
         .await;

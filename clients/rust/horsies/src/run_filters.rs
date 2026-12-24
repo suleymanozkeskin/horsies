@@ -543,3 +543,43 @@ impl RunFilter {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code_of(filter: impl Into<RunFilter>) -> InvalidCallCode {
+        filter
+            .into()
+            .to_core()
+            .expect_err("the filter is refused")
+            .code
+    }
+
+    #[test]
+    fn an_empty_set_is_refused_and_a_set_that_is_not_given_is_every_member() {
+        let count = InvalidCallCode::CountOutOfRange;
+        assert_eq!(code_of(RunFilter::open_task_runs().states(&[])), count);
+        assert_eq!(code_of(RunFilter::ended_task_runs().ends(&[])), count);
+        assert_eq!(code_of(RunFilter::open_workflow_runs().states(&[])), count);
+        let quarantined = RunFilter::quarantined_workflow_runs().reasons(&[]);
+        assert_eq!(code_of(quarantined), count);
+
+        let every = RunFilter::from(RunFilter::ended_workflow_runs(ChildRuns::Included));
+        assert_eq!(
+            every.to_core().expect("a filter"),
+            CoreRunFilter::EndedWorkflowRuns {
+                target: WorkflowTarget::EveryWorkflow,
+                ends: Wanted::every_end(),
+                children: CoreChildRuns::Included,
+                before: RunsBefore::NoBound,
+            }
+        );
+    }
+
+    #[test]
+    fn an_empty_name_is_refused() {
+        let nameless = RunFilter::open_task_runs().name("");
+        assert_eq!(code_of(nameless), InvalidCallCode::NameInvalid);
+    }
+}

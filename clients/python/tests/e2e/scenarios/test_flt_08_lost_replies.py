@@ -43,7 +43,7 @@ async def drive_until_ended(rt: horsies.TestRuntime, runs: Sequence[horsies.AnyW
 
 
 async def listed_task_runs(app: horsies.AsyncHorsies) -> set[horsies.TaskRunId]:
-    found = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=LIST_PAGE)
+    found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=LIST_PAGE)
     # guarantee: P8-8
     assert isinstance(found, horsies.Found), found
     return {row.run for row in found.value.items if isinstance(row.run, horsies.TaskRunId)}

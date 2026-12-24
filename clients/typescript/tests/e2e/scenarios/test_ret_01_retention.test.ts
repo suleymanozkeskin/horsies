@@ -566,7 +566,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
         assert.ok(typeof read === "number", `a new reader was blocked beside the waiting detach: ${String(read)}`);
 
         const listed = await Promise.race([
-          app.ops.listRuns(H.RunFilter.taskRuns(), { pageSize: 10 }),
+          app.ops.listRuns(H.RunFilter.openTaskRuns(), { pageSize: 10 }),
           sleep(NOT_DELAYED_BOUND_MS).then(() => undefined),
         ]);
 

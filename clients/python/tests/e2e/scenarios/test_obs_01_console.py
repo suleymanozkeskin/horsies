@@ -336,8 +336,8 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.pack_item))} == {top_task.id}
         assert await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task='cmp01_seal_box')) == []
         assert damaged.id not in {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))}
-        assert {row.run for row in await listed(horsies.RunFilter.task_runs())} == {top_task.id}
-        assert await listed(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}))) == []
+        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))} == {top_task.id}
+        assert await listed(horsies.RunFilter.open_task_runs()) == []
         assert await listed(horsies.RunFilter.quarantined_workflow_runs()) == []
         assert {row.run for row in await listed(horsies.RunFilter.children_of(root))} == {r.id for r in orders.values()}
         assert {row.run for row in await listed(horsies.RunFilter.children_of(orders['o1']))} == {pack_graphs['o1'].id}

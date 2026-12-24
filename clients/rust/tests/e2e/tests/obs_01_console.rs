@@ -892,7 +892,7 @@ async fn scenario(_mode: Mode) {
         .any(|id| id == damaged.id())
     );
     assert_eq!(
-        task_row_ids(&listed(&app, RunFilter::task_runs(), invariants::PAGE_SIZE).await)
+        task_row_ids(&listed(&app, RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS), invariants::PAGE_SIZE).await)
             .into_iter()
             .collect::<HashSet<_>>(),
         [top_task.id().clone()].into_iter().collect::<HashSet<_>>()

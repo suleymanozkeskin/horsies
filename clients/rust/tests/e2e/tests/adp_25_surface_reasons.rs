@@ -2110,7 +2110,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     let _failed_end = not_completed(&app, &failed_task, BOUND).await;
     let task_rows = list_run_rows(
         &app,
-        RunFilter::task_runs().definition(program::SrRaiseTask::definition()),
+        RunFilter::ended_task_runs().definition(program::SrRaiseTask::definition()),
     )
     .await;
     let failed_rows: Vec<_> = task_rows
@@ -2915,7 +2915,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
     refused_read(
         unreachable
             .ops()
-            .list_runs(RunFilter::task_runs(), PageRequest::first(10))
+            .list_runs(RunFilter::open_task_runs(), PageRequest::first(10))
             .await,
         CallName::ListRuns,
     );

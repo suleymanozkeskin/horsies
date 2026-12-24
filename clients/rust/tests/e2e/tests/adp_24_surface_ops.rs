@@ -130,7 +130,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
     );
     let listed = app
         .ops()
-        .list_runs(RunFilter::task_runs(), horsies::PageRequest::first(100))
+        .list_runs(RunFilter::open_task_runs(), horsies::PageRequest::first(100))
         .await
         .unwrap_or_else(|reason| panic!("list task runs: {reason}"));
     let listed_ids: BTreeSet<String> = listed

@@ -1110,7 +1110,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(dbNow instanceof Date);
 
         const fTaskRuns = assertOk(
-          await rt.app.ops.listRuns(RunFilter.taskRuns({ task: streamingTask }), { pageSize: 20 }),
+          await rt.app.ops.listRuns(RunFilter.endedTaskRuns({ task: streamingTask }), { pageSize: 20 }),
         );
 
         assert.ok(fTaskRuns.items.length >= 1);

@@ -617,6 +617,22 @@ async def test_a_text_with_a_nul_character_is_refused_with_its_own_code(db_url: 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_a_run_list_of_an_empty_set_is_refused(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        for run_filter in (
+            horsies.RunFilter.open_task_runs(states=frozenset()),
+            horsies.RunFilter.ended_task_runs(ends=frozenset()),
+            horsies.RunFilter.open_workflow_runs(states=frozenset()),
+            horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, ends=frozenset()),
+            horsies.RunFilter.quarantined_workflow_runs(reasons=frozenset()),
+        ):
+            listed = await rt.app.ops.list_runs(run_filter, page_size=10)
+            assert isinstance(listed, horsies.NotRead) and isinstance(listed.reason, horsies.InvalidCall), listed
+            assert (listed.reason.code, listed.reason.field) == (horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, 'filter')
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_a_time_of_a_list_or_a_fire_that_the_wire_does_not_hold_is_refused(db_url: str) -> None:
     late = datetime(9999, 1, 1, tzinfo=timezone.utc)
     naive = datetime(2026, 1, 1)
@@ -627,7 +643,7 @@ async def test_a_time_of_a_list_or_a_fire_that_the_wire_does_not_hold_is_refused
         ):
             fired = await rt.app.schedules.fire('any', fire_time=time, reason='r')
             fires = await rt.app.schedules.fires('any', page_size=10, from_at=time)
-            listed = await rt.app.ops.list_runs(horsies.RunFilter.task_runs(before=time), page_size=10)
+            listed = await rt.app.ops.list_runs(horsies.RunFilter.open_task_runs(before=time), page_size=10)
             assert isinstance(fired, horsies.NotFired), fired
             assert isinstance(fires, horsies.NotRead), fires
             assert isinstance(listed, horsies.NotRead), listed

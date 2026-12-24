@@ -392,7 +392,7 @@ async def check_no_stuck_run(app: horsies.AsyncHorsies) -> None:
         assert found == [], f'workflow runs still {code.value}: {found}'
     for task_code in (horsies.TaskRunStateCode.WAITING, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN):
         waiting = await _list_runs_every_page(
-            app, horsies.RunFilter.task_runs(state=task_code), subject=f'task runs in {task_code.value}'
+            app, horsies.RunFilter.open_task_runs(states=frozenset({task_code})), subject=f'task runs in {task_code.value}'
         )
         assert waiting == [], f'task runs still {task_code.value}: {waiting}'
     deadline = time.monotonic() + FEED_END_BOUND.total_seconds()

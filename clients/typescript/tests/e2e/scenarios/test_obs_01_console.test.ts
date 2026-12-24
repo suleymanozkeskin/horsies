@@ -896,8 +896,8 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, task: prog.packItem }))).map(taskIdOf), [topTask.id]));
       assert.deepEqual(await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, task: "cmp01_seal_box" })), []);
       assert.ok(!(await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS }))).map(taskIdOf).some((id) => invariants.isSameId(id, damaged.id)));
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.taskRuns())).map(taskIdOf), [topTask.id]));
-      assert.deepEqual(await listed(H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] })), []);
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS }))).map(taskIdOf), [topTask.id]));
+      assert.deepEqual(await listed(H.RunFilter.openTaskRuns()), []);
       assert.deepEqual(await listed(H.RunFilter.quarantinedWorkflowRuns()), []);
       assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.childrenOf(root))).map(workflowIdOf), [...orders.values()].map((run) => run.id)));
       assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.childrenOf(helpersH.must(orders.get("o1"), "missing o1")))).map(workflowIdOf), [helpersH.must(packGraphs.get("o1"), "missing o1 graph").id]));

@@ -443,7 +443,7 @@ async def test_each_blocking_monitoring_call_gives_the_outcome_shape_of_its_awai
                     'health': _shape(sync_app.ops.health()),
                     'database_time': _shape(sync_app.ops.database_time()),
                     'check_live': _shape(sync_app.ops.check_live()),
-                    'list_runs': _shape(sync_app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=5)),
+                    'list_runs': _shape(sync_app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5)),
                     'queue': _shape(sync_app.queues.state('ext_q')),
                     'schedule': _shape(sync_app.schedules.state('no-such-schedule')),
                 }
@@ -454,7 +454,7 @@ async def test_each_blocking_monitoring_call_gives_the_outcome_shape_of_its_awai
             'health': _shape(await app.ops.health()),
             'database_time': _shape(await app.ops.database_time()),
             'check_live': _shape(await app.ops.check_live()),
-            'list_runs': _shape(await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=5)),
+            'list_runs': _shape(await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5)),
             'queue': _shape(await app.queues.state('ext_q')),
             'schedule': _shape(await app.schedules.state('no-such-schedule')),
         }
