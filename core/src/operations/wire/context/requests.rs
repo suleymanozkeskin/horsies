@@ -21,7 +21,8 @@ use uuid::Uuid;
 
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::{
-    HOOKS_PER_SUBJECT_MAXIMUM, QUEUE_NAME_MAX_BYTES, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM,
+    BATCH_ITEM_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM, QUEUE_NAME_MAX_BYTES, STOP_STEPS_MAXIMUM,
+    WAIT_MEMBER_MAXIMUM,
 };
 use crate::core::history::enqueue::{OptionSource, TaskSendItem};
 use crate::host::hosted_steps::{DatabaseStepCall, InlineStepCall, StepTxToken};
@@ -46,7 +47,8 @@ use crate::operations::wire::scalars::{Decimal, Items, KeyTextWire, Text, UserJs
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::recorded_calls::DurableSignalOrStartRequest;
 use crate::workflow_engine::durable::{
-    DurableChildRequest, DurableSleepRequest, DurableTaskRequest, InlineStepConfig,
+    DurableChildRequest, DurableSleepRequest, DurableTaskBatch, DurableTaskBatchItem,
+    DurableTaskRequest, InlineStepConfig,
 };
 use crate::workflow_engine::signals::SignalSendRequest;
 use crate::workflow_engine::start::{ChildRunDeadline, WorkflowStartItem};
@@ -91,6 +93,51 @@ impl From<TaskStepCall> for DurableTaskRequest {
             limit_key_json: call.limit_key.map(|key| key.0),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call.deadline.map(Into::into),
+        }
+    }
+}
+
+context_record! {
+    /// One item of [`StartStepsCall`]: the members of a task step that can differ
+    /// between the steps of one task, as in [`TaskStepCall`].
+    pub struct StepItemWire {
+        plain_input: UserJson => Input,
+        priority_override: Option<StepPriority> => Priority,
+        limit_key: Option<KeyTextWire> => Input,
+        end_hooks: EndHooks => EndHooks,
+        deadline: Option<TaskDeadlineWire> => Deadline,
+    }
+}
+
+impl From<StepItemWire> for DurableTaskBatchItem {
+    fn from(item: StepItemWire) -> Self {
+        Self {
+            plain_input: item.plain_input.0,
+            priority_override: item.priority_override.map(|priority| priority.0),
+            limit_key_json: item.limit_key.map(|key| key.0),
+            end_hooks: hook_specs(item.end_hooks),
+            deadline: item.deadline.map(Into::into),
+        }
+    }
+}
+
+context_record! {
+    /// Many queued steps of one task (`start_steps`): [`DurableTaskBatch`]. The engine
+    /// checks the counts.
+    pub struct StartStepsCall {
+        task_name: NameText => Task,
+        items: EngineList<StepItemWire, BATCH_ITEM_MAXIMUM> => Items,
+        /// The items of the same list that the client gives in later calls.
+        items_after: Count => Items,
+    }
+}
+
+impl From<StartStepsCall> for DurableTaskBatch {
+    fn from(call: StartStepsCall) -> Self {
+        Self {
+            task_name: call.task_name.0,
+            items: call.items.0.into_iter().map(Into::into).collect(),
+            items_after: call.items_after.0,
         }
     }
 }

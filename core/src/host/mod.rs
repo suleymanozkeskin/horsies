@@ -78,6 +78,8 @@ pub use unhandled_maybe_outcome::{
 
 // The task bodies of an app: the registry that `AppCode` holds, the two body
 // traits that a client implements, and what a body answers.
+// The bounds of `start_steps` that a client cuts its list by.
+pub use crate::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 pub use crate::core::registry::task::{TaskRegistrationRefused, TaskRegistry};
 pub use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata, TaskModule,
@@ -141,9 +143,10 @@ pub use crate::workflow_engine::durable::waits::{
 pub use crate::workflow_engine::durable::{
     CodedArgument, DatabaseStepBodyError, DurableBodyError, DurableBodyResult, DurableChildRequest,
     DurableHandle, DurableSleepRequest, DurableStepOutcome, DurableSuspendReason,
-    DurableSuspendSignal, DurableTaskRequest, HeldRunNotActive, InlineAttemptFacts,
-    InlineStepBodyError, InvalidDurableCall, MoveDifference, NewSegmentError, RecordBegun,
-    RecordComputed, RecordSlot, StepHandleArgument, WorkflowRunOrigin,
+    DurableSuspendSignal, DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest,
+    HeldRunNotActive, InlineAttemptFacts, InlineStepBodyError, InvalidDurableCall, MoveDifference,
+    NewSegmentError, RecordBegun, RecordComputed, RecordSlot, StepHandleArgument,
+    WorkflowRunOrigin,
 };
 
 // The nodes of a graph that a builder gives.
