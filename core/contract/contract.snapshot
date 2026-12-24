@@ -842,6 +842,10 @@ constraint horsies_schedule_fire_refusals.horsies_schedule_fire_refusals_shape C
 constraint horsies_schedule_names.horsies_schedule_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
 constraint horsies_schedule_names.horsies_schedule_names_pkey PRIMARY KEY (schedule_name_id)
 constraint horsies_schedule_names.horsies_schedule_names_row_rules CHECK (horsies_schedule_names_row_rules(name))
+constraint horsies_schedule_sets.horsies_schedule_sets_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint horsies_schedule_sets.horsies_schedule_sets_pkey PRIMARY KEY (name)
+constraint horsies_schedule_sets.horsies_schedule_sets_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES horsies_workers(worker_id)
+constraint horsies_schedule_sets.horsies_schedule_sets_row_rules CHECK (horsies_schedule_sets_row_rules(name))
 constraint horsies_schedule_state.horsies_schedule_state_config_hash_length CHECK (octet_length(config_hash) = 32)
 constraint horsies_schedule_state.horsies_schedule_state_fire_count_nonnegative CHECK (fire_count >= 0)
 constraint horsies_schedule_state.horsies_schedule_state_last_fire_fields CHECK ((last_fire_at IS NULL) = (last_fire_subject_id IS NULL) AND (last_fire_at IS NULL) = (fire_count = 0))
@@ -1214,6 +1218,7 @@ function horsies_run_limits_row_rules(max_open integer, place_reuse_after interv
 function horsies_schedule_definitions_row_rules(command_id uuid, deadline_after interval, task_name_id integer, workflow_id integer, workflow_version smallint, catch_up integer, priority smallint, owner smallint, target_kind smallint, input bytea, pattern text, time_zone text, schedule_set text) -> boolean
 function horsies_schedule_fire_refusals_row_rules(skipped_before integer, refusal_cause smallint) -> boolean
 function horsies_schedule_names_row_rules(name text) -> boolean
+function horsies_schedule_sets_row_rules(name text) -> boolean
 function horsies_schedule_state_row_rules(last_fire_at timestamp with time zone, paused_at timestamp with time zone, last_fire_subject_id uuid, pause_command_id uuid, fire_count integer, skipped_since_fire integer, firing_state smallint, config_hash bytea) -> boolean
 function horsies_send_owed_notices(p_limit integer) -> TABLE(notices_sent integer, gap_rows_taken integer)
 function horsies_signal_names_row_rules(buffer_limit integer, name text) -> boolean
