@@ -16,6 +16,9 @@ const RUN_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 /** The codes that the core refuses no call with: how a step ended, and a cause of `CALLER_TRANSACTION_FAILED`. */
 const NO_REFUSAL_OF_A_CALL = ["CHILD_STEP_RELEASED", "TRANSACTION_ALREADY_ABORTED"];
 
+/** The refusals that the client turns into a defect: the client makes each command id, so no caller can reuse one. */
+const DEFECT_IN_THE_CLIENT = ["COMMAND_ID_REUSED"];
+
 function record(code: string, payload: WireJsonObject): RefusalRecord {
   return refusalRecordOf({ code, payload });
 }
@@ -109,7 +112,7 @@ describe("a refusal record with a text that the client does not know is a defect
 describe("a refusal record of the core shape decodes", () => {
   it("each recorded refusal of a call, with the retry condition of the core", () => {
     const encoder = new TextEncoder();
-    const refusals = refusalRecords().filter(({ code }) => !NO_REFUSAL_OF_A_CALL.includes(code));
+    const refusals = refusalRecords().filter(({ code }) => ![...NO_REFUSAL_OF_A_CALL, ...DEFECT_IN_THE_CLIENT].includes(code));
 
     assert.ok(refusals.length > 200, `only ${String(refusals.length)} records`);
 

@@ -200,7 +200,7 @@ def test_a_reused_command_id_is_a_defect_because_the_client_makes_each_id() -> N
         'class': 'CommandIdReused',
         'code': 'COMMAND_ID_REUSED',
         'retry': 'AFTER_CALL_CHANGE',
-        'subject': {'call': 'CANCEL', 'target': None},
+        'subject': {'call': 'CANCEL_RUN', 'target': None},
         'detail': 'another command',
     }
     with pytest.raises(HorsiesDefect, match='was used for another command'):
