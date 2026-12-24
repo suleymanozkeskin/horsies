@@ -4,18 +4,26 @@
 
 use std::fmt::Debug;
 use std::future::Future;
+<<<<<<< HEAD
+=======
 use std::sync::Arc;
+>>>>>>> program/durable-execution
 use std::time::{Duration, Instant};
 
 use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::test_deadline;
+<<<<<<< HEAD
+use crate::broker::pools::transaction_mode_core_pool_for_test_url;
+use crate::db::{CheckoutClass, CorePool, TypedStatement};
+=======
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
     StatementProtocol, TypedStatement, DEFAULT_SOCKET_SETTINGS,
 };
+>>>>>>> program/durable-execution
 
 /// The levels at which a query after a lock wait does not get a new snapshot.
 pub(crate) const LEVELS_WITH_ONE_SNAPSHOT: [&str; 2] = ["repeatable read", "serializable"];
@@ -37,6 +45,9 @@ pub(crate) async fn pool_at_server_level(client: &Client, url: &str, level: &str
         ))
         .await
         .expect("set the default level of the test database");
+<<<<<<< HEAD
+    let pool = transaction_mode_core_pool_for_test_url(url, 2);
+=======
     let env = ConnectionEnvironment::isolated();
     let settings = parse_connection_url(url, &env).expect("url");
     let connect = ConnectPlan::load(
@@ -57,6 +68,7 @@ pub(crate) async fn pool_at_server_level(client: &Client, url: &str, level: &str
         },
         Arc::new(connect),
     );
+>>>>>>> program/durable-execution
     let level_of_a_session = TypedStatement::new(
         "test_level_of_a_session",
         "SELECT current_setting('transaction_isolation')",
