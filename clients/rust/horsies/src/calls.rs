@@ -335,7 +335,7 @@ fn result_of_send_outcome<R, N: CountedReason, M>(outcome: &SendOutcome<R, N, M>
     match outcome {
         SendOutcome::Sent(_) => CallResult::Ok,
         SendOutcome::NotSent(reason) => reason.call_result(),
-        SendOutcome::MaybeSent(_) => CallResult::OutcomeUnknown,
+        SendOutcome::MaybeSent(_) => CallResult::LostReply,
     }
 }
 
@@ -346,7 +346,7 @@ fn result_of_keyed_send_outcome<R, N: CountedReason, M>(
         KeyedSendOutcome::Sent(_) => CallResult::Ok,
         KeyedSendOutcome::KeyConflict(_) => CallResult::KeyConflict,
         KeyedSendOutcome::NotSent(reason) => reason.call_result(),
-        KeyedSendOutcome::MaybeSent(_) => CallResult::OutcomeUnknown,
+        KeyedSendOutcome::MaybeSent(_) => CallResult::LostReply,
     }
 }
 
@@ -356,7 +356,7 @@ fn result_of_batch_send_outcome<R, N: CountedReason, M>(
     match outcome {
         BatchSendOutcome::BatchSent(_) => CallResult::Ok,
         BatchSendOutcome::NotSent(reason) => reason.call_result(),
-        BatchSendOutcome::MaybeBatchSent(_) => CallResult::OutcomeUnknown,
+        BatchSendOutcome::MaybeBatchSent(_) => CallResult::LostReply,
     }
 }
 
@@ -364,7 +364,7 @@ fn result_of_start_outcome<R, N: CountedReason, M>(outcome: &StartOutcome<R, N, 
     match outcome {
         StartOutcome::Started(_) => CallResult::Ok,
         StartOutcome::NotStarted(reason) => reason.call_result(),
-        StartOutcome::MaybeStarted(_) => CallResult::OutcomeUnknown,
+        StartOutcome::MaybeStarted(_) => CallResult::LostReply,
     }
 }
 
@@ -375,7 +375,7 @@ fn result_of_keyed_start_outcome<R, N: CountedReason, M>(
         KeyedStartOutcome::Started(_) => CallResult::Ok,
         KeyedStartOutcome::KeyConflict(_) => CallResult::KeyConflict,
         KeyedStartOutcome::NotStarted(reason) => reason.call_result(),
-        KeyedStartOutcome::MaybeStarted(_) => CallResult::OutcomeUnknown,
+        KeyedStartOutcome::MaybeStarted(_) => CallResult::LostReply,
     }
 }
 
@@ -385,7 +385,7 @@ fn result_of_batch_start_outcome<R, N: CountedReason, M>(
     match outcome {
         BatchStartOutcome::BatchStarted(_) => CallResult::Ok,
         BatchStartOutcome::NotStarted(reason) => reason.call_result(),
-        BatchStartOutcome::MaybeBatchStarted(_) => CallResult::OutcomeUnknown,
+        BatchStartOutcome::MaybeBatchStarted(_) => CallResult::LostReply,
     }
 }
 
@@ -2077,7 +2077,7 @@ mod tests {
                 (send_key("ok"), 1),
                 (send_key("INVALID_CALL"), 1),
                 (send_key("RUN_LIMIT_FULL"), 1),
-                (send_key("OUTCOME_UNKNOWN"), 1),
+                (send_key("LOST_REPLY"), 1),
                 (send_key("KEY_CONFLICT"), 1),
             ])
         );
@@ -2094,7 +2094,7 @@ mod tests {
         };
         assert_eq!(
             started_counts,
-            BTreeMap::from([(start_key("ok"), 1), (start_key("OUTCOME_UNKNOWN"), 1)])
+            BTreeMap::from([(start_key("ok"), 1), (start_key("LOST_REPLY"), 1)])
         );
         assert_eq!(
             start_dur_counts,
