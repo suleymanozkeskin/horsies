@@ -282,7 +282,7 @@ macro_rules! graph_of {
             type Input = i64;
             type Output = ();
             fn spec() -> GraphSpec<Self> {
-                GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 1)
+                GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 1).queue(Q_DEFAULT)
             }
             fn build($g: &mut GraphBuilder, $input: i64) -> GraphEnd<()> $build
         }
@@ -311,6 +311,7 @@ impl Graph for PicksADeclaredTask {
     type Output = ();
     fn spec() -> GraphSpec<Self> {
         GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 1)
+            .queue(Q_DEFAULT)
             .waits_on(WorkTask::definition())
     }
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {

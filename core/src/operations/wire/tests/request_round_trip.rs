@@ -32,8 +32,9 @@ use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::wire::families::{
     attempts, caller, commands, feed_ops, reads, repeat, sends,
 };
+use crate::operations::wire::match_key::MatchKeyWire;
 use crate::operations::wire::schema::{OperationSchema, RequestRewrite};
-use crate::operations::wire::shape::{Presence, WireField, WireType};
+use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType};
 
 /// How many choice counters one operation runs: each counter picks one branch
 /// at each choice, so the counters together cover every branch of the
@@ -83,9 +84,16 @@ struct Place<'a> {
     member: &'a str,
 }
 
-/// A valid sample of `ty` at `place`.
+/// A valid sample of `ty` at `place`. The key of a match key follows its
+/// declaration, which the shape alone does not say.
 fn sample(ty: &WireType, place: Place<'_>, choices: &mut Choices, area: &mut Area) -> Value {
     let name = place.member;
+    if *ty == MatchKeyWire::SHAPE {
+        return match choices.pick(2) {
+            0 => json!({"declared": "NOT_TAKEN", "key": null}),
+            _ => json!({"declared": "REQUIRED", "key": "sample"}),
+        };
+    }
     match *ty {
         WireType::Bool => Value::Bool(choices.pick(2) == 1),
         WireType::Text { max_bytes } => special_text(place).unwrap_or_else(|| {

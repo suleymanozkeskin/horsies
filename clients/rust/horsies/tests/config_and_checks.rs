@@ -1140,12 +1140,12 @@ fn config_refuses_malformed_url_and_equal_session_url() {
 
 #[test]
 fn a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters() {
-    let too_long = "w".repeat(65);
+    let too_long = "w".repeat(256);
     for (name, code) in [
         ("", CheckProblemCode::NameInvalid),
         (too_long.as_str(), CheckProblemCode::NameInvalid),
-        ("my worker", CheckProblemCode::NameTextInvalid),
-        ("-orders", CheckProblemCode::NameTextInvalid),
+        ("my\nworker", CheckProblemCode::NameTextInvalid),
+        ("orders\u{0}", CheckProblemCode::NameTextInvalid),
     ] {
         let err = Client::create(
             Definitions::new().task::<HighQueueTask>(),

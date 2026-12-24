@@ -280,7 +280,7 @@ async fn a_lost_signal_is_repaired_and_the_signal_is_in_the_buffer_once() {
     let client = client_under(h.db.url(), seam_of(&hooks));
     let run = h.start_graph(DURABLE, 1, b"{}").await;
     let payload = b"\"yes\"";
-    let signal = json!({ "name": "approval", "payload": whole(payload) });
+    let signal = json!({ "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } });
     let args = json!({ "run": run.to_string(), "workflow": DURABLE, "signal": signal });
     let text = lose_reply(
         &client,
@@ -307,7 +307,7 @@ async fn a_lost_signal_or_start_is_repaired_and_the_first_call_made_one_run() {
     let values = b"{}\"go\"";
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("order-77");
-    let signal = json!({ "name": "approval", "payload": slot(2, 4), "dedup_key": "go-1" });
+    let signal = json!({ "name": "approval", "payload": slot(2, 4), "match_key": { "declared": "NOT_TAKEN", "key": null }, "dedup_key": "go-1" });
     let args = json!({ "workflow": workflow(DURABLE), "item": item, "signal": signal });
     let text = lose_reply(
         &client,
