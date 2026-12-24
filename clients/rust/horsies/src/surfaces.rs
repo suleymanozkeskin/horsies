@@ -1372,16 +1372,20 @@ pub(crate) async fn check_live(shared: &ClientShared) -> Result<LiveCheckAnswer,
             installation: reach.installation.to_string(),
             short_samples: short_samples_of(reach.short_samples),
         }),
-        Ok(Core::Problems(problems, reach)) => Ok(LiveCheckAnswer::LiveCheckFoundProblems {
-            problems: problems
+        Ok(Core::Problems(found, reach)) => {
+            let (problems, findings) = found
                 .problems
                 .problems()
                 .iter()
                 .map(crate::checks::config_problem_of)
-                .collect(),
-            installation: reach.installation.to_string(),
-            short_samples: short_samples_of(reach.short_samples),
-        }),
+                .partition(|entry| entry.severity == crate::client::CheckSeverity::Problem);
+            Ok(LiveCheckAnswer::LiveCheckReport {
+                problems,
+                findings,
+                installation: reach.installation.to_string(),
+                short_samples: short_samples_of(reach.short_samples),
+            })
+        }
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }

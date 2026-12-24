@@ -217,7 +217,7 @@ async def run_check_example(url: str) -> None:
   `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
   `OUTCOME_DISCARDED_WITHOUT_IGNORE` is a finding: `check` exits 1 and `create` does not refuse.
 - `await app.ops.check_live()` (or `horsies check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
-  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckFoundProblems`.
+  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckReport`.
   An `idle_in_transaction_session_timeout` of 0 is a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`), and PostgreSQL has 0 by default. Set it above 0 and below the wake-up time limit, or `horsies check --live` exits 2.
 - `await app.ops.replay_test(max_runs=1_000)` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
 

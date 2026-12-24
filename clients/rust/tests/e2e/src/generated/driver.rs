@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandOutcome, CrashPoint, KeyedSendOutcome, KeyedStartOutcome, Once, Reason, RunRef,
-    RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, TestRuntime, NextItem,
+    Client, CommandOutcome, CrashPoint, KeyedSendOutcome, KeyedStartOutcome, NextItem, Once,
+    Reason, RunRef, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, TestRuntime,
     VersionMoveOutcome, WorkerEntry, WorkerStateCode,
 };
 use serde_json::Value;

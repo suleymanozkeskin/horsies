@@ -1685,12 +1685,13 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
     let live = app.ops().check_live().await.expect("the live check");
     let installation = match &live {
         LiveCheckAnswer::LiveCheckPassed { installation, .. } => installation,
-        LiveCheckAnswer::LiveCheckFoundProblems {
+        LiveCheckAnswer::LiveCheckReport {
             problems,
+            findings,
             installation,
             ..
         } => {
-            assert!(!problems.is_empty(), "{live:?}");
+            assert!(!(problems.is_empty() && findings.is_empty()), "{live:?}");
             installation
         }
     };

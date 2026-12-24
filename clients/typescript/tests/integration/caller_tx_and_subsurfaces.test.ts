@@ -1198,7 +1198,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         const checkLiveRes = await rt.app.ops.checkLive();
         assert.ok(
-          checkLiveRes.kind === "LIVE_CHECK_PASSED" || checkLiveRes.kind === "LIVE_CHECK_FOUND_PROBLEMS",
+          checkLiveRes.kind === "LIVE_CHECK_PASSED" || checkLiveRes.kind === "LIVE_CHECK_REPORT",
           `unexpected checkLive kind: ${checkLiveRes.kind}`,
         );
 

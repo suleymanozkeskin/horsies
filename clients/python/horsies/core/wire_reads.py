@@ -69,7 +69,7 @@ from horsies._outcomes import (
     FeedWindow,
     Fired,
     Found,
-    LiveCheckFoundProblems,
+    LiveCheckReport,
     LiveCheckPassed,
     OutboxAlreadyCurrent,
     OutboxInstalled,
@@ -2060,8 +2060,10 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
             )
             if not probs:
                 raise HorsiesDefect('ops.check_live', 'the core answered problems and listed none')
-            return LiveCheckFoundProblems(
-                problems=(probs[0], *probs[1:]), installation=installation, short_samples=short_samples_of(short)
+            return LiveCheckReport(
+                problems=tuple(p for p in probs if p.severity == 'PROBLEM'),
+                findings=tuple(p for p in probs if p.severity == 'FINDING'),
+                installation=installation, short_samples=short_samples_of(short)
             )
         case _:
             assert_never(ans)

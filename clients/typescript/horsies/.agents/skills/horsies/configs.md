@@ -263,7 +263,7 @@ export async function runCheckExample(_url: string): Promise<void> {
   `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`.
 - A dropped outcome is a lint error, not a check problem: turn on `horsies/no-dropped-result` of `@horsies/eslint-plugin`, and `@typescript-eslint/switch-exhaustiveness-check` for a `switch` that misses an outcome.
 - `await app.ops.checkLive()` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
-  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LIVE_CHECK_PASSED`, `LIVE_CHECK_FOUND_PROBLEMS` (with `problems`) or `NOT_CHECKED`.
+  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` (with `problems`) or `NOT_CHECKED`.
 - `await app.ops.replayTest({ maxRuns: 1_000 })` replays the open durable-function runs on this build with no side effects. It gives `REPLAY_CLEAN`, `REPLAY_FOUND_PROBLEMS` (runs that would quarantine, grouped by first difference), `REPLAY_INCOMPLETE` or `NOT_TESTED`. Run it before a deploy.
 
 ## Test runtime

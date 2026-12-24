@@ -576,11 +576,11 @@ fact = "happened"
 fields = { installation = "text", short_samples = "list of ShortSample" }
 meaning = "The live check found no problem. `installation` is the installation id line of the database. `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."
 
-[outcome.LiveCheckFoundProblems]
+[outcome.LiveCheckReport]
 verb = "check_live"
 fact = "other"
-fields = { problems = "non-empty list of ConfigProblem", installation = "text", short_samples = "list of ShortSample" }
-meaning = "The live check found problems or findings. `installation` is the installation id line of the database. `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding. The name matches ReplayFoundProblems."
+fields = { problems = "list of ConfigProblem", findings = "list of ConfigProblem", installation = "text", short_samples = "list of ShortSample" }
+meaning = "The live check found something. `problems` block a start, and `findings` do not; at least one of the two lists has an entry. `installation` is the installation id line of the database. `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."
 
 [outcome.NotChecked]
 verb = "check_live"

@@ -466,8 +466,8 @@ test("surface_codes_pool_acquire_timeout_and_cluster_settings", async () => {
       await harness.liveWorkerId(app, worker.pid);
       const checked = await app.ops.checkLive();
 
-      assert.equal(checked.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(checked));
-      const problems = checked.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? checked.problems : [];
+      assert.equal(checked.kind, "LIVE_CHECK_REPORT", JSON.stringify(checked));
+      const problems = checked.kind === "LIVE_CHECK_REPORT" ? [...checked.problems, ...checked.findings] : [];
       const mismatch = problems.filter((problem) => problem.code === "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS");
 
       assert.ok(mismatch.length === 1 && mismatch[0]?.detail.includes("batches_at_once"), `cluster settings disagreement: ${JSON.stringify(mismatch)}`);
@@ -478,8 +478,8 @@ test("surface_codes_pool_acquire_timeout_and_cluster_settings", async () => {
     try {
       const checked = await clusterApp.ops.checkLive();
 
-      assert.equal(checked.kind, "LIVE_CHECK_FOUND_PROBLEMS", JSON.stringify(checked));
-      const problems = checked.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? checked.problems : [];
+      assert.equal(checked.kind, "LIVE_CHECK_REPORT", JSON.stringify(checked));
+      const problems = checked.kind === "LIVE_CHECK_REPORT" ? [...checked.problems, ...checked.findings] : [];
 
       assert.ok(
         !problems.some((problem) => problem.code === "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS"),

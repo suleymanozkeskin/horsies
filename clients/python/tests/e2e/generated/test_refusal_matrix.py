@@ -210,8 +210,8 @@ async def _live_problems(app: horsies.AsyncHorsies) -> tuple[horsies.ConfigProbl
     outcome = await app.ops.check_live()
     if isinstance(outcome, horsies.LiveCheckPassed):
         return ()
-    assert isinstance(outcome, horsies.LiveCheckFoundProblems), outcome
-    return outcome.problems
+    assert isinstance(outcome, horsies.LiveCheckReport), outcome
+    return (*outcome.problems, *outcome.findings)
 
 
 @pytest.fixture(scope='module')

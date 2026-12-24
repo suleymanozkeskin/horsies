@@ -2578,10 +2578,12 @@ export interface LiveCheckPassed extends Outcome<"LIVE_CHECK_PASSED"> {
   readonly installation: string;
   readonly shortSamples: readonly ShortSample[];
 }
-/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). `installation` is the installation id line of the database.
+/** The live check found something. `problems` block a start, and `findings` do not; at least one of the two lists has
+ * an entry. `installation` is the installation id line of the database.
  * `shortSamples` lists the samples of stored values that the check could not fill in its time; they are no finding. */
-export interface LiveCheckFoundProblems extends Outcome<"LIVE_CHECK_FOUND_PROBLEMS"> {
-  readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
+export interface LiveCheckReport extends Outcome<"LIVE_CHECK_REPORT"> {
+  readonly problems: readonly ConfigProblem[];
+  readonly findings: readonly ConfigProblem[];
   readonly installation: string;
   readonly shortSamples: readonly ShortSample[];
 }
@@ -3236,7 +3238,7 @@ export type FeedRegisterOutcome =
 export type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved<FeedUnregisterReason> | MaybeReaderRemoved;
 export type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead<FeedReadReason> | MaybeAcknowledged;
 export type ReplayTestOutcome = ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested<ReplayTestReason>;
-export type CheckLiveOutcome = LiveCheckPassed | LiveCheckFoundProblems | NotChecked<CheckLiveReason>;
+export type CheckLiveOutcome = LiveCheckPassed | LiveCheckReport | NotChecked<CheckLiveReason>;
 export type OutboxInstallOutcome = OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled<OutboxInstallReason>;
 
 // ── what a body returns ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -5798,7 +5800,7 @@ export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
   | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
-  | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_FOUND_PROBLEMS"
+  | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
   | "MAYBE_COMMITTED" | "MAYBE_SCHEDULE_CREATED" | "MAYBE_FIRED" | "MAYBE_ACKNOWLEDGED" | "MAYBE_READER_REGISTERED" | "MAYBE_READER_REMOVED"
   | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"

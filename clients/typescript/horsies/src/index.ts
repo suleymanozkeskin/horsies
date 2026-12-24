@@ -336,7 +336,7 @@ export type {
   ListRunsInvalid,
   ListRunsReason,
   ListRunsTransient,
-  LiveCheckFoundProblems,
+  LiveCheckReport,
   LiveCheckPassed,
   LogFormat,
   LostCall,

@@ -601,7 +601,9 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
     let _id = live_worker_id(&app, pid).await;
     let checked = app.ops().check_live().await.expect("the live check");
     let problems = match &checked {
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems,
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => [problems, findings].concat(),
         other => panic!("the live check found no problem: {other:?}"),
     };
     let mismatch: Vec<_> = problems
@@ -625,7 +627,9 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
         .await
         .expect("the live check");
     let problems = match &checked {
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems,
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => [problems, findings].concat(),
         other => panic!("the live check found no problem: {other:?}"),
     };
     assert!(

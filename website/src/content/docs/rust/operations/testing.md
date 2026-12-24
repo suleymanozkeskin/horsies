@@ -108,7 +108,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 
 `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults`. `Err(InvalidConfig)` lists every problem in `problems`; a `ConfigProblem` has `code` (`CheckProblemCode`), `severity`, `subject`, `detail` and `location` (`ProblemLocation`: the place in the source, or the cause why there is none). A finding never refuses `create`.
 
-`app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs with no side effects and gives `ReplayClean`, `ReplayFoundProblems` or `ReplayIncomplete`. Run the replay test before a deploy.
+`app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckReport { problems, findings, .. }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs with no side effects and gives `ReplayClean`, `ReplayFoundProblems` or `ReplayIncomplete`. Run the replay test before a deploy.
 
 Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. `#[horsies::task]` and `#[horsies::workflow]` deny `unused_must_use` on the body functions that they own; the body scan of `#[horsies::workflow]` runs at compile time. A missing `#[horsies::task]` fails with E0046 naming `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/#define-a-task).
 

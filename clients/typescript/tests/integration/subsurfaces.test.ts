@@ -249,7 +249,7 @@ describe("subsurfaces give v10 outcomes", () => {
         const listed = await rt.app.ops.listRuns(RunFilter.taskRuns({ task: schedTask }), { pageSize: 10 });
 
         assert.equal(listed.kind, "FOUND");
-        assert.ok(["LIVE_CHECK_PASSED", "LIVE_CHECK_FOUND_PROBLEMS"].includes((await rt.app.ops.checkLive()).kind));
+        assert.ok(["LIVE_CHECK_PASSED", "LIVE_CHECK_REPORT"].includes((await rt.app.ops.checkLive()).kind));
       } finally {
         await rt.close();
       }

@@ -89,7 +89,9 @@ async fn obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app
         .await
         .expect("check_live");
     let problems = match &checked {
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems,
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => [problems, findings].concat(),
         other => panic!("check_live: {other:?}"),
     };
     let same_problems: Vec<_> = problems
@@ -268,8 +270,11 @@ async fn obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_data
 
     let checked = app.ops().check_live().await.expect("check_live");
     let same: Vec<&str> = match &checked {
-        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems
+        LiveCheckAnswer::LiveCheckReport {
+            problems, findings, ..
+        } => problems
             .iter()
+            .chain(findings.iter())
             .filter(|problem| problem.code == CheckProblemCode::AppDatabaseIsHorsiesDatabase)
             .map(|problem| problem.subject.text.as_str())
             .collect(),

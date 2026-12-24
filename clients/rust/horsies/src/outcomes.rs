@@ -1484,7 +1484,7 @@ pub enum ReplayAnswer {
 /// The answer of `ops().check_live`: no problem, or the problems and findings of this build against the live
 /// database (`problems` is not empty).
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a live check answers LiveCheckPassed or LiveCheckFoundProblems"]
+#[must_use = "a live check answers LiveCheckPassed or LiveCheckReport"]
 pub enum LiveCheckAnswer {
     LiveCheckPassed {
         /// The installation id line of the database.
@@ -1492,8 +1492,11 @@ pub enum LiveCheckAnswer {
         /// The samples of stored values that the check could not fill in its time. They are no finding.
         short_samples: Vec<ShortSample>,
     },
-    LiveCheckFoundProblems {
+    LiveCheckReport {
+        /// What blocks a start.
         problems: Vec<crate::client::ConfigProblem>,
+        /// What does not block a start. One of the two lists has an entry.
+        findings: Vec<crate::client::ConfigProblem>,
         /// The installation id line of the database.
         installation: String,
         /// The samples of stored values that the check could not fill in its time. They are no finding.
@@ -1638,7 +1641,7 @@ pub enum OutcomeKind {
     ReplayIncomplete,
     NotTested,
     LiveCheckPassed,
-    LiveCheckFoundProblems,
+    LiveCheckReport,
     NotChecked,
     OutboxInstalled,
     OutboxAlreadyCurrent,
@@ -1753,7 +1756,7 @@ impl OutcomeKind {
             Self::ReplayIncomplete => "REPLAY_INCOMPLETE",
             Self::NotTested => "NOT_TESTED",
             Self::LiveCheckPassed => "LIVE_CHECK_PASSED",
-            Self::LiveCheckFoundProblems => "LIVE_CHECK_FOUND_PROBLEMS",
+            Self::LiveCheckReport => "LIVE_CHECK_REPORT",
             Self::NotChecked => "NOT_CHECKED",
             Self::OutboxInstalled => "OUTBOX_INSTALLED",
             Self::OutboxAlreadyCurrent => "OUTBOX_ALREADY_CURRENT",

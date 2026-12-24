@@ -330,10 +330,10 @@ async def test_surface_codes_pool_acquire_timeout_and_cluster_settings(scenario:
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         checked = await app.ops.check_live()
-        assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+        assert isinstance(checked, horsies.LiveCheckReport), checked
         mismatch = [
             problem
-            for problem in checked.problems
+            for problem in (*checked.problems, *checked.findings)
             if problem.code is horsies.CheckProblemCode.WORKERS_DISAGREE_ON_CLUSTER_SETTINGS
         ]
         assert len(mismatch) == 1 and 'batches_at_once' in mismatch[0].detail, f'cluster settings disagreement: {mismatch}'
@@ -344,8 +344,8 @@ async def test_surface_codes_pool_acquire_timeout_and_cluster_settings(scenario:
     assert isinstance(checking, horsies.Ok), checking
     async with checking.value as cluster_app:
         checked = await cluster_app.ops.check_live()
-        assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
-        codes = {problem.code: problem for problem in checked.problems}
+        assert isinstance(checked, horsies.LiveCheckReport), checked
+        codes = {problem.code: problem for problem in (*checked.problems, *checked.findings)}
         assert horsies.CheckProblemCode.WORKERS_DISAGREE_ON_CLUSTER_SETTINGS not in codes, codes
         lock_small = codes.get(horsies.CheckProblemCode.SHARED_LOCK_TABLE_SMALL_FOR_BATCHES)
         assert lock_small is not None and 'margin for other apps 1000000' in lock_small.detail, codes

@@ -2148,16 +2148,15 @@ export function createOps(
             : { cause: p.location.cause },
       }));
 
-      const first = problems[0];
-
-      if (first === undefined) {
+      if (problems.length === 0) {
         throw new HorsiesDefect("ops.checkLive", "the core answered problems and listed none");
       }
 
       return makeOutcome(
-        "LIVE_CHECK_FOUND_PROBLEMS",
+        "LIVE_CHECK_REPORT",
         {
-          problems: [first, ...problems.slice(1)] as const,
+          problems: problems.filter((found) => found.severity === "PROBLEM"),
+          findings: problems.filter((found) => found.severity === "FINDING"),
           installation: ans.installation,
           shortSamples: ans.shortSamples,
         },

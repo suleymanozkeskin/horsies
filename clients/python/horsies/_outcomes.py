@@ -1005,12 +1005,14 @@ class LiveCheckPassed:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class LiveCheckFoundProblems:
-    """The live check found problems or findings. `installation` is the installation id line of the database.
+class LiveCheckReport:
+    """The live check found something. `problems` block a start, and `findings` do not; at least one of the two lists
+    has an entry. `installation` is the installation id line of the database.
 
     `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."""
-    __match_args__ = ('problems',)
-    problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]]
+    __match_args__ = ('problems', 'findings')
+    problems: tuple[ConfigProblem, ...]
+    findings: tuple[ConfigProblem, ...]
     installation: str
     short_samples: tuple[ShortSample, ...]
 
@@ -1437,7 +1439,7 @@ type DrainWorkerOutcome = Applied | AlreadyInTargetState | NotApplied[CommandIdR
 
 type RegisteredWorkflowOutcome = Found[RegisteredWorkflow] | NotRead[InvalidCall[OpsRegisteredWorkflowInvalid]] | NotRead[DeployError[OpsRegisteredWorkflowDeploy]] | NotRead[TransientError[OpsRegisteredWorkflowTransient]]
 
-type LiveCheckOutcome = LiveCheckPassed | LiveCheckFoundProblems | NotChecked[DeployError[OpsReadDeploy]] | NotChecked[TransientError[OpsReadTransient]]
+type LiveCheckOutcome = LiveCheckPassed | LiveCheckReport | NotChecked[DeployError[OpsReadDeploy]] | NotChecked[TransientError[OpsReadTransient]]
 
 type ReplayTestOutcome = ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested[InvalidCall[ReplayTestInvalid]] | NotTested[DeployError[ReplayTestDeploy]] | NotTested[TransientError[ReplayTestTransient]]
 
@@ -1511,7 +1513,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 
 'Every outcome of a call (no base class joins them).'
 

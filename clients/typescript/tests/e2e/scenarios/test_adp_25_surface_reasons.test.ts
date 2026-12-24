@@ -1258,8 +1258,8 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
 
       assert.ok(typeof live.installation === "string" && live.installation !== "", JSON.stringify(live));
 
-      if (live.kind === "LIVE_CHECK_FOUND_PROBLEMS") {
-        assert.ok(live.problems.length > 0, JSON.stringify(live));
+      if (live.kind === "LIVE_CHECK_REPORT") {
+        assert.ok([...live.problems, ...live.findings].length > 0, JSON.stringify(live));
       }
 
       for (const [label, started] of [["replay-first", first], ["replay-second", second]] as const) {

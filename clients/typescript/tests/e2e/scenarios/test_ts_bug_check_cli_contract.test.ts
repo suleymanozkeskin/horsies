@@ -29,7 +29,7 @@ describe("TypeScript finding: horsies check --live exit code and problem lines",
         await harness.liveWorkerId(app, worker.pid);
 
         const checked = await app.ops.checkLive();
-        const problems = checked.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? checked.problems : [];
+        const problems = checked.kind === "LIVE_CHECK_REPORT" ? [...checked.problems, ...checked.findings] : [];
 
         assert.ok(checked.kind !== "NOT_CHECKED", JSON.stringify(checked));
 

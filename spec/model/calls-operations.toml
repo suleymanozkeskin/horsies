@@ -302,7 +302,7 @@ name = "check_live"
 family = "read"
 blocking = true
 inputs = []
-outcomes = ["LiveCheckPassed", "LiveCheckFoundProblems", { name = "NotChecked", reasons = ["DeployError", "TransientError"] }]
+outcomes = ["LiveCheckPassed", "LiveCheckReport", { name = "NotChecked", reasons = ["DeployError", "TransientError"] }]
 codes = ["ops_read"]
 
 [[call]]

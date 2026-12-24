@@ -873,14 +873,16 @@ class LiveCheckPassed:
     def short_samples(self) -> tuple[ShortSample, ...]: ...
 
 @final
-class LiveCheckFoundProblems:
-    """The live check found problems or findings. `installation` is the installation id line of the database.
+class LiveCheckReport:
+    """The live check found something. `problems` block a start, and `findings` do not; at least one of the two lists
+    has an entry. `installation` is the installation id line of the database.
 
     `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."""
-    # The name matches ReplayFoundProblems.
-    __match_args__ = ("problems",)
+    __match_args__ = ("problems", "findings")
     @property
-    def problems(self) -> tuple[ConfigProblem, *tuple[ConfigProblem, ...]]: ...
+    def problems(self) -> tuple[ConfigProblem, ...]: ...
+    @property
+    def findings(self) -> tuple[ConfigProblem, ...]: ...
     @property
     def installation(self) -> str: ...
     @property
@@ -1599,7 +1601,7 @@ type RegisteredWorkflowOutcome = (
     | NotRead[DeployError[OpsRegisteredWorkflowDeploy]] | NotRead[TransientError[OpsRegisteredWorkflowTransient]]
 )
 type LiveCheckOutcome = (
-    LiveCheckPassed | LiveCheckFoundProblems | NotChecked[DeployError[OpsReadDeploy]]
+    LiveCheckPassed | LiveCheckReport | NotChecked[DeployError[OpsReadDeploy]]
     | NotChecked[TransientError[OpsReadTransient]]
 )
 type ReplayTestOutcome = (
@@ -1718,7 +1720,7 @@ type AnyOutcome = (
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey
     | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
     | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
-    | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
+    | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
     | First[object] | Second[object] | Third[object] | Fourth[object]
     | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 )
