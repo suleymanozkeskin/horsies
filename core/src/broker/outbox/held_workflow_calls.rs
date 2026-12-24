@@ -54,6 +54,7 @@ use crate::core::defaults::{
 };
 use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::history::rerun::{
     CallerColumn, CallerRowRefused, CallerStatement, CallerTransaction, CallerType, RowBound,
@@ -109,15 +110,16 @@ static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
 
 static RESOLVE_WORKFLOW_RANGES: TypedStatement = TypedStatement::new(
     "outbox_held_start_resolve_ranges",
-    "SELECT u.item_index, c.family, c.kind, p.range_id \
+    concat!(
+        "SELECT u.item_index, c.family, c.kind, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
      LEFT JOIN horsies.horsies_retention_classes c ON c.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = u.retention_class_id \
-      AND p.lower_id <= u.workflow_run_id \
-      AND p.upper_id > u.workflow_run_id \
-     ORDER BY u.item_index",
+     LEFT JOIN ",
+        range_of_id!("u.retention_class_id", "u.workflow_run_id"),
+        " \
+     ORDER BY u.item_index"
+    ),
     &[
         ParameterType::Int4Array,
         ParameterType::Int2Array,

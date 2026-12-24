@@ -52,6 +52,10 @@ pub const RUN_DONE_CHANNEL: &str = "run_done";
 /// notice while a waiter row of the fact exists; the payload is the run id.
 pub const RUN_CHANGE_CHANNEL: &str = "run_change";
 
+/// The channel of replies to signals: the transaction that writes a reply owes this
+/// notice; the payload is the id of the run that replied.
+pub const RUN_REPLY_CHANNEL: &str = "run_reply";
+
 /// The prefix of the worker boot's session check channel; a 32-digit hex id
 /// follows it.
 pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "horsies_check_";
@@ -953,7 +957,12 @@ mod tests {
 
     #[test]
     fn the_fixed_channels_fit_the_channel_limit() {
-        for name in [TASK_DONE_CHANNEL, RUN_DONE_CHANNEL, RUN_CHANGE_CHANNEL] {
+        for name in [
+            TASK_DONE_CHANNEL,
+            RUN_DONE_CHANNEL,
+            RUN_CHANGE_CHANNEL,
+            RUN_REPLY_CHANNEL,
+        ] {
             assert_eq!(fixed_channel(name).as_str(), name);
         }
         let generated = format!(
