@@ -3,9 +3,7 @@
 //! exit with them. Codes 77 and 79 belong to the worker process itself
 //! ([`crate::worker::runner_beats::RUNNER_HEARTBEAT_LOST_EXIT_CODE`],
 //! [`crate::worker::liveness::LIVENESS_LOCK_LOST_EXIT_CODE`]); no child uses
-//! them. Code 82 is kept for the worker process too. Code 76 is not used: up
-//! to 0.8.2 it was a child forked from a preload process that did not reach
-//! the worker as its parent.
+//! them. Code 82 is kept for the worker process too.
 
 /// The parent is gone: the socket reached EOF, or the parent-death check
 /// found another parent. A parent that lives can see this code too: a body that
@@ -22,6 +20,8 @@ pub const BAD_ARGUMENTS_EXIT_CODE: i32 = 73;
 pub const STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE: i32 = 74;
 /// The boot failed, after a `boot_failed` frame that names the cause.
 pub const BOOT_FAILED_EXIT_CODE: i32 = 75;
+/// A forked child did not reach the worker as its parent in time.
+pub const REPARENT_FAILED_EXIT_CODE: i32 = 76;
 /// The init frame named another protocol version than the child speaks.
 pub const PROTOCOL_MISMATCH_EXIT_CODE: i32 = 78;
 /// The core of the child stopped (a panic in a core background task), or
@@ -61,6 +61,7 @@ pub enum ChildExitCode {
     BadArguments,
     StoppedWithExecutorThreads,
     BootFailed,
+    ReparentFailed,
     ProtocolMismatch,
     CoreStopped,
     MemoryLimit,
@@ -72,12 +73,13 @@ pub enum ChildExitCode {
 
 impl ChildExitCode {
     /// Every code of the protocol, for checks over the whole set.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::ParentGone,
         Self::BadParentFrame,
         Self::BadArguments,
         Self::StoppedWithExecutorThreads,
         Self::BootFailed,
+        Self::ReparentFailed,
         Self::ProtocolMismatch,
         Self::CoreStopped,
         Self::MemoryLimit,
@@ -94,6 +96,7 @@ impl ChildExitCode {
             Self::BadArguments => BAD_ARGUMENTS_EXIT_CODE,
             Self::StoppedWithExecutorThreads => STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
             Self::BootFailed => BOOT_FAILED_EXIT_CODE,
+            Self::ReparentFailed => REPARENT_FAILED_EXIT_CODE,
             Self::ProtocolMismatch => PROTOCOL_MISMATCH_EXIT_CODE,
             Self::CoreStopped => CORE_STOPPED_EXIT_CODE,
             Self::MemoryLimit => MEMORY_LIMIT_EXIT_CODE,

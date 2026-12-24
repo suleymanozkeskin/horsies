@@ -19,6 +19,7 @@ rule breaks.
 | `password_file` | `db::parse_password_file` | no panic; entries or a typed refusal |
 | `child_frame` | `frame_protocol::decode_child_frame` | no panic; a typed refusal, or a frame that encodes and decodes to itself |
 | `parent_frame` | `frame_protocol::decode_parent_frame` | same as `child_frame` |
+| `preload_frame` | `frame_protocol::decode_preload_frame` | same as `child_frame` |
 | `frame_stream` | `frame_protocol::parse_header`, `next_step`, `plan_read` | no panic; frame spans inside the buffer; the read-plan preconditions hold; a bounded number of steps |
 | `value_codec` | `values::encode_stored_bytes`, `decode_stored_bytes` | no panic; plain and custom encodes round trip; an arbitrary row gets its typed header refusal; an erasing codec and a missing codec give their typed errors |
 | `cron` | `definitions::parse_schedule_pattern`, `fire_times_between` | no panic; a serialized pattern parses back to the same pattern, or the canonical text is over the text bound and gets `LengthOutOfRange`; a two-day fire-time window computes |

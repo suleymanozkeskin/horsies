@@ -1193,8 +1193,20 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
         });
     }
     ops.on_notice(on_event);
-    let ui = ops.web_ui(false);
-    let _ = ui.handle("GET", "/").await;
+    let ui = ops
+        .web_ui(false)
+        .trace_link("https://traces.example.com/{trace_id}")
+        .style_sheet_url("/brand.css");
+    let answer = ui
+        .handle(WebUiRequest {
+            method: "POST".to_owned(),
+            headers: vec![("x-horsies-intent".to_owned(), "command".to_owned())],
+            body: b"{}".to_vec(),
+            base_path: "/ops".to_owned(),
+            ..WebUiRequest::get("/ops/api/meta")
+        })
+        .await;
+    let _: (u16, Vec<(String, String)>, Vec<u8>) = (answer.status, answer.headers, answer.body);
     let filter = RunFilter::children_of(&Fulfill::ref_of(
         horsies::WorkflowRunId::parse("x").unwrap_or_else(|_| unreachable!()),
     ));
