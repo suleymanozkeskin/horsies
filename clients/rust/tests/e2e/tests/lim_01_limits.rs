@@ -508,7 +508,7 @@ async fn scenario(mode: Mode) {
             .iter()
             .map(|item| RunSummary::run(item).to_string())
             .collect();
-        assert_eq!(got, wanted, "{definition:?}: {:?}", found.items);
+        assert_eq!(got, wanted, "{definition:?}: {found:?}");
     }
     let refused_tasks = app
         .ops()

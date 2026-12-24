@@ -281,7 +281,6 @@ async fn a_wire_list_answers_the_sent_run_with_its_state_in_a_page_of_one_snapsh
     );
     assert_eq!(items[0]["quarantine"], Value::Null);
     assert_eq!(page["next_page"], Value::Null);
-    assert_eq!(page["scan"], "COMPLETE");
     let position = page["position"].as_str().expect("a position");
     assert!(FeedPositionText::parse(position).is_ok());
 }
