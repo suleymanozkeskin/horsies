@@ -71,7 +71,7 @@ from ._runs import (
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
     SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TaskRunRef, TaskRunState,
-    TaskRunStateCode, WorkerId, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
+    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
 )
 
 class DbConnection(Protocol):
@@ -408,11 +408,10 @@ class Ops:
         """A best-effort local callback for the events of this worker process (use `feed` for durable delivery). At
         most 32 handlers; a call with no `Worker`, after `serve()`, or past the 32nd handler is a `HorsiesDefect`."""
     def web_ui(
-        self, *, allow_commands: bool, trace_link: str | None = None, style_sheet_url: str | None = None,
+        self, *, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
     ) -> AsgiApp:
         """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
-        task detail: an `http` or `https` URL with one `{trace_id}`; another text is a `HorsiesDefect`. The page adds the
-        style sheet at `style_sheet_url` after its own."""
+        task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
 
 class NoWaitApp:
     """The calls that do not wait for another run: `attempt.app` is this app (a body must not hold a seat to wait).

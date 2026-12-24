@@ -296,7 +296,7 @@ Give `basePath` in the request to serve the web UI under a path of your site, su
 
 | Option of `webUi` | Effect |
 |-------------------|--------|
-| `traceLink` | Links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. Another text is a defect: `HorsiesDefect` at the call. With no template the page shows the trace id as text. |
+| `traceLink` | A `TraceLink`: it links the trace id in a task detail. `TraceLink.parse(text)` reads the template, an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. It gives `OK` with the link, or `ERR` with an `INVALID_CALL` of the code `TEXT_FORM_MALFORMED` and the rule that does not hold. With no link the page shows the trace id as text. |
 | `styleSheetUrl` | Adds the style sheet at this URL to the page, after its own. |
 
 A request body is limited. A larger body gets 413.

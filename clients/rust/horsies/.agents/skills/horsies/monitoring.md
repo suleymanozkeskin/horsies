@@ -242,7 +242,7 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id in its text form (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - `web_ui(true)` serves the commands: give `handle` the headers and the body of the request. A command needs the header `X-Horsies-Intent: action`.
 - `base_path` is the mount path, such as `/ops`. `path` may have it or not.
-- Options: `.trace_link("https://traces.example.com/{trace_id}")` (one `{trace_id}`; another text is a defect) and `.style_sheet_url("/brand.css")`.
+- Options: `.trace_link(&link)` with `let link: TraceLink = "https://traces.example.com/{trace_id}".parse()?` (another text refuses `TextFormMalformed`) and `.style_sheet_url("/brand.css")`.
 - Put authentication in front of your route: the handler has none.
 
 ## Telemetry

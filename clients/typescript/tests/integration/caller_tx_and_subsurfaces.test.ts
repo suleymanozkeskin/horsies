@@ -19,6 +19,7 @@ import {
   RunLimit,
   SchedulePattern,
   TestRuntime,
+  TraceLink,
   defineDatabaseStepTask,
   defineDurableFunction,
   defineError,
@@ -1240,7 +1241,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           assert.ok(healthJson !== null && healthJson instanceof Object);
 
           const traceLink = "https://traces.example.com/t/{trace_id}";
-          const mounted = standalone.ops.webUi({ allowCommands: false, traceLink, styleSheetUrl: "/brand.css" });
+          const mounted = standalone.ops.webUi({ allowCommands: false, traceLink: assertOk(TraceLink.parse(traceLink)), styleSheetUrl: "/brand.css" });
 
           const get = async (path: string): Promise<string> => {
             const answer = await mounted.handle({
@@ -1265,10 +1266,6 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
           assert.ok(facts.includes('"base_path":"/ops"'), facts);
           assert.ok(facts.includes(JSON.stringify(traceLink)), facts);
-          assert.throws(
-            () => standalone.ops.webUi({ allowCommands: false, traceLink: "https://traces.example.com" }),
-            (thrown: unknown) => thrown instanceof HorsiesDefect && thrown.message.includes("traceLink"),
-          );
         } finally {
           await standalone.close();
         }

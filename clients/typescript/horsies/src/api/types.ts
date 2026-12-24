@@ -464,6 +464,10 @@ export type ChangeTokenApi = TextIdParser<ChangeToken>;
 /** Where the next page of a list starts. A cursor of another list refuses `CURSOR_OF_ANOTHER_LIST`. */
 export interface PageCursor extends TextId<"PageCursor"> {}
 export type PageCursorApi = TextIdParser<PageCursor>;
+/** The link of a trace id in a task detail of the web UI: an `http` or `https` URL with one `{trace_id}`, such as
+ * `https://traces.example.com/trace/{trace_id}`. Another text refuses `TEXT_FORM_MALFORMED`. */
+export interface TraceLink extends TextId<"TraceLink"> {}
+export type TraceLinkApi = TextIdParser<TraceLink>;
 
 
 /** Returned by a run ref getter (`taskName`, `workflowName`, `workflowVersion`) when the ref was made from an id alone. */
@@ -5467,9 +5471,9 @@ export interface Ops {
   /** Registers a best-effort local callback for each event that this worker process writes (not durable: use `feed`).
    * At most 32 handlers. A call with no `Worker`, after `serve()` starts, or past the 32nd handler is a defect. */
   onNotice(handler: (event: FeedEvent) => void): void;
-  /** `allowCommands` false: view only. `traceLink` links the trace id in a task detail: an `http` or `https` URL with one
-   * `{trace_id}`; another text is a defect. The page adds the style sheet at `styleSheetUrl` after its own. */
-  webUi(options: { readonly allowCommands: boolean; readonly traceLink?: string; readonly styleSheetUrl?: string }): WebUi;
+  /** `allowCommands` false: view only. `traceLink` links the trace id in a task detail (`TraceLink.parse(text)`). The page
+   * adds the style sheet at `styleSheetUrl` after its own. */
+  webUi(options: { readonly allowCommands: boolean; readonly traceLink?: TraceLink; readonly styleSheetUrl?: string }): WebUi;
 }
 
 export type WorkerStopCause = "STOP_SIGNAL" | "DRAIN_REQUEST";

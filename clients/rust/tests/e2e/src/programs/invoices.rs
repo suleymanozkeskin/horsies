@@ -719,6 +719,6 @@ pub fn task_ref(
         "review" => "grf01_review",
         _ => "grf01_chain_step",
     };
-    serde_json::from_value(serde_json::json!({"id": id.to_string(), "name": name}))
+    serde_json::from_value(serde_json::json!({"id": id.to_string(), "task_name": name}))
         .expect("a task run ref")
 }

@@ -8,8 +8,10 @@ import hashlib
 import os
 import signal
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import Final
+from typing import Any, Final
 
 import psycopg
 import pytest
@@ -19,7 +21,13 @@ from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import WORKER_STOP_BOUND, WorkerProcess, open_app, wait_until, when_range_open
+from tests.e2e.scenarios.harness import (
+    WORKER_STOP_BOUND,
+    WorkerProcess,
+    open_app,
+    wait_until,
+    when_range_open,
+)
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id, wait_for_end
 from tests.e2e.scenarios.helpers_h import wait_quarantined
 from tests.e2e.scenarios.programs import surface_codes as sc
@@ -118,6 +126,22 @@ def _deploy_refusal(outcome: object, code: horsies.DeployCode, what: str = 'depl
     return reason
 
 
+@asynccontextmanager
+async def stored_result(url: str, run: horsies.TaskRunRef[Any, Any, Any], stored: bytes) -> AsyncIterator[None]:
+    """`stored` is the result of the ended `run` inside the block. After it, the readable result stands again, because the
+    checks at the end of the scenario read every run."""
+    write = 'UPDATE horsies.horsies_task_run_ends SET result = %s WHERE task_run_id = %s'
+    async with await psycopg.AsyncConnection.connect(url, autocommit=True) as connection:
+        read = await connection.execute(
+            'SELECT result FROM horsies.horsies_task_run_ends WHERE task_run_id = %s', (uuid_of(run),),
+        )
+        earlier = await read.fetchone()
+        assert earlier is not None, run
+        await connection.execute(write, (stored, uuid_of(run)))
+        yield
+        await connection.execute(write, (earlier[0], uuid_of(run)))
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_surface_codes_deploy_refusals_read_codes_and_schedule_store(scenario: Scenario) -> None:
@@ -190,12 +214,8 @@ async def test_surface_codes_deploy_refusals_read_codes_and_schedule_store(scena
         assert await wait_for_end(app, sent.run, bound=STEP_BOUND) == horsies.Completed(
             sc.Done(label='malformed-result')
         )
-        async with await psycopg.AsyncConnection.connect(scenario.url, autocommit=True) as connection:
-            await connection.execute(
-                'UPDATE horsies.horsies_task_run_ends SET result = %s WHERE task_run_id = %s',
-                (b'\x00[1,', uuid_of(sent.run)),
-            )
-        end = await app.wait(sent.run, max_wait=timedelta(0))
+        async with stored_result(scenario.url, sent.run, b'\x00[1,'):
+            end = await app.wait(sent.run, max_wait=timedelta(0))
         assert isinstance(end, horsies.NotRead), end
         assert isinstance(end.reason, horsies.DeployError), end
         assert end.reason.code is horsies.DeployCode.RUN_VALUE_UNREADABLE, end
@@ -205,12 +225,8 @@ async def test_surface_codes_deploy_refusals_read_codes_and_schedule_store(scena
         assert await wait_for_end(app, sent.run, bound=STEP_BOUND) == horsies.Completed(
             sc.Done(label='bad-codec-header')
         )
-        async with await psycopg.AsyncConnection.connect(scenario.url, autocommit=True) as connection:
-            await connection.execute(
-                'UPDATE horsies.horsies_task_run_ends SET result = %s WHERE task_run_id = %s',
-                (b'\x07123', uuid_of(sent.run)),
-            )
-        end = await app.wait(sent.run, max_wait=timedelta(0))
+        async with stored_result(scenario.url, sent.run, b'\x07123'):
+            end = await app.wait(sent.run, max_wait=timedelta(0))
         assert isinstance(end, horsies.NotRead), end
         assert isinstance(end.reason, horsies.DeployError), end
         assert end.reason.code is horsies.DeployCode.VALUE_CODEC_REFUSED, end

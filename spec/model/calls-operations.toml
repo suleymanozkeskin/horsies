@@ -345,5 +345,5 @@ surfaces = ["ops"]
 name = "web_ui"
 family = "value"
 blocking = true
-inputs = [{ name = "allow_commands", type = "bool" }, { name = "trace_link", type = "text", default = "the page shows the trace id as text", bound = "an http or https URL with one {trace_id}" }, { name = "style_sheet_url", type = "text", default = "no style sheet of the app" }]
-returns = "the monitoring web UI: an ASGI app (Python), a request handler (Rust and TypeScript); a trace link that is no template is a HorsiesDefect"
+inputs = [{ name = "allow_commands", type = "bool" }, { name = "trace_link", type = "TraceLink", default = "the page shows the trace id as text" }, { name = "style_sheet_url", type = "text", default = "no style sheet of the app" }]
+returns = "the monitoring web UI: an ASGI app (Python), a request handler (Rust and TypeScript)"

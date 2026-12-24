@@ -79,6 +79,7 @@ from horsies._runs import (
     SignalSent,
     TaskRunId,
     TaskRunRef,
+    TraceLink,
     WorkerId,
     WorkflowRunId,
     CreatedByNoRun,

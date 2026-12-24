@@ -239,11 +239,20 @@ impl ValueCodec for RefusingCodec {
     }
 }
 
-async fn overwrite_result(url: &str, run: &TaskRunId, stored: &[u8]) {
+/// Writes `stored` as the result of the ended `run`, and gives the bytes that stood there.
+async fn overwrite_result(url: &str, run: &TaskRunId, stored: &[u8]) -> Vec<u8> {
     let uuid = TaskRunIdText::parse(&run.to_string())
         .expect("the task run id text")
         .0;
     let connection = ledger::connect(url).await.expect("the database connection");
+    let earlier: Vec<u8> = connection
+        .query_one(
+            "SELECT result FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            &[&uuid],
+        )
+        .await
+        .expect("read the stored result")
+        .get(0);
     let rows = connection
         .execute(
             "UPDATE horsies.horsies_task_run_ends SET result = $1 WHERE task_run_id = $2",
@@ -252,6 +261,7 @@ async fn overwrite_result(url: &str, run: &TaskRunId, stored: &[u8]) {
         .await
         .expect("overwrite the stored result");
     assert_eq!(rows, 1, "the rows of the end of {run}");
+    earlier
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -391,8 +401,10 @@ async fn surface_codes_deploy_refusals_read_codes_and_schedule_store() {
         let run = send_task(&app, || program::Echo::call(label(text))).await;
         let end = wait_for_task_end(&app, &run, STEP_BOUND).await;
         assert!(matches!(&end, Ok(done) if done.label == text), "{end:?}");
-        overwrite_result(&url, run.id(), stored).await;
+        let earlier = overwrite_result(&url, run.id(), stored).await;
         let read = app.wait(&run, Duration::ZERO).await;
+        // The checks at the end of the scenario read every run, so the readable result stands again.
+        let _unreadable = overwrite_result(&url, run.id(), &earlier).await;
         match &read {
             Err(WaitError::NotRead(WaitReadReason::DeployError(reason))) => {
                 assert_code(reason, code, "deployment refusal:");

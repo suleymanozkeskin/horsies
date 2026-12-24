@@ -437,7 +437,8 @@ async def test_ctl_03_the_deadline_of_a_delayed_start_counts_from_its_due_time(s
         read = await app.state(run)
         assert isinstance(read, horsies.Found), read
         facts = read.value
-        assert facts.due_at == facts.started_at + START_DELAY, facts
+        # A run starts at the start of its transaction, and its delay counts from the time of the call, a moment later.
+        assert facts.due_at >= facts.started_at + START_DELAY, facts
         # guarantee: R52p
         assert facts.deadline == facts.due_at + DEADLINE_OF_THE_DELAYED_RUN, f'the deadline of the delayed start: {facts}'
 
