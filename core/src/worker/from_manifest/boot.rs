@@ -97,7 +97,7 @@ use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadStart, Spawner, SpawnerHandle, SpawnerStopReport,
 };
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
-use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
+use crate::worker::liveness::{recovery_turn_interval, LivenessState, WorkerLivenessTiming};
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{
     log_connection_fit_at_boot, log_isolated_retries_at_boot, log_memory_fit_at_boot,
@@ -611,20 +611,6 @@ impl StartedBeats {
             session_pool.close();
         }
     }
-}
-
-/// The wait of the recovery loop between two turns: the shortest of the check
-/// interval, the claim lease and the beat interval, all above zero (the config
-/// bounds are one second and up). A claim lease that passes is then seen
-/// within one more lease. A beat count changes at most once per beat interval,
-/// so a turn at that rate sees each change, and a dead worker is declared and
-/// reaped within its death span plus about two beat intervals. Pure.
-pub(super) fn recovery_turn_interval(
-    check_interval: Duration,
-    claim_lease: Duration,
-    beat_interval: Duration,
-) -> Duration {
-    check_interval.min(claim_lease).min(beat_interval)
 }
 
 /// The held ends of a worker of `plan` on `beats`: the claim gate closes
@@ -1370,31 +1356,5 @@ async fn start_children(
             let _spawner: SpawnerStopReport = spawner.stop(SPAWNER_STOP_BOUND);
             Err(WorkerStartRefused::ChildrenStart(failed))
         }
-    }
-}
-
-#[cfg(test)]
-mod recovery_turn_interval_tests {
-    use std::time::Duration;
-
-    use super::recovery_turn_interval;
-
-    const CHECK: Duration = Duration::from_secs(30);
-    const LONG: Duration = Duration::from_secs(60);
-    const SHORT: Duration = Duration::from_secs(5);
-
-    #[test]
-    fn a_claim_lease_and_a_beat_interval_above_the_check_interval_keep_the_check_interval() {
-        assert_eq!(recovery_turn_interval(CHECK, LONG, CHECK), CHECK);
-    }
-
-    #[test]
-    fn a_shorter_claim_lease_sets_the_interval() {
-        assert_eq!(recovery_turn_interval(CHECK, SHORT, CHECK), SHORT);
-    }
-
-    #[test]
-    fn a_shorter_beat_interval_sets_the_interval() {
-        assert_eq!(recovery_turn_interval(CHECK, LONG, SHORT), SHORT);
     }
 }

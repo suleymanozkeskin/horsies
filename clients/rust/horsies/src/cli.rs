@@ -22,8 +22,9 @@ use std::process::ExitCode;
 
 use horsies_core::check::{
     CheckExitCode, CheckPassed as CoreCheckPassed, CheckProblem as CoreCheckProblem, CheckReport,
-    CheckStream, NotRunCause, render_live_check_found_problems, render_live_check_not_run,
-    render_live_check_passed, render_static_check_passed, render_static_check_refused,
+    CheckStream, LostWorkerLine, NotRunCause, render_live_check_found_problems,
+    render_live_check_not_run, render_live_check_passed, render_static_check_passed,
+    render_static_check_refused,
 };
 
 use crate::blocking::Client;
@@ -143,6 +144,8 @@ fn extra_or_flag(command: &'static str, given: &str) -> UsageRefused {
 trait CliApp {
     /// The static check of the definitions of the app: no database.
     fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig>;
+    /// What `check` prints about a lost worker of the app.
+    fn lost_worker_line(&self) -> LostWorkerLine;
     /// The live check against the database.
     fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason>;
     /// Runs the worker until a stop.
@@ -155,6 +158,10 @@ impl CliApp for Client {
             &self.inner.shared.registry,
             crate::compile::PanicStrategy::of_this_build(),
         )
+    }
+
+    fn lost_worker_line(&self) -> LostWorkerLine {
+        self.inner.shared.link.core().lost_worker_line()
     }
 
     fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
@@ -208,6 +215,7 @@ fn core_problems_of(problems: &[ConfigProblem]) -> Vec<CoreCheckProblem> {
 /// Prints the answer of the static check through the core's check renderer.
 fn report_static(
     answer: &Result<CheckPassed, InvalidConfig>,
+    lost_worker_line: LostWorkerLine,
     streams: &mut Streams<'_>,
 ) -> CheckExitCode {
     match answer {
@@ -232,6 +240,7 @@ fn report_static(
                     });
                 }
             }
+            report.push_lost_worker_line(lost_worker_line);
             streams.report(&report)
         }
     }
@@ -347,7 +356,7 @@ fn check_to_its_end(
     let static_answer = app.check_definitions();
     match (scope, &static_answer) {
         (CheckScope::Definitions, _) | (CheckScope::DefinitionsAndDatabase, Err(_)) => {
-            report_static(&static_answer, streams)
+            report_static(&static_answer, app.lost_worker_line(), streams)
         }
         (CheckScope::DefinitionsAndDatabase, Ok(passed)) => {
             report_live(&passed.findings, &app.check_live(), streams)
@@ -423,7 +432,8 @@ fn execute(
 ///   `run` starts; [`create_and_run`] reports it.
 /// - `check`: checks the definitions with no database. Exit 0 for no finding, 1 for findings only, 2 for a problem.
 ///   It prints `check passed: <definitions> definitions, <builders> builders` and each default that a definition uses
-///   (`[DEFAULT] <option> (<subject>): <value>`) on standard output, and each problem and finding on standard error.
+///   (`[DEFAULT] <option> (<subject>): <value>`) and the times of a lost worker (`[WORKER]`, when the config has a
+///   worker) on standard output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 1 or 2 as
 ///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it. The warnings of the core
 ///   go to standard error, unless the process has a `tracing` subscriber of its own.
@@ -546,6 +556,9 @@ mod tests {
         fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig> {
             self.calls.borrow_mut().push("check_definitions");
             self.definitions.clone()
+        }
+        fn lost_worker_line(&self) -> LostWorkerLine {
+            LostWorkerLine::Line("[WORKER] the line of the core".to_owned())
         }
         fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
             self.calls.borrow_mut().push("check_live");
@@ -724,7 +737,8 @@ mod tests {
         assert_eq!(
             stdout,
             "check passed: 3 definitions, 1 builders\n\
-             [DEFAULT] queue (task charge): default (priority 50)\n"
+             [DEFAULT] queue (task charge): default (priority 50)\n\
+             [WORKER] the line of the core\n"
         );
         assert_eq!(stderr, "");
         assert_eq!(*app.calls.borrow(), vec!["check_definitions"]);
@@ -1007,6 +1021,9 @@ mod tests {
     impl CliApp for PanickingApp {
         fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig> {
             panic!("the check broke")
+        }
+        fn lost_worker_line(&self) -> LostWorkerLine {
+            LostWorkerLine::NoWorker
         }
         fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
             panic!("the live check broke")

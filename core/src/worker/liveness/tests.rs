@@ -1101,3 +1101,43 @@ async fn declare_dead_as_a_reaper(db: &TestDatabase, client: &tokio_postgres::Cl
         .expect("send the owed notices");
     pool.close();
 }
+
+/// The recovery turn is the shortest of the check interval, the claim lease and
+/// the beat interval.
+#[test]
+fn the_shortest_of_the_three_intervals_is_the_recovery_turn() {
+    let (check, long, short) = (
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+    );
+    assert_eq!(recovery_turn_interval(check, long, check), check);
+    assert_eq!(recovery_turn_interval(check, short, check), short);
+    assert_eq!(recovery_turn_interval(check, long, short), short);
+}
+
+/// The bound of the recovery is the death span, the settle span and three
+/// recovery turns: 185 + 35 + 3 * 30 s with the default settings.
+#[test]
+fn a_lost_worker_is_recovered_within_its_two_spans_and_three_recovery_turns() {
+    let default = LostWorkerTimes::from_recovery_config(&RecoveryConfig::default())
+        .expect("the default times are valid");
+    assert_eq!(default.recovery_turn, Duration::from_secs(30));
+    assert_eq!(default.recovered_within(), Duration::from_secs(310));
+
+    let long_silence = RecoveryConfig {
+        self_stop_after_micros: 150_000_000,
+        liveness_margin_micros: 10_000_000,
+        ..RecoveryConfig::default()
+    };
+    let times = LostWorkerTimes::from_recovery_config(&long_silence).expect("valid times");
+    assert_eq!(times.timing.death_span(), Duration::from_secs(195));
+    assert_eq!(times.recovered_within(), Duration::from_secs(320));
+
+    let short_lease = RecoveryConfig {
+        claim_lease_micros: 10_000_000,
+        ..RecoveryConfig::default()
+    };
+    let times = LostWorkerTimes::from_recovery_config(&short_lease).expect("valid times");
+    assert_eq!(times.recovered_within(), Duration::from_secs(250));
+}
