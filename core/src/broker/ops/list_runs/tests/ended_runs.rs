@@ -14,6 +14,7 @@ use super::{
 };
 use crate::catalog::{EndingTaskPolicy, RunEndKind};
 use crate::core::history::identity::uuid7::mint_task_id;
+use crate::test_support::partitions::covered_task_range;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
 };
@@ -169,6 +170,8 @@ async fn a_list_of_task_runs_that_ended_before_last_week_does_not_read_the_newer
         .end_task_run_completed(run, fixture.period_14d_class)
         .await;
     let client = crate::test_support::connect(fixture.pool.url()).await;
+    let _covered =
+        covered_task_range(&fixture.core, fixture.period_14d_class, chrono::Utc::now()).await;
     for (rows, age_in_days) in [(MANY, 0), (3, 8)] {
         let made: Vec<Uuid> = (0..rows)
             .map(|_| mint_task_id().expect("a run id"))
