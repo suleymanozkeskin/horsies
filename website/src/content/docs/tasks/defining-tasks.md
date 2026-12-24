@@ -313,7 +313,7 @@ The workers of one database share one registry, which is in the database. Each w
 | The `Cluster` settings | The whole value. |
 | The code schedules | The schedules of its own `ScheduleSet`. It never changes another set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service). |
 
-Two services on one database can each list their own tasks. When both list one task, give it the same options in both, and give both the same `Cluster` settings. During a rolling deploy, the worker that started last decides. `horsies check --live` reports a live worker that registered another task mode, other task options or other cluster settings than this build: `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS` and `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`. It does not compare code schedules.
+Two services on one database can each list their own tasks. When both list one task, give it the same options in both, and give both the same `Cluster` settings. During a rolling deploy, the worker that started last decides. `horsies check --live` reports a live worker that registered another task mode, other task options, other cluster settings or other schedules of the same schedule set than this build: `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` and `WORKERS_DISAGREE_ON_SCHEDULES`.
 
 ## Queues
 

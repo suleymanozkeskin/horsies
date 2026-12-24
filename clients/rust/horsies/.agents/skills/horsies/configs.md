@@ -208,6 +208,7 @@ pub fn schedule_definitions() -> Definitions {
   A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
 - A worker whose `Definitions` has a schedule runs the scheduler each second. Give the config a `.scheduler(Scheduler::new().check_interval(..))` (1 to 60 s) for another interval, or a `.scheduler(Scheduler::new())` when the only schedules are data schedules. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
+- The list of the worker of the set that started last counts while that worker lives. After its stop, a live worker of the set writes its own list again. `horsies check --live` reports a live worker with another list (`WORKERS_DISAGREE_ON_SCHEDULES`).
 - Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`.
   `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
 - `SchedulePattern::fire_times(zone, start, end, limit)` lists the fire times in `[start, end)` with no database:

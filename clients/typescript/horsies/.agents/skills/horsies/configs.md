@@ -133,6 +133,7 @@ const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: ScheduleSet({ 
 - A schedule fires a task, a durable function or a graph. A task target may take `priority` and `deadlineAfter`. A workflow target starts the version that the schedule names.
 - A worker whose `Definitions` has a schedule runs the scheduler each second. Give the app `scheduler: { checkInterval }` for another interval, or `scheduler: {}` when the only schedules are data schedules. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
+- The list of the worker of the set that started last counts while that worker lives. After its stop, a live worker of the set writes its own list again. `horsies check --live` reports a live worker with another list (`WORKERS_DISAGREE_ON_SCHEDULES`).
 - Code schedules come from `Definitions({ schedules })`. Data schedules come from `app.schedules.create({ name, target, input, pattern, timezone, catchUp, reason })`.
   A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
   A target that no worker registered gives a `DEPLOY_ERROR` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
