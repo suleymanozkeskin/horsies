@@ -1,34 +1,44 @@
 //! Negative compile cases of the surface. Each case is a cargo feature of this crate. The doc line of the case in
 //! `src/negative.rs` states the rule and the expected compiler error code, for example `(E0308)`.
 //!
-//! A case passes when `check` of the crate with that one feature fails and the output holds the expected code.
-//! A case whose doc line names a lint (`unused_must_use`) passes when the output holds that lint name. A case whose
-//! doc line names no code (a derive error) passes when the check fails with a message that holds `HorsiesError` or
-//! `error code`. The control (no feature) must compile with no warning.
+//! A case passes when `check` of the crate with that one feature fails, and one error with the expected code points
+//! into the lines of that case. An error with the same code at another place does not pass the case. A case whose doc
+//! line names a lint (`unused_must_use`) expects the code of that lint. A case whose doc line names no code (a derive
+//! error) expects an error in its lines whose text holds `HorsiesError` or `error code`. The control (no feature) must
+//! compile with no warning.
 //!
-//! Every check runs through the program wrapper `p2-cargo`, which holds the Mac build lock. The wrapper reads its
-//! target dir from `P2_TARGET_DIR`; this test passes its own environment on and fails when the variable is unset.
-//! `P2_CARGO` names another wrapper path. `NEGATIVE_CASES_ONLY` holds a comma separated list of features to run.
+//! Every check runs through a program wrapper that calls cargo with the target dir `P2_TARGET_DIR`; this test passes
+//! its own environment on and fails when the variable is unset. The wrapper is `.github/scripts/surface-cargo.sh`;
+//! `P2_CARGO` names another one. `NEGATIVE_CASES_ONLY` holds a comma separated list of features to run.
 
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const DEFAULT_WRAPPER: &str = "/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/tools/p2-cargo";
+use serde_json::Value;
+
+/// The wrapper of the repository, from the folder of this crate.
+const DEFAULT_WRAPPER: &str = "../../../../.github/scripts/surface-cargo.sh";
+
+/// The file of the cases, as the compiler names it.
+const CASES_FILE: &str = "src/negative.rs";
 
 /// The expected refusal of one case.
 #[derive(Debug, PartialEq)]
 enum Expected {
-    /// The output holds this compiler error code, for example `E0308`.
+    /// An error with this compiler error code, for example `E0308`.
     ErrorCode(String),
-    /// The output holds this lint name, for example `unused_must_use`.
+    /// An error of this denied lint, for example `unused_must_use`.
     Lint(String),
-    /// A derive refusal: the output holds `HorsiesError` or `error code`.
+    /// A derive refusal: an error whose text holds `HorsiesError` or `error code`.
     DeriveMessage,
 }
 
 struct Case {
     feature: String,
     expected: Expected,
+    /// The lines of the case in the file, from its `cfg` line to the line before the next case.
+    lines: RangeInclusive<u64>,
 }
 
 fn expected_of(doc_line: &str) -> Expected {
@@ -55,42 +65,54 @@ fn find_error_code(text: &str) -> Option<String> {
     })
 }
 
-/// Reads each `#[cfg(feature = "...")]` of `negative.rs` and the block of `///` lines that follows it.
+/// The feature that a `#[cfg(feature = "...")]` line names.
+fn feature_of(line: &str) -> Option<&str> {
+    line.trim()
+        .strip_prefix("#[cfg(feature = \"")?
+        .strip_suffix("\")]")
+}
+
+/// The first block of `///` lines of `lines`, as one text.
+fn first_doc_of(lines: &[&str]) -> String {
+    lines
+        .iter()
+        .map(|line| line.trim())
+        .skip_while(|line| !line.starts_with("///"))
+        .map_while(|line| line.strip_prefix("///"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Reads each `#[cfg(feature = "...")]` of `negative.rs`, its lines and its first block of `///` lines.
 fn cases_of(source: &str) -> Vec<Case> {
-    let mut cases = Vec::new();
-    let mut pending: Option<String> = None;
-    let mut doc = String::new();
-    let mut flush = |pending: &mut Option<String>, doc: &mut String| {
-        if let Some(feature) = pending.take()
-            && !doc.is_empty()
-        {
-            cases.push(Case {
-                feature,
-                expected: expected_of(doc),
-            });
-        }
-        doc.clear();
-    };
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if let Some(text) = trimmed.strip_prefix("///") {
-            if pending.is_some() {
-                doc.push_str(text);
-                doc.push(' ');
+    let lines: Vec<&str> = source.lines().collect();
+    let starts: Vec<(usize, &str)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(at, line)| feature_of(line).map(|feature| (at, feature)))
+        .collect();
+    let ends = starts
+        .iter()
+        .skip(1)
+        .map(|(at, _)| *at)
+        .chain([lines.len()]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|((start, feature), end)| {
+            let doc = first_doc_of(&lines[*start..end]);
+            assert!(!doc.is_empty(), "the case {feature} has no doc line");
+            Case {
+                feature: (*feature).to_owned(),
+                expected: expected_of(&doc),
+                lines: line_number(start + 1)..=line_number(end),
             }
-            continue;
-        }
-        if !doc.is_empty() {
-            flush(&mut pending, &mut doc);
-        }
-        if let Some(rest) = trimmed.strip_prefix("#[cfg(feature = \"")
-            && let Some(name) = rest.strip_suffix("\")]")
-        {
-            pending = Some(name.to_owned());
-        }
-    }
-    flush(&mut pending, &mut doc);
-    cases
+        })
+        .collect()
+}
+
+fn line_number(line: usize) -> u64 {
+    u64::try_from(line).expect("a line number fits u64")
 }
 
 fn crate_dir() -> PathBuf {
@@ -98,12 +120,17 @@ fn crate_dir() -> PathBuf {
 }
 
 fn wrapper_path() -> Result<String, String> {
-    let wrapper = std::env::var("P2_CARGO").unwrap_or_else(|_| DEFAULT_WRAPPER.to_owned());
+    let wrapper = std::env::var("P2_CARGO").unwrap_or_else(|_| {
+        crate_dir()
+            .join(DEFAULT_WRAPPER)
+            .to_string_lossy()
+            .into_owned()
+    });
     if Path::new(&wrapper).is_file() {
         Ok(wrapper)
     } else {
         Err(format!(
-            "the wrapper p2-cargo does not exist at {wrapper}; set P2_CARGO to its path"
+            "the cargo wrapper does not exist at {wrapper}; set P2_CARGO to its path"
         ))
     }
 }
@@ -112,14 +139,17 @@ fn target_dir() -> Result<String, String> {
     match std::env::var("P2_TARGET_DIR") {
         Ok(dir) if !dir.is_empty() => Ok(dir),
         Ok(_) | Err(_) => {
-            Err("P2_TARGET_DIR is unset: the wrapper p2-cargo needs your own target dir".to_owned())
+            Err("P2_TARGET_DIR is unset: the cargo wrapper needs a target dir".to_owned())
         }
     }
 }
 
 struct CheckResult {
     exit_code: Option<i32>,
-    output: String,
+    /// The messages of the compiler, in the JSON form of `--message-format=json`.
+    diagnostics: Vec<Value>,
+    /// The text of cargo itself, for the report of a failed case.
+    cargo_text: String,
 }
 
 fn check(wrapper: &str, target: &str, feature: Option<&str>) -> Result<CheckResult, String> {
@@ -128,7 +158,12 @@ fn check(wrapper: &str, target: &str, feature: Option<&str>) -> Result<CheckResu
     command
         .current_dir(crate_dir())
         .env("P2_TARGET_DIR", target)
-        .args(["check", "--offline", "--manifest-path"])
+        .args([
+            "check",
+            "--offline",
+            "--message-format=json",
+            "--manifest-path",
+        ])
         .arg(&manifest);
     if let Some(feature) = feature {
         command.args(["--features", feature]);
@@ -136,31 +171,78 @@ fn check(wrapper: &str, target: &str, feature: Option<&str>) -> Result<CheckResu
     let done = command
         .output()
         .map_err(|error| format!("cannot start {wrapper}: {error}"))?;
-    let output = format!(
-        "{}{}",
-        String::from_utf8_lossy(&done.stdout),
-        String::from_utf8_lossy(&done.stderr)
-    );
     Ok(CheckResult {
         exit_code: done.status.code(),
-        output,
+        diagnostics: diagnostics_of(&String::from_utf8_lossy(&done.stdout)),
+        cargo_text: String::from_utf8_lossy(&done.stderr).into_owned(),
     })
 }
 
-fn first_line(output: &str, prefix: &str) -> String {
-    output
+/// The compiler messages of the output of cargo. A line that is no JSON is text of the wrapper.
+fn diagnostics_of(stdout: &str) -> Vec<Value> {
+    stdout
         .lines()
-        .find(|line| line.starts_with(prefix))
-        .unwrap_or("(none)")
-        .to_owned()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["reason"] == "compiler-message")
+        .map(|mut line| line["message"].take())
+        .collect()
 }
 
-/// The error line that the compiler prints for a denied lint. The lint name itself is not in the output.
-fn lint_message(lint: &str) -> &'static str {
-    match lint {
-        "unused_must_use" => "that must be used",
-        "unused_variables" => "unused variable",
-        other => panic!("no message is known for the lint {other}"),
+/// Whether `span`, or a macro call that it comes from, starts in `lines` of the file of the cases.
+fn starts_in(span: &Value, lines: &RangeInclusive<u64>) -> bool {
+    let mut at = span;
+    while at.is_object() {
+        let is_in_case = at["file_name"] == CASES_FILE
+            && at["line_start"]
+                .as_u64()
+                .is_some_and(|line| lines.contains(&line));
+        if is_in_case {
+            return true;
+        }
+        at = &at["expansion"]["span"];
+    }
+    false
+}
+
+/// Whether `diagnostic` is an error with a primary place in `lines`.
+fn is_error_in(diagnostic: &Value, lines: &RangeInclusive<u64>) -> bool {
+    let has_place = diagnostic["spans"].as_array().is_some_and(|spans| {
+        spans
+            .iter()
+            .any(|span| span["is_primary"] == true && starts_in(span, lines))
+    });
+    diagnostic["level"] == "error" && has_place
+}
+
+fn is_expected(diagnostic: &Value, expected: &Expected) -> bool {
+    match expected {
+        Expected::ErrorCode(code) | Expected::Lint(code) => {
+            diagnostic["code"]["code"] == code.as_str()
+        }
+        Expected::DeriveMessage => {
+            let text = text_of(diagnostic);
+            text.contains("HorsiesError") || text.contains("error code")
+        }
+    }
+}
+
+/// The text of `diagnostic` as the compiler prints it.
+fn text_of(diagnostic: &Value) -> &str {
+    diagnostic["rendered"].as_str().unwrap_or_default()
+}
+
+/// The first line of each message of `result` of `level`; the text of cargo when the compiler said nothing.
+fn summary_of(result: &CheckResult, level: &str) -> String {
+    let lines: Vec<&str> = result
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["level"] == level)
+        .filter_map(|diagnostic| text_of(diagnostic).lines().next())
+        .collect();
+    match (lines.is_empty(), result.diagnostics.is_empty()) {
+        (false, _) => lines.join(" | "),
+        (true, true) => format!("no compiler message; cargo: {}", result.cargo_text),
+        (true, false) => "(none)".to_owned(),
     }
 }
 
@@ -168,21 +250,17 @@ fn judge(case: &Case, result: &CheckResult) -> Result<(), String> {
     if result.exit_code == Some(0) {
         return Err("compiled, but must not".to_owned());
     }
-    let holds = match &case.expected {
-        Expected::ErrorCode(code) => result.output.contains(code.as_str()),
-        Expected::Lint(lint) => result.output.contains(lint_message(lint)),
-        Expected::DeriveMessage => {
-            result.output.contains("HorsiesError") || result.output.contains("error code")
-        }
-    };
-    if holds {
-        Ok(())
-    } else {
-        Err(format!(
-            "failed without {:?}; first error: {}",
+    let is_refused = result.diagnostics.iter().any(|diagnostic| {
+        is_error_in(diagnostic, &case.lines) && is_expected(diagnostic, &case.expected)
+    });
+    match is_refused {
+        true => Ok(()),
+        false => Err(format!(
+            "failed without {:?} in the lines {:?} of {CASES_FILE}; errors: {}",
             case.expected,
-            first_line(&result.output, "error")
-        ))
+            case.lines,
+            summary_of(result, "error")
+        )),
     }
 }
 
@@ -205,16 +283,17 @@ fn every_negative_case_is_refused_and_the_control_compiles() {
     let mut failures: Vec<String> = Vec::new();
     if only.is_empty() {
         let control = check(&wrapper, &target, None).unwrap_or_else(|message| panic!("{message}"));
-        let clean = control.exit_code == Some(0) && !control.output.contains("warning");
-        println!(
-            "control exit={:?} {}",
-            control.exit_code,
-            first_line(&control.output, "warning")
-        );
-        if !clean {
+        let has_warning = control
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic["level"] == "warning");
+        println!("control exit={:?}", control.exit_code);
+        if control.exit_code != Some(0) || has_warning {
             failures.push(format!(
-                "control: exit {:?}; {}",
-                control.exit_code, control.output
+                "control: exit {:?}; warnings: {}; errors: {}",
+                control.exit_code,
+                summary_of(&control, "warning"),
+                summary_of(&control, "error")
             ));
         }
     }
@@ -226,12 +305,12 @@ fn every_negative_case_is_refused_and_the_control_compiles() {
             .unwrap_or_else(|message| panic!("{message}"));
         let verdict = judge(case, &result);
         println!(
-            "{} {} exit={:?} expected={:?} first error: {}",
+            "{} {} exit={:?} expected={:?} errors: {}",
             if verdict.is_ok() { "PASS" } else { "FAIL" },
             case.feature,
             result.exit_code,
             case.expected,
-            first_line(&result.output, "error"),
+            summary_of(&result, "error"),
         );
         if let Err(why) = verdict {
             failures.push(format!("{}: {why}", case.feature));
@@ -281,5 +360,75 @@ mod parser {
         assert_eq!(cases.len(), 1);
         assert_eq!(cases[0].feature, "a_case");
         assert_eq!(cases[0].expected, Expected::ErrorCode("E0308".to_owned()));
+        assert_eq!(cases[0].lines, 1..=5);
+    }
+
+    #[test]
+    fn a_case_ends_before_the_next_one() {
+        let source = "#[cfg(feature = \"a\")]\n/// (E0308).\nmod a {}\n#[cfg(feature = \"b\")]\n/// (E0277).\nmod b {}\n";
+        let lines: Vec<_> = cases_of(source)
+            .into_iter()
+            .map(|case| case.lines)
+            .collect();
+        assert_eq!(lines, [1..=3, 4..=6]);
+    }
+}
+
+#[cfg(test)]
+mod verdict {
+    use super::*;
+    use serde_json::json;
+
+    fn case_in_lines_10_to_20() -> Case {
+        Case {
+            feature: "a".to_owned(),
+            expected: Expected::ErrorCode("E0308".to_owned()),
+            lines: 10..=20,
+        }
+    }
+
+    fn refused_with(code: &str, file: &str, line: u64, expansion: &Value) -> CheckResult {
+        CheckResult {
+            exit_code: Some(101),
+            diagnostics: vec![json!({
+                "level": "error",
+                "code": {"code": code},
+                "rendered": "error: a text",
+                "spans": [{
+                    "is_primary": true, "file_name": file, "line_start": line, "expansion": expansion,
+                }],
+            })],
+            cargo_text: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_expected_code_in_the_lines_of_the_case_passes() {
+        let result = refused_with("E0308", CASES_FILE, 12, &Value::Null);
+        assert_eq!(judge(&case_in_lines_10_to_20(), &result), Ok(()));
+    }
+
+    #[test]
+    fn the_expected_code_of_a_macro_call_in_the_lines_passes() {
+        let call = json!({"span": {"file_name": CASES_FILE, "line_start": 12, "expansion": null}});
+        let result = refused_with("E0308", "/std/macros.rs", 3, &call);
+        assert_eq!(judge(&case_in_lines_10_to_20(), &result), Ok(()));
+    }
+
+    #[test]
+    fn the_expected_code_at_another_place_does_not_pass() {
+        for (file, line) in [(CASES_FILE, 21), ("src/fixtures.rs", 12)] {
+            let result = refused_with("E0308", file, line, &Value::Null);
+            assert!(
+                judge(&case_in_lines_10_to_20(), &result).is_err(),
+                "{file}:{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_code_in_the_lines_does_not_pass() {
+        let result = refused_with("E0277", CASES_FILE, 12, &Value::Null);
+        assert!(judge(&case_in_lines_10_to_20(), &result).is_err());
     }
 }

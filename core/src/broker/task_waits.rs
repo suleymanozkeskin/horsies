@@ -633,6 +633,7 @@ mod tests {
     use crate::core::history::identity::uuid7::mint_task_id;
     use crate::core::history::reads::DecodedValue;
     use crate::db::{ConnectPurpose, TypedStatement, DEFAULT_SOCKET_SETTINGS};
+    use crate::test_support::listening::{last_listen_statement, until_the_wait_listens};
     use crate::test_support::silent_server::SilentServer;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -803,9 +804,9 @@ mod tests {
             .await
         });
 
-        // Give the waiter time to complete its initial probe + LISTEN subscribe + re-probe
-        // and suspend in the wait loop.
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // The waiter completed its initial probe, its LISTEN and its re-probe, and suspends
+        // in the wait loop.
+        until_the_wait_listens(fx.pool.url()).await;
 
         // Checkout from the EXACT SAME 1-connection pool while the wait is suspended!
         let probe_tag = TypedStatement::new("test_zero_held_conn_probe", "SELECT 1 AS ok", &[]);
@@ -1057,21 +1058,6 @@ mod tests {
 
         // Ensure unused import warning cannot occur if mint_task_id used below.
         let _ = mint_task_id().unwrap();
-    }
-
-    /// The last statement of the listener's backend on `fx`: the backend
-    /// whose last statement is a `LISTEN` or an `UNLISTEN`.
-    async fn last_listen_statement(client: &tokio_postgres::Client) -> Option<String> {
-        client
-            .query_opt(
-                "SELECT query FROM pg_stat_activity \
-                 WHERE datname = current_database() AND (query LIKE 'LISTEN %' OR query LIKE 'UNLISTEN %') \
-                 ORDER BY backend_start DESC LIMIT 1",
-                &[],
-            )
-            .await
-            .unwrap()
-            .map(|row| row.get(0))
     }
 
     /// A wait whose listener loses its connection wakes at once when the

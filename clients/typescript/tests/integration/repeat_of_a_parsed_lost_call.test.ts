@@ -24,6 +24,7 @@ import {
   parseLostCall,
 } from "../../horsies/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
+import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const QUEUE = Queue("repeat_parsed_q", { priority: 50 });
@@ -80,7 +81,7 @@ const DEFINITIONS = Definitions({
 
 async function withRuntime(body: (rt: TestRuntime) => Promise<void>): Promise<void> {
   await withTempDatabase("repeat_parsed", async (url) => {
-    const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url }));
+    const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url, giveUpAfter: LOST_REPLY_GIVE_UP }));
 
     try {
       await body(rt);
