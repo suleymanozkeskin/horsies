@@ -304,7 +304,7 @@ describe("DUR-03 the other members of a first wait", () => {
             bound: helpersI.RECOVERED_WORK_BOUND,
           });
 
-          assert.deepEqual(await checkSlowStepStopped(app, prog, run, url), lost);
+          assert.deepEqual(invariants.plainFacts(await checkSlowStepStopped(app, prog, run, url)), invariants.plainFacts(lost));
           const attempts = await invariants.attempts(app, follow);
           const [, retried] = attempts;
 

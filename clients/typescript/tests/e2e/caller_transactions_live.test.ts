@@ -443,6 +443,18 @@ async function inTransaction<T>(
   return results[0] as T;
 }
 
+/** The calls without a key of a transaction of `form`. The horsies form applies them in the transaction; the outbox form
+ * has only calls that are held until the commit. */
+function unkeyedCalls(tx: CallerTransaction<Client>, form: Form): CallerTransaction<Client>["now"] {
+  switch (form) {
+    case "horsies":
+      return tx.now;
+    case "outbox":
+      // SAFETY: `inTransaction` gives the outbox transaction in this form; its `afterCommit` has the same calls without a key.
+      return tx.afterCommit as unknown as CallerTransaction<Client>["now"];
+  }
+}
+
 function asOutcome(value: unknown): { readonly kind: string; readonly [key: string]: any } {
   // SAFETY: the tests read the outcome fields that the kind names.
   return value as { readonly kind: string; readonly [key: string]: any };
@@ -522,7 +534,7 @@ describe("caller transactions on a live worker", () => {
                 form,
                 commit,
                 (tx): Promise<unknown> =>
-                  keyed ? tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) }) : tx.now.send(TX_EFFECT, effect(label)),
+                  keyed ? tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) }) : unkeyedCalls(tx, form).send(TX_EFFECT, effect(label)),
               ),
             );
 
@@ -693,7 +705,7 @@ describe("caller transactions on a live worker", () => {
                         TX_EFFECT,
                         labels.map((label) => ({ input: effect(label), key: onceOf(label) })),
                       )
-                    : tx.now.sendBatch(
+                    : unkeyedCalls(tx, form).sendBatch(
                         TX_EFFECT,
                         labels.map((label) => ({ input: effect(label) })),
                       ),
@@ -972,7 +984,7 @@ describe("caller transactions on a live worker", () => {
 
                   return keyed
                     ? tx.afterCommit.rerunKeyed(source["run"], { ...options, key: onceOf(label) })
-                    : tx.now.rerun(source["run"], options);
+                    : unkeyedCalls(tx, form).rerun(source["run"], options);
                 }),
               );
 
@@ -1033,10 +1045,10 @@ describe("caller transactions on a live worker", () => {
         const outcome = asOutcome(
           await inTransaction(app, "outbox", true, (tx): Promise<unknown> => {
             if (workflow) {
-              return tx.now.rerun(DurableRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
+              return unkeyedCalls(tx, "outbox").rerun(DurableRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
             }
 
-            return tx.now.rerun(TaskRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
+            return unkeyedCalls(tx, "outbox").rerun(TaskRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
           }),
         );
 
