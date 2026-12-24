@@ -1193,9 +1193,13 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
         });
     }
     ops.on_notice(on_event);
+    let link: Result<TraceLink, horsies::InvalidCall<horsies::ParseInvalid>> =
+        "https://traces.example.com/{trace_id}".parse();
+    let link = link.unwrap_or_else(|_| unreachable!());
+    let _: String = link.to_string();
     let ui = ops
         .web_ui(false)
-        .trace_link("https://traces.example.com/{trace_id}")
+        .trace_link(&link)
         .style_sheet_url("/brand.css");
     let answer = ui
         .handle(WebUiRequest {

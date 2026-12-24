@@ -32,7 +32,7 @@ use crate::runs::{
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
     RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef,
-    TaskRunStateCode, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    TaskRunStateCode, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
     WorkflowRunStateCode,
 };
 
@@ -1357,9 +1357,8 @@ pub struct WebUi {
 }
 
 impl WebUi {
-    /// Links the trace id in a task detail with `template`: an `http` or `https` URL with one `{trace_id}`. With no
-    /// template the page shows the trace id as text. Another text is a defect (a panic with `HorsiesDefect`).
-    pub fn trace_link(self, template: &str) -> WebUi {
+    /// Links the trace id in a task detail with `link`. With no link the page shows the trace id as text.
+    pub fn trace_link(self, link: &TraceLink) -> WebUi {
         unimplemented!("API design crate")
     }
     /// Adds the style sheet at `url` to the page, after its own.

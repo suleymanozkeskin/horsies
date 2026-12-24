@@ -16,9 +16,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use horsies_core::catalog::InvalidCallCode;
 use horsies_core::web::{
     AccessGrant as CoreGrant, AccessNeed, Bytes, Method, RequestParts, ResponseParts,
-    RouteAccess as CoreRouteAccess, TraceLink, TraceLinkTemplate, Verdict,
+    RouteAccess as CoreRouteAccess, TraceLink, TraceLinkRefusal, TraceLinkTemplate, Verdict,
     WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
 };
 use pyo3::exceptions::PyValueError;
@@ -203,20 +204,20 @@ fn parse_segment_limits(value: &Bound<'_, PyAny>) -> PyResult<BTreeMap<(String, 
     Ok(limits)
 }
 
-/// The trace link of the page. `None`: the page shows the trace id as text.
-fn parse_trace_link(template: Option<&str>) -> Result<TraceLink, String> {
-    match template {
-        None => Ok(TraceLink::Text),
-        Some(text) => TraceLinkTemplate::parse(text)
-            .map(TraceLink::Template)
-            .map_err(|refused| refused.to_string()),
-    }
+/// The error of a text that is no trace link template: `CODE|detail`, as of each other text form.
+fn trace_link_error(refused: &TraceLinkRefusal) -> PyErr {
+    let code = InvalidCallCode::TextFormMalformed.as_str();
+    PyValueError::new_err(format!("{code}|{refused}"))
 }
 
-/// Why `template` is no trace link template; `None` when it is one.
+fn template_of(text: &str) -> PyResult<TraceLinkTemplate> {
+    TraceLinkTemplate::parse(text).map_err(|refused| trace_link_error(&refused))
+}
+
+/// The template of `text`, or a `ValueError` with the code and the rule that does not hold.
 #[pyfunction]
-pub fn trace_link_refusal(template: &str) -> Option<String> {
-    parse_trace_link(Some(template)).err()
+pub fn parse_trace_link(text: &str) -> PyResult<String> {
+    template_of(text).map(|template| template.as_str().to_owned())
 }
 
 /// Framework-neutral web UI handler backed by one `CoreClient`.
@@ -244,7 +245,10 @@ impl WebHandler {
         };
         let page = WebUiConfig {
             custom_css_url: style_sheet_url,
-            trace_link: parse_trace_link(trace_link).map_err(PyValueError::new_err)?,
+            trace_link: match trace_link {
+                None => TraceLink::Text,
+                Some(text) => TraceLink::Template(template_of(text)?),
+            },
         };
         Ok(Self {
             inner: Arc::new(CoreWebHandler::from_client_with_options(

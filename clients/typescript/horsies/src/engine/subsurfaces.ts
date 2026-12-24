@@ -2286,7 +2286,7 @@ export function createOps(
       return createWebUi(client, {
         allowCommands: webOptions.allowCommands,
         page: {
-          ...(webOptions.traceLink !== undefined ? { traceLink: webOptions.traceLink } : {}),
+          ...(webOptions.traceLink !== undefined ? { traceLink: webOptions.traceLink.toText() } : {}),
           ...(webOptions.styleSheetUrl !== undefined ? { styleSheetUrl: webOptions.styleSheetUrl } : {}),
         },
         definitions: _definitions,

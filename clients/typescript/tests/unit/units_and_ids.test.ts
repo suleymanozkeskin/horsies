@@ -21,6 +21,7 @@ import {
   Retry,
   TaskRunId,
   TaskRunRef,
+  TraceLink,
   WorkerId,
   WorkflowRunId,
   DurableRunRef,
@@ -277,6 +278,28 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
     assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
+  });
+
+  it("TraceLink.parse reads a template, and a text that is none names the rule that does not hold", () => {
+    const template = "https://traces.example.com/t/{trace_id}";
+    const link = TraceLink.parse(template);
+
+    assert.equal(link.kind, "OK");
+    assert.equal(link.value.toText(), template);
+
+    for (const [text, rule] of [
+      ["", "bytes"],
+      ["https://traces.example.com/t", "0 times"],
+      ["ftp://traces.example.com/{trace_id}", "https:// or http://"],
+      ["https:///{trace_id}", "no host"],
+    ] as const) {
+      const refused = TraceLink.parse(text);
+
+      assert.equal(refused.kind, "ERR");
+      assert.equal(refused.error.code, "TEXT_FORM_MALFORMED");
+      assert.equal(refused.error.field, "text");
+      assert.ok(refused.error.detail?.includes(rule), refused.error.detail);
+    }
   });
 
   it("round-trips WorkerId and rejects malformed or wrong-kind text", () => {
