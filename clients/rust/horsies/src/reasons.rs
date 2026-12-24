@@ -855,8 +855,6 @@ domain_reasons! {
     /// Only from `attempt.app`: the attempt that made the call ended or lost its claim before the call committed. Nothing
     /// was written.
     AttemptLostClaim {} => Never;
-    /// The command id was used for another command. A command id belongs to one command.
-    CommandIdReused {} => AfterCallChange;
     /// (`new_segment`) Steps of this segment are still open.
     NewSegmentWithOpenSteps { open_steps: u32 } => AfterCallChange;
     /// (`move_to_version`) The target version names another run limit.

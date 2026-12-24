@@ -228,7 +228,6 @@ members = [
   "END_JOIN_NOT_MET",
   "NODE_SKIPPED",
   "CHILD_STEP_RELEASED",
-  "COMMAND_ID_REUSED",
 ]
 
 [catalog.BuiltInCode]

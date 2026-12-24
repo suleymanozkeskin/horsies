@@ -686,8 +686,6 @@ export interface CommandOnOwnRun extends FlatReason<"COMMAND_ON_OWN_RUN", "AFTER
 /** Only from `attempt.app`: the attempt that made the call ended or lost its claim before the call committed. Nothing was
  * written. */
 export interface AttemptLostClaim extends FlatReason<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
-/** The command id was used for another command. A command id belongs to one command. */
-export interface CommandIdReused extends FlatReason<"COMMAND_ID_REUSED", "AFTER_CALL_CHANGE"> {}
 /** (`unblock`) The run is not quarantined now. */
 export interface NotQuarantined extends FlatReason<"NOT_QUARANTINED", "NEVER"> {}
 /** (`unblock`) The quarantine id is no longer current. `current`: absent when the run is in no quarantine. */
@@ -823,7 +821,6 @@ export type Reason =
   | TaskRunIsStepOfWorkflowRun
   | CommandOnOwnRun
   | AttemptLostClaim
-  | CommandIdReused
   | NotQuarantined
   | QuarantineNotCurrent
   | VersionMoveChangesRunLimit
@@ -877,7 +874,6 @@ export type ReasonCode =
   | "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
   | "COMMAND_ON_OWN_RUN"
   | "ATTEMPT_LOST_CLAIM"
-  | "COMMAND_ID_REUSED"
   | "NOT_QUARANTINED"
   | "QUARANTINE_NOT_CURRENT"
   | "VERSION_MOVE_CHANGES_RUN_LIMIT"
@@ -3175,9 +3171,9 @@ export type MoveToVersionReason =
 export type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
 export type CommandReasonOf<Self extends CommandCaller, Domain extends Reason, Faults extends Reason, RecordedFaults extends Reason> =
   Self extends "APP"
-    ? Domain | CommandIdReused | Faults
+    ? Domain | Faults
     : Self extends "NO_WAIT"
-      ? Domain | CommandIdReused | CommandOnOwnRun | AttemptLostClaim | Faults
+      ? Domain | CommandOnOwnRun | AttemptLostClaim | Faults
       : Domain | CommandOnOwnRun | RecordedFaults;
 /** A command answers its own fact `A`, `ALREADY_IN_TARGET_STATE` (when `Already` is), `NOT_APPLIED`, or (outside a
  * durable body) `MAYBE_APPLIED`. */
@@ -3205,12 +3201,11 @@ export type NotAppliedReason =
 
 // ── schedules, queues, limits, the feed, operations ──────────────────────────────────────────────────────────────────
 
-export type ScheduleCreateReason = CommandIdReused | ScheduleCreateFaults;
-export type ScheduleChangeReason = CommandIdReused | ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
-export type ScheduleRemoveReason = CommandIdReused | ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
-export type ScheduleCommandReason = CommandIdReused | ScheduleWasRemoved | ScheduleCommandFaults;
+export type ScheduleCreateReason = ScheduleCreateFaults;
+export type ScheduleChangeReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
+export type ScheduleRemoveReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
+export type ScheduleCommandReason = ScheduleWasRemoved | ScheduleCommandFaults;
 export type ScheduleFireReason =
-  | CommandIdReused
   | FireTimeTakenByAnotherRun
   | IdRangeClosed
   | RunLimitFull
@@ -3221,9 +3216,9 @@ export type ScheduleFiresReason = ScheduleWasRemoved | ScheduleFiresFaults;
 export type FeedRegisterReason = FeedRegisterFaults;
 export type FeedUnregisterReason = FeedUnregisterFaults;
 export type FeedReadReason = FeedGap | FeedReaderNotRegistered | FeedPositionAheadOfReader | FeedReadFaults;
-export type DrainWorkerReason = CommandIdReused | WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
-export type QueueCommandReason = CommandIdReused | QueueCommandFaults;
-export type LimitCommandReason = CommandIdReused | LimitCommandFaults;
+export type DrainWorkerReason = WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
+export type QueueCommandReason = QueueCommandFaults;
+export type LimitCommandReason = LimitCommandFaults;
 export type ReplayTestReason = ReplayTestFaults;
 export type CheckLiveReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;

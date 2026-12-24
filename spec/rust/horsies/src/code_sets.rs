@@ -70,7 +70,6 @@ pub enum ReasonCode {
     EndJoinNotMet,
     NodeSkipped,
     ChildStepReleased,
-    CommandIdReused,
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -10219,7 +10218,6 @@ reason_set!(OutputWaitReason {
 /// The reasons of `app.cancel.task:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum TaskCancelReason {
-    CommandIdReused(CommandIdReused),
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -10233,7 +10231,6 @@ pub enum TaskCancelReason {
 }
 
 reason_set!(TaskCancelReason {
-    CommandIdReused,
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
     RunAlreadyEnded,
@@ -10249,7 +10246,6 @@ reason_set!(TaskCancelReason {
 /// The reasons of `no_wait_app.cancel.task:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum NoWaitTaskCancelReason {
-    CommandIdReused(CommandIdReused),
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
     CommandOnOwnRun(CommandOnOwnRun),
@@ -10265,7 +10261,6 @@ pub enum NoWaitTaskCancelReason {
 }
 
 reason_set!(NoWaitTaskCancelReason {
-    CommandIdReused,
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
     CommandOnOwnRun,
@@ -10309,7 +10304,6 @@ reason_set!(RecordedTaskCancelReason {
 /// The reasons of `app.cancel.workflow:NotApplied`, `app.pause:NotApplied`, `app.resume:NotApplied`, `app.fail:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum WorkflowCommandReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
@@ -10322,7 +10316,6 @@ pub enum WorkflowCommandReason {
 }
 
 reason_set!(WorkflowCommandReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     RunAlreadyEnded,
     RunNotFound,
@@ -10337,7 +10330,6 @@ reason_set!(WorkflowCommandReason {
 /// The reasons of `no_wait_app.cancel.workflow:NotApplied`, `no_wait_app.pause:NotApplied`, `no_wait_app.resume:NotApplied`, `no_wait_app.fail:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum NoWaitWorkflowCommandReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
     AttemptLostClaim(AttemptLostClaim),
@@ -10352,7 +10344,6 @@ pub enum NoWaitWorkflowCommandReason {
 }
 
 reason_set!(NoWaitWorkflowCommandReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     AttemptLostClaim,
@@ -10393,7 +10384,6 @@ reason_set!(RecordedWorkflowCommandReason {
 /// The reasons of `app.unblock:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum UnblockReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     NotQuarantined(NotQuarantined),
     QuarantineNotCurrent(QuarantineNotCurrent),
@@ -10408,7 +10398,6 @@ pub enum UnblockReason {
 }
 
 reason_set!(UnblockReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     NotQuarantined,
     QuarantineNotCurrent,
@@ -10425,7 +10414,6 @@ reason_set!(UnblockReason {
 /// The reasons of `no_wait_app.unblock:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum NoWaitUnblockReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     NotQuarantined(NotQuarantined),
     QuarantineNotCurrent(QuarantineNotCurrent),
@@ -10442,7 +10430,6 @@ pub enum NoWaitUnblockReason {
 }
 
 reason_set!(NoWaitUnblockReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     NotQuarantined,
     QuarantineNotCurrent,
@@ -10489,7 +10476,6 @@ reason_set!(RecordedUnblockReason {
 /// The reasons of `app.request_end:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum RequestEndReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
@@ -10502,7 +10488,6 @@ pub enum RequestEndReason {
 }
 
 reason_set!(RequestEndReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     RunAlreadyEnded,
     RunNotFound,
@@ -10517,7 +10502,6 @@ reason_set!(RequestEndReason {
 /// The reasons of `no_wait_app.request_end:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum NoWaitRequestEndReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
     AttemptLostClaim(AttemptLostClaim),
@@ -10532,7 +10516,6 @@ pub enum NoWaitRequestEndReason {
 }
 
 reason_set!(NoWaitRequestEndReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     AttemptLostClaim,
@@ -10573,7 +10556,6 @@ reason_set!(RecordedRequestEndReason {
 /// The reasons of `app.move_to_version:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum VersionMoveReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
@@ -10588,7 +10570,6 @@ pub enum VersionMoveReason {
 }
 
 reason_set!(VersionMoveReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
@@ -10605,7 +10586,6 @@ reason_set!(VersionMoveReason {
 /// The reasons of `no_wait_app.move_to_version:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum NoWaitVersionMoveReason {
-    CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
@@ -10622,7 +10602,6 @@ pub enum NoWaitVersionMoveReason {
 }
 
 reason_set!(NoWaitVersionMoveReason {
-    CommandIdReused,
     CommandNotAllowedInState,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
@@ -10669,14 +10648,12 @@ reason_set!(RecordedVersionMoveReason {
 /// The reasons of `schedules.create:ScheduleNotCreated`.
 #[derive(Debug, Clone)]
 pub enum ScheduleCreateReason {
-    CommandIdReused(CommandIdReused),
     InvalidCall(InvalidCall<ScheduleCreateInvalid>),
     DeployError(DeployError<ScheduleCreateDeploy>),
     TransientError(TransientError<ScheduleCreateTransient>),
 }
 
 reason_set!(ScheduleCreateReason {
-    CommandIdReused,
     InvalidCall,
     DeployError,
     TransientError
@@ -10685,7 +10662,6 @@ reason_set!(ScheduleCreateReason {
 /// The reasons of `schedules.change:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum ScheduleChangeReason {
-    CommandIdReused(CommandIdReused),
     ScheduleOwnedByCode(ScheduleOwnedByCode),
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleChangeInvalid>),
@@ -10694,7 +10670,6 @@ pub enum ScheduleChangeReason {
 }
 
 reason_set!(ScheduleChangeReason {
-    CommandIdReused,
     ScheduleOwnedByCode,
     ScheduleWasRemoved,
     InvalidCall,
@@ -10705,7 +10680,6 @@ reason_set!(ScheduleChangeReason {
 /// The reasons of `schedules.remove:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum ScheduleRemoveReason {
-    CommandIdReused(CommandIdReused),
     ScheduleOwnedByCode(ScheduleOwnedByCode),
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleCommandInvalid>),
@@ -10714,7 +10688,6 @@ pub enum ScheduleRemoveReason {
 }
 
 reason_set!(ScheduleRemoveReason {
-    CommandIdReused,
     ScheduleOwnedByCode,
     ScheduleWasRemoved,
     InvalidCall,
@@ -10725,7 +10698,6 @@ reason_set!(ScheduleRemoveReason {
 /// The reasons of `schedules.pause:NotApplied`, `schedules.resume:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum SchedulePauseReason {
-    CommandIdReused(CommandIdReused),
     ScheduleWasRemoved(ScheduleWasRemoved),
     InvalidCall(InvalidCall<ScheduleCommandInvalid>),
     DeployError(DeployError<ScheduleCommandDeploy>),
@@ -10733,7 +10705,6 @@ pub enum SchedulePauseReason {
 }
 
 reason_set!(SchedulePauseReason {
-    CommandIdReused,
     ScheduleWasRemoved,
     InvalidCall,
     DeployError,
@@ -10743,7 +10714,6 @@ reason_set!(SchedulePauseReason {
 /// The reasons of `schedules.fire:NotFired`.
 #[derive(Debug, Clone)]
 pub enum ScheduleFireReason {
-    CommandIdReused(CommandIdReused),
     FireTimeTakenByAnotherRun(FireTimeTakenByAnotherRun),
     RunLimitFull(RunLimitFull),
     IdRangeClosed(IdRangeClosed),
@@ -10754,7 +10724,6 @@ pub enum ScheduleFireReason {
 }
 
 reason_set!(ScheduleFireReason {
-    CommandIdReused,
     FireTimeTakenByAnotherRun,
     RunLimitFull,
     IdRangeClosed,
@@ -10813,14 +10782,12 @@ reason_set!(QueueReadReason {
 /// The reasons of `queues.pause:NotApplied`, `queues.resume:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum QueueCommandReason {
-    CommandIdReused(CommandIdReused),
     InvalidCall(InvalidCall<QueueCommandInvalid>),
     DeployError(DeployError<QueueCommandDeploy>),
     TransientError(TransientError<QueueCommandTransient>),
 }
 
 reason_set!(QueueCommandReason {
-    CommandIdReused,
     InvalidCall,
     DeployError,
     TransientError
@@ -10829,14 +10796,12 @@ reason_set!(QueueCommandReason {
 /// The reasons of `limits.set_max_open:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum LimitCommandReason {
-    CommandIdReused(CommandIdReused),
     InvalidCall(InvalidCall<LimitCommandInvalid>),
     DeployError(DeployError<LimitCommandDeploy>),
     TransientError(TransientError<LimitCommandTransient>),
 }
 
 reason_set!(LimitCommandReason {
-    CommandIdReused,
     InvalidCall,
     DeployError,
     TransientError
@@ -10933,7 +10898,6 @@ reason_set!(OpsReadReason {
 /// The reasons of `ops.drain_worker:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum DrainReason {
-    CommandIdReused(CommandIdReused),
     WorkerNotFound(WorkerNotFound),
     WorkerAlreadyDeclaredDead(WorkerAlreadyDeclaredDead),
     InvalidCall(InvalidCall<OpsDrainInvalid>),
@@ -10942,7 +10906,6 @@ pub enum DrainReason {
 }
 
 reason_set!(DrainReason {
-    CommandIdReused,
     WorkerNotFound,
     WorkerAlreadyDeclaredDead,
     InvalidCall,

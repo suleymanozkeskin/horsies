@@ -2557,7 +2557,6 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ChildStepReleased => {
             Some(horsies_core::refusal::RefusalCode::ChildStepReleased)
         }
-        ReasonCode::CommandIdReused => Some(horsies_core::refusal::RefusalCode::CommandIdReused),
         ReasonCode::DatabaseUnreachable => {
             Some(horsies_core::refusal::RefusalCode::DatabaseUnreachable)
         }
@@ -3585,6 +3584,6 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::TransactionAlreadyAborted => {
             Some(ReasonCode::TransactionAlreadyAborted)
         }
-        horsies_core::refusal::RefusalCode::CommandIdReused => Some(ReasonCode::CommandIdReused),
+        horsies_core::refusal::RefusalCode::CommandIdReused => None,
     }
 }
