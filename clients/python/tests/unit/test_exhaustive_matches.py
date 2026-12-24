@@ -22,6 +22,14 @@ ALLOWED: dict[Key, str] = {
         'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
         'that the scan does not read.'
     ),
+    ('core/client_checks/graph_scan.py', 'node', 'pass'): (
+        'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
+        'that the scan does not read.'
+    ),
+    ('core/client_checks/stop_request_scan.py', 'node', 'pass'): (
+        'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
+        'that the scan does not read.'
+    ),
     ('core/client_checks/names.py', 'node', 'pass'): (
         'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
         'that the scan does not read.'
