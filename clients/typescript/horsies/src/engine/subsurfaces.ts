@@ -658,6 +658,7 @@ const EVERY_OPEN_TASK_STATE: readonly OpenTaskRunState[] = [
   "RUNNING",
   "CANCELLING",
 ];
+
 const EVERY_OPEN_WORKFLOW_STATE: readonly OpenWorkflowRunState[] = ["ACTIVE", "PAUSED", "ENDING"];
 const EVERY_END: readonly RunEndKind[] = Object.values(RunEndKindCatalog);
 const EVERY_QUARANTINE_REASON: readonly QuarantineReason[] = Object.values(QuarantineReasonCatalog);

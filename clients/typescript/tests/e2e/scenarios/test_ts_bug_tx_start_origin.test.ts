@@ -9,7 +9,6 @@ import {
   Definitions,
   Duration,
   Retention,
-  RunFilter,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
