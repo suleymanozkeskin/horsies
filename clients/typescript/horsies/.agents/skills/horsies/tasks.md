@@ -490,7 +490,7 @@ export async function runCallerTransactionExample(url: string): Promise<void> {
 - A call in a caller transaction has no `MAYBE_...`: a failed call leaves the transaction able only to roll back, and the commit decides.
   The outcome of the whole block is `COMMITTED`, `ROLLED_BACK`, `NOT_COMMITTED` or `MAYBE_COMMITTED` (reconcile by `reason.runIds`).
 - A call of `tx.now` gives `SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT` or `RERUN_ON_COMMIT`.
-  A call of `tx.afterCommit` gives a held outcome (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...). Read its answer with `app.callAnswer(held.call)`. A refusal at the apply also writes a `HELD_CALL_REFUSED_EVENT` to the feed and to `app.ops.onNotice`.
+  A call of `tx.afterCommit` gives a held outcome (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...). Read its answer with `app.callAnswer(held.call)`. A refusal at the apply also writes a `HELD_CALL_REFUSED_EVENT` to the feed and to `app.ops.onNotice`. Its `callId` equals `held.call.id`.
 - `app.inTransaction(connection, { database: "name" }, body)` wraps a connection to a separate app database declared in `appDatabases`.
   Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). It has only `tx.afterCommit`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
 - An exception that the body throws rolls the transaction back and is thrown again. It is not a horsies failure.

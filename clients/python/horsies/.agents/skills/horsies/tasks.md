@@ -403,7 +403,7 @@ async def send_with_the_order(app: AsyncHorsies, order_id: str) -> None:
 ```
 
 - `tx.now.send` gives `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. A call in a caller transaction gives no `Maybe...`. The types are `AsyncCallerTransaction` and `CallerTransaction` (blocking).
-- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.call_answer(call)`. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`.
+- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.call_answer(call)`. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`. Its `call_id` equals `held.call.id`.
 - `app.transaction(connection, database='name')` wraps a connection to a separate app database declared in `AppDatabase`.
   It has only `tx.after_commit`, with every call. Each call writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
 
