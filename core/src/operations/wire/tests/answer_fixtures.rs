@@ -7,7 +7,12 @@
 //! - `refusals.json`: one refusal record of each class with each form of its payload, the refusal codes of each
 //!   operation, and the refusal codes that a held call of each verb stores. The field of an invalid call is an object
 //!   with the text of each client family; everything else in a record is the same for every client.
-//! - `outcomes.jsonl`: written by the Python client (`tests/write_wire_answer_outcomes.py`), not by the core.
+//! - `outcomes.jsonl`, `context_outcomes.jsonl` and `refusal_outcomes.json`: written by the Python client from the two
+//!   files above (`python -m tests.wire_answer_outcomes` in `clients/python`), not by the core. Write them again after
+//!   each change of the two files.
+//!
+//! `shapes.json` names its types by their index, so a text merge of two versions gives wrong indexes with no conflict:
+//! write it again after each merge that changes it.
 
 #![deny(
     clippy::too_many_lines,
