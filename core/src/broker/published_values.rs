@@ -1064,7 +1064,7 @@ mod tests {
             )
             .await
         });
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        crate::test_support::listening::until_the_wait_listens(fx.pool.url()).await;
         assert!(!waiter.is_finished(), "nothing is published yet");
         publish_task_value(
             &fx.core,

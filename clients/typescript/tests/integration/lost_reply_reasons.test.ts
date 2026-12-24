@@ -27,6 +27,7 @@ import { failedCommand } from "../../horsies/src/api/write_outcomes.ts";
 import { makeLostReply } from "../../horsies/src/engine/results.ts";
 import { failedOutcome } from "../../horsies/src/engine/subsurfaces.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
+import { LOST_REPLY_GIVE_UP, REPAIR_GIVE_UP } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();
@@ -113,7 +114,7 @@ describe("lost reply retry reasons", () => {
     await withTempDatabase("lr_reasons", async (url) => {
       const created = await TestRuntime.create(
         Definitions({ tasks: [taskBody], workflows: [wfBody] }),
-        { url },
+        { url, giveUpAfter: LOST_REPLY_GIVE_UP },
       );
 
       assert.equal(created.kind, "OK");
@@ -274,7 +275,9 @@ describe("lost reply retry reasons", () => {
 
   test("a lost keyed rerun names its run, and the same call again answers that run", async () => {
     await withTempDatabase("lr_rerun", async (url) => {
-      const rt = assertOk(await TestRuntime.create(Definitions({ tasks: [taskBody], workflows: [wfBody] }), { url }));
+      const rt = assertOk(
+        await TestRuntime.create(Definitions({ tasks: [taskBody], workflows: [wfBody] }), { url, giveUpAfter: REPAIR_GIVE_UP }),
+      );
 
       try {
         const task = assertKind(await rt.app.send(taskDef, { n: 1 }), "SENT").run;

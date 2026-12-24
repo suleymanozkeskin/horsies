@@ -18,6 +18,7 @@ import pytest
 
 import horsies
 from tests.conftest import create_temp_database, drop_temp_database
+from tests.give_up_bounds import LOST_REPLY_GIVE_UP
 from tests.task_support import WEEK, shared_graph, shared_task
 
 DAY = timedelta(days=1)
@@ -115,7 +116,7 @@ def other_db_url() -> Iterator[str]:
 
 async def _open(db_url: str, definitions: horsies.Definitions = DEFINITIONS) -> horsies.TestRuntime:
     created = await horsies.TestRuntime.create(
-        definitions, url=db_url, give_up_after=timedelta(milliseconds=300)
+        definitions, url=db_url, give_up_after=LOST_REPLY_GIVE_UP
     )
     assert isinstance(created, horsies.Ok), created
     return created.value

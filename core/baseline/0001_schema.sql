@@ -3220,6 +3220,9 @@ $$;
 -- and then reads the state with a snapshot that is taken after the lock (a VOLATILE function runs each query with a
 -- new snapshot in READ COMMITTED). It returns true when the range is open, and false when it is not open, when no
 -- range has the id, and for NULL (no range holds the id of the run); the caller refuses the run on false.
+-- At another isolation level every query of the transaction has the snapshot of its first one, so the read cannot see
+-- a close that committed while the lock was awaited. There the rule also locks the row of the range: PostgreSQL then
+-- fails the transaction with 40001 when the row changed after the snapshot. READ COMMITTED takes no row lock.
 CREATE FUNCTION horsies_id_range_admit_one(p_range_id integer) RETURNS boolean
     LANGUAGE plpgsql VOLATILE
     SET search_path = horsies, pg_temp
@@ -3229,6 +3232,9 @@ BEGIN
         RETURN false;
     END IF;
     PERFORM pg_advisory_xact_lock_shared(1213354825, p_range_id);
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        PERFORM 1 FROM horsies_partition_ranges p WHERE p.range_id = p_range_id FOR SHARE;
+    END IF;
     RETURN EXISTS (SELECT 1 FROM horsies_partition_ranges p WHERE p.range_id = p_range_id AND p.state = 1);
 END $$;
 
@@ -3322,8 +3328,10 @@ END $$;
 
 -- the partition manager's feed pass makes one leaf per call (the caller commits each leaf in its own transaction)
 -- until FEED_LEAVES_AHEAD whole empty leaves lie above the counter. Each leaf is a plain table with its range CHECK,
--- then attached (SHARE UPDATE EXCLUSIVE on the parent: the sequencer's ROW EXCLUSIVE does not wait). Returns the
--- lower position of the leaf it made, or NULL when enough leaves exist.
+-- then attached (SHARE UPDATE EXCLUSIVE on the parent: the sequencer's ROW EXCLUSIVE does not wait). The CHECK lets
+-- the attach skip its scan; it is dropped after the attach, because the partition bound then holds the range, and a
+-- statement that writes the leaf reads the stored text of each of its CHECKs. Returns the lower position of the leaf
+-- it made, or NULL when enough leaves exist.
 CREATE FUNCTION horsies_feed_make_leaf(p_leaf_positions bigint, p_leaves_ahead integer) RETURNS bigint
     LANGUAGE plpgsql VOLATILE STRICT
     SET search_path = horsies, pg_temp
@@ -3346,6 +3354,7 @@ BEGIN
                    v_name, v_name || '_range', v_top, v_top + p_leaf_positions);
     EXECUTE format('ALTER TABLE horsies_feed_events ATTACH PARTITION %I FOR VALUES FROM (%s) TO (%s)',
                    v_name, v_top, v_top + p_leaf_positions);
+    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', v_name, v_name || '_range');
     INSERT INTO horsies_feed_leaves (lower_position, upper_position, dropped_at, state)
     VALUES (v_top, v_top + p_leaf_positions, NULL, 1);
     RETURN v_top;
