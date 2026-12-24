@@ -36,6 +36,8 @@ pub(crate) mod matching;
 mod refused_recorded_calls_tests;
 mod replies;
 mod signal_or_start;
+#[cfg(test)]
+mod taken_signal_count_tests;
 pub(crate) mod target_run;
 #[cfg(test)]
 mod tests;
