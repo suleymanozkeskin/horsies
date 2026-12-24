@@ -182,6 +182,7 @@ core/src/broker/schedules/fire_list.rs	CURSOR_ENTRY_REFUSED	u8	1	no
 core/src/broker/schedules/fire_list.rs	CURSOR_ENTRY_TASK_RUN	u8	0	no
 core/src/broker/schedules/fire_list.rs	CURSOR_ENTRY_WORKFLOW_RUN	u8	2	no
 core/src/broker/schedules/fire_list.rs	SCHEDULE_FIRES_CURSOR_LIST_TAG	u8	3	no
+core/src/broker/send_in_one_statement.rs	EXACT_MICROS_MAXIMUM	i64	1 << 53	no
 core/src/broker/task_waits.rs	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/src/broker/task_waits.rs	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
 core/src/broker/terminalization.rs	ERROR_CODE_NOT_REGISTERED_SQLSTATE	&str	"22H02"	no

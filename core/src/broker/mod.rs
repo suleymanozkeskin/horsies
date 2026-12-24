@@ -45,8 +45,12 @@ mod round_trip_ceilings;
 pub mod row;
 pub mod run_limits;
 pub mod schedules;
+pub(crate) mod send_defaults_cache;
+#[cfg(test)]
+mod send_equivalence_tests;
 #[cfg(test)]
 mod send_failure_tests;
+pub(crate) mod send_in_one_statement;
 #[cfg(test)]
 mod session_url_tests;
 #[cfg(test)]
