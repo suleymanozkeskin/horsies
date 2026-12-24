@@ -20,17 +20,20 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::{do_registry_duty, LastWriter, RegistryDuty, RegistryOwner, REGISTRY_HANDOVER_TIME};
+use super::{
+    do_registry_duty, read_registry_duty, LastWriter, RegistryDuty, RegistryOwner,
+    REGISTRY_HANDOVER_TIME,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::tests::{
     empty_request, queued_task, simple_workflow, uncapped_queue,
 };
 use crate::broker::registries::{
-    register_worker, CodeScheduleDeclaration, ExecutionMode, QueueDeclaration, RegistrationError,
-    RegistrationRequest, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration, WorkflowForm,
-    REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2,
+    register_worker, CodeScheduleDeclaration, CodeSchedules, ExecutionMode, QueueDeclaration,
+    RegistrationError, RegistrationRequest, RetentionKind, RunLimitBinding, RunLimitDeclaration,
+    RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration, ScheduleTargetSpec, SignalDeclaration,
+    WorkflowForm, REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2,
 };
 use crate::broker::schedules::{pause_schedule, PauseScheduleRequest};
 use crate::core::history::identity::uuid7::mint_task_id;
@@ -417,18 +420,22 @@ async fn a_task_that_the_last_writer_does_not_declare_goes_to_the_newest_live_wo
     let late_old = register(&mut client, &old_build()).await;
     let other = register(&mut client, &other_service()).await;
     stopped(&client, late_old, Duration::ZERO).await;
-    let its_task = RegistryDuty::TaskRows(vec![TASK.to_owned()]);
+    let its_task_and_its_set = RegistryDuty::TaskRowsAndScheduleSet {
+        tasks: vec![TASK.to_owned()],
+        schedule_set: "test-set".to_owned(),
+    };
 
     let by_the_older = refresh(&mut client, older, &old_build()).await;
-    assert_eq!(by_the_older, its_task);
+    assert_eq!(by_the_older, its_task_and_its_set);
     let by_the_new = refresh(&mut client, new, &new_build()).await;
-    assert_eq!(by_the_new, its_task);
+    assert_eq!(by_the_new, its_task_and_its_set);
 
     let held = registry(&client).await;
     assert_eq!(
         (held.registrant_of_the_task, held.queue_of_the_task.as_str()),
         (new, CARDS)
     );
+    assert_eq!(held.code_schedules, vec!["nightly".to_owned()]);
     assert_eq!(held.last_writer, other, "the other service keeps the rest");
     for (worker, request) in [(older, old_build()), (new, new_build())] {
         let later = refresh(&mut client, worker, &request).await;
@@ -620,14 +627,208 @@ async fn a_refresh_by_a_worker_that_is_not_live_is_refused_with_its_own_cause() 
     db.drop().await;
 }
 
+/// A set of code schedules that the registry holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredSet {
+    name: String,
+    registered_by: i32,
+    schedules: Vec<String>,
+}
+
+fn stored_set(name: &str, registered_by: i32, schedules: &[&str]) -> StoredSet {
+    StoredSet {
+        name: name.to_owned(),
+        registered_by,
+        schedules: schedules.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
+async fn stored_sets(client: &Client) -> Vec<StoredSet> {
+    client
+        .query(
+            "SELECT c.name, c.registered_by, ARRAY( \
+                 SELECT n.name FROM horsies.horsies_schedule_definitions d \
+                 JOIN horsies.horsies_schedule_names n USING (schedule_name_id) \
+                 WHERE d.schedule_set = c.name ORDER BY n.name \
+             ) FROM horsies.horsies_schedule_sets c ORDER BY c.name",
+            &[],
+        )
+        .await
+        .expect("read the schedule sets")
+        .iter()
+        .map(|row| StoredSet {
+            name: row.get(0),
+            registered_by: row.get(1),
+            schedules: row.get(2),
+        })
+        .collect()
+}
+
+/// The declaration of the service `name`, with a task of its own and the
+/// schedules `schedules` in the set `name`.
+fn service(name: &str, schedules: &[&str]) -> RegistrationRequest {
+    let task = format!("{name}.task");
+    let mut request = empty_request(name);
+    request.queues.push(uncapped_queue(name, 50));
+    request
+        .tasks
+        .push(queued_task(&task, name, ExecutionMode::Isolated));
+    request.code_schedules = CodeSchedules::Set(ScheduleSetDeclaration {
+        name: name.to_owned(),
+        schedules: schedules
+            .iter()
+            .map(|name| CodeScheduleDeclaration {
+                target: ScheduleTargetSpec::Task {
+                    task_name: task.clone(),
+                    priority: None,
+                    deadline_after: None,
+                    retention: RetentionKind::Period { days: 14 },
+                },
+                ..schedule(name)
+            })
+            .collect(),
+    });
+    request
+}
+
+/// Two services share the database. The worker of `reports` is the newest live
+/// worker, so the whole registry is its own; it declares neither the task nor
+/// the set of `billing`.
+#[tokio::test]
+async fn the_set_that_a_late_old_build_wrote_comes_back_beside_a_newer_worker_of_another_service() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let new_billing = service("billing", &["invoices", "dunning"]);
+    let old_billing = service("billing", &["invoices", "letters"]);
+    let reports = service("reports", &["weekly"]);
+    let live = register(&mut client, &new_billing).await;
+    let late = register(&mut client, &old_billing).await;
+    let newest = register(&mut client, &reports).await;
+
+    let while_late_lives = refresh(&mut client, live, &new_billing).await;
+    assert_eq!(while_late_lives, RegistryDuty::Nothing);
+    let of_reports = stored_set("reports", newest, &["weekly"]);
+    assert_eq!(
+        stored_sets(&client).await,
+        [
+            stored_set("billing", late, &["invoices", "letters"]),
+            of_reports.clone(),
+        ]
+    );
+
+    stopped(&client, late, Duration::ZERO).await;
+    let of_the_other_service = refresh(&mut client, newest, &reports).await;
+    assert_eq!(of_the_other_service, RegistryDuty::Nothing);
+    let after = refresh(&mut client, live, &new_billing).await;
+
+    assert_eq!(
+        after,
+        RegistryDuty::TaskRowsAndScheduleSet {
+            tasks: vec!["billing.task".to_owned()],
+            schedule_set: "billing".to_owned(),
+        }
+    );
+    assert_eq!(
+        stored_sets(&client).await,
+        [
+            stored_set("billing", live, &["dunning", "invoices"]),
+            of_reports,
+        ]
+    );
+    let again = refresh(&mut client, live, &new_billing).await;
+    assert_eq!(again, RegistryDuty::Nothing);
+    db.drop().await;
+}
+
+/// An old build that lists the schedules and a new build whose set is empty:
+/// the empty set is a fact that comes back too.
+#[tokio::test]
+async fn an_empty_set_comes_back_after_a_late_old_build_filled_it() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut empty = service("billing", &[]);
+    // With no task of its own, the set is all that the worker has to write.
+    empty.tasks.clear();
+    let live = register(&mut client, &empty).await;
+    assert_eq!(
+        stored_sets(&client).await,
+        [stored_set("billing", live, &[])]
+    );
+    let late = register(&mut client, &service("billing", &["invoices"])).await;
+    let newest = register(&mut client, &other_service()).await;
+    stopped(&client, late, Duration::ZERO).await;
+
+    let read = {
+        let pool = session_core_pool_for_test_url(db.url(), 1);
+        read_registry_duty(&pool, StatementLog::Off, live, &empty)
+            .await
+            .expect("read the duty of a live worker")
+    };
+    let of_no_set = refresh(&mut client, newest, &other_service()).await;
+    let done = refresh(&mut client, live, &empty).await;
+
+    let the_set = RegistryDuty::ScheduleSet("billing".to_owned());
+    assert_eq!(read, the_set, "the read with no lock gives the same duty");
+    assert_eq!(done, the_set);
+    assert_eq!(
+        of_no_set,
+        RegistryDuty::Nothing,
+        "a worker that declares no set writes no schedule"
+    );
+    assert_eq!(
+        stored_sets(&client).await,
+        [stored_set("billing", live, &[])]
+    );
+    db.drop().await;
+}
+
+/// The old build of `billing` gave its schedule up, and the service `reports`
+/// took the name. The live worker of `billing` still lists it.
+#[tokio::test]
+async fn a_set_with_a_name_that_another_set_took_is_refused_and_writes_nothing() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let billing = service("billing", &["invoices"]);
+    let live = register(&mut client, &billing).await;
+    let late = register(&mut client, &service("billing", &[])).await;
+    let newest = register(&mut client, &service("reports", &["invoices"])).await;
+    stopped(&client, late, Duration::ZERO).await;
+
+    let refused = do_registry_duty(&mut client, live, &billing, None).await;
+
+    assert!(
+        matches!(
+            &refused,
+            Err(RegistrationError::ScheduleNameOwnedByOtherSet { name, declared_set, owner_set })
+                if name == "invoices" && declared_set == "billing" && owner_set == "reports"
+        ),
+        "got {refused:?}"
+    );
+    assert_eq!(
+        stored_sets(&client).await,
+        [
+            stored_set("billing", late, &[]),
+            stored_set("reports", newest, &["invoices"]),
+        ]
+    );
+    db.drop().await;
+}
+
 /// The duty of worker 5 when `last_writer` wrote last and `newest` is the newest
-/// live worker; `tasks` have a registrant that is gone or older.
-fn duty(last_writer: LastWriter, newest: i32, tasks: &[&str]) -> RegistryDuty {
+/// live worker; `tasks` and `schedule_set` have a registrant that is gone or
+/// older.
+fn duty(
+    last_writer: LastWriter,
+    newest: i32,
+    tasks: &[&str],
+    schedule_set: Option<&str>,
+) -> RegistryDuty {
     RegistryOwner {
         this_worker_is_live: true,
         last_writer,
         newest_live_worker: Some(newest),
         tasks_to_write: tasks.iter().map(|task| (*task).to_owned()).collect(),
+        schedule_set_to_write: schedule_set.map(str::to_owned),
     }
     .duty_of(5)
     .expect("worker 5 is live")
@@ -636,7 +837,13 @@ fn duty(last_writer: LastWriter, newest: i32, tasks: &[&str]) -> RegistryDuty {
 #[test]
 fn the_duty_of_a_worker_follows_from_the_last_writer_and_the_newest_live_worker() {
     let (none, pay): (&[&str], &[&str]) = (&[], &["pay"]);
+    let billing = Some("billing");
     let rows = RegistryDuty::TaskRows(vec!["pay".to_owned()]);
+    let set = RegistryDuty::ScheduleSet("billing".to_owned());
+    let rows_and_set = RegistryDuty::TaskRowsAndScheduleSet {
+        tasks: vec!["pay".to_owned()],
+        schedule_set: "billing".to_owned(),
+    };
     let live = |worker_id| LastWriter::Live { worker_id };
     let gone = |since| LastWriter::Gone { since };
     let just_now = gone(Duration::ZERO);
@@ -644,21 +851,24 @@ fn the_duty_of_a_worker_follows_from_the_last_writer_and_the_newest_live_worker(
     let long_ago = gone(REGISTRY_HANDOVER_TIME);
     let whole = RegistryDuty::WholeDeclaration;
     let left = RegistryDuty::LeftToTheNewestWorker;
-    for (last_writer, newest, tasks, expected) in [
-        (live(5), 5, none, RegistryDuty::Nothing),
-        (live(9), 9, none, RegistryDuty::Nothing),
-        (live(9), 9, pay, rows),
-        (live(4), 5, none, whole.clone()),
-        (live(4), 9, pay, whole.clone()),
-        (just_now, 5, pay, whole.clone()),
-        (just_now, 9, pay, left.clone()),
-        (almost, 9, none, left),
-        (long_ago, 9, none, whole),
+    for (last_writer, newest, tasks, schedule_set, expected) in [
+        (live(5), 5, none, None, RegistryDuty::Nothing),
+        (live(9), 9, none, None, RegistryDuty::Nothing),
+        (live(9), 9, pay, None, rows),
+        (live(9), 9, none, billing, set),
+        (live(9), 9, pay, billing, rows_and_set),
+        (live(4), 5, none, None, whole.clone()),
+        (live(4), 9, pay, billing, whole.clone()),
+        (just_now, 5, pay, billing, whole.clone()),
+        (just_now, 9, pay, billing, left.clone()),
+        (almost, 9, none, None, left),
+        (long_ago, 9, none, None, whole),
     ] {
         assert_eq!(
-            duty(last_writer, newest, tasks),
+            duty(last_writer, newest, tasks, schedule_set),
             expected,
-            "last writer {last_writer:?}, newest live worker {newest}, tasks {tasks:?}"
+            "last writer {last_writer:?}, newest live worker {newest}, tasks {tasks:?}, \
+             schedule set {schedule_set:?}"
         );
     }
 }

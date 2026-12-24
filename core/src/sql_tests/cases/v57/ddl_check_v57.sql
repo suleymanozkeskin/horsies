@@ -3170,6 +3170,16 @@ SELECT ddl_case('L', 'L4 FK growth: unknown run limit', 'REFUSE horsies_run_limi
     $q$INSERT INTO horsies_run_limit_growths VALUES (9999, uuidv7(), NULL)$q$);
 SELECT ddl_case('L', 'L4 FK cluster settings: the one row names an unknown registrant worker', 'REFUSE horsies_cluster_settings_registered_by_fkey',
     $q$UPDATE horsies_cluster_settings SET registered_by = 9999$q$);
+SELECT ddl_case('L', 'schedule set: a name and its registrant worker', 'ACCEPT',
+    $q$INSERT INTO horsies_schedule_sets VALUES (9001, 'l.set')$q$);
+SELECT ddl_case('L', 'schedule set: a name registered twice', 'REFUSE horsies_schedule_sets_pkey',
+    $q$INSERT INTO horsies_schedule_sets VALUES (9001, 'l.set')$q$);
+SELECT ddl_case('L', 'schedule set: a name of 256 bytes', 'REFUSE horsies_schedule_sets_name_length',
+    $q$INSERT INTO horsies_schedule_sets VALUES (9001, repeat('s', 256))$q$);
+SELECT ddl_case('L', 'schedule set: no registrant', 'REFUSE not_null:registered_by',
+    $q$INSERT INTO horsies_schedule_sets VALUES (NULL, 'l.set.no_registrant')$q$);
+SELECT ddl_case('L', 'L4 FK schedule set: unknown registrant worker', 'REFUSE horsies_schedule_sets_registered_by_fkey',
+    $q$INSERT INTO horsies_schedule_sets VALUES (9999, 'l.set.fk')$q$);
 SELECT ddl_case('L', 'L4 FK partition range: unknown retention class', 'REFUSE horsies_partition_ranges_class_fkey',
     $q$INSERT INTO horsies_partition_ranges VALUES ('05000000-0000-0000-0000-000000000000', '06000000-0000-0000-0000-000000000000', NULL, NULL, NULL, 9001, 9999, 1)$q$);
 

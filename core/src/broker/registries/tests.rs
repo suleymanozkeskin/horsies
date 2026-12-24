@@ -3656,6 +3656,65 @@ async fn stored_code_schedules(client: &tokio_postgres::Client) -> Vec<(String, 
         .collect()
 }
 
+/// The stored schedule sets, each with the worker that wrote it last.
+async fn stored_schedule_sets(client: &tokio_postgres::Client) -> Vec<(String, i32)> {
+    client
+        .query(
+            "SELECT name, registered_by FROM horsies.horsies_schedule_sets ORDER BY name",
+            &[],
+        )
+        .await
+        .expect("read the stored schedule sets")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+/// A registration names its worker as the registrant of its set, also of an
+/// empty one. A registration with no set and one with another set leave the row.
+#[tokio::test]
+async fn a_registration_names_its_worker_as_the_registrant_of_its_schedule_set() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let of = |code_schedules: CodeSchedules| {
+        let mut request = empty_request("schedule-set-registrant");
+        request.code_schedules = code_schedules;
+        request
+    };
+    let empty_set = |name: &str| {
+        CodeSchedules::Set(ScheduleSetDeclaration {
+            name: name.to_owned(),
+            schedules: Vec::new(),
+        })
+    };
+
+    let mut workers = Vec::new();
+    for code_schedules in [
+        CodeSchedules::NoSet,
+        empty_set("billing"),
+        empty_set("reports"),
+        CodeSchedules::NoSet,
+        empty_set("reports"),
+    ] {
+        let ids = register_worker(&mut client, &of(code_schedules))
+            .await
+            .expect("a worker registers");
+        workers.push(ids.worker_id);
+        let expected = match workers.as_slice() {
+            [_] => vec![],
+            [_, billing] => vec![("billing".to_owned(), *billing)],
+            [_, billing, reports] | [_, billing, reports, _] | [_, billing, _, _, reports] => vec![
+                ("billing".to_owned(), *billing),
+                ("reports".to_owned(), *reports),
+            ],
+            others => panic!("{} registrations", others.len()),
+        };
+        assert_eq!(stored_schedule_sets(&client).await, expected);
+    }
+    drop(client);
+    db.drop().await;
+}
+
 fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
     expected
         .iter()

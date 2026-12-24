@@ -1,7 +1,8 @@
 //! The registry refresh of a serving worker: every
 //! [`REGISTRY_REFRESH_INTERVAL`], the worker reads whether the worker that
 //! wrote the registry last is gone, and writes its own declaration again when
-//! the registry is now its own (`broker::registries::refresh`).
+//! the registry is now its own, or the rows of its tasks and the schedules of
+//! its schedule set when only those are (`broker::registries::refresh`).
 //!
 //! - Inputs: the main pool, the worker id, the declaration that the worker
 //!   registered with, and the value codec of the app, which encodes the inputs
@@ -74,7 +75,10 @@ pub(super) async fn refresh_registrations(
     .map_err(RefreshFailed::Refused)?;
     match duty {
         RegistryDuty::Nothing | RegistryDuty::LeftToTheNewestWorker => Ok(duty),
-        RegistryDuty::WholeDeclaration | RegistryDuty::TaskRows(_) => write_again(refresh).await,
+        RegistryDuty::WholeDeclaration
+        | RegistryDuty::TaskRows(_)
+        | RegistryDuty::ScheduleSet(_)
+        | RegistryDuty::TaskRowsAndScheduleSet { .. } => write_again(refresh).await,
     }
 }
 
@@ -140,6 +144,23 @@ fn log_duty(worker_id: i32, duty: &RegistryDuty) {
             tasks = ?tasks,
             "the worker wrote the registry rows of some of its tasks again: the workers that \
              registered them are gone, or are older than this one"
+        ),
+        RegistryDuty::ScheduleSet(schedule_set) => tracing::info!(
+            worker_id,
+            schedule_set,
+            "the worker wrote the schedules of its schedule set again: the worker that \
+             registered the set is gone, or is older than this one"
+        ),
+        RegistryDuty::TaskRowsAndScheduleSet {
+            tasks,
+            schedule_set,
+        } => tracing::info!(
+            worker_id,
+            tasks = ?tasks,
+            schedule_set,
+            "the worker wrote the registry rows of some of its tasks and the schedules of its \
+             schedule set again: the workers that registered them are gone, or are older than \
+             this one"
         ),
     }
 }

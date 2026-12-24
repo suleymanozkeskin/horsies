@@ -7,11 +7,7 @@
 //! declaration writes that row. When that worker is gone (declared dead or
 //! stopped), the newest live worker writes its declaration again. So a late
 //! start of an old build replaces the caps and the signal bounds of a newer
-//! build only while the old worker lives. The code schedules of its schedule set
-//! come back in the same way when the newest live worker declares the same set.
-//! Which worker wrote a set last is not stored, so when the newest live worker
-//! declares another set or none, the set keeps the schedules of the old build
-//! until a worker of the set starts.
+//! build only while the old worker lives.
 //!
 //! - The newest live worker has [`REGISTRY_HANDOVER_TIME`] to write. After it
 //!   any live worker writes, because the newest one can be live and refresh no
@@ -22,6 +18,11 @@
 //!   dropped. When the registrant of such a task is gone, a live worker that
 //!   declares the task writes its row again. A newer such worker takes the row
 //!   back from an older one.
+//! - The same holds for a schedule set that the last writer does not declare:
+//!   the set of another service. `horsies_schedule_sets.registered_by` names the
+//!   worker that wrote the set last. A live worker that declares the set writes
+//!   its schedules again when that worker is gone or older. A worker that
+//!   declares no set writes no schedule.
 //!
 //! A worker reads what it has to write in one statement, with no lock
 //! ([`read_registry_duty`]). Only a worker that has to write takes the locks of
@@ -44,8 +45,9 @@ use tokio_postgres::{Client, IsolationLevel, Row, Transaction};
 
 use super::{
     ensure_retention_classes_in_tx, lock_code_schedules_in_tx, lock_registry_in_tx,
-    write_declaration_in_tx, write_tasks_in_tx, DeclarationWriter, RegisteredIds,
-    RegistrationError, RegistrationRequest, TaskDeclaration, REGISTRY_REFRESH_INTERVAL,
+    write_code_schedules_in_tx, write_declaration_in_tx, write_tasks_in_tx, CodeSchedules,
+    DeclarationWriter, RegisteredIds, RegistrationError, RegistrationRequest, TaskDeclaration,
+    REGISTRY_REFRESH_INTERVAL,
 };
 use crate::broker::core_rows::{first_row, StatementLog};
 use crate::core::value_codec::ValueCodec;
@@ -61,8 +63,9 @@ mod tests;
 pub(crate) const REGISTRY_HANDOVER_TIME: Duration = REGISTRY_REFRESH_INTERVAL.saturating_mul(2);
 
 /// The worker `$1`, the worker that wrote the registry last, the newest live
-/// worker, and the tasks of `$2` whose registrant is gone or older than `$1`.
-/// No row when `$1` never registered.
+/// worker, and the tasks of `$2` and the schedule set `$3` whose registrant is
+/// gone or older than `$1`. A null `$3` names no set. No row when `$1` never
+/// registered.
 static READ_REGISTRY_OWNER: TypedStatement = TypedStatement::new(
     "registry_read_owner",
     "SELECT \
@@ -80,19 +83,30 @@ static READ_REGISTRY_OWNER: TypedStatement = TypedStatement::new(
              JOIN horsies.horsies_workers r ON r.worker_id = t.registered_by \
              WHERE t.name = ANY($2::text[]) \
                AND (r.dead_at IS NOT NULL OR r.stopped_at IS NOT NULL OR r.worker_id < $1) \
-         ) AS tasks_to_write \
+         ) AS tasks_to_write, \
+         ( \
+             SELECT c.name \
+             FROM horsies.horsies_schedule_sets c \
+             JOIN horsies.horsies_workers r ON r.worker_id = c.registered_by \
+             WHERE c.name = $3 \
+               AND (r.dead_at IS NOT NULL OR r.stopped_at IS NOT NULL OR r.worker_id < $1) \
+         ) AS schedule_set_to_write \
      FROM horsies.horsies_workers me \
      CROSS JOIN horsies.horsies_cluster_settings s \
      JOIN horsies.horsies_workers w ON w.worker_id = s.registered_by \
      WHERE me.worker_id = $1",
-    &[ParameterType::Int4, ParameterType::TextArray],
+    &[
+        ParameterType::Int4,
+        ParameterType::TextArray,
+        ParameterType::Text,
+    ],
 );
 
 /// What a refresh of the registry has to write, or wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegistryDuty {
     /// Nothing: the last writer is live and not older than this worker, and so
-    /// is the registrant of each of its tasks.
+    /// is the registrant of each of its tasks and of its schedule set.
     Nothing,
     /// Nothing yet: the last writer is gone, and the newest live worker has
     /// [`REGISTRY_HANDOVER_TIME`] to write.
@@ -101,6 +115,31 @@ pub(crate) enum RegistryDuty {
     WholeDeclaration,
     /// The rows of these tasks, which the last writer does not declare.
     TaskRows(Vec<String>),
+    /// The schedules of the set with this name, which the last writer does not
+    /// declare.
+    ScheduleSet(String),
+    /// The rows of these tasks and the schedules of this set, which the last
+    /// writer does not declare.
+    TaskRowsAndScheduleSet {
+        tasks: Vec<String>,
+        schedule_set: String,
+    },
+}
+
+impl RegistryDuty {
+    /// The duty of a worker while the last writer is live and not older: what
+    /// the last writer does not declare. Pure.
+    fn beside_the_last_writer(tasks: Vec<String>, schedule_set: Option<String>) -> Self {
+        match (tasks.is_empty(), schedule_set) {
+            (true, None) => Self::Nothing,
+            (false, None) => Self::TaskRows(tasks),
+            (true, Some(schedule_set)) => Self::ScheduleSet(schedule_set),
+            (false, Some(schedule_set)) => Self::TaskRowsAndScheduleSet {
+                tasks,
+                schedule_set,
+            },
+        }
+    }
 }
 
 /// The worker that wrote the registry last.
@@ -117,6 +156,9 @@ struct RegistryOwner {
     last_writer: LastWriter,
     newest_live_worker: Option<i32>,
     tasks_to_write: Vec<String>,
+    /// The set of the worker; none when it declares no set, or when the
+    /// registrant of the set is live and not older.
+    schedule_set_to_write: Option<String>,
 }
 
 impl RegistryOwner {
@@ -136,6 +178,7 @@ impl RegistryOwner {
             },
             newest_live_worker: row.try_get("newest_live_worker")?,
             tasks_to_write: row.try_get("tasks_to_write")?,
+            schedule_set_to_write: row.try_get("schedule_set_to_write")?,
         })
     }
 
@@ -150,8 +193,10 @@ impl RegistryOwner {
             LastWriter::Live { worker_id: writer } if writer < worker_id => {
                 RegistryDuty::WholeDeclaration
             }
-            LastWriter::Live { .. } if self.tasks_to_write.is_empty() => RegistryDuty::Nothing,
-            LastWriter::Live { .. } => RegistryDuty::TaskRows(self.tasks_to_write),
+            LastWriter::Live { .. } => RegistryDuty::beside_the_last_writer(
+                self.tasks_to_write,
+                self.schedule_set_to_write,
+            ),
             LastWriter::Gone { since }
                 if self.newest_live_worker == Some(worker_id)
                     || since >= REGISTRY_HANDOVER_TIME =>
@@ -180,6 +225,15 @@ fn task_names_of(request: &RegistrationRequest) -> Vec<&str> {
         .collect()
 }
 
+/// The name of the schedule set of `request`, as the parameter of
+/// [`READ_REGISTRY_OWNER`]: null without a set.
+fn schedule_set_of(request: &RegistrationRequest) -> Option<&str> {
+    match &request.code_schedules {
+        CodeSchedules::NoSet => None,
+        CodeSchedules::Set(set) => Some(set.name.as_str()),
+    }
+}
+
 /// Reads what the worker `worker_id`, which registered `request`, has to write
 /// again. One statement, no lock; writes nothing.
 ///
@@ -193,7 +247,13 @@ pub(crate) async fn read_registry_duty(
 ) -> Result<RegistryDuty, RegistrationError> {
     let statement = &READ_REGISTRY_OWNER;
     let names = task_names_of(request);
-    let bound = statement.bind().value(&worker_id).value(&names).finish();
+    let schedule_set = schedule_set_of(request);
+    let bound = statement
+        .bind()
+        .value(&worker_id)
+        .value(&names)
+        .value(&schedule_set)
+        .finish();
     log.log(statement);
     let rows = pool
         .query(
@@ -246,7 +306,10 @@ async fn do_registry_duty_in_tx(
     lock_registry_in_tx(tx).await?;
     let names = task_names_of(request);
     let row = tx
-        .query_opt(READ_REGISTRY_OWNER.sql(), &[&worker_id, &names])
+        .query_opt(
+            READ_REGISTRY_OWNER.sql(),
+            &[&worker_id, &names, &schedule_set_of(request)],
+        )
         .await?;
     let duty = duty_in(row.as_ref(), worker_id)?;
     match &duty {
@@ -260,8 +323,18 @@ async fn do_registry_duty_in_tx(
             ))
             .await?;
         }
-        RegistryDuty::TaskRows(names) => {
-            write_task_rows_in_tx(tx, worker_id, request, names).await?;
+        RegistryDuty::TaskRows(tasks) => {
+            write_task_rows_in_tx(tx, worker_id, request, tasks).await?;
+        }
+        RegistryDuty::ScheduleSet(_) => {
+            lock_code_schedules_in_tx(tx, &request.code_schedules).await?;
+            write_schedule_set_in_tx(tx, worker_id, request, codec).await?;
+        }
+        RegistryDuty::TaskRowsAndScheduleSet { tasks, .. } => {
+            lock_code_schedules_in_tx(tx, &request.code_schedules).await?;
+            // The tasks first: a schedule reads the row of its target.
+            write_task_rows_in_tx(tx, worker_id, request, tasks).await?;
+            write_schedule_set_in_tx(tx, worker_id, request, codec).await?;
         }
     }
     Ok(duty)
@@ -284,4 +357,26 @@ async fn write_task_rows_in_tx(
     let mut ids = RegisteredIds::of_worker(worker_id);
     ensure_retention_classes_in_tx(tx, &request.retention_classes, &mut ids).await?;
     write_tasks_in_tx(tx, &tasks, &mut ids).await
+}
+
+/// Writes the schedules of the set of `request` again, with the worker
+/// `worker_id` as the registrant of the set. The state rows of its schedules
+/// are locked.
+async fn write_schedule_set_in_tx(
+    tx: &Transaction<'_>,
+    worker_id: i32,
+    request: &RegistrationRequest,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<(), RegistrationError> {
+    let mut ids = RegisteredIds::of_worker(worker_id);
+    let writer = DeclarationWriter::LiveWorker;
+    // Boxed: the state of a registration is large.
+    Box::pin(write_code_schedules_in_tx(
+        tx,
+        &request.code_schedules,
+        writer,
+        codec,
+        &mut ids,
+    ))
+    .await
 }
