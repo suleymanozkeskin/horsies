@@ -20,8 +20,8 @@ use crate::broker::enqueue_task::{
     SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
 };
 use crate::broker::repeat::{
-    repeat_task_send_batch_with_lineage, repeat_task_send_with_lineage, OutcomeUnknownTaskSend,
-    OutcomeUnknownTaskSendBatch, TextFormError,
+    repeat_task_send_batch_with_lineage, repeat_task_send_with_lineage, CheckedTextForm,
+    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, TextFormError,
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -86,7 +86,7 @@ fn prepare_site(call: CallName) -> CallSite {
 pub(crate) fn lost_call_record(
     call: CallName,
     run_ids: Vec<RunId>,
-    text: Result<String, TextFormError>,
+    text: Result<CheckedTextForm, TextFormError>,
     field: CallField,
     keying: LostCallKeying,
 ) -> Result<LostCallRecord, Failure> {
@@ -100,7 +100,7 @@ pub(crate) fn lost_call_record(
         )
     };
     let text = text.map_err(|error| too_large(&error.to_string()))?;
-    let text = LostCallText::new(text).map_err(|error| too_large(&error.to_string()))?;
+    let text = LostCallText::of_checked(text);
     let ids = BoundedRunIds::new(run_ids).map_err(|error| too_large(&error.to_string()))?;
     Ok(LostCallRecord::new(call, ids, text, keying))
 }
@@ -143,10 +143,7 @@ impl SendTask {
     /// its size bound.
     pub(crate) fn of_prepared(prepared: PreparedTaskSend) -> Result<Self, Refusal> {
         let target = SubjectTarget::Run(RunId::Task(TaskRunId::new(prepared.task_run_id)));
-        let text = OutcomeUnknownTaskSend {
-            send: prepared.clone(),
-        }
-        .to_text();
+        let text = OutcomeUnknownTaskSend::checked_text_of(&prepared);
         let lost = lost_call_record(
             CallName::Send,
             vec![RunId::Task(TaskRunId::new(prepared.task_run_id))],
@@ -356,10 +353,7 @@ impl SendTaskBatch {
             .iter()
             .map(|item| RunId::Task(TaskRunId::new(item.task_run_id)))
             .collect();
-        let text = OutcomeUnknownTaskSendBatch {
-            batch: prepared.clone(),
-        }
-        .to_text();
+        let text = OutcomeUnknownTaskSendBatch::checked_text_of(&prepared);
         let keying = LostCallKeying::of_once_keys(prepared.items.iter().map(|item| &item.once));
         let lost = lost_call_record(CallName::SendBatch, ids, text, CallField::Items, keying)
             .map_err(refuse)?;
