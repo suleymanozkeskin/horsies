@@ -320,7 +320,7 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 
 `await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes (a `Uint8Array`) to the output of the attempt. Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there.
 
-`app.waitOutput(run, { after, maxWait })` reads the chunks after `after`. With no position it reads from chunk 1 of the newest attempt. `OUTPUT_READ` carries the `attempt` number and up to 1,000 chunks (4 MiB). `OUTPUT_DONE` says that the run ended and every chunk was read. `NO_OUTPUT_YET` says that `maxWait` passed with no new chunk. The next position is `{ attempt, number }` of the last chunk.
+`app.waitOutput(run, { after, maxWait })` reads the chunks after `after`. With no position it reads from chunk 1 of the newest attempt. `OUTPUT_READ` carries the `attempt` number and up to 1,000 chunks (4 MiB). `OUTPUT_DONE` says that the run ended and every chunk was read. `NO_OUTPUT_YET` says that `maxWait` passed with no new chunk. The next position is `{ attempt, number }` of the last chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
 
 ## Input and Attempts
 

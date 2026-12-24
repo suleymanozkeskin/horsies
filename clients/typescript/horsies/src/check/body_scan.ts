@@ -84,6 +84,14 @@ export interface ContextSendCall {
   readonly target: CallTarget;
 }
 
+/** A call that reads another run or waits for its change. */
+export interface ObservingCall {
+  /** The path text of the called member (`ctx.state`, `ChangeOf.end`). */
+  readonly path: string;
+  /** The definition of that run, when the call writes it: `sendEmail` of `ctx.state(sendEmail.ref(runId))`. */
+  readonly definition: CallTarget;
+}
+
 /** The patch that a `ctx.patchApplies(..)` call asks about. */
 export type AskedPatch =
   /** The call makes the patch in place: `Patch("new_tax")`. */
@@ -103,9 +111,8 @@ export interface BodyCallFacts {
   readonly inlineStepCalls: readonly ContextTargetCall[];
   readonly sendCalls: readonly ContextSendCall[];
   readonly askedPatches: readonly AskedPatch[];
-  /** The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf.end(..)`), by the
-   * text of the called member. */
-  readonly observingCalls: readonly string[];
+  /** The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf.end(..)`). */
+  readonly observingCalls: readonly ObservingCall[];
   /**
    * `METHOD_CALLS_ONLY`: the context name appears only as the object of a member (`ctx.runStep(..)`, `ctx.run`), so the
    * context calls above are every call of the body. `PASSED_ON`: it appears in another place (an argument, an
@@ -207,6 +214,18 @@ function callTargetOf(argument: AstNode | undefined, namesOfBody: ReadonlySet<st
   }
 
   return { kind: namesOfBody.has(headOf(path)) ? "SET_IN_BODY" : "PATH", path };
+}
+
+/** The definition of the run `argument`: `sendEmail.ref(runId)` writes it, and any other expression does not. Pure. */
+function definitionOfRun(argument: AstNode | undefined, namesOfBody: ReadonlySet<string>): CallTarget {
+  const callee = argument?.type === "CallExpression" ? field(argument, "callee") : undefined;
+  const path = isNode(callee) ? pathOf(callee) : undefined;
+
+  if (path === undefined || !path.endsWith(".ref")) {
+    return { kind: "EXPRESSION" };
+  }
+
+  return { kind: namesOfBody.has(headOf(path)) ? "SET_IN_BODY" : "PATH", path: path.slice(0, -".ref".length) };
 }
 
 /** The patch that the first argument of a `patchApplies` call gives. Pure. */
@@ -456,7 +475,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const inlineStepCalls: ContextTargetCall[] = [];
   const sendCalls: ContextSendCall[] = [];
   const askedPatches: AskedPatch[] = [];
-  const observingCalls: string[] = [];
+  const observingCalls: ObservingCall[] = [];
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
   const callees = new WeakSet<AstNode>();
@@ -506,7 +525,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     }
 
     if (input.bodyKind === "DURABLE_BODY" && CHANGE_OF_MEMBER.test(path)) {
-      observingCalls.push(path);
+      observingCalls.push({ path, definition: definitionOfRun(nodesOf(field(node, "arguments"))[0], declared.names) });
     }
 
     const code = isNewDateWithoutArgument(node, path) ? groups[0]?.code : matchRules(groups, path, site);
@@ -537,7 +556,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     } else if (isSendMethod(method)) {
       sendCalls.push({ method, target: callTargetOf(args[0], declared.names) });
     } else if (OBSERVING_METHODS.has(method)) {
-      observingCalls.push(path);
+      observingCalls.push({ path, definition: definitionOfRun(args[0], declared.names) });
     } else if (method === "patchApplies") {
       askedPatches.push(askedPatchOf(args[0]));
     }

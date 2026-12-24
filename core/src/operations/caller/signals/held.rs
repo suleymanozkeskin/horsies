@@ -30,6 +30,7 @@ use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::core::history::identity::call_clock::CallClock;
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, RowBound,
@@ -43,15 +44,16 @@ use crate::workflow_engine::signals::{PreparedSignal, SignalTargetKnowledge};
 
 static RESOLVE_WORKFLOW_RANGE: TypedStatement = TypedStatement::new(
     "signal_held_resolve_range",
-    "SELECT u.item_index, c.family, c.kind, p.range_id \
+    concat!(
+        "SELECT u.item_index, c.family, c.kind, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
      LEFT JOIN horsies.horsies_retention_classes c ON c.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = u.retention_class_id \
-      AND p.lower_id <= u.workflow_run_id \
-      AND p.upper_id > u.workflow_run_id \
-     ORDER BY u.item_index",
+     LEFT JOIN ",
+        range_of_id!("u.retention_class_id", "u.workflow_run_id"),
+        " \
+     ORDER BY u.item_index"
+    ),
     &[
         ParameterType::Int4Array,
         ParameterType::Int2Array,
@@ -81,15 +83,16 @@ const RANGE_COLUMNS: &[CallerColumn] = &[
 /// The workflow classes, each with the period range that covers a call id.
 static RESOLVE_WORKFLOW_CLASS_RANGES: TypedStatement = TypedStatement::new(
     "signal_held_resolve_class_ranges",
-    "SELECT c.retention_class_id, c.kind, p.range_id \
+    concat!(
+        "SELECT c.retention_class_id, c.kind, p.range_id \
      FROM horsies.horsies_retention_classes c \
-     LEFT JOIN horsies.horsies_partition_ranges p \
-       ON p.retention_class_id = c.retention_class_id \
-      AND p.lower_id <= $1 \
-      AND p.upper_id > $1 \
+     LEFT JOIN ",
+        range_of_id!("c.retention_class_id", "$1"),
+        " \
       AND p.state = 1 \
      WHERE c.family = $2 \
-     ORDER BY c.retention_class_id",
+     ORDER BY c.retention_class_id"
+    ),
     &[ParameterType::Uuid, ParameterType::Int2],
 );
 

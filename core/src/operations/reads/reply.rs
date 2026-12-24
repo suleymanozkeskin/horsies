@@ -1,8 +1,9 @@
 //! `wait_reply`: the reply of a workflow run to a signal that the caller sent.
 //!
-//! The receiver's end owes `run_done`: the wait wakes at it. A reply writes no
-//! notice of its own, so the wait also reads at the backoff of the broker wait
-//! (10 ms, doubled to 1 s); that backoff is the only wake of a reply.
+//! A reply owes the notice `run_reply`, and the receiver's end owes `run_done`: the
+//! wait wakes at both, and reads each second beside them, for a notice that was lost.
+//! A client without a listener reads at the backoff of the broker wait (10 ms, doubled
+//! to 1 s).
 
 #![deny(
     clippy::too_many_lines,

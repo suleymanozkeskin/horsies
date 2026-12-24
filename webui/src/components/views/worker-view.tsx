@@ -14,14 +14,17 @@ import { NoRows, ReadPart } from '@/components/views/read-states';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
 import { Chip, Key, StateChip } from '@/components/views/shared';
 import { StartedWith } from '@/components/views/started-with';
+import { BEAT_HINT } from '@/components/views/worker-card';
 import { WorkerLoadPanel } from '@/components/views/worker-load';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
-import { formatMilliseconds, formatRelative, formatTime } from '@/lib/format-duration';
+import { formatMilliseconds, formatTime } from '@/lib/format-duration';
+import { readClock } from '@/lib/read-clock';
 import { LIVE_LIST_REFRESH_MS, SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { PAGE_OF_KIND } from '@/lib/run-address';
 import { instantMs } from '@/lib/time-text';
+import { beatAgeMs, wholeSeconds } from '@/lib/worker-health';
 import { drainWorker, getRecentTasks, listWorkers } from '@/services/api';
 import type { TaskEntry, Worker } from '@/types/api';
 
@@ -81,8 +84,8 @@ function RunsOnIt({ workerId, onOpen }: { workerId: number; onOpen: (run: RunToO
   );
 }
 
-function WorkerHead({ worker }: { worker: Worker }): ReactNode {
-  const nowMs = useNow();
+function WorkerHead({ worker, databaseTime, receivedMs }: { worker: Worker; databaseTime: string; receivedMs: number }): ReactNode {
+  const clock = readClock(databaseTime, receivedMs, useNow());
   const { meta } = useMeta();
   const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const { snapshot, liveness } = worker;
@@ -98,11 +101,13 @@ function WorkerHead({ worker }: { worker: Worker }): ReactNode {
         </span>
       )}
       {isUp ? (
-        <span className="text-xs text-muted-foreground">up {formatMilliseconds(Math.max(nowMs - instantMs(worker.started_at), 0))}</span>
+        <span className="text-xs text-muted-foreground">up {formatMilliseconds(Math.max(clock.nowMs - instantMs(worker.started_at), 0))}</span>
       ) : (
         <span className="text-xs text-muted-foreground">started {formatTime(worker.started_at)}</span>
       )}
-      <span className="text-xs text-muted-foreground">beat {formatRelative(worker.last_beat_at)}</span>
+      <Hint text={BEAT_HINT} className="text-xs text-muted-foreground">
+        beat {wholeSeconds(beatAgeMs(worker, clock))} ago
+      </Hint>
       {liveness.kind === 'live' && (
         <span className="ml-auto">
           <CommandButton
@@ -146,7 +151,7 @@ function Snapshot({ worker }: { worker: Worker }): ReactNode {
         </h2>
         <Key items={SEATS_KEY} />
       </div>
-      <ChildProcesses snapshot={snapshot} />
+      <ChildProcesses snapshot={snapshot} start={worker.start} />
       {snapshot.tasks_without_body_count > 0 && (
         <Hint text="The worker does not claim these tasks: its program has no code for them." className="text-xs text-warning-dark">
           {snapshot.tasks_without_body_count} tasks without code: {snapshot.tasks_without_body.join(', ')}
@@ -185,9 +190,9 @@ export function WorkerView(): ReactNode {
           {Number.isSafeInteger(workerId) && <WorkerLoadPanel workerId={workerId} startedAt={null} />}
         </>
       )}
-      {worker !== undefined && (
+      {query.data !== undefined && worker !== undefined && (
         <>
-          <WorkerHead worker={worker} />
+          <WorkerHead worker={worker} databaseTime={query.data.database_time} receivedMs={query.dataUpdatedAt} />
           <div className="grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             <div className="flex min-w-0 flex-col gap-6">
               <Snapshot worker={worker} />
