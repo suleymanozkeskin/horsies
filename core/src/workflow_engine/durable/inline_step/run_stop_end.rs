@@ -17,18 +17,16 @@
 use chrono::{DateTime, Utc};
 
 use super::{
-    get_col, lock_inline_step_hooks_in, recorded_rank_in, step_attempt_claimed_at,
-    BegunInlineAttempt, InlineStepOutcome, LOCK_WORKFLOW_RUN_EXCL,
+    claimed_run_lock_of, fence_of, lock_claimed_run_rows_in, lock_inline_step_hooks_in,
+    recorded_rank_in, run_of, start_inline_step_hooks_in, step_attempt_claimed_at,
+    BegunInlineAttempt, ClaimedRunLock, InlineStepOutcome, LOCK_RUN_CHECKOUT,
 };
-use crate::broker::core_rows::{
-    checkout_batch, execute_unnamed_in, query_in, query_unnamed_in, roll_back, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, execute_unnamed_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
 };
 use crate::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{CorePool, IsolationLevel, ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, DurableBodyError, DurableStepState,
@@ -47,7 +45,7 @@ pub(super) async fn end_attempt_stopped_by_its_run_tx(
     begun: &BegunInlineAttempt<'_>,
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, DurableBodyError> {
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
@@ -76,7 +74,7 @@ async fn end_attempt_in(
     let Some(next_rank) = lock_claimed_run_in(tx, log, begun, deadline).await? else {
         return Ok(InlineStepOutcome::LostClaim);
     };
-    let hooks = lock_inline_step_hooks_in(tx, log, begun.steps_leaf, req, deadline).await?;
+    let hooks = lock_inline_step_hooks_in(tx, log, begun, deadline).await?;
     let code = ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING;
     let _code_id = lookup_engine_error_code_id_in(tx, log, code, deadline).await?;
     let end = end_direct_step_task_in_tx(tx, log, &end_of(begun, code), deadline)
@@ -98,9 +96,8 @@ async fn end_attempt_in(
     tx.watch_spans(req.workflow_run_id, req.retention_class_id);
     cancel_step_in(tx, log, begun, (ended_at, next_rank), deadline).await?;
     close_step_of_run_in(tx, log, begun, deadline).await?;
-    let _reports = hooks
-        .start_for_ended_in(tx, log, &[req.step_seq], ended_at, deadline)
-        .await?;
+    let ended = (req.step_seq, ended_at);
+    start_inline_step_hooks_in(tx, log, hooks.as_ref(), ended, deadline).await?;
     Ok(begun.stopped_by_its_run(next_rank))
 }
 
@@ -141,53 +138,21 @@ fn end_of(begun: &BegunInlineAttempt<'_>, code: &str) -> DirectStepTaskEnd {
 }
 
 /// Locks the row and the exclusive lock of the run, and gives the next rank of
-/// an ended step. `None`: the wake-up does not hold the run any more.
+/// an ended step. `None`: the wake-up does not hold the run any more; it took
+/// no lock and waited for none.
 async fn lock_claimed_run_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
     deadline: WorkDeadline,
 ) -> Result<Option<i32>, BrokerError> {
-    const STATEMENT: &str = "durable_inline_run_stop_lock_run";
     let req = begun.req;
-    let sql = format!(
-        "SELECT next_ended_rank FROM horsies.{run_leaf} \
-         WHERE id = $1 AND retention_class_id = $2 AND wake_up_state = 2 \
-           AND wake_up_worker_id = $3 AND wake_up_generation = $4 \
-         FOR UPDATE",
-        run_leaf = begun.run_leaf,
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        STATEMENT,
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4,
-            ParameterType::Int8,
-        ],
-        &[
-            &req.workflow_run_id,
-            &req.retention_class_id,
-            &req.worker_id,
-            &req.claim_generation,
-        ],
-        deadline,
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Ok(None);
-    };
-    let next_rank: i32 = get_col(row, STATEMENT, "next_ended_rank")?;
-    let lock = LOCK_WORKFLOW_RUN_EXCL
-        .bind()
-        .value(&LOCK_NS_WORKFLOW_RUN)
-        .value(&req.workflow_run_id)
-        .finish();
-    let _ = query_in(tx, log, &lock, deadline).await?;
-    Ok(Some(next_rank))
+    let run = (run_of(req), begun.run_leaf);
+    let lock_rows = lock_claimed_run_rows_in(tx, log, run, fence_of(req), deadline).await?;
+    match claimed_run_lock_of(&lock_rows)? {
+        ClaimedRunLock::Held(run) => Ok(Some(run.next_ended_rank)),
+        ClaimedRunLock::ClaimNotHeld => Ok(None),
+    }
 }
 
 /// Moves the step from started to cancelled at `ended_at` with `ended_rank`; it
