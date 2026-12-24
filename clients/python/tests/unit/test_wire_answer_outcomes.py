@@ -36,6 +36,9 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     r'\w+_in_caller .*<(deferred|held)>.call.verb = (task_send|task_send_batch|task_rerun|workflow_rerun)': (
         'on the horsies database an unkeyed call is written with the transaction, not held'
     ),
+    r'start_workflow\w*_in_caller .*<same_database>.call.verb = (workflow_start|workflow_start_batch)': (
+        'a start with no key on the horsies database is written with the transaction, not held'
+    ),
     r'\w+_in_caller .*<written>.call.verb = \w+_keyed': 'a keyed call is held, not written with the transaction',
     r'\w+_in_caller .*<written>.outcome( = |<)replayed.*': 'only a keyed call finds an earlier run, and it is held',
     r'(read_attempts|wait_task_run|wait_output) .*cause = stopped_at_stop_request': 'the read names the cancel cause of the stop',
