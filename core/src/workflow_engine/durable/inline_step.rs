@@ -83,8 +83,8 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, execute_in, execute_unnamed_in, query_unnamed_in, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, execute_in, execute_leaf_in, execute_unnamed_in, query_leaf_in,
+    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
@@ -1346,7 +1346,7 @@ async fn lock_run_rows_in(
     (run, run_leaf): (WorkflowRunLocation, &str),
     deadline: WorkDeadline,
 ) -> Result<Vec<tokio_postgres::Row>, StatementFailure> {
-    query_unnamed_in(
+    query_leaf_in(
         tx,
         log,
         LOCK_RUN_STATEMENT,
@@ -1721,7 +1721,7 @@ async fn read_attempts_before_in(
          FROM horsies.{sup_leaf} \
          WHERE task_run_id = $1 AND retention_class_id = $2"
     );
-    let rows = match query_unnamed_in(
+    let rows = match query_leaf_in(
         tx,
         log,
         STATEMENT,
@@ -1803,7 +1803,7 @@ async fn insert_step_row_in(
              2::smallint, 3::smallint, $9, $10, $11 \
          )"
     );
-    execute_unnamed_in(
+    execute_leaf_in(
         tx,
         log,
         "durable_inline_insert_step",
@@ -1856,7 +1856,7 @@ async fn count_open_step_in(
          SET open_steps = open_steps + 1 \
          WHERE id = $1 AND retention_class_id = $2"
     );
-    execute_unnamed_in(
+    execute_leaf_in(
         tx,
         log,
         "durable_inline_bump_open_steps",
@@ -1895,7 +1895,7 @@ async fn set_live_facts_of_open_step_in(
            AND state = 3 \
          RETURNING step_seq"
     );
-    let started_rows = query_unnamed_in(
+    let started_rows = query_leaf_in(
         tx,
         log,
         "durable_inline_set_retry_live_facts",
@@ -2081,7 +2081,7 @@ async fn finish_inline_success_tx(
              ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5) \
              ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_insert_success_outcome",
@@ -2116,7 +2116,7 @@ async fn finish_inline_success_tx(
              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                AND state = 3"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_mark_step_succeeded",
@@ -2145,7 +2145,7 @@ async fn finish_inline_success_tx(
                  next_ended_rank = next_ended_rank + 1 \
              WHERE id = $1 AND retention_class_id = $2"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_dec_open_steps",
@@ -2539,7 +2539,7 @@ async fn finish_inline_failure_tx(
                  WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                    AND state = 3"
             );
-            execute_unnamed_in(
+            execute_leaf_in(
                 &mut tx,
                 log,
                 "durable_inline_clear_live_after_retry",
@@ -2567,7 +2567,7 @@ async fn finish_inline_failure_tx(
              ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
              ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_insert_failed_outcome",
@@ -2604,7 +2604,7 @@ async fn finish_inline_failure_tx(
              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                AND state = 3"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_mark_step_failed",
@@ -2634,7 +2634,7 @@ async fn finish_inline_failure_tx(
                  next_ended_rank = next_ended_rank + 1 \
              WHERE id = $1 AND retention_class_id = $2"
         );
-        execute_unnamed_in(
+        execute_leaf_in(
             &mut tx,
             log,
             "durable_inline_fail_update_run",
