@@ -1151,6 +1151,7 @@ protocol notify horsies_waiting_runs payload arrival or change
 protocol notify horsies_worker_<worker_id> payload declared_dead
 protocol notify run_change payload workflow_run_id
 protocol notify run_done payload workflow_run_id
+protocol notify run_reply payload workflow_run_id
 protocol notify task_done payload task_run_id
 protocol stored_form ANSWER_DETAIL_VERSION 1
 protocol stored_form COMMAND_FINGERPRINT_VERSION 1
