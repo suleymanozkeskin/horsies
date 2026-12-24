@@ -179,6 +179,15 @@ pub enum PartitionDdl {
         lower_id: Uuid,
         upper_id: Uuid,
     },
+    /// `ALTER TABLE <leaf> DROP CONSTRAINT <constraint_name>`: drops the range
+    /// CHECK of [`PartitionDdl::AddLeafRangeCheck`] after the attach. The
+    /// partition bound of the attached leaf holds the same range, and
+    /// PostgreSQL reads the stored text of every CHECK of a table again in
+    /// each statement that writes the table.
+    DropLeafRangeCheck {
+        leaf: SqlIdentifier,
+        constraint_name: SqlIdentifier,
+    },
     /// `ALTER TABLE <parent> DETACH PARTITION <leaf> CONCURRENTLY`: the
     /// non-blocking detach of an attached leaf (autocommit only).
     DetachConcurrently {
@@ -210,6 +219,7 @@ impl PartitionDdl {
             | PartitionDdl::AddLeafRangeCheck { .. }
             | PartitionDdl::AttachPartitionList { .. }
             | PartitionDdl::AttachPartitionRange { .. }
+            | PartitionDdl::DropLeafRangeCheck { .. }
             | PartitionDdl::DropTableIfExists { .. } => true,
             PartitionDdl::DetachConcurrently { .. }
             | PartitionDdl::DetachFinalize { .. }
@@ -225,6 +235,7 @@ impl PartitionDdl {
             PartitionDdl::AddLeafRangeCheck { .. } => "add_leaf_range_check",
             PartitionDdl::AttachPartitionList { .. } => "attach_partition_list",
             PartitionDdl::AttachPartitionRange { .. } => "attach_partition_range",
+            PartitionDdl::DropLeafRangeCheck { .. } => "drop_leaf_range_check",
             PartitionDdl::DetachConcurrently { .. } => "detach_partition_concurrently",
             PartitionDdl::DetachFinalize { .. } => "detach_partition_finalize",
             PartitionDdl::DropTableIfExists { .. } => "drop_table_if_exists",
@@ -284,6 +295,10 @@ impl PartitionDdl {
                 "ALTER TABLE horsies.{class_partition} ATTACH PARTITION horsies.{leaf} \
                  FOR VALUES FROM ('{lower_id}') TO ('{upper_id}')"
             ),
+            PartitionDdl::DropLeafRangeCheck {
+                leaf,
+                constraint_name,
+            } => format!("ALTER TABLE horsies.{leaf} DROP CONSTRAINT {constraint_name}"),
             PartitionDdl::DetachConcurrently { parent, leaf } => {
                 format!("ALTER TABLE horsies.{parent} DETACH PARTITION horsies.{leaf} CONCURRENTLY")
             }
