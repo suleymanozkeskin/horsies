@@ -435,6 +435,9 @@ class RefusalCode(Enum):
     TASK_RUN_LIMIT_CONFLICT = 'TASK_RUN_LIMIT_CONFLICT'
     """A task is registered with another run limit or another scope than the database stores for its name."""
 
+    RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD = 'RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD'
+    """A run limit of these definitions waits for itself together with the workflow versions that another live worker serves. `detail` names the cycle."""
+
     WORKFLOW_FORM_CONFLICT = 'WORKFLOW_FORM_CONFLICT'
     """A workflow is registered in the other form (graph or durable function) than the database stores for its name."""
 
@@ -1517,6 +1520,8 @@ class BuiltInCode(Enum):
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
 
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
+
+    TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
 
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
 

@@ -25,6 +25,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `RETURN_TYPE_MISMATCH` | The body returned a value that does not fit the declared output or error types. |
 | `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult`. |
 | `STORED_INPUT_UNREADABLE` | The stored input could not be decoded into the input type. |
+| `TASK_RUN_RECORD_UNREADABLE` | The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part. |
 | `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. |
 | `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
 | `TASK_STUCK` | The body on a shared seat did not stop after its `timeout`, and its child process was killed. The task is blamed. See [A Shared Async Body That Does Not Stop](/horsies/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). |
@@ -115,13 +116,13 @@ The engine quarantines a workflow run when a wake-up of the run cannot go on. Th
 | `SENT_RUN_NOT_IN_DEFINITIONS` | A `send`, `start` or `signalOrStart` of the body names a task or a workflow version that is not registered. No run was made. |
 | `OBSERVED_RUN_NOT_IN_DEFINITIONS` | A wait or a read of the body names a run of a definition that `waitsOn` of the version does not list. |
 | `SEGMENT_FULL` | The segment reached `maxStepsPerSegment`. |
-| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value; or a row that horsies keeps for the run breaks its contract. The detail names the record and the cause. The input of a graph node, the output of a step, a recorded value or a published value that the value codec does not encode has this reason too: repair the codec, then unblock the run. |
+| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value; or a row that horsies keeps for the run breaks its contract. The detail names the record and the cause. |
 | `GRAPH_BUILD_REFUSED` | The graph that the builder made was refused: it breaks a rule of a graph. |
 | `WAKE_UP_END_NOT_RECORDED` | A wake-up ended and its end was not recorded. |
 | `END_HOOK_TARGET_NOT_IN_DEFINITIONS` | An end hook names a target that the worker does not have. |
 | `NEW_SEGMENT_VERSION_NOT_REGISTERED` | `ctx.newSegment` names a version that is not registered. |
 | `DURABLE_SUSPEND_SWALLOWED` | A durable body went on after its suspend began (for example, a call on the context after a `catch` that caught the suspend). |
-| `STEP_START_DEPLOYMENT_PROBLEM` | A step met a cause of the deployment, and its call recorded nothing. The detail has the number of the step, the call and the `DeployError` code. `VALUE_CODEC_REFUSED`: the value codec refused the input or the output of a step, a recorded value, a published value, a reply, or the input of a send, a start or a signal. Repair the cause, then unblock the run. |
+| `STEP_START_DEPLOYMENT_PROBLEM` | A step met a cause of the deployment, and its call recorded nothing. The detail has the number of the step, the call and the `DeployError` code. Repair the cause, then unblock the run. |
 | `DATABASE_STATEMENT_REFUSED` | The database refused a statement of horsies for this run, in `wakeUpCrashLimit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server. |
 | `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL` | `ctx.newSegment` names a version whose code has no wait for a signal that waits in the buffer of the run. The detail names the signal. |
 | `NEW_SEGMENT_CHANGES_RUN_LIMIT` | `ctx.newSegment` names a version with another run limit than the version of the run. A run keeps its limit place. |

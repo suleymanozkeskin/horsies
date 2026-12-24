@@ -50,7 +50,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
-pub(super) const DEPLOY_CODES: [RefusalCode; 73] = [
+pub(super) const DEPLOY_CODES: [RefusalCode; 74] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -88,6 +88,7 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 73] = [
     RefusalCode::DatabaseConnectionSettingsUnreadable,
     RefusalCode::RunLimitDefinitionConflict,
     RefusalCode::TaskRunLimitConflict,
+    RefusalCode::RunLimitWaitCycleWithAnotherBuild,
     RefusalCode::WorkflowFormConflict,
     RefusalCode::VersionDefinitionConflict,
     RefusalCode::ScheduleNameOwnedByData,

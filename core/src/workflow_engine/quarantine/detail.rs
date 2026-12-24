@@ -157,11 +157,9 @@ pub enum UnreadableRecord {
     RecordedCall,
     /// The stored answer of a wait step.
     WaitAnswer,
-    /// A value of a graph run (the static input of a node, the output) whose
-    /// stored form is above the bound of its column, or a value of a durable run
-    /// (its result or error data, a step output, a published value, a recorded
-    /// value) that the codec did not encode for storage. A value of a graph node
-    /// that the codec refuses is [`QuarantineDetail::value_refused_by_codec`].
+    /// A value of the run (an input, an output, error data, a published value, a
+    /// recorded value) that has no stored form, for a cause that is not a failure of
+    /// the value codec: a run whose codec failed is due again.
     ValueToStore,
     /// A row that the engine keeps for the run, or the answer of one of its
     /// statements, that breaks the contract of its reader.
@@ -255,9 +253,6 @@ pub enum StepCallKind {
     ReadOtherRun,
     WaitFirst,
     WaitAll,
-    RecordValue,
-    Publish,
-    Reply,
 }
 
 /// The recorded call that sends or starts a run outside the run (reason 16).
@@ -461,27 +456,6 @@ impl QuarantineDetail {
         Self::RecordUnreadable {
             record,
             cause: DetailText::cut(cause),
-        }
-    }
-
-    /// The detail of a value of the step `step_seq` that the codec refused
-    /// with `refusal` (reason 14): the codec can encode the value later, so an
-    /// unblock runs the call again. The stored detail holds the code only;
-    /// one warning gives the text of the refusal. Pure but for the log.
-    pub(crate) fn value_refused_by_codec(
-        step_seq: i32,
-        call: StepCallKind,
-        refusal: &ValueCodecError,
-    ) -> Self {
-        tracing::warn!(
-            step_seq,
-            call = call_words(call),
-            "the value codec refused a value of the step: {refusal}"
-        );
-        Self::StepStartDeploymentProblem {
-            step_seq,
-            call,
-            deploy_code: DeployCode::ValueCodecRefused,
         }
     }
 
@@ -704,9 +678,6 @@ pub const fn call_code(call: StepCallKind) -> u8 {
         StepCallKind::ReadOtherRun => 13,
         StepCallKind::WaitFirst => 14,
         StepCallKind::WaitAll => 15,
-        StepCallKind::RecordValue => 16,
-        StepCallKind::Publish => 17,
-        StepCallKind::Reply => 18,
     }
 }
 
@@ -957,9 +928,6 @@ const fn call_words(call: StepCallKind) -> &'static str {
         StepCallKind::ReadOtherRun => "read_other_run",
         StepCallKind::WaitFirst => "wait_first",
         StepCallKind::WaitAll => "wait_all",
-        StepCallKind::RecordValue => "record",
-        StepCallKind::Publish => "publish",
-        StepCallKind::Reply => "reply",
     }
 }
 
@@ -1051,7 +1019,8 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::TaskNotQueued => 70,
         DeployCode::AppDatabaseOutboxOfAnotherInstallation => 71,
         DeployCode::DatabaseConnectionVariableRefused => 72,
-        DeployCode::ScheduleNameOwnedByOtherSet => 73,
+        DeployCode::RunLimitWaitCycleWithAnotherBuild => 73,
+        DeployCode::ScheduleNameOwnedByOtherSet => 74,
     }
 }
 

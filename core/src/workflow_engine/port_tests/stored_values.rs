@@ -16,6 +16,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,20 +29,19 @@ use crate::catalog::{BuiltInCode, QuarantineReason, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::reads::DecodedValue;
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM,
+    decode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
+    CODEC_HEADER_CUSTOM,
 };
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
     GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::{failed_code, step_of};
 use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, HarnessConfig, SealingCodec, TaskExecContext,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
@@ -369,22 +369,88 @@ async fn an_input_that_a_builder_writes_is_stored_through_the_codec() {
     h.teardown().await;
 }
 
-/// The quarantine that the wake-up `turn` made of its run for the reason
-/// `expected`.
-fn quarantined_by(
-    turn: Option<(Uuid, GraphWakeUpOutcome)>,
-    expected: QuarantineReason,
-) -> QuarantineId {
-    match turn {
-        Some((
-            _,
-            GraphWakeUpOutcome::Quarantined {
-                reason,
-                quarantine_event_seq,
-                ..
-            },
-        )) if reason == expected => QuarantineId::from_event_seq(quarantine_event_seq),
-        other => panic!("expected the quarantine {expected:?}, got {other:?}"),
+/// [`SealingCodec`] whose key service is down for one operation on the values of
+/// one role.
+struct KeyServiceDown {
+    operation: CodecOperation,
+    role: CodecRole,
+    is_down: AtomicBool,
+}
+
+impl KeyServiceDown {
+    fn ask(&self, operation: CodecOperation, context: &CodecContext) {
+        let refuses = operation == self.operation && context.role == self.role;
+        assert!(
+            !(refuses && self.is_down.load(Ordering::SeqCst)),
+            "the key service is down"
+        );
+    }
+}
+
+impl ValueCodec for KeyServiceDown {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        self.ask(CodecOperation::Encode, context);
+        SealingCodec.encode(data, context)
+    }
+
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        self.ask(CodecOperation::Decode, context);
+        SealingCodec.decode(data, context)
+    }
+}
+
+/// A codec that fails on the input of the run, on the static input of a node at
+/// the build, or on the value that a node binds makes the run due again after a
+/// delay, also while a ready step or an inbox item waits. It quarantines nothing,
+/// and the run completes when the codec works.
+#[tokio::test]
+async fn a_codec_that_fails_on_a_value_of_a_graph_makes_the_run_due_again() {
+    for (operation, role) in [
+        (CodecOperation::Decode, CodecRole::Input),
+        (CodecOperation::Encode, CodecRole::Input),
+        (CodecOperation::Decode, CodecRole::Output),
+    ] {
+        let (mut h, claimed) = harness().await;
+        h.install_test_clock().await;
+        h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!(1)));
+        h.register_builder(CHILD, 1, hands_its_input_on);
+        h.register_builder(GRAPH, 1, |_| Ok(graph_of_written_inputs()));
+        let run = h
+            .start_graph_with_codec(GRAPH, 1, b"{}", Some(&SealingCodec))
+            .await;
+        let codec = KeyServiceDown {
+            operation,
+            role,
+            is_down: AtomicBool::new(true),
+        };
+
+        // An inbox item that came before the build of the graph.
+        send_go(&h, GRAPH, run, b"{}").await;
+
+        let failing = h.drive_until_quiescent(Some(&codec), 40).await;
+        assert!(
+            failing.wake_ups_executed <= 6,
+            "{operation:?} {role:?}: the run waits for the delay: {failing:?}"
+        );
+        let waits = h.read_run(run, Some(&SealingCodec)).await;
+        assert_eq!(
+            waits.run.state,
+            WorkflowRunState::Active,
+            "{operation:?} {role:?}"
+        );
+        assert!(waits.run.quarantine.is_none(), "{operation:?} {role:?}");
+        assert_eq!(input_of(&claimed, "t.d"), None, "the bound node waits");
+
+        codec.is_down.store(false, Ordering::SeqCst);
+        h.advance_clock(6).await;
+        let _ = h.drive_until_quiescent(Some(&codec), 40).await;
+        let ended = h.read_run(run, Some(&SealingCodec)).await;
+        assert_eq!(
+            ended.run.state,
+            WorkflowRunState::Completed,
+            "{operation:?} {role:?}"
+        );
+        h.teardown().await;
     }
 }
 
@@ -406,11 +472,12 @@ impl ValueCodec for RefusingCodec {
 }
 
 /// A static input that the codec does not encode stops the build before it
-/// writes a step: the run is quarantined, and an unblock builds the graph when
-/// the codec takes the value.
+/// writes a step: the run is due again after the delay, and the next build runs
+/// when the codec takes the value.
 #[tokio::test]
-async fn a_static_input_that_the_codec_refuses_quarantines_a_run_that_an_unblock_builds() {
+async fn a_static_input_that_the_codec_does_not_encode_writes_no_step() {
     let (mut h, claimed) = harness().await;
+    h.install_test_clock().await;
     h.register_builder(GRAPH, 1, |_| {
         let mut root = GraphTaskNodeSpec::new("t.b");
         root.static_input = Some(plain_stored(br#"{"text":"refuse"}"#));
@@ -422,14 +489,14 @@ async fn a_static_input_that_the_codec_refuses_quarantines_a_run_that_an_unblock
     let run = h
         .start_graph_with_codec(GRAPH, 1, b"{}", Some(&RefusingCodec))
         .await;
-    let quarantine = quarantined_by(
-        h.pump_one_wake_up(Some(&RefusingCodec)).await,
-        QuarantineReason::StepStartDeploymentProblem,
+    let refused = h.pump_one_wake_up(Some(&RefusingCodec)).await;
+    assert!(
+        matches!(refused, Some((_, GraphWakeUpOutcome::ReArmed { .. }))),
+        "{refused:?}"
     );
     assert_eq!(stored_inputs_of(&h, run).await.len(), 1, "no step, one run");
 
-    h.command_applies(run, WorkflowRunCommandAction::Unblock { quarantine })
-        .await;
+    h.advance_clock(6).await;
     let _ = h.drive_until_quiescent(Some(&SealingCodec), 20).await;
     assert_eq!(
         input_of(&claimed, "t.b"),
@@ -440,23 +507,10 @@ async fn a_static_input_that_the_codec_refuses_quarantines_a_run_that_an_unblock
     h.teardown().await;
 }
 
-/// A codec that opens no value.
-struct ClosedCodec;
-
-impl ValueCodec for ClosedCodec {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
-        SealingCodec.encode(data, context)
-    }
-
-    fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
-        panic!("the codec opens no value")
-    }
-}
-
-/// A part that the codec does not open quarantines the run at the start of the
+/// A stored part that no codec can read quarantines the run at the start of the
 /// node that takes it: no node runs without its input.
 #[tokio::test]
-async fn a_part_that_the_codec_does_not_open_quarantines_the_run() {
+async fn a_part_with_an_unknown_header_quarantines_the_run() {
     let (mut h, claimed) = harness().await;
     h.register_builder(GRAPH, 1, |_| {
         let consumer = task_of("t.b", vec![value_of("earlier", 1)]);
@@ -476,10 +530,30 @@ async fn a_part_that_the_codec_does_not_open_quarantines_the_run() {
     let output = TaskHandlerOutcome::ok_json(&json!(1));
     h.finish_running_attempt(&producer, output, Some(&SealingCodec))
         .await;
+    let broken =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_workflow_run_step_outcomes \
+                 SET envelope = set_byte(envelope, 0, 9) WHERE step_seq = 1",
+                &[],
+            )
+            .await
+            .expect("break the stored output");
+    assert_eq!(broken, 1);
 
-    let _quarantine = quarantined_by(
-        h.pump_one_wake_up(Some(&ClosedCodec)).await,
-        QuarantineReason::RecordUnreadable,
+    let quarantined = h.pump_one_wake_up(Some(&SealingCodec)).await;
+    assert!(
+        matches!(
+            quarantined,
+            Some((
+                _,
+                GraphWakeUpOutcome::Quarantined {
+                    reason: QuarantineReason::RecordUnreadable,
+                    ..
+                }
+            ))
+        ),
+        "{quarantined:?}"
     );
     let stopped = h.read_run(run, Some(&SealingCodec)).await;
     assert_eq!(stopped.run.state, WorkflowRunState::Quarantined);

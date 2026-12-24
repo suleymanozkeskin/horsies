@@ -63,12 +63,22 @@ fn short_settle_span() -> Duration {
         .settle_span()
 }
 
-/// The manifest of a worker of [`short_timing_recovery`] whose child idles.
-fn short_timing_manifest(
+/// A beat every 8 s: the regular recovery turns are far apart.
+fn slow_beat_recovery() -> RecoveryConfig {
+    RecoveryConfig {
+        beat_interval_micros: 8_000_000,
+        self_stop_after_micros: 24_000_000,
+        liveness_margin_micros: 1_000_000,
+        ..RecoveryConfig::default()
+    }
+}
+
+/// The manifest of a worker of `recovery` whose child idles.
+fn manifest_with(
+    recovery: &RecoveryConfig,
     database: &TestDatabase,
     pid_file: &Path,
 ) -> crate::worker_manifest::WorkerManifest {
-    let recovery = short_timing_recovery();
     let mut document = worker_document_on(database.url(), &child_answering_every_run(pid_file, 7));
     document["recovery"]["claim_lease_micros"] = json!(recovery.claim_lease_micros);
     document["recovery"]["beat_interval_micros"] = json!(recovery.beat_interval_micros);
@@ -82,8 +92,17 @@ fn short_timing_manifest(
 /// count change at each of its recovery wakes.
 const BEATS_UNDER_OBSERVATION: u32 = 3;
 
+/// What the lost worker is when the serving worker boots.
+#[derive(Clone, Copy)]
+enum LostWorker {
+    /// Alive: it beats until the test stops it.
+    Beats,
+    /// Declared dead already, with this settle span.
+    DeclaredDead { settle_span: Duration },
+}
+
 /// The scene: a serving worker, and a registered worker that holds a begun
-/// attempt of `run` and that beats until the test stops it.
+/// attempt of `run`.
 struct Scene {
     database: TestDatabase,
     pool: CorePool,
@@ -96,12 +115,12 @@ struct Scene {
 /// A worker that served and stopped (it registers the app and opens the
 /// partitions), a run sent to the default queue while it is paused, a
 /// registered worker that claims and begins the run, and a serving worker
-/// that boots after both.
-async fn scene_with_a_begun_attempt_of_a_beating_worker() -> Scene {
+/// of `recovery` that boots after both.
+async fn scene_with_a_begun_attempt(recovery: &RecoveryConfig, lost: LostWorker) -> Scene {
     let database = TestDatabase::create_empty().await;
     let directory = TestDir::new();
     let first = RunningWorker::start(
-        short_timing_manifest(&database, Path::new(&directory.file("first.pid"))),
+        manifest_with(recovery, &database, Path::new(&directory.file("first.pid"))),
         definitions(),
     );
     let class = registered_class(&database).await;
@@ -115,13 +134,25 @@ async fn scene_with_a_begun_attempt_of_a_beating_worker() -> Scene {
     let lost_worker_id = register_lost_worker(&database).await;
     crate::test_support::set_death_spans(
         database.url(),
-        Duration::from_micros(short_timing_recovery().death_span_micros()),
+        Duration::from_micros(recovery.death_span_micros()),
     )
     .await;
-    crate::test_support::set_settle_spans(database.url(), short_settle_span()).await;
     begin_the_run_on(&database, &pool, lost_worker_id, run).await;
+    match lost {
+        LostWorker::Beats => {
+            crate::test_support::set_settle_spans(database.url(), short_settle_span()).await;
+        }
+        LostWorker::DeclaredDead { settle_span } => {
+            crate::test_support::set_settle_spans(database.url(), settle_span).await;
+            declare_dead(&database, lost_worker_id).await;
+        }
+    }
     let serving = RunningWorker::start(
-        short_timing_manifest(&database, Path::new(&directory.file("serving.pid"))),
+        manifest_with(
+            recovery,
+            &database,
+            Path::new(&directory.file("serving.pid")),
+        ),
         definitions(),
     );
     Scene {
@@ -169,6 +200,43 @@ async fn begin_the_run_on(database: &TestDatabase, pool: &CorePool, worker_id: i
         ),
         "the registered worker began the run"
     );
+}
+
+/// Writes the declaration of the death of worker `worker_id`.
+async fn declare_dead(database: &TestDatabase, worker_id: i32) {
+    let declared = database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+             WHERE worker_id = $1 AND dead_at IS NULL",
+            &[&worker_id],
+        )
+        .await
+        .expect("declare the worker dead");
+    assert_eq!(declared, 1, "the worker row was live");
+}
+
+/// Waits until a worker after `lost_worker_id` took a snapshot: its recovery
+/// loop runs from then on.
+async fn until_the_serving_worker_takes_a_snapshot(scene: &Scene) {
+    until(
+        "the serving worker takes its first snapshot",
+        BOOT_WAIT,
+        || async {
+            scene
+                .database
+                .client()
+                .query_one(
+                    "SELECT count(*) FROM horsies.horsies_worker_states WHERE worker_id > $1",
+                    &[&scene.lost_worker_id],
+                )
+                .await
+                .expect("read the snapshots")
+                .get::<_, i64>(0)
+                > 0
+        },
+    )
+    .await;
 }
 
 /// Advances the beat count of worker `worker_id` once, as a beat does.
@@ -236,7 +304,7 @@ const WRITE_AND_POLL_ALLOWANCE: Duration = Duration::from_secs(3);
 /// learn of its death and to end its children.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals() {
-    let scene = scene_with_a_begun_attempt_of_a_beating_worker().await;
+    let scene = scene_with_a_begun_attempt(&short_timing_recovery(), LostWorker::Beats).await;
     let recovery = short_timing_recovery();
     let death_span = Duration::from_micros(recovery.death_span_micros());
     assert_eq!(death_span, Duration::from_secs(10));
@@ -281,12 +349,40 @@ async fn the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_
     scene.database.drop().await;
 }
 
+/// The begun work of a dead worker ends at the end of its settle span, and does
+/// not wait for the regular recovery turn after it. The turns are 8 s apart: the
+/// first one finds the dead worker, its settle span of 1 s ends after it, and the
+/// next regular one comes 7 s later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_begun_work_of_a_dead_worker_does_not_wait_for_the_turn_after_its_settle_span() {
+    let recovery = slow_beat_recovery();
+    let turn_every = Duration::from_micros(recovery.beat_interval_micros);
+    let settle_span = Duration::from_secs(1);
+    let scene =
+        scene_with_a_begun_attempt(&recovery, LostWorker::DeclaredDead { settle_span }).await;
+    until_the_serving_worker_takes_a_snapshot(&scene).await;
+    let serves_since = Instant::now();
+    let bound = turn_every + settle_span + WRITE_AND_POLL_ALLOWANCE;
+    let waited = tokio::time::timeout(bound, ended_run(&scene.pool, scene.run)).await;
+    let record = waited.unwrap_or_else(|_| {
+        panic!("the attempt of the dead worker did not end within {bound:?} of the first turns")
+    });
+    println!(
+        "the attempt of the dead worker ended {:?} after the start of the turns",
+        serves_since.elapsed()
+    );
+    assert_eq!(record.outcome, RunEndKind::Failed);
+    let _stopped = scene.serving.stop().await;
+    scene.pool.close();
+    scene.database.drop().await;
+}
+
 /// A worker that keeps beating is never declared dead: its row stays live and
 /// its attempt stays begun for twice the death span, whatever the wake
 /// interval of the recovery turns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval() {
-    let scene = scene_with_a_begun_attempt_of_a_beating_worker().await;
+    let scene = scene_with_a_begun_attempt(&short_timing_recovery(), LostWorker::Beats).await;
     let death_span = Duration::from_micros(short_timing_recovery().death_span_micros());
     let _since = beat_while_the_serving_worker_observes(&scene).await;
     let started = Instant::now();

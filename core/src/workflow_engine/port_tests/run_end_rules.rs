@@ -364,6 +364,7 @@ async fn a_resume_that_comes_while_a_wake_up_with_a_timer_ends_is_taken_at_once(
             claim_generation: begun.claim_generation,
             steps_recorded: 0,
             next_due_at: Utc::now() + TimeDelta::days(1),
+            owed_work: crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
             next_route_id: None,
         },
     )

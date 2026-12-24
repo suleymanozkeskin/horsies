@@ -175,7 +175,7 @@ ALTER TABLE horsies_sweep_marks
     ADD CONSTRAINT horsies_sweep_marks_kind_known CHECK (record_kind = ANY ('{1,2}'::smallint[]));
 COMMENT ON CONSTRAINT horsies_sweep_marks_kind_known ON horsies_sweep_marks IS 'readable form: record_kind IN (1, 2)';
 
--- horsies_attempt_queue: 11 of 14 CHECKs in form A
+-- horsies_attempt_queue: 11 of 15 CHECKs in form A
 ALTER TABLE horsies_attempt_queue
     DROP CONSTRAINT horsies_attempt_queue_state_known,
     DROP CONSTRAINT horsies_attempt_queue_worker_by_state,
@@ -399,7 +399,7 @@ COMMENT ON CONSTRAINT horsies_task_runs_sent_by_shape ON horsies_task_runs IS 'r
 COMMENT ON CONSTRAINT horsies_task_runs_answer_limit_shape ON horsies_task_runs IS 'readable form: answer_limit_kind IS NULL OR (answer_limit_kind IN (1, 2, 3, 4) AND (answer_limit_kind = 1) = (run_limit_id IS NULL) AND (answer_limit_kind = 3) = (answer_limit_wait_seq IS NOT NULL) AND (answer_limit_kind = 4) = (answer_limit_arrives_at IS NOT NULL))';
 COMMENT ON CONSTRAINT horsies_task_runs_deadline_scope ON horsies_task_runs IS 'readable form: (deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))';
 
--- horsies_task_run_ends: 5 of 19 CHECKs in form A
+-- horsies_task_run_ends: 5 of 20 CHECKs in form A
 ALTER TABLE horsies_task_run_ends
     DROP CONSTRAINT horsies_task_run_ends_outcome_known,
     DROP CONSTRAINT horsies_task_run_ends_ended_how_known,

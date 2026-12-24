@@ -29,13 +29,15 @@ use crate::workflow_engine::change_waiters::{
     register_change_waiters_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact,
     WorkflowRunFact,
 };
+use crate::workflow_engine::durable::codec_failure::{deferred_by_codec, end_of_codec_refusal};
 use crate::workflow_engine::durable::frontier::{
     held_run_state, load_durable_run_row_in, DurableContext, DurableRunRow, FenceCall, HeldRunState,
 };
-use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
+use crate::workflow_engine::durable::journal_state::{StoredChangeAnswer, StoredValueNotDecoded};
 use crate::workflow_engine::durable::observed_definitions::require_observed_receiver_in;
 use crate::workflow_engine::durable::replay::{
-    OutcomeSignal, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision, StoredSignal,
+    OutcomeNotDecoded, OutcomeSignal, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
+    StoredSignal,
 };
 use crate::workflow_engine::durable::waits::answers::{
     AnswerInserts, AnswerSizes, AnsweredWait, MemberPosition, RecordRoom,
@@ -1108,8 +1110,23 @@ impl DurableContext {
             root: CodecRoot::workflow_run(self.root_workflow_run_id),
             role,
         };
-        decode_stored_bytes(Some(self.codec.as_ref()), stored, &context)
-            .map_err(|err| record_unreadable(0, &format!("stored signal value: {err}")))
+        decode_stored_bytes(Some(self.codec.as_ref()), stored, &context).map_err(|cause| {
+            let step_seq = self.cursor.next_seq().saturating_sub(1);
+            let what = "the stored value of a signal";
+            end_of_codec_refusal(step_seq, UnreadableRecord::WaitAnswer, what, &cause)
+        })
+    }
+
+    /// The end of the wait whose stored answer holds a value that was not decoded:
+    /// deferred when the codec failed, else the quarantine of the run.
+    fn answer_not_decoded(&self, refused: StoredValueNotDecoded) -> DurableBodyError {
+        match refused {
+            StoredValueNotDecoded::CodecFailed(cause) => {
+                let step_seq = self.cursor.next_seq().saturating_sub(1);
+                deferred_by_codec(step_seq, "the stored answer of a wait", &cause)
+            }
+            StoredValueNotDecoded::Unreadable(detail) => record_unreadable(0, &detail),
+        }
     }
 
     fn member_outcome(
@@ -1130,7 +1147,7 @@ impl DurableContext {
                 self.root_workflow_run_id,
                 CodecRole::Output,
             )
-            .map_err(|mismatch| DurableBodyError::Quarantine(mismatch.detail))
+            .map_err(OutcomeNotDecoded::into_body_error)
     }
 
     fn first_answer(
@@ -1153,7 +1170,7 @@ impl DurableContext {
             EndedWait::Recorded(RecordedWaitAnswer::Changed { member, answer }) => {
                 let decoded = answer
                     .decode_public(Some(self.codec.as_ref()))
-                    .map_err(|detail| record_unreadable(0, &detail))?;
+                    .map_err(|refused| self.answer_not_decoded(refused))?;
                 WaitFirstAnswer::Changed {
                     member,
                     answer: decoded,
@@ -1233,7 +1250,7 @@ impl DurableContext {
                         .ok_or_else(|| record_unreadable(0, "an other-run member has no answer"))?;
                     let decoded = stored
                         .decode_public(Some(self.codec.as_ref()))
-                        .map_err(|detail| record_unreadable(0, &detail))?;
+                        .map_err(|refused| self.answer_not_decoded(refused))?;
                     WaitAllMemberAnswer::Change(decoded)
                 }
                 super::WaitMemberRequest::Signal(_) => {

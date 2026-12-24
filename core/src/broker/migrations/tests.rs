@@ -1417,7 +1417,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 65);
+    assert_eq!(functions.len(), 66);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1503,6 +1503,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
     const EXPECTED_FUNCTIONS: &[&str] = &[
         "horsies_arm_wake_up",
         "horsies_begin_wake_up",
+        "horsies_count_failed_begin",
         "horsies_crash_limit_detail",
         "horsies_crash_limit_event_data",
         "horsies_database_failure_delay",
