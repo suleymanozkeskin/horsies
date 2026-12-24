@@ -3288,7 +3288,9 @@ END $$;
 -- Returns -1 when another sequencer holds the lock (nothing written), -2 when the counter row does not exist yet
 -- (nothing written: every group stays pending until the first registration seeds the row), else the count of moved
 -- group rows (0: none pending). It takes whole writing transactions (all pending rows of an xact_id commit together, so one snapshot
--- holds all or none of them), at most p_batch of them (FEED_SEQUENCE_BATCH), oldest xact_id first; deletes them; adds
+-- holds all or none of them), at most p_batch of them (FEED_SEQUENCE_BATCH), oldest xact_id first; deletes them: every
+-- row of the snapshot up to the newest xact_id that it took, so it reads the table two times for a batch of any size (a
+-- join of the taken ids with the table, which has no index, reads it one time for each of them); adds
 -- their count to the counter; and inserts them with the positions base.. base + n - 1 in (xact_id, seq) order. If an
 -- insert finds no leaf, the statement fails, the transaction rolls back, and every row stays pending. Locks: the
 -- tried feed sequencer lock (no writer takes it); the counter row (no writer takes it; it is the serializer of two
@@ -3310,7 +3312,7 @@ BEGIN
     WITH x AS MATERIALIZED (
         SELECT xact_id FROM horsies_feed_pending GROUP BY xact_id ORDER BY xact_id LIMIT p_batch),
     m AS MATERIALIZED (
-        DELETE FROM horsies_feed_pending p USING x WHERE p.xact_id = x.xact_id
+        DELETE FROM horsies_feed_pending p WHERE p.xact_id <= (SELECT max(x.xact_id) FROM x)
         RETURNING p.xact_id, p.seq, p.event_count, p.events),
     n AS MATERIALIZED (SELECT count(*)::bigint AS n FROM m),
     c AS MATERIALIZED (

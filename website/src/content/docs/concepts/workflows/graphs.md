@@ -432,7 +432,7 @@ A join that can no longer hold **skips** the nodes that wait for it. A skipped n
 The input of a node can hold the result of an earlier node. The builder writes that result as a stand-in.
 
 - `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `ArchiveInput(summary=summary.value())`. A node that reads `value()` must have a `waits_for` that requires the source to complete, such as an `AllOf` with the source. Otherwise the graph is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`: read `outcome()` instead.
-- `node.outcome()` stands for the outcome of a node: `Completed(value)`, the declared error as itself, `NotCompleted(...)`, including `NotCompleted(NodeSkipped)`, or `NodeNotEnded(node)` when the source is a member of an `AnyOf` join that has not ended.
+- `node.outcome()` stands for the outcome of a node: `Completed(value)`, the declared error as itself, `NotCompleted(...)`, including `NotCompleted(NodeSkipped)`, or `NodeNotEnded(node)` when the source is a member of an `AnyOf` join that has not ended. Each kind of node has it. The outcome of a sleep or a join that completes is `Completed(None)`.
 - `values_of(nodes)` and `outcomes_of(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomes_of` is the way to fan in a list whose members can fail.
 
 A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waits_for`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. In the example, `release` reads the signal `go`, so `go` is in its `waits_for`.
@@ -441,7 +441,7 @@ A node that reads the value or the outcome of another node must wait for it: the
 
 ## The End of the Run
 
-`g.end(output=node, completes_when=join)` names two things: the node whose output is the output of the run, and the join that says the run is complete.
+`g.end(output=node, completes_when=join)` names two things: the node whose output is the output of the run, and the join that says the run is complete. The output is a node with a value: a task, a child workflow or a signal wait. A sleep and a join have no value, and the type checker refuses them.
 
 - When `completes_when` holds, the run ends `COMPLETED` with the output of `output`.
 - When `completes_when` can no longer hold, the run enters its ending and then ends `NotCompleted(EndJoinNotMet)`. No new node starts. Each running attempt finishes and keeps its result. horsies cancels each waiting step and each open child workflow, and skips every node that has not started. The reason lists up to 100 of the needed nodes that did not complete, and the total count. In the example the failing checks `unit` and `lint` leave the quorum short. The nodes after it are skipped, and the run ends `END_JOIN_NOT_MET`.
