@@ -15,7 +15,9 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::core::history::ddl::runtime_names::feed_leaf_name;
+use crate::db::KEPT_SESSION_SETUP_SQL;
 use crate::test_support::owed_notices::send_every_owed_notice;
+use crate::test_support::queue_plans::PLANNERS;
 
 async fn write_n_groups(client: &tokio_postgres::Client, count: usize) {
     for _ in 0..count {
@@ -335,4 +337,127 @@ async fn the_install_writes_the_counter_row_so_a_group_before_any_registration_i
         .expect("sequence an empty feed")
         .get(0);
     assert_eq!(answer, 0, "no pending group, and the row is not missing");
+}
+
+/// The writing transactions of [`write_interleaved_groups`], and the groups of each.
+const TRANSACTIONS: i32 = 100;
+const GROUPS_EACH: i32 = 3;
+/// The transactions that one sequence of these tests takes.
+const TAKEN: i32 = 60;
+
+/// Leaves [`GROUPS_EACH`] groups of each of [`TRANSACTIONS`] transactions pending, each with
+/// other bytes. The rows of one transaction are not beside each other in the table.
+async fn write_interleaved_groups(client: &tokio_postgres::Client) {
+    client
+        .batch_execute(&format!(
+            "INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+             SELECT 1 + g % {TRANSACTIONS}, nextval('horsies.horsies_feed_pending_seq'), 1, \
+                    overlay(decode(repeat('00', 58), 'hex') PLACING int8send(g) FROM 3 FOR 8) \
+             FROM generate_series(1, {TRANSACTIONS} * {GROUPS_EACH}) g"
+        ))
+        .await
+        .expect("write the groups of many transactions");
+}
+
+/// The groups that wait at the last `ANALYZE` of [`ANALYZED_WHILE_ALMOST_EMPTY`].
+const LEFT_AT_ANALYZE: i64 = 5;
+
+/// The table after a quiet moment: many pages, and statistics that expect five groups. A join
+/// of the taken transactions with the table reads the whole table for each of them then.
+const ANALYZED_WHILE_ALMOST_EMPTY: &str = "\
+     ALTER TABLE horsies.horsies_feed_pending SET (autovacuum_enabled = off); \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     SELECT 1000000 + g, g, 1, decode(repeat('00', 58), 'hex') FROM generate_series(1, 20000) g; \
+     DELETE FROM horsies.horsies_feed_pending WHERE xact_id > 1000005; \
+     ANALYZE horsies.horsies_feed_pending";
+
+/// The table of the pending groups has no index, so each read of it is a read of the whole
+/// table: one to find the oldest transactions, one to delete their groups, for a batch of any
+/// size.
+#[tokio::test]
+async fn a_sequence_reads_the_pending_groups_two_times_for_a_batch_of_many_transactions() {
+    let fx = feed_fixture().await;
+    let writer = crate::test_support::connect(fx.pool.url()).await;
+    writer
+        .batch_execute(ANALYZED_WHILE_ALMOST_EMPTY)
+        .await
+        .expect("statistics of a quiet moment");
+    write_interleaved_groups(&writer).await;
+    for planner in PLANNERS {
+        // The counters hold what this session read, so each planner gets a session of its own.
+        let session = crate::test_support::connect(fx.pool.url()).await;
+        session
+            .batch_execute(&format!("{KEPT_SESSION_SETUP_SQL}; {planner}; BEGIN"))
+            .await
+            .expect("begin in a session of the core");
+        let moved: i32 = session
+            .query_one("SELECT horsies.horsies_feed_sequence($1)", &[&TAKEN])
+            .await
+            .expect("sequence")
+            .get(0);
+        let read = session
+            .query_one(
+                "SELECT seq_scan, seq_tup_read FROM pg_stat_xact_user_tables \
+                 WHERE schemaname = 'horsies' AND relname = 'horsies_feed_pending'",
+                &[],
+            )
+            .await
+            .expect("the reads of the transaction");
+        session.batch_execute("ROLLBACK").await.expect("roll back");
+        let pending = i64::from(TRANSACTIONS * GROUPS_EACH) + LEFT_AT_ANALYZE;
+        assert_eq!(moved, TAKEN * GROUPS_EACH, "{planner}");
+        assert_eq!(
+            (read.get::<_, i64>(0), read.get::<_, i64>(1)),
+            (2, 2 * pending),
+            "{planner}: the reads of the table and the rows that they gave"
+        );
+    }
+}
+
+/// Two sequences move the groups in the order of the transactions and, in one transaction, in
+/// the order of its writes, whatever the order of the rows in the table. The first one takes
+/// the groups of the oldest transactions, and all groups of each.
+#[tokio::test]
+async fn the_groups_get_their_positions_by_transaction_and_place_across_two_batches() {
+    let fx = feed_fixture().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    write_interleaved_groups(&client).await;
+    let expected: Vec<(i64, Vec<u8>)> = client
+        .query(
+            "SELECT xact_id, events FROM horsies.horsies_feed_pending ORDER BY xact_id, seq",
+            &[],
+        )
+        .await
+        .expect("read the pending groups")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+
+    let mut moved = Vec::new();
+    for _batch in 0..2 {
+        let row = client
+            .query_one("SELECT horsies.horsies_feed_sequence($1)", &[&TAKEN])
+            .await
+            .expect("sequence");
+        moved.push(row.get::<_, i32>(0));
+    }
+
+    let left = TRANSACTIONS - TAKEN;
+    assert_eq!(moved, [TAKEN * GROUPS_EACH, left * GROUPS_EACH]);
+    let sequenced = client
+        .query(
+            "SELECT position, xact_id, events FROM horsies.horsies_feed_events ORDER BY position",
+            &[],
+        )
+        .await
+        .expect("read the sequenced groups");
+    let positions: Vec<i64> = sequenced.iter().map(|row| row.get(0)).collect();
+    let groups: Vec<(i64, Vec<u8>)> = sequenced
+        .iter()
+        .map(|row| (row.get(1), row.get(2)))
+        .collect();
+    let count = i64::from(TRANSACTIONS * GROUPS_EACH);
+    assert_eq!(positions, (1..=count).collect::<Vec<i64>>());
+    assert_eq!(groups, expected);
+    assert_eq!(pending_groups(&client).await, 0);
 }
