@@ -9,7 +9,7 @@ use horsies_core::client::{
     WorkerStopCause,
 };
 use horsies_core::host::{AppCode, ServedApp};
-use horsies_core::operations::wire::{WireCall, WireReply};
+use horsies_core::operations::wire::{AppCall, WireReply};
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal};
 use horsies_core::testing::TestRuntime;
 use napi::bindgen_prelude::{
@@ -371,13 +371,9 @@ impl CoreClient {
     }
 }
 
-async fn dispatch_wire_on_target(
-    target: ClientTarget,
-    call: WireCall,
-    form: CallForm,
-) -> WireReply {
+async fn dispatch_wire_on_target(target: ClientTarget, call: AppCall, form: CallForm) -> WireReply {
     match target {
-        ClientTarget::Standalone(client) => Box::pin(client.run_wire(call, form)).await,
+        ClientTarget::Standalone(client) => Box::pin(client.run_app_call(call, form)).await,
         ClientTarget::TestRuntime(slot) => {
             let guard_rt = slot
                 .try_read()
@@ -385,7 +381,7 @@ async fn dispatch_wire_on_target(
             let Some(rt) = guard_rt.as_ref() else {
                 test_runtime_closed_defect()
             };
-            Box::pin(rt.app().run_wire(call, form)).await
+            Box::pin(rt.app().run_app_call(call, form)).await
         }
     }
 }
