@@ -6,10 +6,14 @@
 //! cause that stays. A run that cannot go on costs nobody else anything, so
 //! after each run these rules hold:
 //! - the run completed, because it does not need the statement, or a run of its
-//!   tree is quarantined, and its detail names the statement;
+//!   tree is quarantined, and its detail names the statement. A run whose every
+//!   commit is refused stays open: its quarantine needs a commit too;
 //! - a task that ran on the same shared child meanwhile completed, and so did a
 //!   task that came after the stop of the run;
 //! - no child process ended before the stop of the worker.
+//!
+//! A run that did not reach its statement again proves nothing: the walk prints
+//! it as not reached.
 
 #![deny(
     clippy::too_many_lines,
@@ -39,10 +43,15 @@ use crate::worker::from_manifest::test_child::PAUSE_TASK;
 /// longer than the crash limit of wake-ups takes, with the delays between them.
 const PAUSE_BESIDE_THE_RUN: &[u8] = br#"{"micros":5000000}"#;
 
+/// The statement that ends each transaction.
+const COMMIT: &str = "commit";
+
 /// What a run with a refused statement gave.
 struct RefusedRun {
     /// How the work of the run stopped.
     stop: String,
+    /// Whether the server refused the statement at least once.
+    acted: bool,
     /// The rules that did not hold.
     broken: Vec<String>,
 }
@@ -67,6 +76,7 @@ pub(super) async fn refuse_each_statement(
             let run = tokio::spawn(run_refusing(scenario, flow, statement.clone())).await;
             let report = run.unwrap_or_else(|ended| RefusedRun {
                 stop: "no stop".to_owned(),
+                acted: true,
                 broken: vec![format!("the run panicked: {ended}")],
             });
             (statement, report)
@@ -77,6 +87,9 @@ pub(super) async fn refuse_each_statement(
         let (statement, report) = ended.expect("a run reports its panic");
         let line = format!("{statement} refused each time: {}", report.stop);
         println!("site walk {}: {line}", scenario.name);
+        if !report.acted {
+            println!("site walk {}: NOT REACHED {statement}", scenario.name);
+        }
         if !report.broken.is_empty() {
             let rules = report.broken.join("; ");
             println!("site walk {}: BROKEN {line}: {rules}", scenario.name);
@@ -134,7 +147,9 @@ async fn run_refusing(
             format!("{stop:?}")
         }
         Err(_elapsed) => {
-            broken.push(format!("the run did not stop within {END_BOUND:?}"));
+            if statement != COMMIT {
+                broken.push(format!("the run did not stop within {END_BOUND:?}"));
+            }
             "no stop".to_owned()
         }
     };
@@ -149,9 +164,7 @@ async fn run_refusing(
         };
         broken.extend(rule.err());
     }
-    if !served.acted() {
-        broken.push("the server refused no statement".to_owned());
-    }
+    let acted = served.acted();
     match served.stop().await {
         Ok(CHILD_PROCESSES) => {}
         Ok(children) => broken.push(format!(
@@ -159,7 +172,11 @@ async fn run_refusing(
         )),
         Err(rule) => broken.push(rule),
     }
-    RefusedRun { stop, broken }
+    RefusedRun {
+        stop,
+        acted,
+        broken,
+    }
 }
 
 /// Whether the work may stop as `stop` when the server refuses each run of

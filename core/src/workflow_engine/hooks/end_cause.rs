@@ -247,7 +247,10 @@ pub fn cancel_cause_of_stopper(ended_by: AttemptEndedBy) -> Option<CancelCause> 
         AttemptEndedBy::StoppedByWorkflowCode => Some(CancelCause::StoppedByWorkflowCode),
         AttemptEndedBy::TaskRunCancelByRun => Some(CancelCause::CancelledByRun),
         AttemptEndedBy::RefusedByRunLimit => Some(CancelCause::RefusedByRunLimit),
-        AttemptEndedBy::Worker | AttemptEndedBy::Recovery | AttemptEndedBy::DeadlineExpiry => None,
+        AttemptEndedBy::Worker
+        | AttemptEndedBy::Recovery
+        | AttemptEndedBy::DeadlineExpiry
+        | AttemptEndedBy::TaskRunRecordUnreadable => None,
     }
 }
 

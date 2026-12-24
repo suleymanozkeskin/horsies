@@ -25,8 +25,13 @@
 //!   self-stop instant still gets a send. A confirmation of liveness after a
 //!   loss wakes the wait; the woken end then waits its reconnect jitter
 //!   ([`reconnect_jitter`]), and the waits start again from the first.
-//! - A send that no resend can clear (refused as permanent, a batch that
-//!   does not validate) is not sent again ([`HeldEndWrite::Refused`]).
+//! - An end that the database refuses for a cause that stays (a missing right,
+//!   for example) is sent again as it is, by the waits above, for one half of
+//!   `T_self`: an operator can repair the cause in that time. The first refusal
+//!   after it ends the sends ([`HeldEndWrite::Refused`]).
+//! - A failure that every send meets again (a batch that does not validate, a
+//!   closed pool, an answer that breaks its contract) is not sent again
+//!   ([`HeldEndWrite::Refused`]).
 //! - An end that cannot be stored as the attempt reported it
 //!   ([`EndBatchWriteError::RowUnstorable`]) does not leave its run begun: a
 //!   failed end that can be stored takes its place ([`storable_end`]), and
@@ -109,11 +114,11 @@ pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);
 /// confirmation of liveness after a loss, which wakes the wait.
 pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);
 
-/// The part of `T_self` for which an end whose value the codec of the app
-/// refuses is sent again as it is: one half. Engine tuning: a longer part
-/// waits longer for a codec that works again, a shorter part leaves more time
-/// to write the end that takes the place. With each part the run ends once.
-const CODEC_WAIT_PART_OF_SELF_STOP: u32 = 2;
+/// The part of `T_self` for which an end that the database, or the value codec
+/// of the app, refuses is sent again as it is: one half. Engine tuning: a longer
+/// part waits longer for a repair, a shorter part leaves more time to write the
+/// end that takes the place of a refused value. With each part the run ends once.
+const REFUSED_PART_OF_SELF_STOP: u32 = 2;
 
 /// What the sends of one held end came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,8 +129,9 @@ pub enum HeldEndWrite {
     /// failed end that took its place applied, or the fence refused it; its
     /// answer.
     ReplacementWritten(EndTaskRunItemOutcome),
-    /// A send failed with an error that no resend can clear. `sends` counts
-    /// every send of the end; `left` is the state that they left.
+    /// The last send failed with an error that a resend does not clear, or that
+    /// the resends did not clear in their time. `sends` counts every send of the
+    /// end; `left` is the state that they left.
     Refused {
         error: EndBatchWriteError,
         sends: u32,
@@ -171,6 +177,14 @@ enum SendAnswer {
         fault: RowFault,
         detail: String,
     },
+    /// The database refused the end for a cause that stays until somebody
+    /// repairs it; the batcher gave the item back.
+    RefusedByTheDatabase {
+        item: EndTaskRunItem,
+        next_batching: RowBatching,
+        error: EndBatchWriteError,
+    },
+    /// Every send of the end fails in this way.
     Refused(EndBatchWriteError),
     /// The row reached the self-stop instant of the end before a send.
     ReachedSelfStop,
@@ -322,11 +336,11 @@ pub async fn write_held_end<W: EndBatchWriter>(
     item: EndTaskRunItem,
 ) -> HeldEndWrite {
     let held = ends.hold(EndSubject::TaskRun(item.task_run_id), held_bytes_of(&item));
-    let codec_wait = ends.self_stop_after() / CODEC_WAIT_PART_OF_SELF_STOP;
+    let refused_part = ends.self_stop_after() / REFUSED_PART_OF_SELF_STOP;
     let mut sends = HeldSends {
         held: &held,
         place: ResendPlace::NotTaken,
-        codec_wait_until: held.self_stop_at() - codec_wait,
+        refused_until: held.self_stop_at() - refused_part,
         so_far: SendsSoFar {
             sends: 0,
             may_clear: 0,
@@ -341,8 +355,8 @@ pub async fn write_held_end<W: EndBatchWriter>(
 struct HeldSends<'held> {
     held: &'held HeldEnd,
     place: ResendPlace<'held>,
-    /// From this instant an end whose value the codec refuses is replaced.
-    codec_wait_until: Instant,
+    /// From this instant a refused end is not sent again as it is.
+    refused_until: Instant,
     so_far: SendsSoFar,
 }
 
@@ -391,6 +405,18 @@ impl HeldSends<'_> {
                 EndForm::AsReported => HeldEndWrite::Written(outcome),
                 EndForm::Replacement => HeldEndWrite::ReplacementWritten(outcome),
             }),
+            SendAnswer::RefusedByTheDatabase {
+                item,
+                next_batching,
+                error,
+            } => match Instant::now() < self.refused_until {
+                true => {
+                    let this_send = state_after(&error);
+                    let cause = ResendCause::Failed(error);
+                    self.after_wait(item, next_batching, form, this_send, &cause)
+                }
+                false => self.refused(error),
+            },
             SendAnswer::Refused(error) => self.refused(error),
             SendAnswer::ReachedSelfStop => {
                 AfterSend::Ended(reached_self_stop(self.held, self.so_far))
@@ -423,7 +449,7 @@ impl HeldSends<'_> {
     }
 
     /// The same end again after its wait: the send failed in a way that may
-    /// clear. The end of the sends when the store cannot keep the end.
+    /// clear, or that somebody can repair. The end of the sends when the store cannot keep the end.
     fn after_wait(
         &mut self,
         item: EndTaskRunItem,
@@ -457,9 +483,9 @@ impl HeldSends<'_> {
     }
 
     /// Whether an end that cannot be stored for `fault` is sent again as it
-    /// is: its codec may answer in another way, up to `codec_wait_until`.
+    /// is: its codec may answer in another way, up to `refused_until`.
     fn waits_for_codec(&self, fault: RowFault) -> bool {
-        fault.may_clear() && Instant::now() < self.codec_wait_until
+        fault.may_clear() && Instant::now() < self.refused_until
     }
 
     /// The end that takes the place of `item`, which cannot be stored for
@@ -477,8 +503,8 @@ impl HeldSends<'_> {
         })
     }
 
-    /// The end of the sends: the last one was refused with `error`, which no
-    /// resend can clear.
+    /// The end of the sends: the last one was refused with `error`, and the end
+    /// is not sent again.
     fn refused(&self, error: EndBatchWriteError) -> AfterSend {
         AfterSend::Ended(HeldEndWrite::Refused {
             error,
@@ -679,6 +705,13 @@ fn answer_of(submitted: SubmitOutcome, batching: RowBatching) -> SendAnswer {
                 fault,
                 detail,
             },
+            error @ EndBatchWriteError::Refused { .. } if !error.is_retryable() => {
+                SendAnswer::RefusedByTheDatabase {
+                    item,
+                    next_batching,
+                    error,
+                }
+            }
             error @ (EndBatchWriteError::NotSent { .. }
             | EndBatchWriteError::Refused { .. }
             | EndBatchWriteError::OutcomeUnknown { .. }

@@ -59,6 +59,7 @@ async fn read_after(core: &crate::db::CorePool, reader: &FeedReaderName, after: 
         name: reader,
         after: FeedPosition::end_of_group(after).expect("a position"),
         max_wait: Duration::ZERO,
+        good_reads: crate::broker::good_reads::GoodReads::default(),
     };
     match read_feed(&context, &request).await.expect("read") {
         FeedRead::Window { events, .. } => {

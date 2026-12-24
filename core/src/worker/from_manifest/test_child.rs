@@ -305,7 +305,7 @@ fn test_app() -> ChildApp {
     let mut database_steps = BTreeMap::new();
     step_bodies::register(&mut database_steps, &mut workflows);
     parity_app::register(&mut registry, &mut database_steps, &mut workflows);
-    walk_bodies::register(&mut workflows);
+    walk_bodies::register(&mut registry, &mut workflows);
     lingering_wait_bodies::register(&mut workflows);
     let code = AppCode::new(AppCodeParts {
         tasks: registry,

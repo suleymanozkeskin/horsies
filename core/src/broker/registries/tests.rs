@@ -62,7 +62,7 @@ fn default_cluster_settings() -> ClusterSettingsDeclaration {
     }
 }
 
-pub(super) fn empty_request(worker_name: &str) -> RegistrationRequest {
+pub(crate) fn empty_request(worker_name: &str) -> RegistrationRequest {
     RegistrationRequest {
         worker: default_worker(worker_name),
         prefetch_buffer: 0,

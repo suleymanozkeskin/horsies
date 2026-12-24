@@ -144,6 +144,7 @@ fn is_built_in_code(code: &str) -> bool {
             | "RETURN_TYPE_MISMATCH"
             | "RETURN_NOT_A_TASK_RESULT"
             | "STORED_INPUT_UNREADABLE"
+            | "TASK_RUN_RECORD_UNREADABLE"
             | "RESULT_TOO_LARGE"
             | "TASK_TIMEOUT"
             | "TASK_STUCK"

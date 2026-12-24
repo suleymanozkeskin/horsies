@@ -133,6 +133,7 @@ use crate::worker::own_stop::OwnStopWrite;
 #[cfg(feature = "metrics-endpoint")]
 use crate::worker::probes::ServingFacts;
 use crate::worker::recovery::purge_turns::purge_turns;
+use crate::worker::recovery::NextSettlement;
 use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
     WorkerCoordinator,
@@ -1916,7 +1917,9 @@ async fn recovery_and_purge_loops(
     );
 }
 
-/// Runs a recovery turn every `turn_every` until `stop` is cancelled. A turn
+/// Runs a recovery turn every `turn_every` until `stop` is cancelled, and one at
+/// the end of the settle span of a dead worker: its begun work does not wait for
+/// the next regular turn too. A turn
 /// also ends the begun attempts that this worker lost sight of
 /// ([`end_unsettled_attempts`]). Each turn runs on a task of its own
 /// ([`on_own_task`]): its relay step applies held commands, the deepest work
@@ -1927,9 +1930,14 @@ async fn recovery_loop(
     stop: &CancellationToken,
 ) {
     loop {
+        let now = Instant::now();
+        let wait = match coordinator.next_settlement_after(now) {
+            NextSettlement::NoneOpen => turn_every,
+            NextSettlement::At(ends_at) => turn_every.min(ends_at.saturating_duration_since(now)),
+        };
         tokio::select! {
             () = stop.cancelled() => return,
-            () = tokio::time::sleep(turn_every) => {}
+            () = tokio::time::sleep(wait) => {}
         }
         let turn_coordinator = Arc::clone(coordinator);
         let turn_stop = stop.clone();

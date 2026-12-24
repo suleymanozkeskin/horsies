@@ -88,7 +88,7 @@ use crate::workflow_engine::join_tree::JoinEval;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
-use crate::workflow_engine::wake_up::{BegunWakeUp, StepsRecorded};
+use crate::workflow_engine::wake_up::{BegunWakeUp, OwedWork, StepsRecorded};
 
 /// The stored states of a graph run that a slice tells apart.
 pub(super) const RUN_ACTIVE: i16 = WorkflowRunState::Active.to_db_code();
@@ -504,7 +504,7 @@ async fn advance_in(
         return Box::pin(drain_in(tx, ctx, state)).await;
     }
     match starts.into_refusal() {
-        Some(detail) => Ok(SliceDecision::Quarantine(detail)),
+        Some(refusal) => Ok(SliceDecision::of_refusal(refusal)),
         None => Box::pin(decide_open_run_in(tx, ctx, state)).await,
     }
 }
@@ -555,9 +555,15 @@ async fn write_slice_in(
         SliceDecision::GoOn => PostSliceAction::Yield { steps_recorded },
         SliceDecision::GoOnAt(next_due_at) => PostSliceAction::ReArm {
             next_due_at,
+            owed_work: OwedWork::MakesTheRunDueNow,
             steps_recorded,
         },
         SliceDecision::WaitForInbox => PostSliceAction::Suspend { steps_recorded },
+        SliceDecision::WaitForCodec(failure) => PostSliceAction::ReArm {
+            next_due_at: failure.due_again(begun, db_now),
+            owed_work: OwedWork::WaitsForTheDueTime,
+            steps_recorded,
+        },
         SliceDecision::Quarantine(detail) => {
             let quarantine =
                 quarantine_in_slice(tx, (log, deadline), begun, &detail, steps_recorded);

@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::replay::OutcomeNotDecoded;
 use super::tests::DurableFixture;
 use super::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableStepKind,
@@ -350,7 +351,10 @@ fn a_cancelled_step_with_a_cause_kind_and_no_cause_does_not_read() {
     let error = cursor
         .decode_outcome(1, &codec, Uuid::nil(), CodecRole::Output)
         .expect_err("a task step needs its cause");
-    assert_eq!(error.reason(), QuarantineReason::RecordUnreadable);
+    let OutcomeNotDecoded::RecordUnreadable(mismatch) = error else {
+        panic!("a missing cause is a broken record: {error:?}");
+    };
+    assert_eq!(mismatch.reason(), QuarantineReason::RecordUnreadable);
     let cursor = ReplayCursor::new(
         1,
         0,
