@@ -908,13 +908,6 @@ class WorkerStopped:
 
 
 @final
-@dataclass(frozen=True)
-class ScheduleCreated:
-    """`Created.schedule`: the data schedule that `schedules.create` made."""
-    name: str
-    first_fire_at: datetime
-
-@final
 class AsyncSchedules:
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
     `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost

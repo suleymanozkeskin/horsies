@@ -10,7 +10,7 @@
 from datetime import datetime
 from typing import Never, final
 
-from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ScheduleCreated, ShortSample
+from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
 from ._codes import (
     CallAnswerDeploy, CallAnswerInvalid, CallAnswerTransient, ChildEndCancel, ChildEndDeadline, ChildEndFailure,
     CommandDeploy, CommandInvalid, CommandMoveVersionDeploy, CommandMoveVersionInvalid, CommandMoveVersionTransient,
@@ -541,11 +541,13 @@ class MaxOpenChanged:
 # --- schedules.create and schedules.fire
 
 @final
-class Created:
-    """The data schedule was created."""
-    __match_args__ = ("schedule",)
+class ScheduleCreated:
+    """The data schedule `name` was created; `first_fire_at` is its first fire time."""
+    __match_args__ = ("name", "first_fire_at")
     @property
-    def schedule(self) -> ScheduleCreated: ...
+    def name(self) -> str: ...
+    @property
+    def first_fire_at(self) -> datetime: ...
 
 @final
 class ScheduleNameTaken:
@@ -562,7 +564,7 @@ class ScheduleNotCreated[R: Reason = Reason]:
 class MaybeScheduleCreated:
     """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
     is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
-    same), and `Created` when it did not."""
+    same), and `ScheduleCreated` when it did not."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> LostReplyCallingAgain: ...
@@ -1517,7 +1519,7 @@ type RecordedMoveToVersionOutcome = (
 
 # Schedules, queues, limits, the feed, operations
 type ScheduleCreateOutcome = (
-    Created | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
+    ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
     | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
@@ -1710,7 +1712,7 @@ type AnyOutcome = (
     | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
     | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied
     | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept
-    | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
+    | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
     | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
     | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey

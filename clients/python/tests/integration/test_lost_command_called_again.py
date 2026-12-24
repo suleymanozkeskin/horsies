@@ -389,7 +389,7 @@ async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_t
         _assert_lost_only_as_repeat(lost)
 
     assert isinstance(create_again, horsies.ScheduleNameTaken), create_again
-    assert isinstance(first_create, horsies.Created), first_create
+    assert isinstance(first_create, horsies.ScheduleCreated), first_create
     # A change writes its values again: the same change answers Applied whether or not the first one was applied.
     assert isinstance(change_again, horsies.Applied), change_again
     assert isinstance(first_change, horsies.Applied), first_change

@@ -1044,16 +1044,16 @@ async def test_a_fired_schedule_answers_a_typed_run_ref_that_waits(db_url: str) 
             catch_up=1,
             reason='typed ref',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         fired = await rt.app.schedules.fire(
-            'typed-ref-sched', fire_time=created.schedule.first_fire_at, reason='manual'
+            'typed-ref-sched', fire_time=created.first_fire_at, reason='manual'
         )
         assert isinstance(fired, horsies.Fired), fired
         run = fired.run
         assert isinstance(run, horsies.TaskRunRef), run
         assert run.task_name == 'int_double', run
         again = await rt.app.schedules.fire(
-            'typed-ref-sched', fire_time=created.schedule.first_fire_at, reason='manual'
+            'typed-ref-sched', fire_time=created.first_fire_at, reason='manual'
         )
         assert isinstance(again, horsies.AlreadyFired), again
         assert isinstance(again.run, horsies.TaskRunRef) and again.run == run, again
@@ -1077,7 +1077,7 @@ async def test_schedule_full_lifecycle_create_state_change_fires_remove(db_url: 
             catch_up=1,
             reason='init',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
 
         st1 = await rt.app.schedules.state('int-sched')
         assert isinstance(st1, horsies.Found), st1

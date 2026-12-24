@@ -2190,11 +2190,11 @@ export interface Created extends Outcome<"CREATED"> {
 /** A schedule with this name exists (owned by code or by data). The name acts as the key of the create. */
 export interface ScheduleNameTaken extends Outcome<"SCHEDULE_NAME_TAKEN"> {}
 /** No schedule was created. */
-export interface ScheduleNotCreated<Why extends Reason = ScheduleCreateReason> extends Outcome<"SCHEDULE_NOT_CREATED"> {
+export interface NotCreated<Why extends Reason = ScheduleCreateReason> extends Outcome<"NOT_CREATED"> {
   readonly reason: Why;
 }
 /** The create may have committed. The name is a key, so the same call again is safe. */
-export interface MaybeScheduleCreated extends Outcome<"MAYBE_SCHEDULE_CREATED"> {
+export interface MaybeCreated extends Outcome<"MAYBE_CREATED"> {
   readonly reason: LostReply<"SAME_CALL_AGAIN">;
 }
 /** The fire time made a run. `skippedBefore`: fire times skipped before it (beyond the catch-up). */
@@ -2228,11 +2228,11 @@ export interface ReaderAlreadyRegistered extends Outcome<"READER_ALREADY_REGISTE
   readonly position: FeedPosition;
 }
 /** The reader was not registered. */
-export interface ReaderNotRegistered<Why extends Reason = FeedRegisterReason> extends Outcome<"READER_NOT_REGISTERED"> {
+export interface NotRegistered<Why extends Reason = FeedRegisterReason> extends Outcome<"NOT_REGISTERED"> {
   readonly reason: Why;
 }
 /** The register may have committed. The same call again is safe. */
-export interface MaybeReaderRegistered extends Outcome<"MAYBE_READER_REGISTERED"> {
+export interface MaybeRegistered extends Outcome<"MAYBE_REGISTERED"> {
   readonly reason: LostReply<"SAME_CALL_AGAIN">;
 }
 /** The feed reader was removed. */
@@ -2240,11 +2240,11 @@ export interface ReaderRemoved extends Outcome<"READER_REMOVED"> {}
 /** No reader had this name. */
 export interface ReaderAlreadyAbsent extends Outcome<"READER_ALREADY_ABSENT"> {}
 /** The reader was not removed. */
-export interface ReaderNotRemoved<Why extends Reason = FeedUnregisterReason> extends Outcome<"READER_NOT_REMOVED"> {
+export interface NotRemoved<Why extends Reason = FeedUnregisterReason> extends Outcome<"NOT_REMOVED"> {
   readonly reason: Why;
 }
 /** The remove may have committed. The same call again is safe. */
-export interface MaybeReaderRemoved extends Outcome<"MAYBE_READER_REMOVED"> {
+export interface MaybeRemoved extends Outcome<"MAYBE_REMOVED"> {
   readonly reason: LostReply<"SAME_CALL_AGAIN">;
 }
 /** An event with its own `position`: pass it as `after` to resume at the next event. */
@@ -2265,7 +2265,7 @@ export interface FeedEmpty extends Outcome<"FEED_EMPTY"> {
 }
 /** `feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events came
  * back. The same call again is safe. */
-export interface MaybeAcknowledged extends Outcome<"MAYBE_ACKNOWLEDGED"> {
+export interface MaybeRead extends Outcome<"MAYBE_READ"> {
   readonly reason: LostReply<"SAME_CALL_AGAIN">;
 }
 
@@ -3041,15 +3041,15 @@ export type ReplayTestReason = ReplayTestFaults;
 export type CheckLiveReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
 
-export type ScheduleCreateOutcome = Created | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
+export type ScheduleCreateOutcome = Created | ScheduleNameTaken | NotCreated<ScheduleCreateReason> | MaybeCreated;
 export type ScheduleFireOutcome = Fired | AlreadyFired | NotFired<ScheduleFireReason> | MaybeFired;
 export type FeedRegisterOutcome =
   | ReaderRegistered
   | ReaderAlreadyRegistered
-  | ReaderNotRegistered<FeedRegisterReason>
-  | MaybeReaderRegistered;
-export type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved<FeedUnregisterReason> | MaybeReaderRemoved;
-export type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead<FeedReadReason> | MaybeAcknowledged;
+  | NotRegistered<FeedRegisterReason>
+  | MaybeRegistered;
+export type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | NotRemoved<FeedUnregisterReason> | MaybeRemoved;
+export type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead<FeedReadReason> | MaybeRead;
 export type ReplayTestOutcome = ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested<ReplayTestReason>;
 export type CheckLiveOutcome = LiveCheckPassed | LiveCheckFoundProblems | NotChecked<CheckLiveReason>;
 export type OutboxInstallOutcome = OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled<OutboxInstallReason>;
@@ -5616,10 +5616,10 @@ export type OutcomeKind =
   | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
   | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_FOUND_PROBLEMS"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
-  | "MAYBE_COMMITTED" | "MAYBE_SCHEDULE_CREATED" | "MAYBE_FIRED" | "MAYBE_ACKNOWLEDGED" | "MAYBE_READER_REGISTERED" | "MAYBE_READER_REMOVED"
+  | "MAYBE_COMMITTED" | "MAYBE_CREATED" | "MAYBE_FIRED" | "MAYBE_READ" | "MAYBE_REGISTERED" | "MAYBE_REMOVED"
   | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"
-  | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "SCHEDULE_NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
-  | "READER_NOT_REGISTERED" | "READER_NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
+  | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
+  | "NOT_REGISTERED" | "NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET" | "NO_RUN_FOR_KEY"
   | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_DONE"
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"

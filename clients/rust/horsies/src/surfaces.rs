@@ -160,14 +160,14 @@ pub(crate) async fn schedule_create(
     let entry = schedule.into_entry();
     let request = match definition_request(call, &shared.registry, &entry, reason) {
         Ok(request) => request,
-        Err(invalid) => return ScheduleCreateOutcome::ScheduleNotCreated(reason_of_invalid(invalid)),
+        Err(invalid) => {
+            return ScheduleCreateOutcome::ScheduleNotCreated(reason_of_invalid(invalid));
+        }
     };
     match shared.link.run::<CreateSchedule>(request).await {
-        Ok(created) => ScheduleCreateOutcome::Created {
-            schedule: ScheduleCreated {
-                name: entry.name,
-                first_fire_at: created.first_fire_at,
-            },
+        Ok(created) => ScheduleCreateOutcome::ScheduleCreated {
+            name: entry.name,
+            first_fire_at: created.first_fire_at,
         },
         Err(refusal) => create_result(refusal),
     }
@@ -193,7 +193,9 @@ fn create_result_of(any: AnyRefusal) -> ScheduleCreateOutcome {
         ),
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::CoreOnly(_)
-        | RefusalForm::Reason(_)) => ScheduleCreateOutcome::ScheduleNotCreated(from_any(other.into())),
+        | RefusalForm::Reason(_)) => {
+            ScheduleCreateOutcome::ScheduleNotCreated(from_any(other.into()))
+        }
     }
 }
 

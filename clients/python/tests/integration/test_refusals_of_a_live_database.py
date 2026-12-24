@@ -395,7 +395,7 @@ async def test_a_fire_whose_stored_input_has_no_key_of_the_run_limit_is_refused_
             'tenants', _per_tenant, _ForTenant(tenant=None), pattern=horsies.SchedulePattern.hourly(minute=0),
             timezone=UTC_ZONE, catch_up=1, reason='one run for each tenant',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         fire_time = (await _now(rt)).replace(minute=0, second=0, microsecond=0)
         fired = await rt.app.schedules.fire('tenants', fire_time=fire_time, reason='by hand')
     match fired:

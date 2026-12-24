@@ -179,7 +179,7 @@ describe("lost reply retry reasons", () => {
           reason: "for fire",
         });
 
-        assert.equal(createdSched.kind, "CREATED");
+        assert.equal(createdSched.kind, "SCHEDULE_CREATED");
 
         rt.loseReplyUntilGiveUp("FIRE_SCHEDULE");
 

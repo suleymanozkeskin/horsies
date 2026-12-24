@@ -13,7 +13,7 @@ from horsies._reasons import HorsiesDefect
 if TYPE_CHECKING:
     from datetime import datetime
     from typing import Never, final
-    from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ScheduleCreated, ShortSample
+    from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
     from ._codes import CallAnswerDeploy, CallAnswerInvalid, CallAnswerTransient, ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, CommandMoveVersionDeploy, CommandMoveVersionInvalid, CommandMoveVersionTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitCommandDeploy, LimitCommandInvalid, LimitCommandTransient, LimitListDeploy, LimitListInvalid, LimitListTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, OpsDrainDeploy, OpsDrainInvalid, OpsDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseDeferredInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, ReadEndHooksDeploy, ReadEndHooksInvalid, ReadEndHooksTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadPublishedDeploy, ReadPublishedInvalid, ReadPublishedTransient, ReadStateDeploy, ReadStateInvalid, ReadStateTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient, ReadValueDeploy, ReadValueInvalid, ReadValueTransient, RecordedCommandInvalid, RecordedMoveVersionInvalid, RecordedPublishedInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedSendKeyedInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatRerunTaskDeploy, RepeatRerunWorkflowDeploy, RepeatSendBatchDeploy, RepeatSendBatchInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatStartBatchDeploy, RepeatStartBatchInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, RerunTaskDeploy, RerunTaskInvalid, RerunTaskKeyedDeploy, RerunTaskKeyedInvalid, RerunTaskKeyedTransient, RerunTaskTransient, RerunWorkflowDeploy, RerunWorkflowInvalid, RerunWorkflowKeyedDeploy, RerunWorkflowKeyedInvalid, RerunWorkflowKeyedTransient, RerunWorkflowTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, ScheduleCommandDeploy, ScheduleCommandInvalid, ScheduleCommandTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, SendBatchDeploy, SendBatchInvalid, SendBatchKeyedDeploy, SendBatchKeyedInvalid, SendBatchKeyedTransient, SendBatchTransient, SendDeploy, SendInvalid, SendKeyedDeploy, SendKeyedInvalid, SendKeyedTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, StartBatchDeploy, StartBatchInvalid, StartBatchKeyedDeploy, StartBatchKeyedInvalid, StartBatchKeyedTransient, StartBatchTransient, StartDeploy, StartInvalid, StartKeyedDeploy, StartKeyedInvalid, StartKeyedTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxRerunKeyedCallerCause, TxRerunKeyedDeploy, TxRerunKeyedInvalid, TxSendBatchCallerCause, TxSendBatchDeploy, TxSendBatchInvalid, TxSendBatchKeyedCallerCause, TxSendBatchKeyedDeploy, TxSendBatchKeyedInvalid, TxSendCallerCause, TxSendDeploy, TxSendInvalid, TxSendKeyedCallerCause, TxSendKeyedDeploy, TxSendKeyedInvalid, TxSignalCallerCause, TxSignalDeploy, TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid, TxStartBatchCallerCause, TxStartBatchDeploy, TxStartBatchInvalid, TxStartCallerCause, TxStartDeploy, TxStartInvalid, TxStartKeyedCallerCause, TxStartKeyedDeploy, TxStartKeyedInvalid, WaitChangeAfterDeploy, WaitChangeAfterInvalid, WaitChangeAfterTransient, WaitChangeDeploy, WaitChangeInvalid, WaitChangeTransient, WaitOutputDeploy, WaitOutputInvalid, WaitOutputTransient, WaitPublishedAfterDeploy, WaitPublishedAfterInvalid, WaitPublishedAfterTransient, WaitPublishedDeploy, WaitPublishedInvalid, WaitPublishedTransient, WaitReplyDeploy, WaitReplyInvalid, WaitReplyTransient, WaitRunDeploy, WaitRunInvalid, WaitRunTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure
     from ._context import EndRunCancelled, NewSegment
     from ._errors import Error
@@ -652,10 +652,11 @@ class MaxOpenChanged:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class Created:
-    """The data schedule was created."""
-    __match_args__ = ('schedule',)
-    schedule: ScheduleCreated
+class ScheduleCreated:
+    """The data schedule `name` was created; `first_fire_at` is its first fire time."""
+    __match_args__ = ('name', 'first_fire_at')
+    name: str
+    first_fire_at: datetime
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -677,7 +678,7 @@ class ScheduleNotCreated[R: Reason = Reason]:
 class MaybeScheduleCreated:
     """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
     is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
-    same), and `Created` when it did not."""
+    same), and `ScheduleCreated` when it did not."""
     __match_args__ = ('reason',)
     reason: LostReplyCallingAgain
 
@@ -1390,7 +1391,7 @@ type RecordedRequestEndOutcome = EndRequestRecorded | EarlierEndRequestKept | No
 
 type RecordedMoveToVersionOutcome = VersionMoveRecorded | NotApplied[CommandNotAllowedInState] | NotApplied[VersionMoveChangesRunLimit] | NotApplied[VersionMoveDropsBufferedSignal] | NotApplied[CommandOnOwnRun] | _CommandTarget | NotApplied[InvalidCall[RecordedMoveVersionInvalid]]
 
-type ScheduleCreateOutcome = Created | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]] | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
+type ScheduleCreateOutcome = ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[CommandIdReused] | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]] | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 
 type ScheduleChangeOutcome = Applied | AlreadyInTargetState | NotApplied[CommandIdReused] | NotApplied[ScheduleOwnedByCode] | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleChangeInvalid]] | NotApplied[DeployError[ScheduleChangeDeploy]] | NotApplied[TransientError[ScheduleChangeTransient]] | MaybeApplied
 
@@ -1510,7 +1511,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 
 'Every outcome of a call (no base class joins them).'
 
@@ -1527,7 +1528,7 @@ from horsies._reasons import ApplyRefused, AttemptLostClaim, BatchItemKeyConflic
 
 
 _LATE_NAMES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ('horsies._app', ('ConfigProblem', 'ReplayQuarantineGroup', 'ReplayReport', 'ScheduleCreated', 'ShortSample')),
+    ('horsies._app', ('ConfigProblem', 'ReplayQuarantineGroup', 'ReplayReport', 'ShortSample')),
     ('horsies._context', ('EndRunCancelled', 'NewSegment')),
     ('horsies._errors', ('Error',)),
     ('horsies._runs', ('AnyRunRef', 'AnyTaskRunRef', 'AnyWorkflowRunRef', 'AttemptFacts', 'ChangeToken', 'DurableRunRef', 'EncodedError', 'EncodedTaskRunRef', 'EncodedValue', 'EncodedWorkflowRunRef', 'EndHooksStarted', 'EventAtPosition', 'FeedEvent', 'FeedPosition', 'Fire', 'GraphRunRef', 'HealthReport', 'KeyedRun', 'OutputChunk', 'Page', 'QueueState', 'RegisteredWorkflow', 'ReplyNotComingCause', 'RunEndKind', 'RunLimitState', 'RunPage', 'ScheduleState', 'SignalSent', 'StepFacts', 'StopCause', 'TaskRunStateCode', 'WorkflowRunEvent', 'WorkflowRunState', 'WorkflowRunStateCode')),

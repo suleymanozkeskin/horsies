@@ -683,7 +683,10 @@ async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
                 )
                 .await;
             assert!(
-                matches!(created, horsies::ScheduleCreateOutcome::Created { .. }),
+                matches!(
+                    created,
+                    horsies::ScheduleCreateOutcome::ScheduleCreated { .. }
+                ),
                 "{created:?}"
             );
             let now = rt.clock().now().await.expect("the time");
@@ -1100,7 +1103,10 @@ async fn a_time_that_the_wire_does_not_hold_is_refused() {
                 )
                 .await;
             assert!(
-                matches!(created, horsies::ScheduleCreateOutcome::Created { .. }),
+                matches!(
+                    created,
+                    horsies::ScheduleCreateOutcome::ScheduleCreated { .. }
+                ),
                 "{created:?}"
             );
             let now = rt.clock().now().await.expect("the time");

@@ -450,7 +450,7 @@ describe("a stored value that the call cannot use", () => {
           catchUp: 1,
           reason: "one run for each tenant",
         }),
-        "CREATED",
+        "SCHEDULE_CREATED",
       ));
 
       const fireTime = assertOk(await rt.clock.now());

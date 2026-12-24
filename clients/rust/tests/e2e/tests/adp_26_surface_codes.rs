@@ -496,7 +496,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
     .deadline_after(program::SCHEDULE_DEADLINE_AFTER);
     let created = app.schedules().create(schedule, "test").await;
     assert!(
-        matches!(created, ScheduleCreateOutcome::Created { .. }),
+        matches!(created, ScheduleCreateOutcome::ScheduleCreated { .. }),
         "{created:?}"
     );
     let state = app.schedules().state(name).await.expect("the schedule");

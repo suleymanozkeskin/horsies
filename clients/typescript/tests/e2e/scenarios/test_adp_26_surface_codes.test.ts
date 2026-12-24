@@ -327,7 +327,7 @@ test("surface_codes_definition_options_on_live_runs", async () => {
         deadlineAfter: H.Duration.milliseconds(sc.SCHEDULE_DEADLINE_AFTER_MS),
       });
 
-      assert.equal(created.kind, "CREATED", JSON.stringify(created));
+      assert.equal(created.kind, "SCHEDULE_CREATED", JSON.stringify(created));
       const scheduleState = await app.schedules.state("surface_codes_options");
 
       assert.ok(

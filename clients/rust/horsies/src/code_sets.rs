@@ -23036,7 +23036,10 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "RecordedVersionMoveReason",
         &["workflow_context.move_to_version:NotApplied"],
     ),
-    ("ScheduleCreateReason", &["schedules.create:ScheduleNotCreated"]),
+    (
+        "ScheduleCreateReason",
+        &["schedules.create:ScheduleNotCreated"],
+    ),
     ("ScheduleChangeReason", &["schedules.change:NotApplied"]),
     ("ScheduleRemoveReason", &["schedules.remove:NotApplied"]),
     (
@@ -23055,7 +23058,10 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ("LimitReadReason", &["limits.state:NotRead"]),
     ("LimitRunsReadReason", &["limits.list_runs:NotRead"]),
     ("FeedRegisterReason", &["feed.register:ReaderNotRegistered"]),
-    ("FeedUnregisterReason", &["feed.unregister:ReaderNotRemoved"]),
+    (
+        "FeedUnregisterReason",
+        &["feed.unregister:ReaderNotRemoved"],
+    ),
     ("FeedReadReason", &["feed.read:NotRead"]),
     (
         "OpsReadReason",

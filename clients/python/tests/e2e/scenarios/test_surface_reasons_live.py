@@ -479,7 +479,7 @@ async def test_surface_02_schedule_ownership_and_fire_time_reasons(scenario: Sce
             'sr_data_sched', prog.sr_echo, Label(label='sched-a'), pattern=pattern,
             timezone=UTC, catch_up=1, reason='surface: create data schedule',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         state = await app.schedules.state('sr_data_sched')
         assert isinstance(state, horsies.Found), state
         fire_at = state.value.next_fire_at

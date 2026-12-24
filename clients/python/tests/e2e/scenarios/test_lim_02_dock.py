@@ -47,7 +47,7 @@ PAUSED_FOR: Final = timedelta(seconds=2)
 (Python client, 16 cores, three test processes at once)."""
 
 
-type LimitKey = str | int | horsies.TaskRunId | horsies.WorkflowRunId | horsies.CreatedByNoRun | None
+type LimitKey = str | int | horsies.TaskRunId | horsies.WorkflowRunId | horsies.ScheduleCreatedByNoRun | None
 type AnyRunOrId = horsies.AnyRunRef | horsies.TaskRunId | horsies.WorkflowRunId
 
 

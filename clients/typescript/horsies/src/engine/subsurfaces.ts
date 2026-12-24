@@ -949,8 +949,8 @@ export function createSchedules(
       const ans = decodeCreateScheduleAnswer(reply.meta, reply.values);
 
       return makeOutcome(
-        "CREATED",
-        { schedule: { name: declaration.name, firstFireAt: microsToDate(ans.firstFireAt) } },
+        "SCHEDULE_CREATED",
+        { name: declaration.name, firstFireAt: microsToDate(ans.firstFireAt) },
         ledger,
         "schedules.create",
       );

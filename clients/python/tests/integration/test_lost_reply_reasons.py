@@ -158,7 +158,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
             catch_up=1,
             reason='for fire',
         )
-        assert isinstance(created_sched, horsies.Created), created_sched
+        assert isinstance(created_sched, horsies.ScheduleCreated), created_sched
 
         rt.lose_reply_until_give_up(horsies.CallName.FIRE_SCHEDULE)
         fired = await rt.app.schedules.fire(

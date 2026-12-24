@@ -605,7 +605,7 @@ test("surface_02_schedule_ownership_and_fire_time_reasons", async () => {
         reason: "surface: create data schedule",
       });
 
-      mustBe(created, "CREATED");
+      mustBe(created, "SCHEDULE_CREATED");
       const state = await app.schedules.state("sr_data_sched");
 
       mustBe(state, "FOUND");

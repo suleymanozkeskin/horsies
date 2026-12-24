@@ -2358,14 +2358,10 @@ export interface MaxOpenChanged extends Outcome<"MAX_OPEN_CHANGED"> {
 
 // ── schedules ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** A data schedule that a create made: its name and its first fire time. */
-export interface ScheduleCreated {
+/** The data schedule `name` was created; `firstFireAt` is its first fire time. */
+export interface ScheduleCreated extends Outcome<"SCHEDULE_CREATED"> {
   readonly name: string;
   readonly firstFireAt: Date;
-}
-/** The data schedule was created. */
-export interface Created extends Outcome<"CREATED"> {
-  readonly schedule: ScheduleCreated;
 }
 /** A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule. */
 export interface ScheduleNameTaken extends Outcome<"SCHEDULE_NAME_TAKEN"> {}
@@ -2375,7 +2371,7 @@ export interface ScheduleNotCreated<Why extends Reason = ScheduleCreateReason> e
 }
 /** The create may have committed (`retry` is `"ONLY_AS_REPEAT"`). `app.repeat` does not take it. The same call again
  * is safe: it answers `SCHEDULE_NAME_TAKEN` when the first create committed (another create of the name answers the
- * same), and `CREATED` when it did not. */
+ * same), and `SCHEDULE_CREATED` when it did not. */
 export interface MaybeScheduleCreated extends Outcome<"MAYBE_SCHEDULE_CREATED"> {
   readonly reason: LostReplyCallingAgain;
 }
@@ -3264,7 +3260,7 @@ export type ReplayTestReason = ReplayTestFaults;
 export type CheckLiveReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
 
-export type ScheduleCreateOutcome = Created | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
+export type ScheduleCreateOutcome = ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
 export type ScheduleFireOutcome = Fired | AlreadyFired | NotFired<ScheduleFireReason> | MaybeFired;
 export type FeedRegisterOutcome =
   | ReaderRegistered
@@ -5944,7 +5940,7 @@ export declare const TestRuntime: {
 /** Every outcome kind of horsies. */
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
-  | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "CREATED"
+  | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
   | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
   | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_FOUND_PROBLEMS"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"

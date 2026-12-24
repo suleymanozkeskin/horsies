@@ -250,7 +250,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
             priority=sc.SCHEDULE_PRIORITY,
             deadline_after=sc.SCHEDULE_DEADLINE_AFTER,
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         schedule_state = await app.schedules.state('surface_codes_options')
         assert isinstance(schedule_state, horsies.Found), schedule_state
         assert schedule_state.value.next_fire_at is not None, schedule_state.value

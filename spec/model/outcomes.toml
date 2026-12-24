@@ -304,10 +304,10 @@ fact = "happened"
 fields = { max_open = "count", holders_above = "count" }
 meaning = "The live bound changed; holders_above runs hold places above it until they end."
 
-[outcome.Created]
+[outcome.ScheduleCreated]
 verb = "schedules.create"
 fact = "happened"
-fields = { schedule = "ScheduleCreated" }
+fields = { name = "text", first_fire_at = "time" }
 meaning = "The data schedule was created."
 
 [outcome.ScheduleNameTaken]
@@ -327,7 +327,7 @@ verb = "schedules.create"
 fact = "maybe"
 params = ["Reason"]
 fields = { reason = "LostReplyCallingAgain (LostReply with ONLY_AS_REPEAT; the same call again)" }
-meaning = "The create may have committed. app.repeat does not take it. The same call again is safe: it answers ScheduleNameTaken when the first create committed (another create of the name answers the same), and Created when it did not."
+meaning = "The create may have committed. app.repeat does not take it. The same call again is safe: it answers ScheduleNameTaken when the first create committed (another create of the name answers the same), and ScheduleCreated when it did not."
 
 [outcome.Fired]
 verb = "schedules.fire"

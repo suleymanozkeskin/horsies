@@ -2,8 +2,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
     Client, CommandApplied, CommandOutcome, Fire, FireRefusalCode, PageRequest, Reason, Schedule,
-    ScheduleCreateOutcome, ScheduleCreated, ScheduleOwner, SchedulePattern, ScheduleStateCode,
-    Task,
+    ScheduleCreateOutcome, ScheduleOwner, SchedulePattern, ScheduleStateCode, Task,
 };
 
 use super::domain::{
@@ -52,7 +51,7 @@ fn company_schedule(cfg: &CompanyScheduleConfig, hour: u8, minute: u8) -> Schedu
 /// What a company schedule create answered. The schedule exists after both.
 #[derive(Debug, Clone)]
 pub enum CompanyScheduleCreation {
-    Created(ScheduleCreated),
+    Created { first_fire_at: DateTime<Utc> },
     AlreadyExisted,
 }
 
@@ -84,8 +83,8 @@ pub async fn create_company_schedule(
         other => other,
     };
     match outcome {
-        ScheduleCreateOutcome::Created { schedule } => {
-            Ok(CompanyScheduleCreation::Created(schedule))
+        ScheduleCreateOutcome::ScheduleCreated { first_fire_at, .. } => {
+            Ok(CompanyScheduleCreation::Created { first_fire_at })
         }
         ScheduleCreateOutcome::ScheduleNameTaken => Ok(CompanyScheduleCreation::AlreadyExisted),
         ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(to_ops_error(&reason)),

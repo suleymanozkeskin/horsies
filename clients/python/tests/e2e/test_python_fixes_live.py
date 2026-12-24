@@ -270,13 +270,13 @@ async def test_a_hand_fire_or_a_fire_history_window_with_no_time_zone_is_refused
                 catch_up=1,
                 reason='test',
             )
-            assert isinstance(created, horsies.Created), created
+            assert isinstance(created, horsies.ScheduleCreated), created
             await _wait_for_id_ranges_ahead(app)
             refused_fire = await app.schedules.fire('fix_hourly', fire_time=naive, reason='manual')
             refused_window_start = await app.schedules.fires('fix_hourly', page_size=10, from_at=naive)
             refused_window_end = await app.schedules.fires('fix_hourly', page_size=10, to_at=naive)
             before = await app.schedules.fires('fix_hourly', page_size=10)
-            fired = await app.schedules.fire('fix_hourly', fire_time=created.schedule.first_fire_at, reason='manual')
+            fired = await app.schedules.fire('fix_hourly', fire_time=created.first_fire_at, reason='manual')
             assert isinstance(fired, horsies.Fired), fired
             after = await app.schedules.fires('fix_hourly', page_size=10)
     for refused, expected in (

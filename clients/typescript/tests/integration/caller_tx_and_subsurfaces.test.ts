@@ -133,7 +133,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
           await tx.connection.query("INSERT INTO app_orders (id, status) VALUES ($1, $2)", [
             "ord-commit-1",
-            "CREATED",
+            "SCHEDULE_CREATED",
           ]);
 
           return {
@@ -625,10 +625,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
             catchUp: 1,
             reason: "initial_create",
           }),
-          "CREATED",
+          "SCHEDULE_CREATED",
         );
 
-        assert.ok(created.schedule.firstFireAt instanceof Date);
+        assert.ok(created.firstFireAt instanceof Date);
 
         const st1 = assertOk(await rt.app.schedules.state("dyn_hourly"));
         assert.equal(st1.state, "FIRING");

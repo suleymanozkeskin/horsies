@@ -126,7 +126,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
             'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
             timezone=UTC, catch_up=1, reason='scenario',
         )
-        assert isinstance(created, horsies.Created), created
+        assert isinstance(created, horsies.ScheduleCreated), created
         taken = await app.schedules.create(
             'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
             timezone=UTC, catch_up=1, reason='scenario',

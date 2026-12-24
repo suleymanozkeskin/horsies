@@ -225,7 +225,7 @@ pub async fn enable_schedule(app: &Client, host: &str) -> Result<String, String>
     let call = Ping::call(PingInput { host: host.to_owned() });
     let schedule = Schedule::new(format!("ping_{host}"), call, SchedulePattern::interval(Duration::from_secs(300)), Tz::UTC, 1);
     match app.schedules().create(schedule, "enabled by an operator").await {
-        horsies::ScheduleCreateOutcome::Created { schedule } => Ok(schedule.name),
+        horsies::ScheduleCreateOutcome::ScheduleCreated { name, .. } => Ok(name),
         horsies::ScheduleCreateOutcome::ScheduleNameTaken => Err("a schedule of this name exists".to_owned()),
         horsies::ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(format!("not created: {reason}")),
         horsies::ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),

@@ -215,7 +215,7 @@ A command, a schedule write and a schedule fire have no key. When the reply of s
 | pause, resume of a queue | `AlreadyInTargetState` | `Applied` |
 | set_max_open | `MaxOpenChanged` with the same `max_open` | `MaxOpenChanged` |
 | drain_worker | `AlreadyInTargetState`; `NotApplied(WorkerAlreadyDeclaredDead)` once the worker is declared dead | `Applied` |
-| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `Created` |
+| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `ScheduleCreated` |
 | schedule change | `Applied` (the call writes the same values again) | `Applied` |
 | schedule remove | `NotApplied(ScheduleWasRemoved)` | `Applied` |
 | pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |

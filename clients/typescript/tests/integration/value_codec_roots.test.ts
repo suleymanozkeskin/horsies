@@ -84,7 +84,7 @@ describe("the root of a value codec context", () => {
 
         const schedule = await app.schedules.create({ name: "roots_schedule", target: TASK, input: "input of the schedule", pattern: SchedulePattern.hourly({ minute: 0 }), timezone: "UTC", catchUp: 1, reason: "roots" });
 
-        assert.equal(schedule.kind, "CREATED", JSON.stringify(schedule));
+        assert.equal(schedule.kind, "SCHEDULE_CREATED", JSON.stringify(schedule));
 
         const scheduleRoot = rootFacts(contextOf(encoded, "STORED_SCHEDULE_INPUT"));
 

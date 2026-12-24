@@ -246,7 +246,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         .create(audit_schedule(mode, "audit", AUDIT_FIRST_EVERY), "scenario")
         .await;
     match created {
-        ScheduleCreateOutcome::Created { schedule } => assert_eq!(schedule.name, "audit"),
+        ScheduleCreateOutcome::ScheduleCreated { name, .. } => assert_eq!(name, "audit"),
         other => panic!("the audit create: {other:?}"),
     }
     let taken = app

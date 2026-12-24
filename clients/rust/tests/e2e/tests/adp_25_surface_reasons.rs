@@ -873,7 +873,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         )
         .await;
     assert!(
-        matches!(created, ScheduleCreateOutcome::Created { .. }),
+        matches!(created, ScheduleCreateOutcome::ScheduleCreated { .. }),
         "{created:?}"
     );
     let state = app
