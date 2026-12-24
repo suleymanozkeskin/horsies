@@ -465,8 +465,8 @@ def can_read(operation: str, call: str, answer: Json) -> bool:
     if not all(_names_the_target(call, definition) for definition in definitions):
         return False
     is_written = kind == 'written' or object_of(members.get('outcome', {})).get('kind') == 'written'
-    may_be_written = kind in ('written', 'horsies', 'held') and 'rerun' in call or 'send' in call
-    return kind in _OUTBOX_ANSWERS or not may_be_written or is_written != ('_keyed' in call)
+    # On the horsies database a call with no key is written, and a call with a key is held. A signal is always held.
+    return kind in _OUTBOX_ANSWERS or 'signal' in call or is_written != ('_keyed' in call)
 
 
 # --- The kinds of an outcome

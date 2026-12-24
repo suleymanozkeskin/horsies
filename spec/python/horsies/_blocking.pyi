@@ -204,10 +204,10 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         """The driver connection, for the SQL of the application in this transaction."""
     @property
     def now(self) -> CallsNow:
-        """The calls that are written in this transaction: `send`, `send_batch` and `rerun`."""
+        """The calls that are written in this transaction: `send`, `start`, `send_batch`, `start_batch` and `rerun`."""
     @property
     def after_commit(self) -> CallsAfterCommit:
-        """The calls that horsies applies after this transaction commits: every keyed call, start and signal."""
+        """The calls that horsies applies after this transaction commits: every keyed call and every signal."""
     def __enter__(self) -> Self: ...
     def __exit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None

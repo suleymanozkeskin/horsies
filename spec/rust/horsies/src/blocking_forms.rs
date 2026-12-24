@@ -131,7 +131,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
-    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    /// The calls that are written in this transaction: `send`, `start`, `send_batch`, `start_batch` and `rerun`.
     pub fn now(&mut self) -> CallsNow<'_, C> {
         unimplemented!("API design crate")
     }

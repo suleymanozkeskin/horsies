@@ -10,7 +10,8 @@ use horsies_core::operations::caller::task_send::{
     SendTaskBatchInCaller, SendTaskInCaller,
 };
 use horsies_core::operations::caller::workflow_start::{
-    HeldCallAnswer, RerunWorkflowRunInCaller, StartWorkflowBatchInCaller, StartWorkflowInCaller,
+    CallerStartAnswer, CallerStartBatchAnswer, HeldCallAnswer, RerunWorkflowRunInCaller,
+    StartWorkflowBatchInCaller, StartWorkflowInCaller,
 };
 use horsies_core::operations::caller::{
     CallerBatchOutcome, CallerRerunOutcome, CallerSendOutcome, CallerWorkflowRerunOutcome,
@@ -287,6 +288,40 @@ pub(crate) async fn send_batch_held<
 // Starts and signals
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// The answer of the core to one start on the route `route`.
+async fn start_answer<C: CallerConnection, S: StartCall, N: FromAnyRefusal>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    call: &S,
+    key: Option<&Once>,
+) -> Result<CallerStartAnswer, N> {
+    let request = wire::start_workflow_request(route.specs(), call, key, CallName::Start);
+    let request = route.accepted::<_, _, N>(CallName::Start, request).await?;
+    route
+        .run::<StartWorkflowInCaller>(InCaller {
+            database,
+            call: request,
+        })
+        .await
+        .map_err(refusal_of)
+}
+
+/// An unkeyed start of the horsies database, written in the caller's transaction.
+pub(crate) async fn start_written<C: CallerConnection, S: StartCall, N: FromAnyRefusal>(
+    route: &mut Route<'_, C>,
+    call: &S,
+) -> Result<S::Run, N> {
+    match start_answer::<C, S, N>(route, CallerDatabaseWire::Horsies, call, None).await? {
+        CallerStartAnswer::Written { start, .. } => {
+            Ok(call.run_of(workflow_run_of(start.workflow_run_id)))
+        }
+        CallerStartAnswer::Held(held) => crate::link::defect(
+            "tx.now().start".to_owned(),
+            format!("an unkeyed horsies-database start returned a held answer: {held:?}"),
+        ),
+    }
+}
+
 /// A start held for the relay: the run that it pre-assigns and the text of the held call.
 pub(crate) async fn start_held<C: CallerConnection, S: StartCall, N: FromAnyRefusal>(
     route: &mut Route<'_, C>,
@@ -294,21 +329,61 @@ pub(crate) async fn start_held<C: CallerConnection, S: StartCall, N: FromAnyRefu
     call: &S,
     key: Option<&Once>,
 ) -> Result<(S::Run, String), N> {
-    let request = wire::start_workflow_request(route.specs(), call, key, CallName::Start);
-    let request = route.accepted::<_, _, N>(CallName::Start, request).await?;
-    match route
-        .run::<StartWorkflowInCaller>(InCaller {
+    match start_answer::<C, S, N>(route, database, call, key).await? {
+        CallerStartAnswer::Held(HeldCallAnswer::SameDatabase { call: record, .. })
+        | CallerStartAnswer::Held(HeldCallAnswer::AppOutbox { call: record }) => {
+            let run = call.run_of(workflow_run_of(one_run("tx.after_commit().start", &record)));
+            Ok((run, deferred_text(&record)))
+        }
+        CallerStartAnswer::Written { start, .. } => crate::link::defect(
+            "tx.after_commit().start".to_owned(),
+            format!("a held start returned a written answer: {start:?}"),
+        ),
+    }
+}
+
+/// The answer of the core to one start batch on the route `route`, with the first call, whose workflow all items have.
+async fn start_batch_answer<'s, C: CallerConnection, S: StartCall, N: FromAnyRefusal>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    calls: &[(&'s S, Option<&Once>)],
+) -> Result<(&'s S, CallerStartBatchAnswer), N> {
+    // The request refuses an empty batch before the first item is read.
+    let request = wire::start_workflow_batch_request(route.specs(), calls);
+    let request = route
+        .accepted::<_, _, N>(CallName::StartBatch, request)
+        .await?;
+    let first = match calls.first() {
+        Some((first, _)) => *first,
+        None => crate::link::defect(
+            "start_batch in a caller transaction".to_owned(),
+            "a batch request was built from no item".to_owned(),
+        ),
+    };
+    let answer = route
+        .run::<StartWorkflowBatchInCaller>(InCaller {
             database,
             call: request,
         })
         .await
-    {
-        Ok(HeldCallAnswer::SameDatabase { call: record, .. })
-        | Ok(HeldCallAnswer::AppOutbox { call: record }) => {
-            let run = call.run_of(workflow_run_of(one_run("tx.after_commit().start", &record)));
-            Ok((run, deferred_text(&record)))
-        }
-        Err(refusal) => Err(refusal_of(refusal)),
+        .map_err(refusal_of::<N>)?;
+    Ok((first, answer))
+}
+
+/// An unkeyed start batch of the horsies database, written in the caller's transaction: the runs in item order.
+pub(crate) async fn start_batch_written<C: CallerConnection, S: StartCall, N: FromAnyRefusal>(
+    route: &mut Route<'_, C>,
+    calls: &[(&S, Option<&Once>)],
+) -> Result<Vec<S::Run>, N> {
+    match start_batch_answer::<C, S, N>(route, CallerDatabaseWire::Horsies, calls).await? {
+        (first, CallerStartBatchAnswer::Written { starts, .. }) => Ok(starts
+            .iter()
+            .map(|start| first.run_of(workflow_run_of(start.workflow_run_id)))
+            .collect()),
+        (_, CallerStartBatchAnswer::Held(held)) => crate::link::defect(
+            "tx.now().start_batch".to_owned(),
+            format!("an unkeyed horsies-database batch returned a held answer: {held:?}"),
+        ),
     }
 }
 
@@ -318,34 +393,24 @@ pub(crate) async fn start_batch_held<C: CallerConnection, S: StartCall, N: FromA
     database: CallerDatabaseWire,
     calls: &[(&S, Option<&Once>)],
 ) -> Result<(Vec<S::Run>, String), N> {
-    // The request refuses an empty batch before the first item is read.
-    let request = wire::start_workflow_batch_request(route.specs(), calls);
-    let request = route
-        .accepted::<_, _, N>(CallName::StartBatch, request)
-        .await?;
-    let first = match calls.first() {
-        Some((first, _)) => *first,
-        None => crate::link::defect(
-            "tx.after_commit().start_batch".to_owned(),
-            "a batch request was built from no item".to_owned(),
-        ),
-    };
-    match route
-        .run::<StartWorkflowBatchInCaller>(InCaller {
-            database,
-            call: request,
-        })
-        .await
-    {
-        Ok(HeldCallAnswer::SameDatabase { call: record, .. })
-        | Ok(HeldCallAnswer::AppOutbox { call: record }) => {
+    match start_batch_answer::<C, S, N>(route, database, calls).await? {
+        (
+            first,
+            CallerStartBatchAnswer::Held(
+                HeldCallAnswer::SameDatabase { call: record, .. }
+                | HeldCallAnswer::AppOutbox { call: record },
+            ),
+        ) => {
             let runs = record_run_ids(&record)
                 .into_iter()
                 .map(|id| first.run_of(workflow_run_of(id)))
                 .collect();
             Ok((runs, deferred_text(&record)))
         }
-        Err(refusal) => Err(refusal_of(refusal)),
+        (_, CallerStartBatchAnswer::Written { starts, .. }) => crate::link::defect(
+            "tx.after_commit().start_batch".to_owned(),
+            format!("a held start batch returned a written answer: {starts:?}"),
+        ),
     }
 }
 

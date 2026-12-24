@@ -52,9 +52,9 @@ const PARENT = defineDurableFunction({
 const DEFINITIONS = Definitions({
   tasks: [
     implement(START_CHILD, async (tx) => {
-      const started = await tx.afterCommit.start(CHILD, null);
+      const started = await tx.now.start(CHILD, null);
 
-      assert.equal(started.kind, "START_HELD", JSON.stringify(started));
+      assert.equal(started.kind, "STARTED_ON_COMMIT", JSON.stringify(started));
 
       return ok(null);
     }),
@@ -77,7 +77,7 @@ const DEFINITIONS = Definitions({
   ],
 });
 
-describe("TypeScript finding: tx.afterCommit.start inside a database step", () => {
+describe("TypeScript finding: tx.now.start inside a database step", () => {
   test("smallest reproduction: the started run has origin SENT_BY_RUN of the parent run and step", async () => {
     await withTempDatabase("ts_bug_tx_start_origin", async (url) => {
       const created = await TestRuntime.create(DEFINITIONS, { url });

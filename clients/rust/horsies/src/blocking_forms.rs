@@ -397,7 +397,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection.connection
     }
-    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    /// The calls that are written in this transaction: `send`, `start`, `send_batch`, `start_batch` and `rerun`.
     pub fn now(&mut self) -> CallsNow<'_, C> {
         CallsNow {
             connection: ConnectionAdapter {
@@ -407,7 +407,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
             runtime: self.runtime.clone(),
         }
     }
-    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    /// The calls that horsies applies after this transaction commits: every keyed call and every signal.
     pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
         CallsAfterCommit {
             connection: ConnectionAdapter {
@@ -436,6 +436,23 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.now();
         runtime.run("CallsNow::send_batch", twin.send_batch(calls))
+    }
+    pub fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartedOnCommit<S::Run>, TransactionStartReason> {
+        let (runtime, mut transaction) = self.next_call();
+        let mut twin = transaction.now();
+        runtime.run("CallsNow::start", twin.start(call))
+    }
+    /// 1 to 1,000 unkeyed starts.
+    pub fn start_batch<S: StartCall>(
+        &mut self,
+        calls: Vec<S>,
+    ) -> Result<BatchStartedOnCommit<S::Run>, TransactionBatchStartReason> {
+        let (runtime, mut transaction) = self.next_call();
+        let mut twin = transaction.now();
+        runtime.run("CallsNow::start_batch", twin.start_batch(calls))
     }
     pub fn rerun<R: RunRef>(
         &mut self,
@@ -476,14 +493,6 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
             twin.send_batch_keyed(items),
         )
     }
-    pub fn start<S: StartCall>(
-        &mut self,
-        call: S,
-    ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        let (runtime, mut transaction) = self.next_call();
-        let mut twin = transaction.after_commit();
-        runtime.run("CallsAfterCommit::start", twin.start(call))
-    }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
@@ -492,14 +501,6 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run("CallsAfterCommit::start_keyed", twin.start_keyed(call, key))
-    }
-    pub fn start_batch<S: StartCall>(
-        &mut self,
-        calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
-        let (runtime, mut transaction) = self.next_call();
-        let mut twin = transaction.after_commit();
-        runtime.run("CallsAfterCommit::start_batch", twin.start_batch(calls))
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,

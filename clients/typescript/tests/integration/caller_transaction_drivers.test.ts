@@ -123,9 +123,9 @@ describe("every call of a caller transaction", () => {
             sentKeyed: await tx.afterCommit.sendKeyed(work, input("keyed"), { key: Once.forever("send") }),
             batch: await tx.now.sendBatch(work, [{ input: input("b1") }, { input: input("b2") }]),
             batchKeyed: await tx.afterCommit.sendBatchKeyed(work, [{ input: input("kb"), key: Once.forever("batch") }]),
-            started: await tx.afterCommit.start(flow, { tag: "ends at once" }),
+            started: await tx.now.start(flow, { tag: "ends at once" }),
             startedKeyed: await tx.afterCommit.startKeyed(flow, { tag: "ends at once" }, { key: Once.forever("start") }),
-            startBatch: await tx.afterCommit.startBatch(flow, [{ input: { tag: "ends at once" } }]),
+            startBatch: await tx.now.startBatch(flow, [{ input: { tag: "ends at once" } }]),
             startBatchKeyed: await tx.afterCommit.startBatchKeyed(flow, [
               { input: { tag: "ends at once" }, key: Once.forever("start batch") },
             ]),
@@ -148,14 +148,24 @@ describe("every call of a caller transaction", () => {
 
           assert.deepEqual(assertKind(await rt.app.wait(sent.run, soon), "COMPLETED").value, { label: "sent", size: DATA.byteLength });
           assert.equal(batch.runs.length, 2);
+
+          const startedRuns = [
+            assertKind(calls.started, "STARTED_ON_COMMIT").run,
+            ...assertKind(calls.startBatch, "BATCH_STARTED_ON_COMMIT").runs,
+          ];
+
+          assert.equal(startedRuns.length, 2);
+
+          for (const run of startedRuns) {
+            assertKind(await rt.app.wait(run, soon), "COMPLETED");
+          }
+
           assert.equal((await rt.app.wait(assertKind(calls.rerun, "RERUN_ON_COMMIT").run, soon)).kind, "TX_DRIVERS_REFUSED");
 
           const answers = {
             sentKeyed: await rt.app.callAnswer(assertKind(calls.sentKeyed, "SEND_HELD").call),
             batchKeyed: await rt.app.callAnswer(assertKind(calls.batchKeyed, "SEND_BATCH_HELD").call),
-            started: await rt.app.callAnswer(assertKind(calls.started, "START_HELD").call),
             startedKeyed: await rt.app.callAnswer(assertKind(calls.startedKeyed, "START_HELD").call),
-            startBatch: await rt.app.callAnswer(assertKind(calls.startBatch, "START_BATCH_HELD").call),
             startBatchKeyed: await rt.app.callAnswer(assertKind(calls.startBatchKeyed, "START_BATCH_HELD").call),
             signaled: await rt.app.callAnswer(assertKind(calls.signaled, "SIGNAL_HELD").call),
             signaledOrStarted: await rt.app.callAnswer(assertKind(calls.signaledOrStarted, "SIGNAL_OR_START_HELD").call),
@@ -167,9 +177,7 @@ describe("every call of a caller transaction", () => {
             {
               sentKeyed: "SENT",
               batchKeyed: "BATCH_SENT",
-              started: "STARTED",
               startedKeyed: "STARTED",
-              startBatch: "BATCH_STARTED",
               startBatchKeyed: "BATCH_STARTED",
               signaled: "SIGNALED",
               signaledOrStarted: "STARTED_WITH_SIGNAL",

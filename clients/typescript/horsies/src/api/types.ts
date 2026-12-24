@@ -2197,6 +2197,14 @@ export interface SentOnCommit<R = AnyTaskRunRef> extends Outcome<"SENT_ON_COMMIT
 export interface BatchSentOnCommit<R = AnyTaskRunRef> extends Outcome<"BATCH_SENT_ON_COMMIT"> {
   readonly runs: readonly R[];
 }
+/** (caller transaction) The start is written in the transaction; the run exists if and only if it commits. */
+export interface StartedOnCommit<R = AnyWorkflowRunRef> extends Outcome<"STARTED_ON_COMMIT"> {
+  readonly run: R;
+}
+/** (caller transaction) The batch is written in the transaction; the runs exist if and only if it commits. */
+export interface BatchStartedOnCommit<R = AnyWorkflowRunRef> extends Outcome<"BATCH_STARTED_ON_COMMIT"> {
+  readonly runs: readonly R[];
+}
 /** (caller transaction) The rerun is written in the transaction; the run exists if and only if it commits. */
 export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT"> {
   readonly run: R;
@@ -2915,13 +2923,13 @@ export type RecordedKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | KeyConflict<R>
   | NotStarted<RecordedStartKeyedReason>;
 export type TransactionStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, DeferredStart<R>>
+  | StartedOnCommit<R>
   | NotStarted<TransactionStartReason>;
 export type TransactionKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | StartHeld<R, DeferredStartKeyed<R>>
   | NotStarted<TransactionStartKeyedReason>;
 export type TransactionStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatch<R>>
+  | BatchStartedOnCommit<R>
   | NotStarted<TransactionStartBatchReason>;
 export type TransactionKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
   | StartBatchHeld<R, DeferredStartBatchKeyed<R>>
@@ -5241,8 +5249,9 @@ export interface CallerConnection {
 }
 
 /** `tx.now`: the calls that horsies writes in the caller transaction (`…_ON_COMMIT`). The run exists if and only if the
- * transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
- * write there; every other call is in `tx.afterCommit`. */
+ * transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a start, a
+ * batch of each, and a rerun. Every other call is in `tx.afterCommit`. Nothing of the run executes at the call: a worker
+ * takes it after the commit. */
 export interface CallsNow {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -5254,6 +5263,25 @@ export interface CallsNow {
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
   ): Promise<TransactionSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  start<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    input: NoInfer<I>,
+    options?: StartOptions,
+  ): Promise<TransactionStartOutcome<DurableRunRef<I, O, E>>>;
+  start<I, O>(
+    workflow: GraphDefinition<I, O>,
+    input: NoInfer<I>,
+    options?: StartOptions,
+  ): Promise<TransactionStartOutcome<GraphRunRef<I, O>>>;
+  /** 1 to 1,000 items. */
+  startBatch<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    items: readonly StartItem<NoInfer<I>>[],
+  ): Promise<TransactionStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  startBatch<I, O>(
+    workflow: GraphDefinition<I, O>,
+    items: readonly StartItem<NoInfer<I>>[],
+  ): Promise<TransactionStartBatchOutcome<GraphRunRef<I, O>>>;
   rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TransactionRerunTaskOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
@@ -5276,16 +5304,6 @@ export interface CallsAfterCommit {
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
   ): Promise<TransactionKeyedSendBatchOutcome<TaskRunRef<I, O, E>>>;
-  start<I, O, E>(
-    workflow: DurableFunctionDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: StartOptions,
-  ): Promise<TransactionStartOutcome<DurableRunRef<I, O, E>>>;
-  start<I, O>(
-    workflow: GraphDefinition<I, O>,
-    input: NoInfer<I>,
-    options?: StartOptions,
-  ): Promise<TransactionStartOutcome<GraphRunRef<I, O>>>;
   startKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -5296,14 +5314,6 @@ export interface CallsAfterCommit {
     input: NoInfer<I>,
     options: KeyedStartOptions,
   ): Promise<TransactionKeyedStartOutcome<GraphRunRef<I, O>>>;
-  startBatch<I, O, E>(
-    workflow: DurableFunctionDefinition<I, O, E>,
-    items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TransactionStartBatchOutcome<DurableRunRef<I, O, E>>>;
-  startBatch<I, O>(
-    workflow: GraphDefinition<I, O>,
-    items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TransactionStartBatchOutcome<GraphRunRef<I, O>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
@@ -5952,6 +5962,7 @@ export type TestRuntimeApi = {
 /** Every outcome kind of horsies. */
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
+  | "BATCH_STARTED_ON_COMMIT" | "STARTED_ON_COMMIT"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
   | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
   | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"

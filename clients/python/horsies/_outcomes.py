@@ -362,6 +362,24 @@ class BatchSentOnCommit[R = AnyTaskRunRef]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
+class StartedOnCommit[R = AnyWorkflowRunRef]:
+    """The start is written in the caller transaction; the run exists if and only if that transaction commits."""
+    __match_args__ = ('run',)
+    run: R
+    def __init__(self, run: R) -> None:
+        object.__setattr__(self, 'run', run)
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
+class BatchStartedOnCommit[R = AnyWorkflowRunRef]:
+    """The batch is written in the caller transaction; the runs exist if and only if it commits."""
+    __match_args__ = ('runs',)
+    runs: tuple[R, ...]
+    def __init__(self, runs: tuple[R, ...]) -> None:
+        object.__setattr__(self, 'runs', runs)
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class RerunOnCommit[R = AnyRunRef]:
     """The rerun is written in the caller transaction; the new run exists if and only if it commits."""
     __match_args__ = ('run',)
@@ -1277,11 +1295,11 @@ type TxSendBatchOutcome[R] = BatchSentOnCommit[R] | NotSent[BatchItemRefused] | 
 
 type TxSendBatchKeyedOutcome[R] = SendBatchHeld[R, DeferredSendBatchKeyed[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxSendBatchKeyedCallerCause]] | NotSent[InvalidCall[TxSendBatchKeyedInvalid]] | NotSent[DeployError[TxSendBatchKeyedDeploy]]
 
-type TxStartOutcome[R] = StartHeld[R, DeferredStart[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]] | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
+type TxStartOutcome[R] = StartedOnCommit[R] | NotStarted[CallerTransactionFailed[TxStartCallerCause]] | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
 
 type TxStartKeyedOutcome[R] = StartHeld[R, DeferredStartKeyed[R]] | NotStarted[CallerTransactionFailed[TxStartKeyedCallerCause]] | NotStarted[InvalidCall[TxStartKeyedInvalid]] | NotStarted[DeployError[TxStartKeyedDeploy]]
 
-type TxStartBatchOutcome[R] = StartBatchHeld[R, DeferredStartBatch[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]] | NotStarted[DeployError[TxStartBatchDeploy]]
+type TxStartBatchOutcome[R] = BatchStartedOnCommit[R] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]] | NotStarted[DeployError[TxStartBatchDeploy]]
 
 type TxStartBatchKeyedOutcome[R] = StartBatchHeld[R, DeferredStartBatchKeyed[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]] | NotStarted[DeployError[TxStartBatchDeploy]]
 
@@ -1523,7 +1541,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | StartedOnCommit | BatchStartedOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 
 'Every outcome of a call (no base class joins them).'
 

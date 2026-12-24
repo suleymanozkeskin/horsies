@@ -5,11 +5,11 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    CallAnswer, Client, CommandOutcome, DeferredSendKeyed, DurableRunRef, GraphRunRef,
-    KeyedSendOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind, RunEnded, RunRef,
-    RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome, StartHeld,
-    StartOutcome, StepKind, TaskRunOpenCode, TaskRunRef, TaskRunStatus, WaitError,
-    WorkflowRunEvent,
+    CallAnswer, Client, CommandOutcome, DeferredSendKeyed, DeferredStartKeyed, DurableRunRef,
+    GraphRunRef, KeyedSendOutcome, KeyedStartOutcome, NoError, Once, Origin, Reason, ReasonCode,
+    RunEndKind, RunEnded, RunRef, RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld,
+    SignalOutcome, StartHeld, StartOutcome, StartedOnCommit, StepKind, TaskRunOpenCode, TaskRunRef,
+    TaskRunStatus, WaitError, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunStatus,
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{
@@ -36,17 +36,25 @@ type KeyedSendHeld = SendHeld<
     DeferredSendKeyed<TaskRunRef<OrderRef, Done, NoError>>,
 >;
 
+type KeyedInvoiceHeld =
+    StartHeld<GraphRunRef<OrderRef, Done>, DeferredStartKeyed<GraphRunRef<OrderRef, Done>>>;
+
+type KeyedFulfilHeld = StartHeld<
+    DurableRunRef<OrderRef, Done, NoError>,
+    DeferredStartKeyed<DurableRunRef<OrderRef, Done, NoError>>,
+>;
+
 struct Placed {
     order_id: String,
     sent: SentOnCommit<TaskRunRef<OrderRef, Done, NoError>>,
-    started: StartHeld<DurableRunRef<OrderRef, Done, NoError>>,
+    started: KeyedFulfilHeld,
     signalled: SignalHeld<Infallible>,
-    invoiced: StartHeld<GraphRunRef<OrderRef, Done>>,
+    invoiced: StartedOnCommit<GraphRunRef<OrderRef, Done>>,
     keyed: KeyedSendHeld,
 }
 
-/// One application transaction: the order row, a send, a held start, a held signal to that start, a held start of a
-/// graph, a keyed send; then the commit or the rollback of the application.
+/// One application transaction: the order row, a send, a held keyed start, a held signal to that start, a start of a
+/// graph that the transaction writes, a keyed send; then the commit or the rollback of the application.
 async fn place_order(app: &Client, url: &str, order_id: &str, commit: bool) -> Placed {
     let (mut pg_client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
         .await
@@ -77,9 +85,12 @@ async fn place_order(app: &Client, url: &str, order_id: &str, commit: bool) -> P
             .expect("the send confirm_email");
         let started = tx
             .after_commit()
-            .start(program::fulfil_call(reference.clone()))
+            .start_keyed(
+                program::fulfil_call(reference.clone()),
+                Once::keep(format!("fulfil-{order_id}"), Duration::from_secs(60 * 60)),
+            )
             .await
-            .expect("the held start fulfil");
+            .expect("the held keyed start fulfil");
         let signalled = tx
             .after_commit()
             .signal(
@@ -94,10 +105,10 @@ async fn place_order(app: &Client, url: &str, order_id: &str, commit: bool) -> P
             .await
             .expect("the held signal Paid");
         let invoiced = tx
-            .after_commit()
+            .now()
             .start(program::invoice_call(reference.clone()))
             .await
-            .expect("the held start invoice");
+            .expect("the start invoice");
         let keyed = tx
             .after_commit()
             .send_keyed(
@@ -149,7 +160,7 @@ async fn scenario(mode: Mode) {
     let app = producer(program::definitions(mode), &url).expect("the producer");
     wait_for_workers(&app, 1).await;
 
-    // An id range is open once a worker booted; a held start must not meet ID_RANGE_NOT_OPEN.
+    // An id range is open once a worker booted; a call in a transaction must not meet ID_RANGE_NOT_OPEN.
     let probe_started = when_range_open(async || {
         app.start(program::invoice_call(OrderRef {
             order_id: "probe".to_owned(),
@@ -164,17 +175,17 @@ async fn scenario(mode: Mode) {
     let committed = place_order(&app, &url, "o1", true).await;
     let rolled_back = place_order(&app, &url, "o2", false).await;
 
-    // The commit: the send is visible at commit; every held call is applied after it, in order.
+    // The commit: the send and the start with no key are visible at commit; every held call is applied after it, in order.
     let what = "o1: the held start applied";
     let started = match answer_of(
         &app,
         &committed.started.call,
-        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+        |answer| matches!(answer, CallAnswer::Resolved(KeyedStartOutcome::Started(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(StartOutcome::Started(started)) => started,
+        CallAnswer::Resolved(KeyedStartOutcome::Started(started)) => started,
         other => panic!("{what}: {other:?}"),
     };
     // guarantee: R07p
@@ -182,6 +193,7 @@ async fn scenario(mode: Mode) {
     // guarantee: O15p
     assert!(!started.already_started, "{what}: {started:?}");
 
+    // guarantee: O16p
     let what = "o1: the held signal applied";
     match answer_of(
         &app,
@@ -195,22 +207,7 @@ async fn scenario(mode: Mode) {
         other => panic!("{what}: {other:?}"),
     }
 
-    let what = "o1: the held graph start applied";
-    let invoiced = match answer_of(
-        &app,
-        &committed.invoiced.call,
-        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
-        what,
-    )
-    .await
-    {
-        CallAnswer::Resolved(StartOutcome::Started(invoiced)) => invoiced,
-        other => panic!("{what}: {other:?}"),
-    };
-    // guarantee: O16p
-    assert_eq!(invoiced.run, committed.invoiced.run, "{what}: {invoiced:?}");
-    // guarantee: O22p
-    assert!(!invoiced.already_started, "{what}: {invoiced:?}");
+    let invoiced = &committed.invoiced;
 
     let what = "o1: the keyed send applied";
     let keyed = match answer_of(
@@ -398,7 +395,6 @@ async fn scenario(mode: Mode) {
     // No run, no effect, no row of the rollback exists.
     assert_call_not_committed(&app, &rolled_back.started.call, "o2 started").await;
     assert_call_not_committed(&app, &rolled_back.signalled.call, "o2 signalled").await;
-    assert_call_not_committed(&app, &rolled_back.invoiced.call, "o2 invoiced").await;
     assert_call_not_committed(&app, &rolled_back.keyed.call, "o2 keyed").await;
     assert_no_run(&app, &rolled_back.sent.run, "o2 sent").await;
     assert_no_run(&app, &rolled_back.started.run, "o2 started").await;
@@ -498,10 +494,12 @@ async fn assert_not_committed_yet<R: RunRef>(app: &Client, run: &R, subject: &st
 }
 
 /// No worker process exists when the application commits, so only the application's own transaction can have made the
-/// sent run: it is readable right after the commit, while the held start of the same transaction is not applied. Before
-/// the commit neither exists. The next worker applies the start and runs both.
+/// sent run and the run of the start with no key: both are readable right after the commit, and nothing of the workflow
+/// ran. The keyed start of the same transaction is held and not applied. Before the commit no run exists. The next
+/// worker applies the held start and runs all three.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs() {
+async fn txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs()
+ {
     let mode = Mode::SharedAsync;
     let selection = Selection::standard(Program::Intake, mode);
     let mut scenario = Scenario::start(WORKER, "txn01_no_worker")
@@ -537,22 +535,31 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
         .transaction()
         .await
         .expect("begin the order transaction");
-    let (sent, held) = {
+    let (sent, written, held): (_, _, KeyedInvoiceHeld) = {
         let mut tx = app.transaction(&mut pg_tx);
         let sent = tx
             .now()
             .send(program::confirm_email_call(order("o1")))
             .await
             .expect("the send confirm_email");
-        let held = tx
-            .after_commit()
+        let written = tx
+            .now()
             .start(program::invoice_call(order("o1")))
             .await
-            .expect("the held start invoice");
-        (sent, held)
+            .expect("the start invoice");
+        let held = tx
+            .after_commit()
+            .start_keyed(
+                program::invoice_call(order("o2")),
+                Once::keep("invoice-o2", Duration::from_secs(60 * 60)),
+            )
+            .await
+            .expect("the held keyed start invoice");
+        (sent, written, held)
     };
     assert_not_committed_yet(&app, &sent.run, "o1 sent").await;
-    assert_not_committed_yet(&app, &held.run, "o1 started").await;
+    assert_not_committed_yet(&app, &written.run, "o1 started").await;
+    assert_not_committed_yet(&app, &held.run, "o2 started").await;
     pg_tx.commit().await.expect("commit the order transaction");
 
     let visible = app.state(&sent.run).await;
@@ -568,28 +575,36 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
         "{read:?}"
     );
     assert_eq!(read.origin, Origin::SentByCaller, "{read:?}");
+    let written_state = app
+        .state(&written.run)
+        .await
+        .expect("the run of the start is readable at the commit");
+    assert!(
+        matches!(&written_state.state, WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Active),
+        "{written_state:?}"
+    );
     // guarantee: O22p
     assert!(
         matches!(&pending, Ok(CallAnswer::CallNotYetApplied)),
         "the held start before any worker ran: {pending:?}"
     );
-    assert_no_run(&app, &held.run, "o1: the held start before any worker ran").await;
+    assert_no_run(&app, &held.run, "o2: the held start before any worker ran").await;
 
     let second = scenario
         .workers
         .start(selection, "w2", &[])
         .expect("the second worker starts");
     let _second_id = live_worker_id(&app, scenario.workers.pid(second)).await;
-    let what = "o1: the held start applied";
+    let what = "o2: the held start applied";
     let started = match answer_of(
         &app,
         &held.call,
-        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+        |answer| matches!(answer, CallAnswer::Resolved(KeyedStartOutcome::Started(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(StartOutcome::Started(started)) => started,
+        CallAnswer::Resolved(KeyedStartOutcome::Started(started)) => started,
         other => panic!("{what}: {other:?}"),
     };
     assert_eq!(started.run, held.run, "{what}: {started:?}");
@@ -600,8 +615,12 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
     assert_eq!(sent_end, done("confirm", "o1"));
     let start_end = wait_for_end(&app, &started.run, STEP_BOUND)
         .await
+        .unwrap_or_else(|failure| panic!("o2 invoice: {failure}"));
+    assert_eq!(start_end, done("invoice", "o2"));
+    let written_end = wait_for_end(&app, &written.run, STEP_BOUND)
+        .await
         .unwrap_or_else(|failure| panic!("o1 invoice: {failure}"));
-    assert_eq!(start_end, done("invoice", "o1"));
+    assert_eq!(written_end, done("invoice", "o1"));
     check_fresh_app_reads(
         program::definitions(mode),
         &url,
@@ -611,19 +630,26 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
     check_fresh_app_reads(
         program::definitions(mode),
         &url,
-        &[(started.run.clone(), completed_text(&start_end))],
+        &[
+            (written.run.clone(), completed_text(&written_end)),
+            (started.run.clone(), completed_text(&start_end)),
+        ],
     )
     .await;
     invariants::check_effects_once(
         &url,
-        &effect_set(&[("confirm", &["o1"]), ("invoice", &["probe", "o1"])]),
+        &effect_set(&[("confirm", &["o1"]), ("invoice", &["probe", "o1", "o2"])]),
     )
     .await;
-    let expected_starts: BTreeMap<BodyKey, usize> =
-        [("confirm", "o1"), ("invoice", "probe"), ("invoice", "o1")]
-            .into_iter()
-            .map(|(body, key)| (body_key(body, key), 1))
-            .collect();
+    let expected_starts: BTreeMap<BodyKey, usize> = [
+        ("confirm", "o1"),
+        ("invoice", "probe"),
+        ("invoice", "o1"),
+        ("invoice", "o2"),
+    ]
+    .into_iter()
+    .map(|(body, key)| (body_key(body, key), 1))
+    .collect();
     invariants::check_body_starts(&url, &expected_starts).await;
     invariants::check_no_stuck_run(&app).await;
     app.close().await;
@@ -668,8 +694,8 @@ fn paid(order_id: &str) -> horsies::SignalCall<program::Paid, Infallible> {
 }
 
 /// The application's transaction signals two waiting runs, sends under a key and starts a graph, and stays open. The
-/// calls are held: the transaction has no lock that stops another writer, and a signal, a cancel and a send with the
-/// same key from another connection answer while it is open. After the commit each held call answers what the concurrent
+/// transaction writes the send and the start, and holds the other calls: it has no lock that stops another writer, and a
+/// signal, a cancel and a send with the same key from another connection answer while it is open. After the commit each held call answers what the concurrent
 /// commands left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and_the_key_that_it_names()
@@ -727,10 +753,10 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
             .await
             .expect("the held keyed send send_receipt");
         let graph = tx
-            .after_commit()
+            .now()
             .start(program::invoice_call(order("o1")))
             .await
-            .expect("the held start invoice");
+            .expect("the start invoice");
         (sent, [first, second], keyed, graph)
     };
 
@@ -833,25 +859,13 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
         }
         other => panic!("{what}: {other:?}"),
     }
-    let what = "the held graph start applied";
-    let invoiced = match answer_of(
-        &app,
-        &graph.call,
-        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
-        what,
-    )
-    .await
-    {
-        CallAnswer::Resolved(StartOutcome::Started(started)) => started.run,
-        other => panic!("{what}: {other:?}"),
-    };
     for (run, effect) in [(&sent.run, "confirm"), (&other, "receipt")] {
         let end = wait_for_task_end(&app, run, STEP_BOUND)
             .await
             .unwrap_or_else(|failure| panic!("o1 {effect}: {failure}"));
         assert_eq!(end, done(effect, "o1"));
     }
-    let invoice_end = wait_for_end(&app, &invoiced, STEP_BOUND)
+    let invoice_end = wait_for_end(&app, &graph.run, STEP_BOUND)
         .await
         .unwrap_or_else(|failure| panic!("o1 invoice: {failure}"));
     assert_eq!(invoice_end, done("invoice", "o1"));

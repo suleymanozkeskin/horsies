@@ -42,6 +42,9 @@ import { adminDatabaseUrl, createTestDatabase, testDatabasePrefix } from "../sup
 const TEST_TIMEOUT_MS = 120_000;
 
 
+/** A run of `TX_FLOW`. */
+type StartedFlowRun = DurableRunRef<EffectInput, { readonly out: string }, never>;
+
 const ANSWER_WAIT_MS = 30_000;
 const RUN_WAIT = Duration.seconds(20);
 const POLL_PAUSE_MS = 200;
@@ -797,36 +800,51 @@ describe("caller transactions on a live worker", () => {
             for (const commit of [true, false]) {
               const label = `start-${form}-${graph ? "graph" : "durable"}-${keyed ? "keyed" : "unkeyed"}-${commit ? "commit" : "rollback"}`;
 
-              const held = asOutcome(
+              const outcome = asOutcome(
                 await inTransaction(app, form, commit, (tx): Promise<unknown> => {
                   if (graph) {
                     return keyed
                       ? tx.afterCommit.startKeyed(TX_GRAPH, effect(label), { key: onceOf(label) })
-                      : tx.afterCommit.start(TX_GRAPH, effect(label));
+                      : unkeyedCalls(tx, form).start(TX_GRAPH, effect(label));
                   }
 
                   return keyed
                     ? tx.afterCommit.startKeyed(TX_FLOW, effect(label), { key: onceOf(label) })
-                    : tx.afterCommit.start(TX_FLOW, effect(label));
+                    : unkeyedCalls(tx, form).start(TX_FLOW, effect(label));
                 }),
               );
 
-              assert.equal(held.kind, "START_HELD");
-              assert.equal(held["call"].kind, keyed ? "START_KEYED" : "START");
+              const written = form === "horsies" && !keyed;
 
-              if (commit) {
-                const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `callAnswer of ${label}`));
+              assert.equal(outcome.kind, written ? "STARTED_ON_COMMIT" : "START_HELD");
+
+              let run = outcome["run"];
+
+              if (written) {
+                // The commit alone decides whether the run exists: no relay applies the start.
+                assert.equal(await workflowRunRows(workflowRunIdToUuid(run.id)), commit ? 1 : 0);
+              } else {
+                assert.equal(outcome["call"].kind, keyed ? "START_KEYED" : "START");
+              }
+
+              if (commit && !written) {
+                const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${label}`));
 
                 assert.equal(answer.kind, "STARTED");
                 assert.equal(answer["alreadyStarted"], false);
-                assert.equal(answer["run"].id.toText(), held["run"].id.toText());
-                assert.equal(answer["run"].form, graph ? "GRAPH" : "DURABLE_FUNCTION");
-                assert.equal(answer["run"].workflowName, graph ? TX_GRAPH.name : TX_FLOW.name);
-                await app.wait(answer["run"], { maxWait: RUN_WAIT });
-                assert.equal(await workflowRunRows(workflowRunIdToUuid(answer["run"].id)), 1);
+                assert.equal(answer["run"].id.toText(), run.id.toText());
+                run = answer["run"];
+              }
+
+              assert.equal(run.form, graph ? "GRAPH" : "DURABLE_FUNCTION");
+              assert.equal(run.workflowName, graph ? TX_GRAPH.name : TX_FLOW.name);
+
+              if (commit) {
+                assert.equal(asOutcome(await app.wait(run, { maxWait: RUN_WAIT })).kind, "COMPLETED");
+                assert.equal(await workflowRunRows(workflowRunIdToUuid(run.id)), 1);
                 assert.equal(markers(label).length, 1);
               } else {
-                assert.equal(await workflowRunRows(workflowRunIdToUuid(held["run"].id)), 0);
+                assert.equal(await workflowRunRows(workflowRunIdToUuid(run.id)), 0);
                 assert.equal(markers(label).length, 0);
 
                 if (form === "outbox") {
@@ -852,7 +870,7 @@ describe("caller transactions on a live worker", () => {
             const base = `startbatch-${form}-${keyed ? "keyed" : "unkeyed"}-${commit ? "commit" : "rollback"}`;
             const labels = [0, 1].map((index) => `${base}-${String(index)}`);
 
-            const held = asOutcome(
+            const outcome = asOutcome(
               await inTransaction(
                 app,
                 form,
@@ -863,29 +881,45 @@ describe("caller transactions on a live worker", () => {
                         TX_FLOW,
                         labels.map((label) => ({ input: effect(label), key: onceOf(label) })),
                       )
-                    : tx.afterCommit.startBatch(
+                    : unkeyedCalls(tx, form).startBatch(
                         TX_FLOW,
                         labels.map((label) => ({ input: effect(label) })),
                       ),
               ),
             );
 
-            assert.equal(held.kind, "START_BATCH_HELD");
-            assert.equal(held["call"].kind, keyed ? "START_BATCH_KEYED" : "START_BATCH");
+            const written = form === "horsies" && !keyed;
+            const runs: StartedFlowRun[] = outcome["runs"];
+            const rows = async () => await Promise.all(runs.map((run) => workflowRunRows(workflowRunIdToUuid(run.id))));
 
-            if (commit) {
-              const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `callAnswer of ${base}`));
+            assert.equal(outcome.kind, written ? "BATCH_STARTED_ON_COMMIT" : "START_BATCH_HELD");
+
+            if (written) {
+              // The commit alone decides whether the runs exist: no relay applies the batch.
+              assert.deepEqual(await rows(), commit ? [1, 1] : [0, 0]);
+            } else {
+              assert.equal(outcome["call"].kind, keyed ? "START_BATCH_KEYED" : "START_BATCH");
+            }
+
+            if (commit && !written) {
+              const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${base}`));
 
               assert.equal(answer.kind, "BATCH_STARTED");
+              assert.deepEqual(
+                answer["answers"].map((started: { readonly run: StartedFlowRun }) => started.run.id.toText()),
+                runs.map((run) => run.id.toText()),
+              );
+            }
 
-              for (const [index, started] of answer["answers"].entries()) {
-                await app.wait(started.run, { maxWait: RUN_WAIT });
-                assert.equal(markers(labels[index] ?? "").length, 1);
-              }
-            } else {
-              for (const [index, run] of held["runs"].entries()) {
+            for (const [index, run] of runs.entries()) {
+              const label = labels[index] ?? "";
+
+              if (commit) {
+                assert.equal(asOutcome(await app.wait(run, { maxWait: RUN_WAIT })).kind, "COMPLETED");
+                assert.equal(markers(label).length, 1);
+              } else {
                 assert.equal(await workflowRunRows(workflowRunIdToUuid(run.id)), 0);
-                assert.equal(markers(labels[index] ?? "").length, 0);
+                assert.equal(markers(label).length, 0);
               }
             }
           }
@@ -1124,7 +1158,7 @@ describe("caller transactions on a live worker", () => {
           await inTransaction(app, form, true, (tx) => tx.afterCommit.startKeyed(TX_FLOW, effect(flowLabel), { key: onceOf(flowLabel) })),
         );
 
-        const graph = asOutcome(await inTransaction(app, form, true, (tx) => tx.afterCommit.start(TX_GRAPH, effect(graphLabel))));
+        const graph = asOutcome(await inTransaction(app, form, true, (tx) => tx.afterCommit.startKeyed(TX_GRAPH, effect(graphLabel), { key: onceOf(graphLabel) })));
 
         const parsedSend = parseHeldCall(sent["call"].toText());
         const parsedFlow = parseHeldCall(flow["call"].toText());
@@ -1138,8 +1172,8 @@ describe("caller transactions on a live worker", () => {
           assert.fail(`the stored flow call is ${parsedFlow.kind}, not START_KEYED`);
         }
 
-        if (parsedGraph.kind !== "START") {
-          assert.fail(`the stored graph call is ${parsedGraph.kind}, not START`);
+        if (parsedGraph.kind !== "START_KEYED") {
+          assert.fail(`the stored graph call is ${parsedGraph.kind}, not START_KEYED`);
         }
 
         const sendAnswer = asOutcome(await answerOf(() => other.callAnswer(parsedSend), "send text"));
@@ -1282,7 +1316,7 @@ describe("a held call committed while no worker runs", () => {
         const label = "start-held-while-no-worker-runs";
 
         const held = asOutcome(
-          await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.start(TX_FLOW, { label, markerDir }), live),
+          await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.startKeyed(TX_FLOW, { label, markerDir }, { key: onceOf(label) }), live),
         );
 
         assert.equal(held.kind, "START_HELD");

@@ -20,7 +20,7 @@ const STEP_BOUND = harness.STEP_BOUND;
 interface RawPlaced {
   readonly orderId: string;
   readonly sent: H.TransactionSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
-  readonly started: H.TransactionStartOutcome<H.DurableRunRef<OrderRef, Done, never>>;
+  readonly started: H.TransactionKeyedStartOutcome<H.DurableRunRef<OrderRef, Done, never>>;
   readonly signalled: H.TransactionSignalOutcome<H.SignalSent>;
   readonly invoiced: H.TransactionStartOutcome<H.GraphRunRef<OrderRef, Done>>;
   readonly keyed: H.TransactionKeyedSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
@@ -32,7 +32,7 @@ interface Placed {
   readonly sent: Extract<RawPlaced["sent"], { readonly kind: "SENT_ON_COMMIT" }>;
   readonly started: Extract<RawPlaced["started"], { readonly kind: "START_HELD" }>;
   readonly signalled: Extract<RawPlaced["signalled"], { readonly kind: "SIGNAL_HELD" }>;
-  readonly invoiced: Extract<RawPlaced["invoiced"], { readonly kind: "START_HELD" }>;
+  readonly invoiced: Extract<RawPlaced["invoiced"], { readonly kind: "STARTED_ON_COMMIT" }>;
   readonly keyed: Extract<RawPlaced["keyed"], { readonly kind: "SEND_HELD" }>;
 }
 
@@ -81,9 +81,14 @@ async function txCalls<Conn extends H.CallerConnection>(
 ): Promise<RawPlaced> {
   const ref: OrderRef = { orderId };
   const sent = await tx.now.send(prog.confirmEmail, ref);
-  const started = requireKind(await tx.afterCommit.start(prog.fulfil, ref), "START_HELD", `${orderId} started`);
+
+  const heldStart = await tx.afterCommit.startKeyed(prog.fulfil, ref, {
+    key: H.Once(`fulfil-${orderId}`, { keep: H.Duration.hours(1) }),
+  });
+
+  const started = requireKind(heldStart, "START_HELD", `${orderId} started`);
   const signalled = await tx.afterCommit.signal(started.run, Paid, { amountCents: 1_000 }, { matchKey: orderId });
-  const invoiced = await tx.afterCommit.start(prog.invoice, ref);
+  const invoiced = await tx.now.start(prog.invoice, ref);
 
   const keyed = await tx.afterCommit.sendKeyed(prog.sendReceipt, ref, {
     key: H.Once(`receipt-${orderId}`, { keep: H.Duration.hours(1) }),
@@ -98,7 +103,7 @@ function narrowPlaced(raw: RawPlaced): Placed {
     sent: requireKind(raw.sent, "SENT_ON_COMMIT", `${raw.orderId} sent`),
     started: requireKind(raw.started, "START_HELD", `${raw.orderId} started`),
     signalled: requireKind(raw.signalled, "SIGNAL_HELD", `${raw.orderId} signalled`),
-    invoiced: requireKind(raw.invoiced, "START_HELD", `${raw.orderId} invoiced`),
+    invoiced: requireKind(raw.invoiced, "STARTED_ON_COMMIT", `${raw.orderId} invoiced`),
     keyed: requireKind(raw.keyed, "SEND_HELD", `${raw.orderId} keyed`),
   };
 }
@@ -110,8 +115,8 @@ async function placeOrder(
   orderId: string,
   commit: boolean,
 ): Promise<Placed> {
-  /** One application transaction: the order row, a send, a held start, a held signal to that start, a held start of
-   * a graph, a keyed send; then the commit or the rollback of the application. */
+  /** One application transaction: the order row, a send, a held keyed start, a held signal to that start, a start of a
+   * graph that the transaction writes, a keyed send; then the commit or the rollback of the application. */
   const connection = new Client({ connectionString: url });
 
   await connection.connect();
@@ -244,7 +249,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.waitForWorkers(app, 1);
 
-        // An id range is open once a worker booted; a held start must not meet ID_RANGE_NOT_OPEN.
+        // An id range is open once a worker booted; a call in a transaction must not meet ID_RANGE_NOT_OPEN.
         const startedProbe = await harness.whenRangeOpen(() => app.start(prog.invoice, { orderId: "probe" }));
 
         assert.equal(startedProbe.kind, "STARTED", JSON.stringify(startedProbe));
@@ -257,11 +262,11 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         const committed = await placeOrder(app, prog, url, "o1", true);
         const rolledBack = await placeOrder(app, prog, url, "o2", false);
 
-        // The commit: the send is visible at commit; every held call is applied after it, in order.
+        // The commit: the send and the start with no key are visible at commit; every held call is applied after it, in order.
         assert.equal(committed.sent.kind, "SENT_ON_COMMIT", JSON.stringify(committed.sent));
         assert.equal(committed.started.kind, "START_HELD", JSON.stringify(committed.started));
         assert.equal(committed.signalled.kind, "SIGNAL_HELD", JSON.stringify(committed.signalled));
-        assert.equal(committed.invoiced.kind, "START_HELD", JSON.stringify(committed.invoiced));
+        assert.equal(committed.invoiced.kind, "STARTED_ON_COMMIT", JSON.stringify(committed.invoiced));
         assert.equal(committed.keyed.kind, "SEND_HELD", JSON.stringify(committed.keyed));
 
         const started = await answerOf(
@@ -283,16 +288,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
 
         assert.equal(signalled.kind, "SIGNALED", JSON.stringify(signalled));
 
-        const invoiced = await answerOf(
-          async () => await app.callAnswer(committed.invoiced.call),
-          "STARTED",
-          "o1: the held graph start applied",
-        );
-
-        assert.ok(
-          sameWorkflowRunRef(invoiced.run, committed.invoiced.run) && !invoiced.alreadyStarted,
-          JSON.stringify(invoiced),
-        );
+        const invoiced = committed.invoiced;
 
         const keyed = await answerOf(
           async () => await app.callAnswer(committed.keyed.call),
@@ -372,11 +368,10 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         assert.equal(rolledBack.sent.kind, "SENT_ON_COMMIT", JSON.stringify(rolledBack.sent));
         assert.equal(rolledBack.started.kind, "START_HELD", JSON.stringify(rolledBack.started));
         assert.equal(rolledBack.signalled.kind, "SIGNAL_HELD", JSON.stringify(rolledBack.signalled));
-        assert.equal(rolledBack.invoiced.kind, "START_HELD", JSON.stringify(rolledBack.invoiced));
+        assert.equal(rolledBack.invoiced.kind, "STARTED_ON_COMMIT", JSON.stringify(rolledBack.invoiced));
         assert.equal(rolledBack.keyed.kind, "SEND_HELD", JSON.stringify(rolledBack.keyed));
         await assertRolledBackCall("started", async () => await app.callAnswer(rolledBack.started.call));
         await assertRolledBackCall("signalled", async () => await app.callAnswer(rolledBack.signalled.call));
-        await assertRolledBackCall("invoiced", async () => await app.callAnswer(rolledBack.invoiced.call));
         await assertRolledBackCall("keyed", async () => await app.callAnswer(rolledBack.keyed.call));
         await assertNoRun(app, rolledBack.sent.run, "o2 sent");
         await assertNoRun(app, rolledBack.started.run, "o2 started");
@@ -452,9 +447,10 @@ async function lockableWorkflowRuns(url: string): Promise<number> {
 
 describe("TXN-01 the application's transaction beside no worker and beside other callers", () => {
   // No worker process exists when the application commits, so only the application's own transaction can have made the
-  // sent run: it is readable right after the commit, while the held start of the same transaction is not applied. Before
-  // the commit neither exists. The next worker applies the start and runs both.
-  test("txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs", async () => {
+  // sent run and the run of the start with no key: both are readable right after the commit, and nothing of the workflow
+  // ran. The keyed start of the same transaction is held and not applied. Before the commit no run exists. The next
+  // worker applies the held start and runs all three.
+  test("txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs", async () => {
     await harness.withScenario("txn01_no_worker", async ({ url, workers }) => {
       const prog = program();
       const first = workers.start("intake:shared_async", { name: "w1" });
@@ -476,13 +472,20 @@ describe("TXN-01 the application's transaction beside no worker and beside other
 
         const order: OrderRef = { orderId: "o1" };
 
-        const { sent, held } = await committed(app, url, async (tx) => {
+        const heldKey = H.Once("invoice-o2", { keep: H.Duration.hours(1) });
+
+        const { sent, written, held } = await committed(app, url, async (tx) => {
           const calls = {
             sent: ofKind(await tx.now.send(prog.confirmEmail, order), "SENT_ON_COMMIT", "o1 sent"),
-            held: ofKind(await tx.afterCommit.start(prog.invoice, order), "START_HELD", "o1 started"),
+            written: ofKind(await tx.now.start(prog.invoice, order), "STARTED_ON_COMMIT", "o1 started"),
+            held: ofKind(await tx.afterCommit.startKeyed(prog.invoice, { orderId: "o2" }, { key: heldKey }), "START_HELD", "o2 started"),
           };
 
-          for (const unseen of [await app.state(calls.sent.run), await app.state(calls.held.run)]) {
+          const unseenRuns = [
+            await app.state(calls.sent.run), await app.state(calls.written.run), await app.state(calls.held.run),
+          ];
+
+          for (const unseen of unseenRuns) {
             const refused = ofKind(unseen, "NOT_READ", "a run is readable before the commit");
 
             assert.equal(refused.reason.kind, "RUN_NOT_FOUND_MAY_STILL_COMMIT", JSON.stringify(refused));
@@ -500,6 +503,9 @@ describe("TXN-01 the application's transaction beside no worker and beside other
 
         assert.ok(read.value.state.kind === "OPEN" && read.value.state.code === "WAITING", JSON.stringify(read));
         assert.equal(read.value.origin.kind, "SENT_BY_CALLER", JSON.stringify(read));
+        const writtenState = ofKind(await app.state(written.run), "FOUND", "the run of the start at the commit");
+
+        assert.ok(writtenState.value.state.kind === "OPEN" && writtenState.value.state.code === "ACTIVE", JSON.stringify(writtenState));
         // guarantee: O22p
         assert.equal(pending.kind, "CALL_NOT_YET_APPLIED", `the held start before any worker ran: ${JSON.stringify(pending)}`);
         assert.equal((await app.state(held.run)).kind, "NOT_READ");
@@ -508,7 +514,7 @@ describe("TXN-01 the application's transaction beside no worker and beside other
 
         await harness.liveWorkerId(app, second.pid);
 
-        const started = await answerOf(async () => await app.callAnswer(held.call), "STARTED", "o1: the held start applied");
+        const started = await answerOf(async () => await app.callAnswer(held.call), "STARTED", "o2: the held start applied");
 
         assert.ok(sameWorkflowRunRef(started.run, held.run) && !started.alreadyStarted, JSON.stringify(started));
 
@@ -516,13 +522,19 @@ describe("TXN-01 the application's transaction beside no worker and beside other
         const startEnd = await helpers.waitForEnd(app, started.run, { bound: STEP_BOUND });
 
         assert.deepEqual(sentEnd, { kind: "COMPLETED", value: { effect: "confirm", orderId: "o1" } });
-        assert.deepEqual(startEnd, { kind: "COMPLETED", value: { effect: "invoice", orderId: "o1" } });
-        await helpers.checkFreshAppReads(prog.definitions, url, [[sent.run, sentEnd], [started.run, startEnd]]);
-        await invariants.checkEffectsOnce(url, { confirm: new Set(["o1"]), invoice: new Set(["probe", "o1"]) });
+        assert.deepEqual(startEnd, { kind: "COMPLETED", value: { effect: "invoice", orderId: "o2" } });
+        const writtenEnd = await helpers.waitForEnd(app, written.run, { bound: STEP_BOUND });
+
+        assert.deepEqual(writtenEnd, { kind: "COMPLETED", value: { effect: "invoice", orderId: "o1" } });
+        await helpers.checkFreshAppReads(prog.definitions, url, [
+          [sent.run, sentEnd], [written.run, writtenEnd], [started.run, startEnd],
+        ]);
+        await invariants.checkEffectsOnce(url, { confirm: new Set(["o1"]), invoice: new Set(["probe", "o1", "o2"]) });
         await invariants.checkBodyStarts(url, [
           { body: "confirm", key: "o1", count: 1 },
           { body: "invoice", key: "probe", count: 1 },
           { body: "invoice", key: "o1", count: 1 },
+          { body: "invoice", key: "o2", count: 1 },
         ]);
         await invariants.checkNoStuckRun(app);
       });
@@ -530,8 +542,8 @@ describe("TXN-01 the application's transaction beside no worker and beside other
   }, 240_000);
 
   // The application's transaction signals two waiting runs, sends under a key and starts a graph, and stays open. The
-  // calls are held: the transaction has no lock that stops another writer, and a signal, a cancel and a send with the
-  // same key from another connection answer while it is open. After the commit each held call answers what the
+  // transaction writes the send and the start, and holds the other calls: it has no lock that stops another writer, and a
+  // signal, a cancel and a send with the same key from another connection answer while it is open. After the commit each held call answers what the
   // concurrent commands left.
   test("txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and_the_key_that_it_names", async () => {
     await harness.withScenario("txn01_open_tx", async ({ url, workers }) => {
@@ -561,7 +573,7 @@ describe("TXN-01 the application's transaction beside no worker and beside other
               await tx.afterCommit.signal(toCancel, Paid, { amountCents: 1 }, { matchKey: "to-cancel" }), "SIGNAL_HELD", "to-cancel",
             ),
             keyed: ofKind(await tx.afterCommit.sendKeyed(prog.sendReceipt, order, { key }), "SEND_HELD", "o1 keyed"),
-            graph: ofKind(await tx.afterCommit.start(prog.invoice, order), "START_HELD", "o1 started"),
+            graph: ofKind(await tx.now.start(prog.invoice, order), "STARTED_ON_COMMIT", "o1 started"),
           };
 
           // The locks of the open transaction, read from another connection.
@@ -613,9 +625,8 @@ describe("TXN-01 the application's transaction beside no worker and beside other
         const replayed = await answerOf(async () => await app.callAnswer(calls.keyed.call), "SENT", "the held keyed send answered");
 
         assert.ok(replayed.alreadySent && invariants.isSameId(replayed.run.id, other.run.id), JSON.stringify(replayed));
-        const invoiced = await answerOf(async () => await app.callAnswer(calls.graph.call), "STARTED", "the held graph start applied");
 
-        for (const [run, effect] of [[calls.sent.run, "confirm"], [other.run, "receipt"], [invoiced.run, "invoice"]] as const) {
+        for (const [run, effect] of [[calls.sent.run, "confirm"], [other.run, "receipt"], [calls.graph.run, "invoice"]] as const) {
           assert.deepEqual(
             await helpers.waitForEnd(app, run, { bound: STEP_BOUND }),
             { kind: "COMPLETED", value: { effect, orderId: "o1" } },

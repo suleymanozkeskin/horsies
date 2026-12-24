@@ -507,6 +507,20 @@ pub struct BatchSentOnCommit<R> {
     pub runs: Vec<R>,
 }
 
+/// A start written in the caller's transaction. The run exists if and only if that transaction commits.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct StartedOnCommit<R> {
+    pub run: R,
+}
+
+/// A start batch written in the caller's transaction: the runs of every item, in input order.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct BatchStartedOnCommit<R> {
+    pub runs: Vec<R>,
+}
+
 /// A rerun written in the caller's transaction. The run exists if and only if that transaction commits.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1630,6 +1644,8 @@ pub enum OutcomeKind {
     MaybeRerun,
     SentOnCommit,
     BatchSentOnCommit,
+    StartedOnCommit,
+    BatchStartedOnCommit,
     RerunOnCommit,
     SendHeld,
     StartHeld,
@@ -1746,6 +1762,8 @@ impl OutcomeKind {
             Self::MaybeRerun => "MAYBE_RERUN",
             Self::SentOnCommit => "SENT_ON_COMMIT",
             Self::BatchSentOnCommit => "BATCH_SENT_ON_COMMIT",
+            Self::StartedOnCommit => "STARTED_ON_COMMIT",
+            Self::BatchStartedOnCommit => "BATCH_STARTED_ON_COMMIT",
             Self::RerunOnCommit => "RERUN_ON_COMMIT",
             Self::SendHeld => "SEND_HELD",
             Self::StartHeld => "START_HELD",

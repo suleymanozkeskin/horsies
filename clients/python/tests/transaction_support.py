@@ -39,8 +39,8 @@ type AnyCallerTransaction = horsies.AsyncCallerTransaction[Any] | horsies.AsyncO
 
 
 def unkeyed_calls(tx: AnyCallerTransaction) -> horsies.AsyncCallsNow | horsies.AsyncOutboxCallsAfterCommit:
-    """The object that has the unkeyed `send`, `send_batch` and `rerun`: `tx.now` on the horsies database, which writes
-    them, and `tx.after_commit` on an app database, which holds them."""
+    """The object that has the unkeyed `send`, `start`, their batches and `rerun`: `tx.now` on the horsies database, which
+    writes them, and `tx.after_commit` on an app database, which holds them."""
     match tx:
         case horsies.AsyncCallerTransaction():
             return tx.now

@@ -373,14 +373,14 @@ async def test_a_misfit_caller_transaction_call_is_refused_and_writes_nothing(da
                 assert isinstance(sent, horsies.NotSent), sent
                 assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
                 assert sent.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, sent.reason
-                started_bad = await tx.after_commit.start(flow, bad)
+                started_bad = await tx.now.start(flow, bad)
                 assert isinstance(started_bad, horsies.NotStarted), started_bad
                 assert isinstance(started_bad.reason, horsies.InvalidCall), started_bad.reason
                 assert started_bad.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, started_bad.reason
                 sent_batch = await tx.now.send_batch(task, (horsies.SendItem(bad),))
                 assert isinstance(sent_batch, horsies.NotSent), sent_batch
                 _assert_first_item_refused(sent_batch.reason)
-                started_batch = await tx.after_commit.start_batch(flow, (horsies.StartItem(bad),))
+                started_batch = await tx.now.start_batch(flow, (horsies.StartItem(bad),))
                 assert isinstance(started_batch, horsies.NotStarted), started_batch
                 _assert_first_item_refused(started_batch.reason)
                 signaled = await tx.after_commit.signal(started.run, _bad_signal())

@@ -13836,7 +13836,7 @@ impl FromAnyRefusal for TransactionKeyedBatchSendReason {
     }
 }
 
-/// The reasons of `calls_after_commit.start:NotStarted`.
+/// The reasons of `calls_now.start:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransactionStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartCallerCause>),
@@ -14010,7 +14010,7 @@ impl FromAnyRefusal for TransactionKeyedStartReason {
     }
 }
 
-/// The reasons of `calls_after_commit.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
+/// The reasons of `calls_now.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransactionBatchStartReason {
     BatchItemRefused(BatchItemRefused),
@@ -22912,10 +22912,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "TransactionKeyedBatchSendReason",
         &["calls_after_commit.send_batch_keyed:NotSent"],
     ),
-    (
-        "TransactionStartReason",
-        &["calls_after_commit.start:NotStarted"],
-    ),
+    ("TransactionStartReason", &["calls_now.start:NotStarted"]),
     (
         "TransactionKeyedStartReason",
         &["calls_after_commit.start_keyed:NotStarted"],
@@ -22923,7 +22920,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     (
         "TransactionBatchStartReason",
         &[
-            "calls_after_commit.start_batch:NotStarted",
+            "calls_now.start_batch:NotStarted",
             "calls_after_commit.start_batch_keyed:NotStarted",
         ],
     ),

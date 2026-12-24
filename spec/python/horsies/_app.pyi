@@ -694,10 +694,10 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         """The driver connection, for the SQL of the application in this transaction."""
     @property
     def now(self) -> AsyncCallsNow:
-        """The calls that are written in this transaction: `send`, `send_batch` and `rerun`."""
+        """The calls that are written in this transaction: `send`, `start`, `send_batch`, `start_batch` and `rerun`."""
     @property
     def after_commit(self) -> AsyncCallsAfterCommit:
-        """The calls that horsies applies after this transaction commits: every keyed call, start and signal."""
+        """The calls that horsies applies after this transaction commits: every keyed call and every signal."""
     async def __aenter__(self) -> Self: ...
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None

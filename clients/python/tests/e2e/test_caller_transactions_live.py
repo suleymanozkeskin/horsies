@@ -727,29 +727,35 @@ async def test_start_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 if graph:
                     if keyed:
                         return await tx.after_commit.start_keyed(tx_graph, data, key=_key(label))
-                    return await tx.after_commit.start(tx_graph, data)
+                    return await unkeyed_calls(tx).start(tx_graph, data)
                 if keyed:
                     return await tx.after_commit.start_keyed(tx_flow, data, key=_key(label))
-                return await tx.after_commit.start(tx_flow, data)
+                return await unkeyed_calls(tx).start(tx_flow, data)
 
-            held = await _in_psycopg_transaction(app, live_env, form, commit, call)
-            assert isinstance(held, horsies.StartHeld), held
-            assert isinstance(held.call, horsies.DeferredStartKeyed if keyed else horsies.DeferredStart), held.call
+            outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
+            assert isinstance(outcome, (horsies.StartedOnCommit, horsies.StartHeld)), outcome
+            run: horsies.AnyWorkflowRunRef = outcome.run
+            if isinstance(outcome, horsies.StartedOnCommit):
+                assert form is HORSIES_FORM and not keyed
+                # The commit alone decides whether the run exists: no relay applies the start.
+                assert await _run_exists(app, run) is commit
+            else:
+                assert form is OUTBOX_FORM or keyed
+                assert isinstance(outcome.call, horsies.DeferredStartKeyed if keyed else horsies.DeferredStart), outcome.call
+                if commit:
+                    answer = await _answer_of(app, outcome.call, live_env)
+                    assert isinstance(answer, horsies.Started) and not answer.already_started, answer
+                    assert answer.run.id == run.id
+                    run = answer.run
+            assert run.workflow_name == (tx_graph if graph else tx_flow).name
+            assert isinstance(run, horsies.GraphRunRef if graph else horsies.DurableRunRef), run
             if commit:
-                answer = await _answer_of(app, held.call, live_env)
-                assert isinstance(answer, horsies.Started) and not answer.already_started, answer
-                assert answer.run.id == held.run.id
-                assert answer.run.workflow_name == (tx_graph if graph else tx_flow).name
-                if graph:
-                    assert isinstance(answer.run, horsies.GraphRunRef)
-                else:
-                    assert isinstance(answer.run, horsies.DurableRunRef)
-                await _completed(app, answer.run, label)
-                assert await _run_exists(app, answer.run)
+                await _completed(app, run, label)
+                assert await _run_exists(app, run)
                 assert len(_markers(live_env, label)) == 1
             else:
-                assert not await _run_exists(app, held.run)
-                await _not_found(app, held.run)
+                assert not await _run_exists(app, run)
+                await _not_found(app, run)
                 assert _markers(live_env, label) == []
                 if form is OUTBOX_FORM:
                     assert _outbox_rows(live_env) == 0
@@ -770,20 +776,26 @@ async def test_start_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form
                 if keyed:
                     items = [horsies.KeyedStartItem(_effect(live_env, label), key=_key(label)) for label in labels]
                     return await tx.after_commit.start_batch_keyed(tx_flow, items)
-                return await tx.after_commit.start_batch(tx_flow, [horsies.StartItem(_effect(live_env, label)) for label in labels])
+                return await unkeyed_calls(tx).start_batch(tx_flow, [horsies.StartItem(_effect(live_env, label)) for label in labels])
 
-            held = await _in_psycopg_transaction(app, live_env, form, commit, call)
-            assert isinstance(held, horsies.StartBatchHeld), held
-            assert isinstance(held.call, horsies.DeferredStartBatchKeyed if keyed else horsies.DeferredStartBatch)
-            if commit:
-                answer = await _answer_of(app, held.call, live_env)
-                assert isinstance(answer, horsies.BatchStarted), answer
-                assert [started.run.id for started in answer.answers] == [run.id for run in held.runs]
-                for label, started in zip(labels, answer.answers, strict=True):
-                    await _completed(app, started.run, label)
-                    assert len(_markers(live_env, label)) == 1
+            outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
+            assert isinstance(outcome, (horsies.BatchStartedOnCommit, horsies.StartBatchHeld)), outcome
+            if isinstance(outcome, horsies.BatchStartedOnCommit):
+                assert form is HORSIES_FORM and not keyed
+                # The commit alone decides whether the runs exist: no relay applies the batch.
+                assert [await _run_exists(app, run) for run in outcome.runs] == [commit] * len(labels)
             else:
-                for label, run in zip(labels, held.runs, strict=True):
+                assert form is OUTBOX_FORM or keyed
+                assert isinstance(outcome.call, horsies.DeferredStartBatchKeyed if keyed else horsies.DeferredStartBatch)
+                if commit:
+                    answer = await _answer_of(app, outcome.call, live_env)
+                    assert isinstance(answer, horsies.BatchStarted), answer
+                    assert [started.run.id for started in answer.answers] == [run.id for run in outcome.runs]
+            for label, run in zip(labels, outcome.runs, strict=True):
+                if commit:
+                    await _completed(app, run, label)
+                    assert len(_markers(live_env, label)) == 1
+                else:
                     assert not await _run_exists(app, run)
                     assert _markers(live_env, label) == []
 
@@ -941,7 +953,7 @@ async def _until_owed_notices_sent(env: LiveEnv) -> None:
 async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_next_worker_starts(
     tmp_path: pathlib.Path,
 ) -> None:
-    """A caller commits a held start while no worker runs: the commit sends its relay notice, and no worker hears it. The
+    """A caller commits a keyed start, which is held, while no worker runs: the commit sends its relay notice, and no worker hears it. The
     next worker LISTENs after that notice, so no notice wakes its relay loop for this call; the loop passes once when
     it starts. The worker applies the start when it serves, before its first full recovery turn, and the run completes
     once."""
@@ -964,7 +976,11 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
         async with _app_of(env) as app:
             label = 'start-held-while-no-worker-runs'
             held = await _in_psycopg_transaction(
-                app, env, HORSIES_FORM, True, lambda tx: tx.after_commit.start(tx_flow, _effect(env, label))
+                app,
+                env,
+                HORSIES_FORM,
+                True,
+                lambda tx: tx.after_commit.start_keyed(tx_flow, _effect(env, label), key=_key(label)),
             )
             assert isinstance(held, horsies.StartHeld), held
             await _until_owed_notices_sent(env)
@@ -1188,7 +1204,8 @@ async def test_sqlalchemy_caller_transaction_commit_and_rollback(live_env: LiveE
 
 @pytest.mark.e2e
 def test_blocking_psycopg_caller_transaction_commit_and_rollback(live_env: LiveEnv) -> None:
-    """The blocking app: send (written), keyed send, start and signal over a sync psycopg connection."""
+    """The blocking app: a send, a start and a start batch (written) and a keyed send (held) over a sync psycopg
+    connection."""
     os.environ['HORSIES_APP_DATABASE_URL'] = live_env.app_db_url
     created = horsies.Horsies.create(
         DEFINITIONS,
@@ -1206,27 +1223,28 @@ def test_blocking_psycopg_caller_transaction_commit_and_rollback(live_env: LiveE
                     tx = app.transaction(cast('horsies.DbConnection', conn))
                     sent = tx.now.send(tx_effect, data)
                     held = tx.after_commit.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
-                    started = tx.after_commit.start(tx_flow, _effect(live_env, f'{label}-flow'))
+                    started = tx.now.start(tx_flow, _effect(live_env, f'{label}-flow'))
+                    batch = tx.now.start_batch(tx_flow, [horsies.StartItem(_effect(live_env, f'{label}-item'))])
                     if not commit:
                         raise psycopg.Rollback()  # the transaction block rolls back and ends without an error
             assert isinstance(sent, horsies.SentOnCommit), sent
             assert isinstance(held, horsies.SendHeld), held
-            assert isinstance(started, horsies.StartHeld), started
+            assert isinstance(started, horsies.StartedOnCommit), started
+            assert isinstance(batch, horsies.BatchStartedOnCommit), batch
             if commit:
                 assert _run_ends(app, sent.run, label)
                 answer = _poll_blocking(app, held.call)
                 assert isinstance(answer, horsies.Sent), answer
                 assert _run_ends(app, answer.run, f'{label}-held')
-                flow_answer = _poll_blocking(app, started.call)
-                assert isinstance(flow_answer, horsies.Started), flow_answer
-                assert _run_ends(app, flow_answer.run, f'{label}-flow')
-                for suffix in ('', '-held', '-flow'):
+                assert _run_ends(app, started.run, f'{label}-flow')
+                assert [_run_ends(app, run, f'{label}-item') for run in batch.runs] == [True]
+                for suffix in ('', '-held', '-flow', '-item'):
                     assert len(_markers(live_env, f'{label}{suffix}')) == 1
             else:
                 assert not _run_exists_blocking(app, sent.run)
                 assert not _run_exists_blocking(app, held.run)
-                assert not _run_exists_blocking(app, started.run)
-                for suffix in ('', '-held', '-flow'):
+                assert not any(_run_exists_blocking(app, run) for run in (started.run, *batch.runs))
+                for suffix in ('', '-held', '-flow', '-item'):
                     assert _markers(live_env, f'{label}{suffix}') == []
 
 
@@ -1274,7 +1292,7 @@ async def test_a_stored_held_call_text_gives_the_same_answer_in_another_app(live
             app, live_env, form, True, lambda tx: tx.after_commit.start_keyed(tx_flow, _effect(live_env, flow_label), key=_key(flow_label))
         )
         graph_held = await _in_psycopg_transaction(
-            app, live_env, form, True, lambda tx: tx.after_commit.start(tx_graph, _effect(live_env, graph_label))
+            app, live_env, form, True, lambda tx: tx.after_commit.start_keyed(tx_graph, _effect(live_env, graph_label), key=_key(graph_label))
         )
         assert isinstance(task_held, horsies.SendHeld) and isinstance(flow_held, horsies.StartHeld)
         assert isinstance(graph_held, horsies.StartHeld)
@@ -1294,7 +1312,7 @@ async def test_a_stored_held_call_text_gives_the_same_answer_in_another_app(live
         assert (flow_answer.run.workflow_name, flow_answer.run.workflow_version) == (tx_flow.name, tx_flow.version)
 
         parsed_graph = horsies.DeferredCall.parse(graph_held.call.to_text())
-        assert isinstance(parsed_graph, horsies.Ok) and isinstance(parsed_graph.value, horsies.DeferredStart)
+        assert isinstance(parsed_graph, horsies.Ok) and isinstance(parsed_graph.value, horsies.DeferredStartKeyed)
         graph_answer = await _answer_of(other, parsed_graph.value, live_env)
         assert isinstance(graph_answer, horsies.Started), graph_answer
         assert isinstance(graph_answer.run, horsies.GraphRunRef)
@@ -1320,8 +1338,8 @@ async def test_a_text_of_no_held_call_is_refused(live_env: LiveEnv) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize('commit', [True, False], ids=['commit', 'rollback'])
 async def test_start_and_signal_in_a_database_step(live_env: LiveEnv, commit: bool) -> None:
-    """`tx.after_commit.start` and `tx.after_commit.signal` in a database step are held in the step transaction: a step that commits starts its
-    child and signals the waiting run once; a step that fails rolls both back."""
+    """`tx.now.start` is written in the transaction of a database step, and `tx.after_commit.signal` is held there: a step
+    that commits starts its child and signals the waiting run once; a step that fails rolls both back."""
     async with _app_of(live_env) as app:
         label = f'dbstep-{"commit" if commit else "rollback"}'
         waiting = await _start_waiting_flow(app, live_env, f'{label}-wait')
@@ -1336,6 +1354,9 @@ async def test_start_and_signal_in_a_database_step(live_env: LiveEnv, commit: bo
         ended = await app.wait(started.run, max_wait=_RUN_WAIT)
         if commit:
             assert isinstance(ended, horsies.Completed), ended
+            child = horsies.WorkflowRunId.parse(ended.value)
+            assert isinstance(child, horsies.Ok), child
+            await _completed(app, tx_flow.ref(child.value), f'{label}-child')
             await _completed(app, waiting, f'from-step-{label}-wait')
             await _eventually(
                 lambda: _async_value(len(_markers(live_env, f'{label}-child'))), lambda n: n == 1, 'the child of the step'

@@ -30,7 +30,7 @@ import {
   implement,
   ok,
 } from "horsies";
-import type { DeferredStart, SentOnCommit, TaskRunRef } from "horsies";
+import type { DeferredStartKeyed, SentOnCommit, StartedOnCommit, TaskRunRef } from "horsies";
 
 import { assertKind, assertOk, quarantineOf, assertDone, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -144,7 +144,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
               { label: "keyed", fail: false },
               { key: Once.forever("tx-k-send") },
             ),
-            startDef: await tx.afterCommit.start(quickFlow, { tag: "started_in_tx" }),
+            inlineStart: await tx.now.start(quickFlow, { tag: "started_in_tx" }),
+            startDef: await tx.afterCommit.startKeyed(quickFlow, { tag: "held_in_tx" }, { key: Once.forever("tx-k-start") }),
             inlineBatch: await tx.now.sendBatch(workTask, [
               { input: { label: "b1", fail: false } },
               { input: { label: "b2", fail: false } },
@@ -153,7 +154,11 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
               { input: { label: "kb1", fail: false }, key: Once.forever("tx-kb-1") },
               { input: { label: "kb2", fail: false }, key: Once.forever("tx-kb-2") },
             ]),
-            startBatchDef: await tx.afterCommit.startBatch(quickFlow, [{ input: { tag: "sb1" } }, { input: { tag: "sb2" } }]),
+            inlineStartBatch: await tx.now.startBatch(quickFlow, [{ input: { tag: "sb1" } }, { input: { tag: "sb2" } }]),
+            startBatchDef: await tx.afterCommit.startBatchKeyed(quickFlow, [
+              { input: { tag: "ksb1" }, key: Once.forever("tx-ksb-1") },
+              { input: { tag: "ksb2" }, key: Once.forever("tx-ksb-2") },
+            ]),
             signalDef: await tx.afterCommit.signal(waitingWf.run, ResumeSig, { note: "from_caller_tx" }),
             rerunInline: await tx.now.rerun(failedTask.run, { reason: "inline_rerun" }),
             rerunKeyedDef: await tx.afterCommit.rerunKeyed(failedTask.run, {
@@ -172,6 +177,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const calls = committed.value;
         const inlineSend = assertKind(calls.inlineSend, "SENT_ON_COMMIT");
         const keyedSendDef = assertKind(calls.keyedSendDef, "SEND_HELD");
+        const inlineStart = assertKind(calls.inlineStart, "STARTED_ON_COMMIT");
+        const inlineStartBatch = assertKind(calls.inlineStartBatch, "BATCH_STARTED_ON_COMMIT");
         const startDef = assertKind(calls.startDef, "START_HELD");
         const inlineBatch = assertKind(calls.inlineBatch, "BATCH_SENT_ON_COMMIT");
         const keyedBatchDef = assertKind(calls.keyedBatchDef, "SEND_BATCH_HELD");
@@ -191,6 +198,15 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         assert.equal(orderRows.rows.length, 1);
         assert.equal(orderRows.rows[0]?.status, "CREATED");
+
+        // Verify inline starts
+        const inlineOutputs = [];
+
+        for (const run of [inlineStart.run, ...inlineStartBatch.runs]) {
+          inlineOutputs.push(assertOk(await rt.app.wait(run, { maxWait: Duration.seconds(5) })));
+        }
+
+        assert.deepEqual(inlineOutputs, [{ out: "wf:started_in_tx" }, { out: "wf:sb1" }, { out: "wf:sb2" }]);
 
         // Verify inline send + inline batch + inline rerun
         assert.deepEqual(assertOk(await rt.app.wait(inlineSend.run, { maxWait: Duration.seconds(5) })), {
@@ -221,7 +237,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const parsedDef = assertOk(DeferredCall.parse(defText));
         assert.equal(parsedDef.toText(), defText);
         // The parsed call has the verb that the text records; its answer carries the recorded definition.
-        assert.equal(parsedDef.kind, "START");
+        assert.equal(parsedDef.kind, "START_KEYED");
 
         // SAFETY: the test narrows the parsed union by its kind, checked above; the answer is the one of a start.
         const parsedAnswer = (await rt.app.callAnswer(parsedDef as never)) as unknown as {
@@ -238,7 +254,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         const startAns = assertKind(await rt.app.callAnswer(startDef.call), "STARTED");
         assert.deepEqual(assertOk(await rt.app.wait(startAns.run, { maxWait: Duration.seconds(5) })), {
-          out: "wf:started_in_tx",
+          out: "wf:held_in_tx",
         });
 
         const kbAns = assertKind(await rt.app.callAnswer(keyedBatchDef.call), "BATCH_SENT");
@@ -297,22 +313,27 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         await pg.query("CREATE TABLE app_rb_items (id text PRIMARY KEY)");
 
         let inlineSent: SentOnCommit<TaskRunRef<{ readonly label: string }, { readonly ok: boolean }, never>> | undefined;
-        let deferredStart: DeferredStart<unknown> | undefined;
+        let inlineStarted: StartedOnCommit | undefined;
+        let deferredStart: DeferredStartKeyed<unknown> | undefined;
 
         // A body that throws rolls back; the throw passes on.
         await assert.rejects(
           rt.app.inTransaction(pg, async (tx) => {
             await tx.connection.query("INSERT INTO app_rb_items (id) VALUES ($1)", ["rb-1"]);
             inlineSent = assertKind(await tx.now.send(workTask, { label: "rolled_back" }), "SENT_ON_COMMIT");
+            inlineStarted = assertKind(await tx.now.start(quickFlow, { tag: "rolled_back_now" }), "STARTED_ON_COMMIT");
+
+            const heldStart = await tx.afterCommit.startKeyed(quickFlow, { tag: "rolled_back_wf" }, { key: Once.forever("rb-start") });
+
             // SAFETY: the test narrows the type of this value by the kind checked next to it.
-            deferredStart = assertKind(await tx.afterCommit.start(quickFlow, { tag: "rolled_back_wf" }), "START_HELD").call as DeferredStart<unknown>;
+            deferredStart = assertKind(heldStart, "START_HELD").call as DeferredStartKeyed<unknown>;
 
             throw new Error("roll back on purpose");
           }),
           /roll back on purpose/,
         );
 
-        assert.ok(inlineSent !== undefined && deferredStart !== undefined);
+        assert.ok(inlineSent !== undefined && inlineStarted !== undefined && deferredStart !== undefined);
 
         // Zero rows committed in app table and horsies tables
         const appCount = await pg.query<{ readonly c: string }>("SELECT count(*)::text AS c FROM app_rb_items");
@@ -329,6 +350,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         );
 
         assert.equal(cmdCount.rows[0]?.c, "0");
+
+        // The run of the inline start does not exist
+        assertKind(await rt.app.state(inlineStarted.run), "NOT_READ");
 
         // Inline sent task does not exist
         const inlineState = await rt.app.state(inlineSent.run);
