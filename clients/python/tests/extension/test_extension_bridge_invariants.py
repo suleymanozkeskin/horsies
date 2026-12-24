@@ -632,44 +632,50 @@ if __name__ == '__main__':
 # ---------------------------------------------------------------------------
 
 
-def test_core_log_records_reach_python_logging_after_refresh(db_url: str) -> None:
-    """Core log records reach Python `logging` under `horsies.*`, and level changes take effect after `refresh_log_levels`."""
-    records: list[logging.LogRecord] = []
+class _KeepsRecords(logging.Handler):
+    """Keeps each record that reaches it."""
 
-    class _Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
 
-    root_logger = logging.getLogger('horsies')
-    old_level = root_logger.level
-    cap = _Capture()
-    root_logger.addHandler(cap)
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def _records_of_a_call_on_a_closed_port(horsies_logger: logging.Logger, level: int) -> list[logging.LogRecord]:
+    """The records that reach `horsies_logger` at `level` while a call meets a closed port."""
+    keeper = _KeepsRecords()
+    horsies_logger.addHandler(keeper)
     try:
-        root_logger.setLevel(logging.CRITICAL)
+        horsies_logger.setLevel(level)
         _core.refresh_log_levels()
-        bad_url = 'postgresql://postgres@127.0.0.1:1/horsies_log_probe?connect_timeout=1'
-        c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url), give_up_after=CLOSED_PORT_GIVE_UP)
-        assert isinstance(c, horsies.Ok)
-        with c.value as app:
-            _ = app.ops.database_time()
-        time.sleep(0.1)
-        suppressed_count = len(records)
-
-        root_logger.setLevel(logging.DEBUG)
-        _core.refresh_log_levels()
-        c2 = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-        assert isinstance(c2, horsies.Ok)
-        with c2.value as app2:
-            _ = app2.ops.database_time()
-        time.sleep(0.15)
-        assert len(records) >= suppressed_count
-        for rec in records:
-            assert rec.name.startswith('horsies')
-            assert isinstance(rec.created, float) and rec.created > 0.0
+        closed_port = horsies.Database(url='postgresql://postgres@127.0.0.1:1/horsies_log_probe')
+        created = horsies.Horsies.create(_EXT_DEFS, database=closed_port, give_up_after=CLOSED_PORT_GIVE_UP)
+        assert isinstance(created, horsies.Ok), created
+        with created.value as app:
+            answer = app.ops.database_time()
+        assert isinstance(answer, horsies.Err), answer
+        return keeper.records
     finally:
-        root_logger.removeHandler(cap)
-        root_logger.setLevel(old_level)
+        horsies_logger.removeHandler(keeper)
+
+
+def test_core_log_records_reach_python_logging_after_refresh() -> None:
+    """Core log records reach Python `logging` under `horsies.*`, and level changes take effect after `refresh_log_levels`."""
+    horsies_logger = logging.getLogger('horsies')
+    old_level = horsies_logger.level
+    try:
+        at_critical = _records_of_a_call_on_a_closed_port(horsies_logger, logging.CRITICAL)
+        at_debug = _records_of_a_call_on_a_closed_port(horsies_logger, logging.DEBUG)
+    finally:
+        horsies_logger.setLevel(old_level)
         _core.refresh_log_levels()
+    assert at_critical == []
+    assert at_debug, 'the same call logs nothing at DEBUG'
+    for record in at_debug:
+        assert record.name.startswith('horsies')
+        assert record.created > 0.0
 
 
 @pytest.mark.parametrize('mode', ['set_once_before_start', 'locked_after_core_start'])
