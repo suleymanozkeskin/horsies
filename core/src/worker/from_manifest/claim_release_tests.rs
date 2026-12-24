@@ -110,11 +110,24 @@ impl ServingWorker {
 }
 
 /// The bytes of the reply of the begin that began `run`: the run, then the
-/// length of its begin time (8 bytes). The claim and the read of the input have
-/// another column after the run. Leaked: a fault rule keeps its needle.
+/// length of its begin time (8 bytes).
 fn begin_reply_of(run: Uuid) -> &'static [u8] {
+    row_of(run, 8)
+}
+
+/// The bytes of the reply of the read of the input of `run`: the run, then the
+/// length of its attempt number (2 bytes).
+fn input_reply_of(run: Uuid) -> &'static [u8] {
+    row_of(run, 2)
+}
+
+/// `run` in a row of a reply, followed by a column of `length` bytes. The claim,
+/// the read of the input and the begin have each another column after the run. A
+/// column name is no mark of a reply: the server sends the names of a prepared
+/// statement once for each connection. Leaked: a fault rule keeps its needle.
+fn row_of(run: Uuid, length: i32) -> &'static [u8] {
     let mut bytes = run.as_bytes().to_vec();
-    bytes.extend_from_slice(&8_i32.to_be_bytes());
+    bytes.extend_from_slice(&length.to_be_bytes());
     Box::leak(bytes.into_boxed_slice())
 }
 
@@ -156,10 +169,9 @@ async fn a_task_whose_input_read_loses_its_reply_does_not_wait_for_its_claim_lea
     let url = proxy.proxy_url_for(database.url());
     let scene = ServingWorker::start(database, |command| worker_manifest_on(&url, command)).await;
     let run = mint_task_id().expect("a task run id");
-    // A column that only the read before a begin has.
-    proxy.arm(WireFaultRule::ResetOnNextReplyContaining(
-        b"replaced_seat_ends",
-    ));
+    proxy.arm(WireFaultRule::ResetOnNextReplyContaining(input_reply_of(
+        run,
+    )));
     scene.send(run).await;
 
     let ended = tokio::time::timeout(RECOVERED_WITHIN, ended_run(&scene.pool, run))
