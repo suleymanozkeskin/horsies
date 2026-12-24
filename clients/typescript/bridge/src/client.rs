@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use horsies_core::check::{check_client, ClientInputs};
+use horsies_core::check::{check_client, ClientInputs, LostWorkerLine};
 use horsies_core::client::{
     CallForm, CancellationToken, ClientCore, ClientFamily, CloseOutcome, ServeStopped,
     WorkerStopCause,
@@ -286,6 +286,29 @@ impl CoreClient {
                 NativeWireReply::from(reply)
             },
         )
+    }
+
+    /// What `check` prints about a lost worker of the app; `null` for an app with no worker.
+    #[napi(ts_return_type = "NativeEnvelope<string | null>")]
+    pub fn lost_worker_line(&self) -> Envelope<Option<String>> {
+        sync_call("CoreClient.lost_worker_line", || {
+            let line = match &self.target {
+                ClientTarget::Standalone(client) => client.lost_worker_line(),
+                ClientTarget::TestRuntime(slot) => {
+                    let guard_rt = slot
+                        .try_read()
+                        .unwrap_or_else(|_| test_runtime_closed_defect());
+                    let Some(rt) = guard_rt.as_ref() else {
+                        test_runtime_closed_defect()
+                    };
+                    rt.app().lost_worker_line()
+                }
+            };
+            Envelope::Value(match line {
+                LostWorkerLine::NoWorker => None,
+                LostWorkerLine::Line(text) => Some(text),
+            })
+        })
     }
 
     #[napi(ts_return_type = "NativeEnvelope<undefined>")]

@@ -87,6 +87,7 @@ DeployCode = [
   { add = "WAKE_UP_ROUTE_NOT_REGISTERED", source = "the wake-up route of a registered workflow version is not registered; it was refused with WORKFLOW_VERSION_NOT_REGISTERED" },
   { add = "TASK_NOT_QUEUED", source = "a registered task that is not a queued task (an inline task or a database step task) cannot be sent; it was refused with TASK_NOT_REGISTERED" },
   { add = "DATABASE_CONNECTION_VARIABLE_REFUSED", source = "a set libpq variable that horsies does not apply (PGSSLMODE with no sslmode in the URL, PGSERVICE): the variable was read and is refused; it was refused with DATABASE_CONNECTION_SETTINGS_UNREADABLE" },
+  { add = "APP_PRELOAD_REFUSED", source = "Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
 ]
 InvalidCallCode = [
   { add = "TEXT_NOT_UTF8", source = "a key or a name text that UTF-8 cannot encode (a lone surrogate) is its own cause, and has its own code, apart from TEXT_SIZE_OUT_OF_RANGE; clients = python, typescript (a Rust String cannot hold such a text)" },
@@ -148,7 +149,7 @@ members = [
   "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE", "WORKER_TOO_FEW_CORES_FOR_OWN_CORE",
   "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED", "WORKER_THREADS_ABOVE_MAXIMUM",
   "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED", "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
-  "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "SESSION_URL_KEEPS_NO_SESSION_STATE",
+  "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED", "SESSION_URL_KEEPS_NO_SESSION_STATE",
   "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED", "DATABASE_DATA_CORRUPTED",
   "APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD",
   "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
@@ -623,7 +624,7 @@ codes = [
   "WORKER_HOST_NAME_INVALID", "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE",
   "WORKER_TOO_FEW_CORES_FOR_OWN_CORE", "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED",
   "WORKER_THREADS_ABOVE_MAXIMUM", "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED",
-  "CHILD_BOOT_ATTEMPTS_EXHAUSTED", "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT",
+  "CHILD_BOOT_ATTEMPTS_EXHAUSTED", "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED",
   "SESSION_URL_KEEPS_NO_SESSION_STATE", "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
   "WORKER_STOPPED_DURING_CHECK",
 ]

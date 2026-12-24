@@ -161,6 +161,67 @@ jobs:
           UV_NO_SYNC: "1"
         run: scripts/run_e2e_suite.sh -v --tb=short
 
+      # The suite above takes only the files directly in tests/e2e.
+      - name: Tests of the history checker
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync pytest clients/python/tests/e2e/history/ -v --tb=short
+
+  # The exact counts of the transactions that each call makes on a live worker,
+  # and the other checks of that folder: the performance tests of a release.
+  count-tests:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    # Every supported major: PostgreSQL 16, 17 and 18.
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '17', '18']
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      # As in the job `unit` of tests.yml: horsies comes from the wheel, and
+      # pytest loads the source folder with the compiled module of the wheel.
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - name: Run the count tests
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+        run: uv run --no-sync pytest clients/python/tests/e2e/statement_costs/ -v --tb=short
+
   # The shipped files of deploy/, checked by the tools of their own images: the
   # Collector validates its config, promtool checks and tests the alert rules.
   # The images are pinned by digest. Nothing is started and no database is used.
@@ -333,12 +394,6 @@ jobs:
       - name: Test the TypeScript generator
         if: ${{ !cancelled() }}
         run: cargo test -p horsies-typescript-codegen
-
-      - name: Test the client with default features
-        if: ${{ !cancelled() }}
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies --lib --tests --no-fail-fast -- --test-threads 1
 
       - name: Test the client with both database drivers
         if: ${{ !cancelled() }}

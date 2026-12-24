@@ -525,12 +525,12 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh derive cargo test -p horsies-derive
 
-      - name: Test the client with default features
+      # The client has no code for "driver off", so its tests run one time, with
+      # both drivers. This step proves that it compiles with none.
+      - name: Check the client with no driver
         id: client-default
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-default cargo test -p horsies --lib --tests -- --test-threads 1
+        run: group-verify-step.sh client-default cargo check -p horsies --lib --tests
 
       - name: Test the client with both database drivers
         id: client-all-features
@@ -713,8 +713,9 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
           POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -769,14 +770,14 @@ jobs:
         id: python-integration
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: group-verify-step.sh python-integration uv run --no-sync pytest clients/python/tests/integration/ -v --tb=short
 
       - name: Run the extension module tests
         id: python-extension
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: group-verify-step.sh python-extension uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
       - name: Upload the logs
