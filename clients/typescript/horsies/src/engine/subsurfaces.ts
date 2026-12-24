@@ -663,7 +663,7 @@ const EVERY_END: readonly RunEndKind[] = Object.values(RunEndKindCatalog);
 const EVERY_QUARANTINE_REASON: readonly QuarantineReason[] = Object.values(QuarantineReasonCatalog);
 
 /** The ends of a run that did not complete: `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. */
-export const NOT_COMPLETED_ENDS = Object.freeze(["FAILED", "CANCELLED", "DEADLINE_PASSED"] as const);
+export const NOT_COMPLETED_ENDS: readonly ["FAILED", "CANCELLED", "DEADLINE_PASSED"] = Object.freeze(["FAILED", "CANCELLED", "DEADLINE_PASSED"] as const);
 
 export const RunFilter: RunFilterApi = Object.freeze({
   openTaskRuns(options?: {

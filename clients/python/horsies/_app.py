@@ -992,10 +992,10 @@ def _wire_texts(members: Iterable[Enum]) -> list[Any]:
 @final
 class RunFilter:
     """The filter of `ops.list_runs`: one list for each question. A `task` or a `workflow` is a definition or a
-    registered name. A workflow definition names one version, and a name names every version (`InvalidCall(NAME_INVALID)`
-    for a wrong name). A set of states, ends or reasons that is left out is every one; an empty set is an `InvalidCall`.
-    `before` compares the send time of an open run, the end time of an ended run and the quarantine time of a quarantined
-    run.
+    registered name. A workflow definition names one version, and a name names every version (`InvalidCall(NAME_INVALID)` for a wrong
+    name). A set of states, ends or reasons that is left out is every one; an empty set is an `InvalidCall`. `before`
+    holds only runs whose time is before that UTC time: the time of the id of an open run, the end of an ended run, and
+    the start of the quarantine of a quarantined run.
     """
 
     __slots__ = ('_wire_filter',)
@@ -1073,14 +1073,17 @@ class RunFilter:
 
     @staticmethod
     def children_of(run: AnyWorkflowRunRef) -> RunFilter:
+        """The child runs of a workflow run, in step order."""
         return RunFilter(wo.ListRunsReqFilterChildrenOf(parent=run.id._uuid))
 
     @staticmethod
     def steps_of(run: AnyWorkflowRunRef) -> RunFilter:
+        """The task runs of the steps of a workflow run, in step order."""
         return RunFilter(wo.ListRunsReqFilterStepsOf(run=run.id._uuid))
 
     @staticmethod
     def reruns_of(run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> RunFilter:
+        """The reruns of a run, the newest first."""
         kind: Literal['task', 'workflow'] = 'task' if isinstance(run, TaskRunRef) else 'workflow'
         return RunFilter(
             wo.ListRunsReqFilterRerunsOf(source=wo.ListRunsReqFilterRerunsOfSource(kind=kind, id=run.id._uuid))
