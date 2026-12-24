@@ -170,6 +170,22 @@ BEGIN
             AND (p_expected NOT LIKE 'REFUSE %' OR v_detail = split_part(p_expected, ' ', 2)));
 END $$;
 
+-- Every rule of the schema with the name of its constraint and its text: a CHECK of a table, and a rule that lives
+-- in the row rule function of a table (0002_row_rules.sql), read from the refusal of that rule in the function. So a
+-- case that reads the text of a rule finds it in each form of the schema.
+CREATE FUNCTION ddl_check_rules() RETURNS TABLE (conname text, definition text) LANGUAGE sql STABLE AS $$
+    SELECT c.conname::text, pg_get_constraintdef(c.oid)
+    FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
+    WHERE r.relnamespace = current_schema()::regnamespace AND c.contype = 'c'
+    UNION ALL
+    SELECT m[2], 'CHECK ((' || m[1] || '))'
+    FROM pg_proc p
+    CROSS JOIN LATERAL regexp_matches(p.prosrc,
+        'IF NOT \((.*?)\) THEN\n\s+RAISE EXCEPTION USING ERRCODE = ''check_violation''[^\n]*\n\s+CONSTRAINT = ''([a-z0-9_]+)''',
+        'g') m
+    WHERE p.pronamespace = current_schema()::regnamespace AND p.proname ~ '_row_rules$'
+$$;
+
 -- A workflow run with the given state columns; every other column fixed (a durable function, class 3).
 -- p_pause, p_quarantine: reason codes or NULL. A quarantined run has its event seq and its feed position
 -- . an ended run has its end position; every run has its
@@ -343,8 +359,8 @@ SELECT ddl_case('B', 'run: the hook choice of an ending is retired: no column en
     $q$INSERT INTO horsies_workflow_runs (ending_hooks) VALUES (2)$q$);
 SELECT ddl_case('B', 'run: the CHECK failed_hook_by_state is dropped, and the stopped index names no failed hook step (states 2, 3, 5, 11)', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF EXISTS (SELECT 1 FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
-                   AND conname IN ('horsies_workflow_runs_failed_hook_by_state'))
+        IF EXISTS (SELECT 1 FROM ddl_check_rules()
+                   WHERE conname IN ('horsies_workflow_runs_failed_hook_by_state'))
            OR pg_get_indexdef('horsies_workflow_runs_stopped'::regclass) LIKE '%failed_hook%' THEN
             RAISE check_violation USING CONSTRAINT = 'failed_hook_still_present';
         END IF;
@@ -566,8 +582,8 @@ SELECT ddl_case('D', 'incident: the half number is retired: no column half', 'RE
     $q$INSERT INTO horsies_child_process_incidents (half) VALUES (1)$q$);
 SELECT ddl_case('D', 'incident: the CHECKs kind_known, seq_by_kind and half_by_kind are dropped with their columns', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF EXISTS (SELECT 1 FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
-                   AND conname IN ('horsies_child_process_incidents_kind_known', 'horsies_child_process_incidents_seq_by_kind', 'horsies_child_process_incidents_half_by_kind')) THEN
+        IF EXISTS (SELECT 1 FROM ddl_check_rules()
+                   WHERE conname IN ('horsies_child_process_incidents_kind_known', 'horsies_child_process_incidents_seq_by_kind', 'horsies_child_process_incidents_half_by_kind')) THEN
             RAISE check_violation USING CONSTRAINT = 'incident_event_checks_still_present';
         END IF;
     END $d$$q$);
@@ -953,8 +969,8 @@ SELECT format($f$INSERT INTO horsies_worker_states (worker_id, snapshot_at, host
 $$;
 SELECT ddl_case('F', 'worker snapshot: the CHECK probation_shape is dropped with its column', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF EXISTS (SELECT 1 FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
-                   AND conname IN ('horsies_worker_states_probation_shape')) THEN
+        IF EXISTS (SELECT 1 FROM ddl_check_rules()
+                   WHERE conname IN ('horsies_worker_states_probation_shape')) THEN
             RAISE check_violation USING CONSTRAINT = 'probation_shape_still_present';
         END IF;
     END $d$$q$);
@@ -1238,22 +1254,21 @@ SELECT ddl_case('G', 'wake-up: seat occupant lease expired (24), exit 83 not sto
 -- wrapper column; one real refusal of a value one byte over the bound (a progress value, the smallest table)
 SELECT ddl_case('G', 'every stored-value column has its length CHECK with its bound (12 constraints; the task run published value in the place of the progress value)', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF (SELECT count(DISTINCT c.conname) FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
-            WHERE r.relnamespace = current_schema()::regnamespace AND c.contype = 'c' AND (
+        IF (SELECT count(DISTINCT c.conname) FROM ddl_check_rules() c
+            WHERE (
                 (c.conname IN ('horsies_task_runs_input_length', 'horsies_task_run_ends_result_length',
                                'horsies_workflow_runs_input_length', 'horsies_workflow_run_signals_payload_length',
                                'horsies_task_run_published_values_shape', 'horsies_workflow_run_steps_static_input_length')
-                 AND pg_get_constraintdef(c.oid) LIKE '%<= 268435456)%')
+                 AND c.definition LIKE '%<= 268435456)%')
                 OR (c.conname IN ('horsies_task_run_ends_error_data_length',
                                   'horsies_task_run_superseded_attempts_error_data_length',
                                   'horsies_workflow_runs_result_or_error_length',
                                   'horsies_workflow_run_step_outcomes_envelope_length',
                                   'horsies_caller_commands_payload_length')
-                    AND pg_get_constraintdef(c.oid) LIKE '%<= 269484032)%'))) <> 11
-           OR (SELECT count(DISTINCT c.conname) FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
-               WHERE r.relnamespace = current_schema()::regnamespace AND c.contype = 'c'
-                 AND c.conname = 'horsies_cluster_settings_stored_value_limit_range'
-                 AND pg_get_constraintdef(c.oid) LIKE '%268435456%') <> 1 THEN
+                    AND c.definition LIKE '%<= 269484032)%'))) <> 11
+           OR (SELECT count(DISTINCT c.conname) FROM ddl_check_rules() c
+               WHERE c.conname = 'horsies_cluster_settings_stored_value_limit_range'
+                 AND c.definition LIKE '%268435456%') <> 1 THEN
             RAISE check_violation USING CONSTRAINT = 'a34_bounds_missing';
         END IF;
     END $d$$q$);
@@ -1973,8 +1988,8 @@ SELECT ddl_case('I', 'run: the rank of an end request is gone', 'REFUSE undefine
 SELECT ddl_case('I', 'run: the event of an end request is gone', 'REFUSE undefined_column:end_request_event_seq',
     $q$INSERT INTO horsies_workflow_runs (end_request_event_seq) VALUES (21)$q$);
 SELECT ddl_case('I', 'run: the CHECK end_request_shape is gone', 'ACCEPT',
-    $q$DO $d$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'horsies_workflow_runs_end_request_shape')
-        OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'horsies_workflow_runs_end_window_shape') THEN
+    $q$DO $d$ BEGIN IF EXISTS (SELECT 1 FROM ddl_check_rules() WHERE conname = 'horsies_workflow_runs_end_request_shape')
+        OR NOT EXISTS (SELECT 1 FROM ddl_check_rules() WHERE conname = 'horsies_workflow_runs_end_window_shape') THEN
         RAISE check_violation USING CONSTRAINT = 'end_request_shape_still_there'; END IF; END $d$$q$);
 SELECT ddl_case('I', 'run: the column names are gone: no cancel_window_ends_at', 'REFUSE undefined_column:cancel_window_ends_at',
     $q$INSERT INTO horsies_workflow_runs (cancel_window_ends_at) VALUES (now())$q$);

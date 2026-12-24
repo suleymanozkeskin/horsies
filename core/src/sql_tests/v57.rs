@@ -1,8 +1,9 @@
 //! PostgreSQL verification suites for the 0.9.0 baseline schema
-//! (`core/baseline/0001_schema.sql` and `core/baseline/0002_compact_checks.sql`).
+//! (`core/baseline/0001_schema.sql` and `core/baseline/0002_row_rules.sql`).
 //!
 //! Each test creates an isolated empty database ([`TestDatabase::create_empty`]),
-//! applies the baseline schema (plus the compact CHECK layer and setup fixtures
+//! applies the baseline schema (plus the generated row rule functions and the
+//! setup fixtures
 //! required by that suite), and runs the embedded SQL suite directly over
 //! `tokio-postgres` through a minimal psql-subset runner (supporting `\set`,
 //! `\pset`, `\echo`, `\if :{?var}` / `\else` / `\endif`, `\ir`, `\gset`, and
@@ -21,7 +22,7 @@ mod purge;
 mod races;
 
 const SCHEMA_SQL: &str = include_str!("../../baseline/0001_schema.sql");
-const COMPACT_CHECKS_SQL: &str = include_str!("../../baseline/0002_compact_checks.sql");
+const ROW_RULES_SQL: &str = include_str!("../../baseline/0002_row_rules.sql");
 
 // Setup fixtures and shared helper libraries.
 const V57_SETUP_SQL: &str = include_str!("cases/v57/v57_setup.sql");
@@ -43,7 +44,7 @@ const AMENDMENTS_V54_SQL: &str = include_str!("cases/v57/amendments_v54_on_v57.s
 const AMENDMENTS_V55_SQL: &str = include_str!("cases/v57/amendments_v55_on_v57.sql");
 const AMENDMENTS_V56_SQL: &str = include_str!("cases/v57/amendments_v56_on_v57.sql");
 const ALTERNATIVES_SQL: &str = include_str!("cases/v57/alternatives_v57.sql");
-const COMPACT_CHECKS_PROOF_SQL: &str = include_str!("cases/v57/compact_checks_proof.sql");
+const ROW_RULES_PROOF_SQL: &str = include_str!("cases/v57/row_rules_proof.sql");
 
 /// Expected case counts for every baseline SQL suite.
 const EXPECTED_DDL_CASES: usize = 1384;
@@ -59,9 +60,11 @@ const EXPECTED_AMENDMENTS_V54_CHECKS: usize = 40;
 const EXPECTED_AMENDMENTS_V55_CHECKS: usize = 60;
 const EXPECTED_AMENDMENTS_V56_CHECKS: usize = 69;
 const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
+/// The CHECKs of `0001_schema.sql`, and its tables that have a CHECK. Each of
+/// these tables holds its CHECKs as the rules of one row rule function
+/// (`0002_row_rules.sql`).
 const EXPECTED_TOTAL_CHECKS: usize = 289;
-const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 107;
-const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 182;
+const EXPECTED_ROW_RULE_TABLES: usize = 57;
 /// Objects of the schema `horsies` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned
@@ -88,9 +91,11 @@ $$;
 /// Setup fixture profile applied before a suite runs.
 #[derive(Clone, Copy)]
 enum SetupMode {
-    /// Only `0001_schema.sql` (optionally followed by `0002_compact_checks.sql`).
-    Bare { apply_compact: bool },
-    /// `0001_schema.sql` + `0002_compact_checks.sql` + `v57_setup.sql` (`leaf_days=3`, `steps_ff=63`).
+    /// Only `0001_schema.sql`, followed by the generated row rule functions
+    /// (`0002_row_rules.sql`) when `row_rules` is true.
+    Bare { row_rules: bool },
+    /// `0001_schema.sql` + `0002_row_rules.sql` + `v57_setup.sql`
+    /// (`leaf_days=3`, `steps_ff=63`).
     Setup,
     /// `Setup` + `v57_compat.sql`.
     Full,
@@ -676,13 +681,13 @@ async fn prepare_v57_database_on(
     session
         .run_script("core/baseline/0001_schema.sql", SCHEMA_SQL)
         .await;
-    let apply_compact = match mode {
-        SetupMode::Bare { apply_compact } => apply_compact,
+    let row_rules = match mode {
+        SetupMode::Bare { row_rules } => row_rules,
         SetupMode::Setup | SetupMode::Full => true,
     };
-    if apply_compact {
+    if row_rules {
         session
-            .run_script("core/baseline/0002_compact_checks.sql", COMPACT_CHECKS_SQL)
+            .run_script("core/baseline/0002_row_rules.sql", ROW_RULES_SQL)
             .await;
     }
 
@@ -702,9 +707,11 @@ async fn prepare_v57_database_on(
     (database, session)
 }
 
-/// Runs `ddl_check_v57.sql` and verifies all DDL cases and 122 width cases pass.
-async fn assert_ddl_suite(apply_compact: bool) {
-    let (_db, session) = prepare_v57_database(SetupMode::Bare { apply_compact }).await;
+/// Runs `ddl_check_v57.sql` and verifies all DDL cases and 122 width cases pass,
+/// on the readable schema or, with `row_rules`, on the schema with the row
+/// rule functions.
+async fn assert_ddl_suite(row_rules: bool) {
+    let (_db, session) = prepare_v57_database(SetupMode::Bare { row_rules }).await;
     let mut runner = ScriptRunner::new(&session, &[]);
     runner.run_named("ddl_check_v57.sql", DDL_CHECK_SQL).await;
     let output = runner.finish();
@@ -716,7 +723,7 @@ async fn assert_ddl_suite(apply_compact: bool) {
         .collect();
     assert!(
         failures.is_empty(),
-        "DDL check failures (compact={apply_compact}): {failures:#?}"
+        "DDL check failures (row_rules={row_rules}): {failures:#?}"
     );
 
     let ddlsum = output
@@ -728,7 +735,7 @@ async fn assert_ddl_suite(apply_compact: bool) {
         format!("DDLSUM cases={EXPECTED_DDL_CASES} pass={EXPECTED_DDL_CASES} fail=0 ");
     assert!(
         ddlsum.starts_with(&expected_prefix),
-        "unexpected DDLSUM (compact={apply_compact}): {ddlsum}"
+        "unexpected DDLSUM (row_rules={row_rules}): {ddlsum}"
     );
 
     let width_summary = output
@@ -755,95 +762,128 @@ async fn v57_ddl_checks_readable() {
 }
 
 #[tokio::test]
-async fn v57_ddl_checks_compact() {
+async fn v57_ddl_checks_row_rules() {
     assert_ddl_suite(true).await;
 }
 
-#[tokio::test]
-async fn v57_compact_checks_equivalence_proof() {
+/// The lines of `output` that begin with `prefix`.
+fn proof_lines<'a>(output: &'a ScriptOutput, prefix: &str) -> Vec<&'a String> {
+    output
+        .first_col_rows
+        .iter()
+        .filter(|row| row.starts_with(prefix))
+        .collect()
+}
+
+/// Asserts that `output` has `expected` lines that begin with `prefix`, and
+/// that each of them ends with `suffix`.
+fn assert_proof_lines(output: &ScriptOutput, prefix: &str, expected: usize, suffix: &str) {
+    let lines = proof_lines(output, prefix);
+    assert_eq!(lines.len(), expected, "the {prefix}lines: {lines:#?}");
+    let other: Vec<&&String> = lines
+        .iter()
+        .filter(|line| !line.ends_with(suffix))
+        .collect();
+    assert!(
+        other.is_empty(),
+        "{prefix}lines that do not end with `{suffix}`: {other:#?}"
+    );
+}
+
+/// A database with the schema `rd` (the readable schema) and the schema `rr`
+/// (the schema, then the row rules), and a session on it.
+async fn prepare_row_rules_proof_database() -> (TestDatabase, Session) {
     let database = TestDatabase::create_empty().await;
     let session = Session::open(database.url()).await;
+    // One statement compares the verdicts of every generated row of all rules.
     session
-        .run_script("set statement_timeout", "SET statement_timeout = '60s';")
-        .await;
-
-    session
-        .run_script(
-            "create rd and cp schemas",
-            "CREATE SCHEMA rd; CREATE SCHEMA cp;",
-        )
+        .run_script("set statement_timeout", "SET statement_timeout = '180s';")
         .await;
     // The functions bind their search path to the schema horsies, which
     // these two schemas are not: their bodies are not checked at creation.
     session
         .run_script(
-            "check_function_bodies=off",
-            "SET check_function_bodies = off;",
+            "create rd and rr schemas",
+            "CREATE SCHEMA rd; CREATE SCHEMA rr; SET check_function_bodies = off;",
         )
         .await;
     session
         .run_script("search_path=rd", "SET search_path = rd;")
         .await;
     session.run_script("rd 0001_schema.sql", SCHEMA_SQL).await;
-
     session
-        .run_script("search_path=cp", "SET search_path = cp;")
+        .run_script("search_path=rr", "SET search_path = rr;")
         .await;
-    session.run_script("cp 0001_schema.sql", SCHEMA_SQL).await;
+    session.run_script("rr 0001_schema.sql", SCHEMA_SQL).await;
     session
-        .run_script("cp 0002_compact_checks.sql", COMPACT_CHECKS_SQL)
+        .run_script("rr 0002_row_rules.sql", ROW_RULES_SQL)
         .await;
+    (database, session)
+}
 
+/// Each row rule function of `0002_row_rules.sql` holds the readable CHECKs
+/// of its table, and every CHECK of the schema is a rule of one: the same
+/// expressions in the order of PostgreSQL, the same verdict for each
+/// generated row, and for every rule a real write that both forms refuse
+/// with SQLSTATE 23514 and the name of the rule (`row_rules_proof.sql`
+/// states the method).
+#[tokio::test]
+async fn v57_row_rules_equivalence_proof() {
+    let (_database, session) = prepare_row_rules_proof_database().await;
     let mut runner = ScriptRunner::new(&session, &[]);
     runner
-        .run_named("compact_checks_proof.sql", COMPACT_CHECKS_PROOF_SQL)
+        .run_named("row_rules_proof.sql", ROW_RULES_PROOF_SQL)
         .await;
     let output = runner.finish();
 
-    let names_line = output
-        .first_col_rows
-        .iter()
-        .find(|r| r.starts_with("NAMES "))
-        .expect("NAMES line missing from compact_checks_proof.sql");
+    let tables = EXPECTED_ROW_RULE_TABLES;
+    let rules = EXPECTED_TOTAL_CHECKS;
     assert_eq!(
-        names_line,
-        &format!(
-            "NAMES rd={EXPECTED_TOTAL_CHECKS} cp={EXPECTED_TOTAL_CHECKS} \
-             paired={EXPECTED_TOTAL_CHECKS} changed={EXPECTED_COMPACT_CHANGED_CHECKS} \
-             unchanged={EXPECTED_COMPACT_UNCHANGED_CHECKS}"
-        )
+        proof_lines(&output, "RULETABLES "),
+        [&format!(
+            "RULETABLES tables={tables} functions={tables} rules={rules} \
+             checks_of_the_readable_schema={rules}"
+        )]
     );
-
-    let text_line = output
-        .first_col_rows
-        .iter()
-        .find(|r| r.starts_with("TEXT "))
-        .expect("TEXT line missing from compact_checks_proof.sql");
-    assert_eq!(
-        text_line,
-        &format!(
-            "TEXT changed={EXPECTED_COMPACT_CHANGED_CHECKS} \
-             equal_after_normalize={EXPECTED_COMPACT_CHANGED_CHECKS} different=0"
-        )
+    assert_proof_lines(
+        &output,
+        "RULENAMES ",
+        tables,
+        " missing_in_function=0 unknown_in_function=0 checks_of_the_table=1",
     );
-
-    let text_diffs: Vec<&String> = output
-        .first_col_rows
-        .iter()
-        .filter(|r| r.starts_with("TEXTDIFF "))
-        .collect();
-    assert!(text_diffs.is_empty(), "compact TEXTDIFF: {text_diffs:#?}");
-
-    let row_mismatches: Vec<&String> = output
-        .first_col_rows
-        .iter()
-        .filter(|r| {
-            (r.starts_with("ROWS ") || r.starts_with("SAMPLE ")) && !r.ends_with("mismatches=0")
-        })
-        .collect();
+    assert_proof_lines(
+        &output,
+        "RULECALL ",
+        tables,
+        " call_in_argument_order=true argument_types_differ=0",
+    );
+    assert_proof_lines(
+        &output,
+        "RULETEXT ",
+        tables,
+        " text_differs=0 in_byte_order=true first_test_is_these_rules=true",
+    );
+    assert_proof_lines(&output, "RULEROWS ", rules, " mismatches=0");
+    assert_proof_lines(&output, "RULESAMPLE ", tables, " mismatches=0");
+    assert_proof_lines(&output, "RULENULLS ", tables, " same_verdict=true");
+    let bases = proof_lines(&output, "RULEBASE ").len();
+    assert_proof_lines(&output, "RULEBASE ", bases, " readable=PASS row_rules=PASS");
+    let witnesses = proof_lines(&output, "RULEWITNESS ").len();
+    assert_proof_lines(
+        &output,
+        "RULEWITNESS ",
+        witnesses,
+        " refused_alike_under_the_rule_name=true",
+    );
+    let refused = proof_lines(&output, "RULEREFUSED ");
     assert!(
-        row_mismatches.is_empty(),
-        "compact CHECK equivalence mismatches: {row_mismatches:#?}"
+        matches!(
+            refused.as_slice(),
+            [line] if line.starts_with(&format!("RULEREFUSED rules={rules} "))
+                && line.ends_with(" not_refused=0")
+        ),
+        "every rule needs a write that both forms refuse under its name: {refused:#?}, {:#?}",
+        proof_lines(&output, "RULENOTREFUSED ")
     );
 }
 
@@ -889,10 +929,7 @@ async fn count_baseline_objects(session: &Session) -> ObjectCounts {
 
 #[tokio::test]
 async fn v57_baseline_object_counts() {
-    let (_db, session) = prepare_v57_database(SetupMode::Bare {
-        apply_compact: true,
-    })
-    .await;
+    let (_db, session) = prepare_v57_database(SetupMode::Bare { row_rules: true }).await;
     assert_eq!(
         count_baseline_objects(&session).await,
         ObjectCounts {
@@ -1069,10 +1106,7 @@ async fn v57_amendments_carried_56() {
 
 #[tokio::test]
 async fn v57_alternatives_suite() {
-    let (_db, session) = prepare_v57_database(SetupMode::Bare {
-        apply_compact: false,
-    })
-    .await;
+    let (_db, session) = prepare_v57_database(SetupMode::Bare { row_rules: false }).await;
     let mut runner = ScriptRunner::new(&session, &[]);
     runner
         .run_named("alternatives_v57.sql", ALTERNATIVES_SQL)

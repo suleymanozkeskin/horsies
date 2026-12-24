@@ -467,8 +467,7 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
             }),
             seat_end: Some(SeatEndCode::BodyEnded),
             exit_facts: None,
-            key_digest: None,
-            key_digest_known: true,
+            key: crate::broker::terminalization::RunKey::NoKey,
             codec_root: Some(CodecRoot::task_run(attempt.task_run_id)),
             kind: EndTaskRunKind::Completed {
                 result: Some(b"{}".to_vec()),

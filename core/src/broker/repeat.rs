@@ -370,23 +370,69 @@ fn compute_text_form_checksum(header_and_payload: &[u8]) -> [u8; CHECKSUM_LEN] {
     [digest[0], digest[1], digest[2], digest[3]]
 }
 
-/// Encodes `payload` into the canonical opaque text form for `kind`, enforcing
-/// `kind.max_bytes()` before building the output string.
-pub fn encode_text_form(kind: TextFormKind, payload: &[u8]) -> Result<String, TextFormError> {
-    let raw_len = payload
-        .len()
+/// The bytes of a text form before its letters: the header, the payload and the checksum.
+fn raw_text_form_len(payload_len: usize) -> usize {
+    payload_len
         .saturating_add(ENVELOPE_HEADER_LEN)
-        .saturating_add(CHECKSUM_LEN);
-    let encoded_len = PREFIX_LEN.saturating_add(b64url_encoded_len(raw_len));
-    if encoded_len > kind.max_bytes() {
-        return Err(TextFormError::TooLarge {
+        .saturating_add(CHECKSUM_LEN)
+}
+
+/// The length of the text form of `kind` with a payload of `payload_len` bytes.
+///
+/// Errors: `TooLarge` above `kind.max_bytes()`.
+fn text_form_len(kind: TextFormKind, payload_len: usize) -> Result<usize, TextFormError> {
+    let encoded_len = PREFIX_LEN.saturating_add(b64url_encoded_len(raw_text_form_len(payload_len)));
+    match encoded_len > kind.max_bytes() {
+        true => Err(TextFormError::TooLarge {
             kind,
             actual_bytes: encoded_len,
             limit_bytes: kind.max_bytes(),
-        });
+        }),
+        false => Ok(encoded_len),
+    }
+}
+
+/// The payload of a text form whose length is checked. Its checksum and its letters are
+/// written when the text is read: they cost most of the text.
+#[derive(Debug, Clone)]
+pub(crate) struct CheckedTextForm {
+    kind: TextFormKind,
+    payload: Vec<u8>,
+    text_len: usize,
+}
+
+impl CheckedTextForm {
+    /// Errors: `TooLarge` when the text of `payload` would be above the bound of `kind`,
+    /// as [`encode_text_form`] answers.
+    pub(crate) fn new(kind: TextFormKind, payload: Vec<u8>) -> Result<Self, TextFormError> {
+        let text_len = text_form_len(kind, payload.len())?;
+        Ok(Self {
+            kind,
+            payload,
+            text_len,
+        })
     }
 
-    let mut raw = Vec::with_capacity(raw_len);
+    pub(crate) fn kind(&self) -> TextFormKind {
+        self.kind
+    }
+
+    /// The text: the one that [`encode_text_form`] gives for the payload.
+    pub(crate) fn to_text(&self) -> String {
+        write_text_form(self.kind, &self.payload, self.text_len)
+    }
+}
+
+/// Encodes `payload` into the canonical opaque text form for `kind`, enforcing
+/// `kind.max_bytes()` before building the output string.
+pub fn encode_text_form(kind: TextFormKind, payload: &[u8]) -> Result<String, TextFormError> {
+    let encoded_len = text_form_len(kind, payload.len())?;
+    Ok(write_text_form(kind, payload, encoded_len))
+}
+
+/// The text form of `payload`, whose checked length is `encoded_len`.
+fn write_text_form(kind: TextFormKind, payload: &[u8], encoded_len: usize) -> String {
+    let mut raw = Vec::with_capacity(raw_text_form_len(payload.len()));
     raw.push(kind.format_version());
     raw.push(kind.kind_byte());
     raw.extend_from_slice(payload);
@@ -396,7 +442,7 @@ pub fn encode_text_form(kind: TextFormKind, payload: &[u8]) -> Result<String, Te
     let mut out = String::with_capacity(encoded_len);
     out.push_str(kind.prefix());
     out.push_str(&encode_base64url_nopad(&raw));
-    Ok(out)
+    out
 }
 
 /// Decodes an opaque text form for `expected`, enforcing the pre-decode UTF-8
@@ -734,10 +780,19 @@ pub struct OutcomeUnknownTaskSend {
 
 impl OutcomeUnknownTaskSend {
     pub fn to_text(&self) -> Result<String, TextFormError> {
-        let mut buf = Vec::with_capacity(self.send.encoded_input.len() + 128);
+        Self::checked_text_of(&self.send).map(|text| text.to_text())
+    }
+
+    /// The text for a lost send of `send`, with its length checked.
+    ///
+    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot hold.
+    pub(crate) fn checked_text_of(
+        send: &PreparedTaskSend,
+    ) -> Result<CheckedTextForm, TextFormError> {
+        let mut buf = Vec::with_capacity(send.encoded_input.len() + 128);
         buf.push(OUTCOME_SUBTAG_TASK_SEND);
-        write_prepared_task_send(&mut buf, &self.send)?;
-        encode_text_form(TextFormKind::OutcomeUnknown, &buf)
+        write_prepared_task_send(&mut buf, send)?;
+        CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
     }
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
@@ -764,19 +819,26 @@ pub struct OutcomeUnknownTaskSendBatch {
 
 impl OutcomeUnknownTaskSendBatch {
     pub fn to_text(&self) -> Result<String, TextFormError> {
-        let mut buf =
-            Vec::with_capacity(self.batch.total_stored_bytes + self.batch.items.len() * 128);
+        Self::checked_text_of(&self.batch).map(|text| text.to_text())
+    }
+
+    /// The text for a lost call of `batch`, with its length checked.
+    ///
+    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot hold.
+    pub(crate) fn checked_text_of(
+        batch: &PreparedTaskSendBatch,
+    ) -> Result<CheckedTextForm, TextFormError> {
+        let mut buf = Vec::with_capacity(batch.total_stored_bytes + batch.items.len() * 128);
         buf.push(OUTCOME_SUBTAG_TASK_SEND_BATCH);
-        let count =
-            u32::try_from(self.batch.items.len()).map_err(|_| TextFormError::Malformed {
-                expected: TextFormKind::OutcomeUnknown,
-                reason: "batch count overflow",
-            })?;
+        let count = u32::try_from(batch.items.len()).map_err(|_| TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason: "batch count overflow",
+        })?;
         buf.extend_from_slice(&count.to_be_bytes());
-        for item in &self.batch.items {
+        for item in &batch.items {
             write_prepared_task_send(&mut buf, item)?;
         }
-        encode_text_form(TextFormKind::OutcomeUnknown, &buf)
+        CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
     }
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
@@ -826,11 +888,21 @@ pub struct OutcomeUnknownWorkflowStart {
 
 impl OutcomeUnknownWorkflowStart {
     pub fn to_text(&self) -> Result<String, TextFormError> {
-        let mut buf = Vec::with_capacity(self.start.encoded_input.len() + 128);
+        Self::checked_text_of(&self.start, self.form).map(|text| text.to_text())
+    }
+
+    /// The text for a lost start of `start`, with its length checked.
+    ///
+    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot hold.
+    pub(crate) fn checked_text_of(
+        start: &PreparedWorkflowStart,
+        form: WorkflowForm,
+    ) -> Result<CheckedTextForm, TextFormError> {
+        let mut buf = Vec::with_capacity(start.encoded_input.len() + 128);
         buf.push(OUTCOME_SUBTAG_WORKFLOW_START);
-        write_workflow_form(&mut buf, self.form);
-        write_prepared_workflow_start(&mut buf, &self.start)?;
-        encode_text_form(TextFormKind::OutcomeUnknown, &buf)
+        write_workflow_form(&mut buf, form);
+        write_prepared_workflow_start(&mut buf, start)?;
+        CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
     }
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
@@ -860,20 +932,28 @@ pub struct OutcomeUnknownWorkflowStartBatch {
 
 impl OutcomeUnknownWorkflowStartBatch {
     pub fn to_text(&self) -> Result<String, TextFormError> {
-        let mut buf =
-            Vec::with_capacity(self.batch.total_stored_bytes + self.batch.items.len() * 128);
+        Self::checked_text_of(&self.batch, self.form).map(|text| text.to_text())
+    }
+
+    /// The text for a lost call of `batch`, with its length checked.
+    ///
+    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot hold.
+    pub(crate) fn checked_text_of(
+        batch: &PreparedWorkflowStartBatch,
+        form: WorkflowForm,
+    ) -> Result<CheckedTextForm, TextFormError> {
+        let mut buf = Vec::with_capacity(batch.total_stored_bytes + batch.items.len() * 128);
         buf.push(OUTCOME_SUBTAG_WORKFLOW_START_BATCH);
-        write_workflow_form(&mut buf, self.form);
-        let count =
-            u32::try_from(self.batch.items.len()).map_err(|_| TextFormError::Malformed {
-                expected: TextFormKind::OutcomeUnknown,
-                reason: "batch count overflow",
-            })?;
+        write_workflow_form(&mut buf, form);
+        let count = u32::try_from(batch.items.len()).map_err(|_| TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason: "batch count overflow",
+        })?;
         buf.extend_from_slice(&count.to_be_bytes());
-        for item in &self.batch.items {
+        for item in &batch.items {
             write_prepared_workflow_start(&mut buf, item)?;
         }
-        encode_text_form(TextFormKind::OutcomeUnknown, &buf)
+        CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
     }
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
@@ -3381,6 +3461,21 @@ mod tests {
             })
         );
         assert_eq!(parsed.send, prep);
+    }
+
+    /// A checked form refuses exactly what the encoding refuses, with the same error, and
+    /// gives the same text. The page cursor has the smallest bound, so the test is cheap.
+    #[test]
+    fn a_checked_text_form_refuses_and_gives_what_the_encoding_does() {
+        let kind = TextFormKind::PageCursor;
+        let mut refused = 0;
+        for length in 0..=kind.max_bytes() {
+            let payload = vec![7u8; length];
+            let checked = CheckedTextForm::new(kind, payload.clone()).map(|form| form.to_text());
+            refused += u32::from(checked.is_err());
+            assert_eq!(checked, encode_text_form(kind, &payload), "{length} bytes");
+        }
+        assert!(refused > 0, "the bound was reached");
     }
 
     #[test]

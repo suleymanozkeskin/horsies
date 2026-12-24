@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 67 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 124 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -20,7 +20,7 @@ A worker installs the schema when it connects. A producer (an app handle with no
 |------|-------|
 | `0000_bookkeeping.sql` | The migration chain, the client family, the replication wait helper, the installation identity |
 | `0001_schema.sql` | The tables, the indexes, the sequences and the CHECK constraints |
-| `0002_compact_checks.sql` | Generated. It rewrites constant `IN` lists of CHECK constraints into array constants. The readable form stays in a comment on each constraint |
+| `0002_row_rules.sql` | Generated. For each table of `0001_schema.sql` that has a CHECK constraint, it puts the CHECK constraints of the table into one function, and the table keeps one CHECK that calls the function ([Rules of the Schema](#rules-of-the-schema)) |
 | `0003_bookkeeping_helpers.sql` | The owed-notice functions |
 | `0004_task_functions.sql` | The functions of task runs: attempts, claims, ends, limits |
 | `0005_workflow_functions.sql` | The functions of workflow runs: wake-ups, steps, signals, quarantine |
@@ -71,9 +71,10 @@ A restored copy of a database has the installation id of the original. `horsies 
 
 - Two columns have a default: `horsies_run_limits.scope` (`1`) and `horsies_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert of the engine names every other value, including the trace identity columns, and names `recorded_at` too.
 - A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `horsies_task_run_ends`.
+- Each table of `0001_schema.sql` that has a CHECK constraint (57 tables) holds its CHECK constraints as the rules of one function, `<table>_row_rules`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the function with the columns that a rule reads. The function refuses a row that breaks a rule with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
-- Each function binds `search_path` to `horsies, pg_temp`. A function that the planner inlines names its objects with the schema.
+- Each function binds `search_path` to `horsies, pg_temp`. A function that the planner inlines names its objects with the schema. A `<table>_row_rules` function names no object of the schema and binds no search path.
 - Every statement reads time through `horsies_now()` and `horsies_clock_timestamp()`.
 - The run-locked time: an operation that takes the lock of a workflow run reads its time with `horsies_clock_timestamp()` after it holds the lock, once, and writes it in every row. The times of one run follow the order in which its writers held the lock.
 - A partial index predicate never names `state`. It names a column that a CHECK constraint fills in the indexed states only.
@@ -118,7 +119,7 @@ A retention class names a family (`1` task, `2` workflow) and a period in whole 
 
 A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
-The partition manager creates each leaf ahead of time (3 leaf widths ahead) as a plain table, adds its range CHECK and attaches it. It creates a class partition in the same way: a plain table, then an attach. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock, so no send and no start waits for it. A drop uses `DETACH PARTITION ... CONCURRENTLY`. When the clock of the server jumps ahead and is set back, the next partition pass opens the ranges again that closed before their end.
+The partition manager creates each leaf ahead of time (3 leaf widths ahead) as a plain table, adds its range CHECK, attaches it, and drops the range CHECK again in the same transaction. The CHECK lets the attach skip its scan of the leaf; after the attach the partition bound holds the range, and a row outside it is refused as before. It creates a class partition in the same way: a plain table, then an attach. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock, so no send and no start waits for it. A drop uses `DETACH PARTITION ... CONCURRENTLY`. At that detach PostgreSQL adds a CHECK with the partition constraint to the leaf, so an attach of the same leaf (when the drop pass finds live work in the range) reads no row of it. When the clock of the server jumps ahead and is set back, the next partition pass opens the ranges again that closed before their end.
 
 A transaction that reads a run in more than one statement holds the run leaf with `horsies_hold_leaf`. The drop of the id range waits for the end of that transaction.
 
@@ -1770,7 +1771,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 67 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 124 functions. A function that a client calls is part of the install, not an API. 57 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 67 are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`

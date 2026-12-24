@@ -652,47 +652,50 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
         vec!["horsies_end_workflow_run".to_owned()]
     );
 
-    // Verify the live CHECK constraint on horsies_attempt_queue admits only states 1..7.
-    let state_check_def: String = client
+    // Verify the live rule on horsies_attempt_queue admits only states 1..7: the row rule function of
+    // the table holds the rule, and refuses a row that breaks it under the name of its constraint.
+    let state_rules: String = client
         .query_one(
-            "SELECT pg_get_constraintdef(oid) AS def
-             FROM pg_constraint
-             WHERE conrelid = 'horsies.horsies_attempt_queue'::regclass
-               AND conname = 'horsies_attempt_queue_state_known'
-               AND contype = 'c'",
+            "SELECT p.prosrc AS source
+             FROM pg_proc p
+             JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'horsies'
+               AND p.proname = 'horsies_attempt_queue_row_rules'",
             &[],
         )
         .await
-        .expect("read horsies_attempt_queue_state_known CHECK constraint")
-        .get("def");
+        .expect("read the row rule function of horsies_attempt_queue")
+        .get("source");
 
-    let compact_check = compact_sql(&state_check_def);
+    let compact_rules = compact_sql(&state_rules);
     assert!(
-        compact_check.contains("'{1,2,3,4,5,6,7}'")
-            || compact_check.contains("ARRAY[1,2,3,4,5,6,7]")
-            || compact_check.contains("STATEIN(1,2,3,4,5,6,7)"),
-        "horsies_attempt_queue_state_known CHECK must restrict state to 1..7; got:\n{state_check_def}"
+        compact_rules.contains(
+            "IFNOT(STATEIN(1,2,3,4,5,6,7))THENRAISEEXCEPTIONUSINGERRCODE='CHECK_VIOLATION',\
+             SCHEMA='HORSIES',TABLE='HORSIES_ATTEMPT_QUEUE',CONSTRAINT='HORSIES_ATTEMPT_QUEUE_STATE_KNOWN'"
+        ),
+        "the rule horsies_attempt_queue_state_known must restrict state to 1..7; got:\n{state_rules}"
     );
 
-    // Verify the live CHECK constraint on horsies_wake_up_queue admits only states 1, 2, 6, 7.
-    let wake_check_def: String = client
+    // Verify the live rule on horsies_wake_up_queue admits only states 1, 2, 6, 7, in the same way.
+    let wake_rules: String = client
         .query_one(
-            "SELECT pg_get_constraintdef(oid) AS def
-             FROM pg_constraint
-             WHERE conrelid = 'horsies.horsies_wake_up_queue'::regclass
-               AND conname = 'horsies_wake_up_queue_state_known'
-               AND contype = 'c'",
+            "SELECT p.prosrc AS source
+             FROM pg_proc p
+             JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'horsies'
+               AND p.proname = 'horsies_wake_up_queue_row_rules'",
             &[],
         )
         .await
-        .expect("read horsies_wake_up_queue_state_known CHECK constraint")
-        .get("def");
+        .expect("read the row rule function of horsies_wake_up_queue")
+        .get("source");
 
-    let compact_wake_check = compact_sql(&wake_check_def);
+    let compact_wake_rules = compact_sql(&wake_rules);
     assert!(
-        compact_wake_check.contains("'{1,2,6,7}'")
-            || compact_wake_check.contains("ARRAY[1,2,6,7]")
-            || compact_wake_check.contains("STATEIN(1,2,6,7)"),
-        "horsies_wake_up_queue_state_known CHECK must restrict state to 1, 2, 6, 7; got:\n{wake_check_def}"
+        compact_wake_rules.contains(
+            "IFNOT(STATEIN(1,2,6,7))THENRAISEEXCEPTIONUSINGERRCODE='CHECK_VIOLATION',\
+             SCHEMA='HORSIES',TABLE='HORSIES_WAKE_UP_QUEUE',CONSTRAINT='HORSIES_WAKE_UP_QUEUE_STATE_KNOWN'"
+        ),
+        "the rule horsies_wake_up_queue_state_known must restrict state to 1, 2, 6, 7; got:\n{wake_rules}"
     );
 }

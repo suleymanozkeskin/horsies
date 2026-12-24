@@ -1,6 +1,7 @@
 //! Test support of the library's tests: the test databases
 //! ([`database`]), the statements of the tests ([`sql`]), the stored rows that
-//! break their contract ([`broken_rows`]), the core handle on
+//! break their contract ([`broken_rows`]), the rules of a table where the
+//! schema keeps them ([`schema_rules`]), the core handle on
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
 //! drains of the owed notices ([`owed_notices`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
@@ -12,12 +13,14 @@ pub(crate) mod allocator;
 pub(crate) mod broken_rows;
 pub(crate) mod commit_waits;
 mod database;
+pub(crate) mod listening;
 mod log_capture;
 pub(crate) mod notices;
 pub(crate) mod owed_notices;
 pub(crate) mod own_process;
 pub(crate) mod partitions;
 pub(crate) mod queue_plans;
+pub(crate) mod schema_rules;
 pub(crate) mod silent_server;
 pub(crate) mod sql;
 pub(crate) mod stack;
@@ -242,15 +245,14 @@ pub(crate) async fn raised_server_error(
 
 /// Sets the nesting depth of the workflow run `run`, which has no parent, so
 /// that a test needs no chain of parents. The schema binds a depth to a parent:
-/// the database of the test loses that constraint.
+/// the database of the test loses that rule (a second call finds it lifted).
 pub(crate) async fn set_run_depth(client: &tokio_postgres::Client, run: uuid::Uuid, depth: i16) {
-    client
-        .batch_execute(
-            "ALTER TABLE horsies.horsies_workflow_runs \
-             DROP CONSTRAINT IF EXISTS horsies_workflow_runs_parent_shape",
-        )
-        .await
-        .expect("drop the constraint of the depth");
+    broken_rows::lift_checks(
+        client,
+        "horsies_workflow_runs",
+        &["horsies_workflow_runs_parent_shape"],
+    )
+    .await;
     let updated = client
         .execute(
             "UPDATE horsies.horsies_workflow_runs SET depth = $2 WHERE id = $1",

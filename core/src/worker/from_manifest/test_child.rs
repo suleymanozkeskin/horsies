@@ -88,7 +88,9 @@ pub(super) const FLOW_SLEEP: Duration = Duration::from_secs(1);
 /// The output of the durable functions.
 pub(super) const FLOW_OUTPUT: &[u8] = br#"{"done":true}"#;
 /// The task that pauses for the microseconds that its input names
-/// (`{"micros": n}`), then returns its input.
+/// (`{"micros": n}`), then returns its input. With a file name
+/// (`{"micros": n, "until_file": "<path>"}`) the pause also ends when that
+/// file exists.
 pub(super) const PAUSE_TASK: &str = "app.tasks.pause";
 /// The task that ends its child process while the file that its input
 /// names exists (`{"micros": n, "abort_flag": "<path>"}`): it removes the file,
@@ -519,15 +521,37 @@ fn pause_of(input: &[u8]) -> Duration {
     Duration::from_micros(micros)
 }
 
-/// The pause task: pauses for its input's microseconds, then returns its
-/// input.
+/// The time between two looks for the file that ends a pause.
+const FILE_POLL: Duration = Duration::from_millis(20);
+
+/// Returns when the file that `input` names exists; never when it names none.
+async fn until_its_file_exists(input: &[u8]) {
+    let file = input_value(input)
+        .get("until_file")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    match file {
+        Some(file) => {
+            while !file.exists() {
+                tokio::time::sleep(FILE_POLL).await;
+            }
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// The pause task: pauses for its input's microseconds or until its input's
+/// file exists, then returns its input.
 struct Pause;
 
 impl AsyncTaskFn for Pause {
     fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let output = args.to_vec();
         Box::pin(async move {
-            tokio::time::sleep(pause_of(&output)).await;
+            tokio::select! {
+                () = tokio::time::sleep(pause_of(&output)) => {}
+                () = until_its_file_exists(&output) => {}
+            }
             RawTaskResult::Ok(ResultBlocks::from_vec(output))
         })
     }

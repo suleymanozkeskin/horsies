@@ -14,11 +14,58 @@
 
 use std::path::Path;
 
+use serde_json::json;
+
 use super::serve_tests::{assert_nothing_left, RunningWorker};
-use super::tests::{definitions, parsed, worker_document_on};
+use super::tests::{definitions, parsed, until, worker_document_on, BOOT_WAIT};
 use super::*;
+use crate::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
+use crate::worker::executor::supervisor::ChildCommand;
+
+/// The manifest of a worker that beats at the shortest interval: only a beat
+/// reads the schema chain of a serving worker.
+fn manifest_with_short_beats(database: &TestDatabase, command: &ChildCommand) -> WorkerManifest {
+    let mut document = worker_document_on(database.url(), command);
+    document["recovery"]["beat_interval_micros"] = json!(BEAT_INTERVAL_MIN_MICROS);
+    parsed(&document)
+}
+
+/// The beat count of the one worker of `database`; `None` before it registered.
+async fn beat_count(database: &TestDatabase) -> Option<i64> {
+    database
+        .client()
+        .query_opt("SELECT beat_count FROM horsies.horsies_workers", &[])
+        .await
+        .ok()
+        .flatten()
+        .map(|row| row.get(0))
+}
+
+/// Waits until the worker registered and its child wrote its pid.
+async fn wait_until_the_worker_serves(database: &TestDatabase, child_pid_file: &Path) {
+    until("the worker has a child and beats", BOOT_WAIT, || async {
+        let child_started =
+            std::fs::read_to_string(child_pid_file).is_ok_and(|pid| pid.ends_with('\n'));
+        child_started && beat_count(database).await.is_some()
+    })
+    .await;
+}
+
+/// Waits until one beat that began after this call is written. The next beat
+/// can have read the schema chain before the call; the one after it cannot.
+async fn wait_for_a_later_beat(database: &TestDatabase) {
+    let seen = beat_count(database)
+        .await
+        .expect("the worker is registered");
+    until("two more beats", BOOT_WAIT, || async {
+        beat_count(database)
+            .await
+            .is_some_and(|count| count >= seen + 2)
+    })
+    .await;
+}
 
 /// Records a migration row of `version` with `minimum`.
 async fn record_migration(database: &TestDatabase, version: i64, minimum: i64) {
@@ -44,9 +91,9 @@ async fn a_breaking_migration_while_the_worker_serves_stops_it_with_the_schema_s
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     let command = child_answering_every_run(Path::new(&pid_file), 7);
-    let manifest = parsed(&worker_document_on(database.url(), &command));
+    let manifest = manifest_with_short_beats(&database, &command);
     let worker = RunningWorker::start(manifest, definitions());
-    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    wait_until_the_worker_serves(&database, Path::new(&pid_file)).await;
 
     record_migration(&database, 2, 2).await;
     let end = worker.end_by_itself().await;
@@ -61,20 +108,20 @@ async fn a_breaking_migration_while_the_worker_serves_stops_it_with_the_schema_s
     database.drop().await;
 }
 
-/// A migration that every build serves does not stop the worker: it serves
-/// until its own stop.
+/// A migration that every build serves does not stop the worker: a beat reads
+/// it, and the worker serves until its own stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compatible_migration_while_the_worker_serves_does_not_stop_it() {
     let database = TestDatabase::create_empty().await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     let command = child_answering_every_run(Path::new(&pid_file), 7);
-    let manifest = parsed(&worker_document_on(database.url(), &command));
+    let manifest = manifest_with_short_beats(&database, &command);
     let worker = RunningWorker::start(manifest, definitions());
-    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    wait_until_the_worker_serves(&database, Path::new(&pid_file)).await;
 
     record_migration(&database, 2, 1).await;
-    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    wait_for_a_later_beat(&database).await;
 
     let stopped = worker.stop().await;
     super::serve_tests::assert_stopped_clean(&stopped);

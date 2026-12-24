@@ -1,42 +1,62 @@
 use std::path::Path;
 use std::process::Command;
 
-fn main() {
-    println!("cargo:rerun-if-changed=baseline/0001_schema.sql");
-    println!("cargo:rerun-if-changed=baseline/0002_compact_checks.sql");
-    println!("cargo:rerun-if-changed=../tools/compact-check/generate.py");
+/// The schema that the generated baseline files are written from, relative
+/// to the folder of the crate.
+const SCHEMA: &str = "baseline/0001_schema.sql";
 
-    let script = Path::new("../tools/compact-check/generate.py");
-    if !script.is_file() {
+/// A baseline file that a tool writes from [`SCHEMA`].
+struct GeneratedBaselineFile {
+    /// The tool, relative to the root of the repository.
+    tool: &'static str,
+    /// The file, relative to the folder of the crate.
+    file: &'static str,
+}
+
+/// The generated baseline files.
+const GENERATED_BASELINE_FILES: [GeneratedBaselineFile; 1] = [GeneratedBaselineFile {
+    tool: "tools/row-rules/generate.py",
+    file: "baseline/0002_row_rules.sql",
+}];
+
+fn main() {
+    println!("cargo:rerun-if-changed={SCHEMA}");
+    for generated in &GENERATED_BASELINE_FILES {
+        println!("cargo:rerun-if-changed={}", generated.file);
+        println!("cargo:rerun-if-changed=../{}", generated.tool);
+    }
+    for generated in &GENERATED_BASELINE_FILES {
+        verify(generated);
+    }
+}
+
+/// Stops the build when `generated.file` is not the text that its tool writes
+/// from [`SCHEMA`], or when the tool cannot run.
+fn verify(generated: &GeneratedBaselineFile) {
+    let file = generated.file;
+    let tool = Path::new("..").join(generated.tool);
+    if !tool.is_file() {
         panic!(
-            "compact-check generator missing at {}; cannot verify baseline/0002_compact_checks.sql",
-            script.display()
+            "the tool {} is missing; cannot verify {file}",
+            tool.display()
         );
     }
 
     let output = Command::new("python3")
-        .arg(script)
-        .args([
-            "--schema",
-            "baseline/0001_schema.sql",
-            "--out",
-            "baseline/0002_compact_checks.sql",
-            "--check",
-        ])
+        .arg(&tool)
+        .args(["--schema", SCHEMA, "--out", file, "--check"])
         .output()
-        .expect("failed to execute python3 to verify baseline/0002_compact_checks.sql");
+        .unwrap_or_else(|cause| panic!("failed to execute python3 to verify {file}: {cause}"));
 
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         panic!(
-            "core/baseline/0002_compact_checks.sql is out of date with \
-             core/baseline/0001_schema.sql.\n\
+            "core/{file} is out of date with core/{SCHEMA}.\n\
              Regenerate it from the repository root with:\n  \
-             python3 tools/compact-check/generate.py \
-             --schema core/baseline/0001_schema.sql \
-             --out core/baseline/0002_compact_checks.sql\n\
-             stdout:\n{stdout}\nstderr:\n{stderr}"
+             python3 {tool} --schema core/{SCHEMA} --out core/{file}\n\
+             stdout:\n{stdout}\nstderr:\n{stderr}",
+            tool = generated.tool,
         );
     }
 }

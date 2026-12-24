@@ -980,6 +980,68 @@ fn the_protocol_items_hold_every_channel_and_stored_form() {
     assert!(rendered.contains(&"protocol stored_form INPUT_ENVELOPE_VERSION 1".to_owned()));
 }
 
+// ---- the rules of a row rule function ----
+
+fn row_rule(table: &str, rule: Option<(&str, &str)>, refusals: i64) -> RowRuleRow {
+    RowRuleRow {
+        table: table.to_owned(),
+        name: rule.map(|(name, _)| name.to_owned()),
+        text: rule.map(|(_, text)| text.to_owned()),
+        refusals,
+    }
+}
+
+#[test]
+fn each_rule_of_a_row_rule_function_is_a_check_of_its_table() {
+    let items = row_rule_items(vec![
+        row_rule("t", Some(("t_kind_known", "kind IN (1, 2)")), 2),
+        row_rule("t", Some(("t_state_known", "state  IN (1, 2)")), 2),
+        row_rule("u", Some(("u_range", "n BETWEEN 1 AND 100")), 1),
+    ])
+    .expect("every refusal is read as a rule");
+    let rendered: Vec<String> = items.iter().map(ContractItem::render).collect();
+    assert_eq!(
+        rendered,
+        [
+            "constraint t.t_kind_known CHECK (kind IN (1, 2))",
+            "constraint t.t_state_known CHECK (state IN (1, 2))",
+            "constraint u.u_range CHECK (n BETWEEN 1 AND 100)",
+        ]
+    );
+    for item in &items {
+        assert_eq!(ContractItem::parse(&item.render()).as_ref(), Some(item));
+    }
+}
+
+#[test]
+fn a_refusal_that_is_not_read_as_a_rule_fails_the_read() {
+    let two_refusals_one_rule = row_rule_items(vec![
+        row_rule("a", Some(("a_range", "n >= 1")), 1),
+        row_rule("t", Some(("t_kind_known", "kind IN (1, 2)")), 2),
+    ]);
+    assert!(
+        matches!(
+            &two_refusals_one_rule,
+            Err(ComputeSnapshotError::RowRulesUnread { table, refusals: 2, rules: 1 }) if table == "t"
+        ),
+        "{two_refusals_one_rule:?}"
+    );
+}
+
+#[test]
+fn a_row_rule_function_with_no_rule_fails_the_read() {
+    for refusals in [0, 3] {
+        let no_rule = row_rule_items(vec![row_rule("t", None, refusals)]);
+        assert!(
+            matches!(
+                &no_rule,
+                Err(ComputeSnapshotError::RowRulesUnread { table, rules: 0, .. }) if table == "t"
+            ),
+            "{no_rule:?}"
+        );
+    }
+}
+
 // ---- the committed files ----
 
 #[test]

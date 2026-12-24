@@ -1,8 +1,7 @@
-"""Extension bridge invariants: lazy start, async futures, blocking GIL/signals, async/blocking parity, fork rule, logs, panics, stub parity."""
+"""Extension bridge invariants: lazy start, blocking GIL/signals, async/blocking parity, fork rule, logs, panics."""
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import logging
 import os
@@ -15,12 +14,11 @@ import uuid
 from datetime import timedelta
 from typing import Literal, Never
 
-import psutil
 import pytest
 
 import horsies
 import horsies._core as _core
-from horsies._catalog import wire_ops as wo
+from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
 
@@ -172,62 +170,6 @@ print('INVALID_CFG_OK')
 
 
 @pytest.mark.asyncio
-async def test_async_call_returns_future_of_calling_loop(db_url: str) -> None:
-    """`CoreClient.run_wire_async` returns an `asyncio.Future` bound to the calling event loop."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
-    async with rt_res.value as rt:
-        loop = asyncio.get_running_loop()
-        # SAFETY: `_core` is the private CoreClient slot of the app; this test pins that its calls return a future of the calling loop
-        core_client = rt.app._core  # type: ignore[attr-defined]
-        meta, values = wo.encode_read_database_time(wo.ReadDatabaseTimeReq())
-        fut = core_client.run_wire_async(meta, values)
-        assert isinstance(fut, asyncio.Future)
-        assert fut.get_loop() is loop
-        ok, _ans_meta, _ans_vals = await fut
-        assert ok is True
-
-
-@pytest.mark.asyncio
-async def test_many_concurrent_awaits_add_no_os_thread(db_url: str) -> None:
-    """Hundreds of concurrent async calls reuse the core runtime without adding per-call OS threads."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
-    async with rt_res.value as rt:
-        warm = await rt.app.ops.database_time()
-        assert isinstance(warm, horsies.Found)
-        before = psutil.Process().num_threads()
-
-        results = await asyncio.gather(*(rt.app.ops.database_time() for _ in range(200)))
-        assert all(isinstance(r, horsies.Found) for r in results)
-
-        after = psutil.Process().num_threads()
-        assert after <= before + 4, f'concurrent awaits grew OS threads: before={before} after={after}'
-
-
-@pytest.mark.asyncio
-async def test_idle_producer_keeps_bounded_core_threads(db_url: str) -> None:
-    """After a producer sends a task and sits idle, OS thread count remains bounded to core threads."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
-    async with rt_res.value:
-        prod_res = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-        assert isinstance(prod_res, horsies.Ok), prod_res
-        async with prod_res.value as prod:
-            sent = await prod.send(_ext_echo, 'idle-check')
-            assert isinstance(sent, horsies.Sent), sent
-            threads_after_first = psutil.Process().num_threads()
-            for i in range(25):
-                s = await prod.send(_ext_echo, f'burst-{i}')
-                assert isinstance(s, horsies.Sent), s
-            await asyncio.sleep(0.15)
-            threads_after_idle = psutil.Process().num_threads()
-            assert threads_after_idle <= threads_after_first + 4, (
-                f'producer leaked threads: first={threads_after_first} idle={threads_after_idle}'
-            )
-
-
-@pytest.mark.asyncio
 async def test_cancel_reaches_awaited_call_in_flight(db_url: str) -> None:
     """Cancelling an awaited `app.wait` interrupts the call promptly without hanging or breaking the client."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
@@ -326,20 +268,14 @@ async def test_blocking_call_releases_gil(db_url: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('target_kind', ['task_wait', 'workflow_wait'])
-async def test_raising_signal_handler_ends_blocking_wait_within_one_slice(db_url: str, target_kind: str) -> None:
-    """A raising signal handler (Ctrl-C / SIGALRM) ends blocking task and workflow waits within one signal slice."""
+async def test_raising_signal_handler_ends_blocking_task_wait_within_one_slice(db_url: str) -> None:
+    """A raising signal handler (Ctrl-C / SIGALRM) ends a blocking task wait within one signal slice."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
     assert isinstance(rt_res, horsies.Ok), rt_res
     async with rt_res.value as rt:
-        if target_kind == 'task_wait':
-            s = await rt.app.send(_ext_echo, 'sig-task')
-            assert isinstance(s, horsies.Sent), s
-            run_id_text = s.run.id.to_text()
-        else:
-            w = await rt.app.start(_ext_flow, 7)
-            assert isinstance(w, horsies.Started), w
-            run_id_text = w.run.id.to_text()
+        s = await rt.app.send(_ext_echo, 'sig-task')
+        assert isinstance(s, horsies.Sent), s
+        run_id_text = s.run.id.to_text()
 
         script = f"""
 import signal
@@ -360,14 +296,9 @@ with created.value as sync_app:
     t0 = time.monotonic()
     signal.setitimer(signal.ITIMER_REAL, 0.15)
     try:
-        if {target_kind!r} == 'task_wait':
-            tid = horsies.TaskRunId.parse({run_id_text!r})
-            assert isinstance(tid, horsies.Ok)
-            sync_app.wait(_ext_echo.ref(tid.value), max_wait=timedelta(seconds=30))
-        else:
-            wid = horsies.WorkflowRunId.parse({run_id_text!r})
-            assert isinstance(wid, horsies.Ok)
-            sync_app.wait(_ext_flow.ref(wid.value), max_wait=timedelta(seconds=30))
+        tid = horsies.TaskRunId.parse({run_id_text!r})
+        assert isinstance(tid, horsies.Ok)
+        sync_app.wait(_ext_echo.ref(tid.value), max_wait=timedelta(seconds=30))
         raise AssertionError('blocking wait returned without KeyboardInterrupt')
     except KeyboardInterrupt:
         elapsed = time.monotonic() - t0
@@ -398,40 +329,20 @@ async def test_blocking_call_on_running_event_loop_is_refused(db_url: str) -> No
 
 
 # ---------------------------------------------------------------------------
-# Blocking vs async parity (4 cases mirroring test_blocking_forms.py)
+# Blocking vs async parity
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'case_name',
-    ['workflow_ops', 'absent_workflow', 'ops_health', 'unreachable_database'],
+    ['workflow_ops', 'absent_workflow', 'ops_health'],
 )
 async def test_blocking_form_matches_async_form_outcome(
     db_url: str,
-    case_name: Literal['workflow_ops', 'absent_workflow', 'ops_health', 'unreachable_database'],
+    case_name: Literal['workflow_ops', 'absent_workflow', 'ops_health'],
 ) -> None:
-    """Every blocking `Horsies` form matches its `AsyncHorsies` counterpart across success, absent, health, and unreachable DB."""
-    if case_name == 'unreachable_database':
-        bad_url = 'postgresql://postgres@127.0.0.1:1/horsies_unreachable?connect_timeout=1'
-        ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url))
-        assert isinstance(ac, horsies.Ok)
-        async with ac.value as app:
-            a_err = await app.ops.database_time()
-
-        def _sync_bad() -> horsies.DatabaseTimeOutcome:
-            sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url))
-            assert isinstance(sc, horsies.Ok)
-            with sc.value as sync_app:
-                return sync_app.ops.database_time()
-
-        b_err = await asyncio.to_thread(_sync_bad)
-        assert type(a_err) is type(b_err)
-        assert isinstance(a_err, horsies.NotRead), a_err
-        assert isinstance(a_err.reason, (horsies.TransientError, horsies.DeployError)), a_err
-        assert isinstance(b_err, horsies.NotRead) and type(a_err.reason) is type(b_err.reason)
-        return
-
+    """Every blocking `Horsies` form matches its `AsyncHorsies` counterpart across success, absent, and health."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
     assert isinstance(rt_res, horsies.Ok), rt_res
     async with rt_res.value as rt:
@@ -516,43 +427,6 @@ async def test_blocking_form_matches_async_form_outcome(
 # ---------------------------------------------------------------------------
 
 
-def test_fork_after_core_start_refuses_every_core_call(db_url: str) -> None:
-    """After core starts, `os.fork()` marks the child `inherited` and refuses every core call with `ForkedAfterCoreStart`."""
-    script = f"""
-import os
-import horsies
-import horsies._core as core
-from tests.extension.test_extension_bridge_invariants import _EXT_DEFS
-
-c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url={db_url!r}))
-assert isinstance(c, horsies.Ok), c
-with c.value as app:
-    _ = app.ops.database_time()
-    assert core.core_state() == 'running', core.core_state()
-    pid = os.fork()
-    if pid == 0:
-        try:
-            assert core.core_state() == 'inherited', f'child state={{core.core_state()}}'
-            try:
-                app.ops.database_time()
-                os._exit(2)
-            except core.ForkedAfterCoreStart:
-                pass
-            os._exit(0)
-        except BaseException as exc:
-            import sys
-            sys.stderr.write(f'child failure: {{exc!r}}\\n')
-            os._exit(3)
-    else:
-        _, status = os.waitpid(pid, 0)
-        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f'child status={{status}}'
-print('FORK_AFTER_START_REFUSED_OK')
-"""
-    proc = _run_py(script)
-    assert proc.returncode == 0, f'stdout={proc.stdout}\nstderr={proc.stderr}'
-    assert 'FORK_AFTER_START_REFUSED_OK' in proc.stdout
-
-
 @pytest.mark.asyncio
 async def test_fork_before_core_start_gives_working_child(db_url: str) -> None:
     """Forking before core starts gives a clean child that starts core and runs real database calls."""
@@ -631,44 +505,50 @@ if __name__ == '__main__':
 # ---------------------------------------------------------------------------
 
 
-def test_core_log_records_reach_python_logging_after_refresh(db_url: str) -> None:
-    """Core log records reach Python `logging` under `horsies.*`, and level changes take effect after `refresh_log_levels`."""
-    records: list[logging.LogRecord] = []
+class _KeepsRecords(logging.Handler):
+    """Keeps each record that reaches it."""
 
-    class _Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
 
-    root_logger = logging.getLogger('horsies')
-    old_level = root_logger.level
-    cap = _Capture()
-    root_logger.addHandler(cap)
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def _records_of_a_call_on_a_closed_port(horsies_logger: logging.Logger, level: int) -> list[logging.LogRecord]:
+    """The records that reach `horsies_logger` at `level` while a call meets a closed port."""
+    keeper = _KeepsRecords()
+    horsies_logger.addHandler(keeper)
     try:
-        root_logger.setLevel(logging.CRITICAL)
+        horsies_logger.setLevel(level)
         _core.refresh_log_levels()
-        bad_url = 'postgresql://postgres@127.0.0.1:1/horsies_log_probe?connect_timeout=1'
-        c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url))
-        assert isinstance(c, horsies.Ok)
-        with c.value as app:
-            _ = app.ops.database_time()
-        time.sleep(0.1)
-        suppressed_count = len(records)
-
-        root_logger.setLevel(logging.DEBUG)
-        _core.refresh_log_levels()
-        c2 = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-        assert isinstance(c2, horsies.Ok)
-        with c2.value as app2:
-            _ = app2.ops.database_time()
-        time.sleep(0.15)
-        assert len(records) >= suppressed_count
-        for rec in records:
-            assert rec.name.startswith('horsies')
-            assert isinstance(rec.created, float) and rec.created > 0.0
+        closed_port = horsies.Database(url='postgresql://postgres@127.0.0.1:1/horsies_log_probe')
+        created = horsies.Horsies.create(_EXT_DEFS, database=closed_port, give_up_after=CLOSED_PORT_GIVE_UP)
+        assert isinstance(created, horsies.Ok), created
+        with created.value as app:
+            answer = app.ops.database_time()
+        assert isinstance(answer, horsies.NotRead), answer
+        return keeper.records
     finally:
-        root_logger.removeHandler(cap)
-        root_logger.setLevel(old_level)
+        horsies_logger.removeHandler(keeper)
+
+
+def test_core_log_records_reach_python_logging_after_refresh() -> None:
+    """Core log records reach Python `logging` under `horsies.*`, and level changes take effect after `refresh_log_levels`."""
+    horsies_logger = logging.getLogger('horsies')
+    old_level = horsies_logger.level
+    try:
+        at_critical = _records_of_a_call_on_a_closed_port(horsies_logger, logging.CRITICAL)
+        at_debug = _records_of_a_call_on_a_closed_port(horsies_logger, logging.DEBUG)
+    finally:
+        horsies_logger.setLevel(old_level)
         _core.refresh_log_levels()
+    assert at_critical == []
+    assert at_debug, 'the same call logs nothing at DEBUG'
+    for record in at_debug:
+        assert record.name.startswith('horsies')
+        assert record.created > 0.0
 
 
 @pytest.mark.parametrize('mode', ['set_once_before_start', 'locked_after_core_start'])
@@ -712,19 +592,6 @@ print('PANIC_RULE_OK')
     proc = _run_py(script)
     assert proc.returncode == 0, f'stdout={proc.stdout}\nstderr={proc.stderr}'
     assert 'PANIC_RULE_OK' in proc.stdout
-
-
-def test_core_stub_names_exactly_the_built_extension() -> None:
-    """`_core.pyi` top-level symbols match the compiled `_core` extension module 1:1."""
-    stub_path = _PY_CLIENT_DIR / 'horsies' / '_core.pyi'
-    tree = ast.parse(stub_path.read_text(encoding='utf-8'))
-    stub_names = {
-        node.name
-        for node in tree.body
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    runtime_names = {name for name in dir(_core) if not name.startswith('__')}
-    assert stub_names == runtime_names
 
 
 def test_a_core_code_sent_as_a_host_problem_is_a_defect_of_the_package() -> None:

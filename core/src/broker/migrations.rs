@@ -5,12 +5,12 @@
 //! The chain of this build is one migration: the baseline, version
 //! [`BASELINE_MIGRATION_VERSION`] (`1`), followed by the migrations of
 //! [`LATER_MIGRATIONS`] (none in 0.9.0). The default install applies
-//! [`BaselineForm::Compact`] (the bookkeeping tables, the readable baseline
-//! schema, the generated compact CHECK layer, the bookkeeping helpers and
-//! the task and workflow functions) in one `READ COMMITTED` transaction with
-//! one SHA-384 checksum over the concatenated UTF-8 bytes.
-//! [`BaselineForm::Readable`] omits the compact CHECK layer for dual-form
-//! verification tests.
+//! [`BaselineForm::RowRules`] (the bookkeeping tables, the readable baseline
+//! schema, the generated row rule functions, the bookkeeping helpers and the
+//! task and workflow functions) in one `READ COMMITTED` transaction with one
+//! SHA-384 checksum over the concatenated UTF-8 bytes.
+//! [`BaselineForm::Readable`] omits the generated row rule functions for
+//! dual-form verification tests.
 //!
 //! Every object lives in the schema [`HORSIES_SCHEMA`]. The target rule:
 //! - no schema [`HORSIES_SCHEMA`], or an empty one (no relation, function,
@@ -123,13 +123,13 @@ pub(crate) struct LaterMigration {
 /// ascending. 0.9.0 ships the baseline only.
 pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[];
 
-/// Description stored in [`MIGRATIONS_TABLE`] for the compact baseline install.
-const COMPACT_BASELINE_DESCRIPTION: &str = "baseline schema";
+/// Description stored in [`MIGRATIONS_TABLE`] for the default baseline install.
+const DEFAULT_BASELINE_DESCRIPTION: &str = "baseline schema";
 
 /// Description stored in [`MIGRATIONS_TABLE`] for the readable baseline install.
 const READABLE_BASELINE_DESCRIPTION: &str = "baseline schema (readable CHECK form)";
 
-/// Declares the default (compact) baseline SQL files once so file names,
+/// Declares the default baseline SQL files once so file names,
 /// `(name, text)` pairs, and concatenated migration text cannot diverge.
 macro_rules! baseline_sql_files {
     ($($file:literal),+ $(,)?) => {
@@ -137,14 +137,14 @@ macro_rules! baseline_sql_files {
         #[cfg(test)]
         pub(crate) const BASELINE_SQL_FILES: &[&str] = &[$($file),+];
 
-        /// The files of the baseline migration (compact form) as
+        /// The files of the default baseline migration as
         /// `(file name, text)` pairs, in apply order.
         pub const BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
             $(($file, include_str!(concat!("../../baseline/", $file)))),+
         ];
 
-        /// The baseline migration (compact form): all files concatenated with
-        /// no separator.
+        /// The default baseline migration: all files concatenated with no
+        /// separator.
         const BASELINE_SQL: &str = concat!(
             $(include_str!(concat!("../../baseline/", $file))),+
         );
@@ -154,14 +154,14 @@ macro_rules! baseline_sql_files {
 baseline_sql_files!(
     "0000_bookkeeping.sql",
     "0001_schema.sql",
-    "0002_compact_checks.sql",
+    "0002_row_rules.sql",
     "0003_bookkeeping_helpers.sql",
     "0004_task_functions.sql",
     "0005_workflow_functions.sql",
 );
 
 /// The files of the baseline migration in readable CHECK form (without
-/// `0002_compact_checks.sql`), as `(file name, text)` pairs in apply order.
+/// `0002_row_rules.sql`), as `(file name, text)` pairs in apply order.
 pub const READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
     (
         "0000_bookkeeping.sql",
@@ -198,9 +198,12 @@ const READABLE_BASELINE_SQL: &str = concat!(
 /// Which CHECK-constraint form of the baseline schema to install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BaselineForm {
-    /// Production default: applies `0002_compact_checks.sql` after `0001_schema.sql`.
-    Compact,
-    /// Readable CHECK form: omits `0002_compact_checks.sql` for dual-form tests.
+    /// Production default: applies `0002_row_rules.sql` after
+    /// `0001_schema.sql`, so each table holds its CHECKs as the rules of one
+    /// function.
+    RowRules,
+    /// Readable CHECK form: omits `0002_row_rules.sql` for dual-form tests,
+    /// so each table holds the CHECKs of `0001_schema.sql`.
     Readable,
 }
 
@@ -250,9 +253,9 @@ impl EmbeddedBaseline {
     /// The baseline in `form`, followed by the migrations `later`.
     fn build_with(form: BaselineForm, later: &[LaterMigration]) -> EmbeddedBaseline {
         let (name, description, sql) = match form {
-            BaselineForm::Compact => (
-                "migration_1_baseline_compact",
-                COMPACT_BASELINE_DESCRIPTION,
+            BaselineForm::RowRules => (
+                "migration_1_baseline_row_rules",
+                DEFAULT_BASELINE_DESCRIPTION,
                 BASELINE_SQL,
             ),
             BaselineForm::Readable => (
@@ -290,17 +293,17 @@ fn shipped_chain_of(baseline: &EmbeddedBaseline) -> ShippedChain {
     })
 }
 
-/// The chain that this build installs (the compact baseline). An app admits
+/// The chain that this build installs (the default baseline). An app admits
 /// a database against it.
 pub(crate) fn shipped_chain() -> ShippedChain {
-    shipped_chain_of(embedded_baseline(BaselineForm::Compact))
+    shipped_chain_of(embedded_baseline(BaselineForm::RowRules))
 }
 
 fn embedded_baseline(form: BaselineForm) -> &'static EmbeddedBaseline {
     match form {
-        BaselineForm::Compact => {
-            static COMPACT: OnceLock<EmbeddedBaseline> = OnceLock::new();
-            COMPACT.get_or_init(|| EmbeddedBaseline::build(BaselineForm::Compact))
+        BaselineForm::RowRules => {
+            static ROW_RULES: OnceLock<EmbeddedBaseline> = OnceLock::new();
+            ROW_RULES.get_or_init(|| EmbeddedBaseline::build(BaselineForm::RowRules))
         }
         BaselineForm::Readable => {
             static READABLE: OnceLock<EmbeddedBaseline> = OnceLock::new();
@@ -309,7 +312,7 @@ fn embedded_baseline(form: BaselineForm) -> &'static EmbeddedBaseline {
     }
 }
 
-/// Every SQL file of the default (compact) baseline migration in apply order,
+/// Every SQL file of the default baseline migration in apply order,
 /// tagged with [`BASELINE_MIGRATION_VERSION`].
 pub fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
     BASELINE_SQL_FILE_TEXTS
@@ -1007,17 +1010,17 @@ impl From<StatementFailure> for RunFailure {
     }
 }
 
-/// Installs the 0.9.0 compact baseline schema on `pool` for client family `own`.
+/// Installs the 0.9.0 default baseline schema on `pool` for client family `own`.
 pub(crate) async fn install_schema_on(
     pool: &CorePool,
     own: ClientFamily,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<InstallRan, SchemaInstallError> {
-    install_schema_with_form_on(pool, own, BaselineForm::Compact, lock, log).await
+    install_schema_with_form_on(pool, own, BaselineForm::RowRules, lock, log).await
 }
 
-/// Installs the 0.9.0 baseline schema in `form` ([`BaselineForm::Compact`] or
+/// Installs the 0.9.0 baseline schema in `form` ([`BaselineForm::RowRules`] or
 /// [`BaselineForm::Readable`]) on `pool` for client family `own`.
 pub(crate) async fn install_schema_with_form_on(
     pool: &CorePool,
@@ -1104,7 +1107,7 @@ pub(crate) async fn install_schema_with_later_on(
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<InstallRan, SchemaInstallError> {
-    let baseline = EmbeddedBaseline::build_with(BaselineForm::Compact, later);
+    let baseline = EmbeddedBaseline::build_with(BaselineForm::RowRules, later);
     install_with_baseline_on(pool, &baseline, own, lock, log).await
 }
 
@@ -1120,7 +1123,7 @@ pub(crate) async fn install_schema_with_planted_server_version_on(
 ) -> Result<InstallRan, SchemaInstallError> {
     install_with_baseline_at_version_on(
         pool,
-        embedded_baseline(BaselineForm::Compact),
+        embedded_baseline(BaselineForm::RowRules),
         own,
         lock,
         log,
