@@ -224,6 +224,7 @@ describe("a signal whose match key does not have the declared form", () => {
           const ended = await rt.app.inTransaction(pg, async (tx) => {
             refusal = refusalOf(await call(untyped(tx.afterCommit)));
           });
+
           assert.equal(refusal, expected);
           assert.equal(ended.kind, "ROLLED_BACK", "a refused call leaves only the rollback");
         } finally {

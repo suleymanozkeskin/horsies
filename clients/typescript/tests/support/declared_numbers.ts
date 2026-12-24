@@ -185,6 +185,7 @@ export function definitionsCases(number: number): readonly RefusedDeclaration[] 
 /** The cluster settings whose number `number` the check refuses. */
 export function clusterCases(number: number): readonly RefusedDeclaration[] {
   const text = String(number);
+
   return [
     {
       label: `cluster batchesAtOnce ${text}`,

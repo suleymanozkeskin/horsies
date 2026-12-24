@@ -195,6 +195,7 @@ describe("the reuse delay of a run limit", () => {
   it("declares a reuse delay with the point from which it counts", () => {
     const declaredReuse = (delay: PlaceReuseDelay): unknown => {
       const runLimit = RunLimit("occ_gap_limit", { initialMaxOpen: 1, whenFull: "WAIT", placeReuseDelay: delay });
+
       const bundle = JSON.parse(serializeDefinitions(tasks(taskNamed("occ_gap", { runLimit }))).bundleJson) as {
         readonly definitions: { readonly run_limits: readonly { readonly place_reuse: { readonly counts_from: string } }[] };
       };
