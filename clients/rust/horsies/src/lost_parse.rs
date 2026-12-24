@@ -26,7 +26,7 @@ where
 {
     let code = match error {
         LostCallUnreadable::TextForm(refused) => refused.invalid_call_code(),
-        LostCallUnreadable::CommandRecord(_) | LostCallUnreadable::RequestNotBuilt { .. } => {
+        LostCallUnreadable::OfACommand | LostCallUnreadable::RequestNotBuilt { .. } => {
             CoreInvalidCallCode::TextFormMalformed
         }
     };
