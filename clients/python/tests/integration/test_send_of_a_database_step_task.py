@@ -13,7 +13,7 @@ import horsies
 from tests.flow_support import Num, ok_task, open_runtime
 
 @horsies.database_step_task('sdb_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _step(tx: horsies.AsyncCallerTransaction, value: Num) -> horsies.TaskResult[int]:
+async def _step(tx: horsies.AsyncCallerTransaction, value: Num) -> horsies.DatabaseStepResult[int]:
     _ = tx
     return horsies.Ok(value.n)
 

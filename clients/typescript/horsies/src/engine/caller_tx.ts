@@ -41,6 +41,7 @@ import type {
   NativeCoreClient,
   NativeCoreStepTx,
   NativeStepCell,
+  NativeStepOutcome,
   NativeStepParam,
   NativeWireReply,
 } from "./bridge.ts";
@@ -73,6 +74,7 @@ import type {
 } from "./ids.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
+import { DatabaseStatementFailed } from "../statement_failure.ts";
 import { HorsiesDefect, makeBatchItemRefused, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import { encodeSchemaBytes, schemaOk } from "./schema.ts";
 import type { SchemaResult } from "./schema.ts";
@@ -84,6 +86,9 @@ import type {
   BatchItemRefused,
   CallName,
   CallerConnection,
+  StatementAnswer,
+  StatementRefusalCode,
+  StepConnection,
   CallerTransaction,
   CommandOptions,
   Deadline,
@@ -763,6 +768,23 @@ function makeCallerStatementCallback(
 
 // ---- Database-step CallerConnection over NativeCoreStepTx ----
 
+/** The JSON text of an object parameter. */
+function jsonTextOfParam(val: object): string {
+  let text: string | undefined;
+
+  try {
+    text = JSON.stringify(val);
+  } catch (error) {
+    throw refusedStatement("PARAMETER_REFUSED", `the JSON parameter cannot be encoded: ${String(error)}`);
+  }
+
+  if (text === undefined) {
+    throw refusedStatement("PARAMETER_REFUSED", "the JSON parameter has no JSON form");
+  }
+
+  return text;
+}
+
 function encodeStepParam(val: unknown): NativeStepParam {
   if (val === null || val === undefined) {
     return { kind: "NULL" };
@@ -785,7 +807,7 @@ function encodeStepParam(val: unknown): NativeStepParam {
       return { kind: "FLOAT64", floatValue: val };
     }
 
-    throw new TypeError(`unsupported non-finite database step parameter: ${val}`);
+    throw refusedStatement("PARAMETER_REFUSED", `the number ${val} is not finite`);
   }
 
   if (typeof val === "string") {
@@ -798,17 +820,17 @@ function encodeStepParam(val: unknown): NativeStepParam {
 
   if (val instanceof Date) {
     if (Number.isNaN(val.getTime())) {
-      throw new TypeError("database step Date parameter is invalid");
+      throw refusedStatement("PARAMETER_REFUSED", "a Date has no valid time");
     }
 
     return { kind: "TIMESTAMP", intValue: BigInt(val.getTime()) * 1_000n };
   }
 
   if (typeof val === "object") {
-    return { kind: "JSON", textValue: JSON.stringify(val) };
+    return { kind: "JSON", textValue: jsonTextOfParam(val) };
   }
 
-  throw new TypeError(`unsupported database step parameter type ${typeof val}`);
+  throw refusedStatement("PARAMETER_REFUSED", `a parameter has the type ${typeof val}`);
 }
 
 /** The member `slot` of a record of the native bridge that the bridge always sets for `kind` (`bridge/src/durable_context.rs`
@@ -865,20 +887,50 @@ function rowCountOfCommand(count: NativeCommandCount): number | null {
   }
 }
 
-/** The error of a statement of a database step that did not run, or whose answer has no form: `code` says why. */
-function refusedStatement(code: string, message: string): Error & { readonly code: string } {
-  return Object.assign(new Error(`${code}: ${message}`), { code });
+function refusedStatement(code: StatementRefusalCode, message: string): DatabaseStatementFailed {
+  return new DatabaseStatementFailed(`${code}: ${message}`, Object.freeze({ kind: "REFUSED_BY_HORSIES", code }));
 }
 
-/** What a statement of a database step answers. A row is the list of its values in column order. */
-interface StepStatementAnswer {
-  readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
-  readonly rowCount: number | null;
+/** The refusal code that the core sent. A name that this client does not know is a defect: both are one release. */
+function refusalCodeOf(name: string): StatementRefusalCode {
+  switch (name) {
+    case "NO_OPEN_STEP":
+    case "TRANSACTION_CONTROL":
+    case "TRANSACTION_ABORTED":
+    case "ANSWER_TOO_LARGE":
+    case "COLUMN_TYPE_NOT_SUPPORTED":
+      return name;
+    default:
+      throw new HorsiesDefect("database step statement", `the core sent the unknown refusal ${name}`);
+  }
 }
 
-function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
+/** The error of a statement that failed on the database or on its connection. */
+function failedStatement(outcome: NativeStepOutcome): DatabaseStatementFailed {
+  const message = bridgeSlot(outcome.message, "message", outcome.kind);
+  const failure = bridgeSlot(outcome.failure, "failure", outcome.kind);
+
+  switch (failure) {
+    case "SERVER_REFUSED": {
+      const sqlstate = bridgeSlot(outcome.sqlstate, "sqlstate", outcome.kind);
+
+      return new DatabaseStatementFailed(
+        `${sqlstate}: ${message}`,
+        Object.freeze({ kind: "REFUSED_BY_DATABASE", sqlstate }),
+      );
+    }
+
+    case "NOT_SENT":
+    case "OUTCOME_UNKNOWN":
+      return new DatabaseStatementFailed(message, Object.freeze({ kind: "CONNECTION_LOST" }));
+    default:
+      throw new HorsiesDefect("database step statement", `the core sent the unknown failure ${failure}`);
+  }
+}
+
+function createStepConnection(stepTx: NativeCoreStepTx): StepConnection {
   return Object.freeze({
-    async query(text: string, params?: readonly unknown[]): Promise<StepStatementAnswer> {
+    async query(text: string, params?: readonly unknown[]): Promise<StatementAnswer> {
       const encodedParams: NativeStepParam[] = (params ?? []).map(encodeStepParam);
 
       const outcome = await unwrapAsync("CoreStepTx.executeStatement", () =>
@@ -892,23 +944,11 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
       }
 
       if (outcome.kind === "FAILED") {
-        const sqlstate = outcome.sqlstate ?? undefined;
-        const msg = bridgeSlot(outcome.message, "message", outcome.kind);
-
-        // SAFETY: declared/system error union matches the validated error payload.
-        const err = new Error(sqlstate !== undefined ? `${sqlstate}: ${msg}` : msg) as Error & {
-          code?: string;
-        };
-
-        if (sqlstate !== undefined) {
-          err.code = sqlstate;
-        }
-
-        throw err;
+        throw failedStatement(outcome);
       }
 
       throw refusedStatement(
-        bridgeSlot(outcome.refusal, "refusal", outcome.kind),
+        refusalCodeOf(bridgeSlot(outcome.refusal, "refusal", outcome.kind)),
         bridgeSlot(outcome.message, "message", outcome.kind),
       );
     },
@@ -1941,7 +1981,7 @@ export async function inDatabaseStep<T>(
   const state = newTransactionState();
   const stepConnection = createStepConnection(stepTx);
 
-  const connection: CallerConnection = Object.freeze({
+  const connection: StepConnection = Object.freeze({
     query: (text: string, params?: readonly unknown[]) =>
       state.open
         ? runningCall(state, stepConnection.query(text, params))
@@ -1951,7 +1991,7 @@ export async function inDatabaseStep<T>(
   const dispatch: CallerWireDispatcher = (call: WireCall): Promise<NativeWireReply> =>
     unwrapAsync("CoreStepTx.runCallerWire", () => stepTx.runCallerWire(call.meta, call.values));
 
-  const tx = makeTransaction<CallerConnection>(
+  const tx = makeTransaction<StepConnection>(
     connection,
     dispatch,
     { kind: "horsies" },

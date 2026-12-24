@@ -14,7 +14,7 @@ SOURCE = pathlib.Path(__file__).resolve().parent.parent / "horsies" / "src"
 
 # (source file, impl header as written in the source) of the surfaces that have a blocking twin.
 SURFACES = [
-    ("client.rs", "impl<'c, C: CallerConnection> CallerTransaction<'c, C> {"),
+    ("client.rs", "impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {"),
     ("client.rs", "impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {"),
     ("client.rs", "impl Schedules {"),
     ("client.rs", "impl Queues {"),
@@ -48,6 +48,19 @@ pub trait CallerConnection: Send {
     fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
+/// The connection of a blocking [`CallerTransaction`]: the connection of a driver ([`CallerConnection`]), or the
+/// [`StepConnection`] of a database step. Sealed: an application implements `CallerConnection` for its driver.
+pub trait TransactionConnection: transaction_connection::Sealed + Send {}
+
+impl<C: CallerConnection> TransactionConnection for C {}
+impl TransactionConnection for StepConnection {}
+
+mod transaction_connection {
+    pub trait Sealed {}
+    impl<C: super::CallerConnection> Sealed for C {}
+    impl Sealed for super::StepConnection {}
+}
+
 /// The connection of a blocking database step body: its statements and its caller-transaction calls run in the
 /// transaction of the step, as [`crate::StepConnection`].
 #[derive(Debug)]
@@ -55,18 +68,16 @@ pub struct StepConnection {
     _private: (),
 }
 
-impl CallerConnection for StepConnection {
-    fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        unimplemented!("API design crate")
-    }
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+impl StepConnection {
+    /// Runs one statement and answers its rows and the row count of its command.
+    pub fn execute(&mut self, statement: &str, params: &[SqlValue]) -> Result<StatementAnswer, DatabaseStatementFailed> {
         unimplemented!("API design crate")
     }
 }
 
 /// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
 /// [`crate::CallerTransaction`]; no `Drop`.
-pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
+pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: &'c mut C,
 }
 

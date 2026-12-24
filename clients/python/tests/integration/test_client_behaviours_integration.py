@@ -169,7 +169,7 @@ async def _int_end_hook(
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.none(),
 )
-async def _int_db_batch_step(tx: horsies.AsyncCallerTransaction, base: int) -> horsies.TaskResult[list[str]]:
+async def _int_db_batch_step(tx: horsies.AsyncCallerTransaction, base: int) -> horsies.DatabaseStepResult[list[str]]:
     res = await tx.send_batch(
         _int_double,
         (horsies.SendItem(base + 1), horsies.SendItem(base + 2)),
