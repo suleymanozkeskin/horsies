@@ -20,6 +20,7 @@ use super::{
 use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
 use crate::core::history::enqueue::PreparedTaskSend;
+use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::db::{CorePool, ParameterType, TypedStatement, WorkDeadline};
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
@@ -27,7 +28,7 @@ use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 /// range when none is open: then it answers that NULL is not open, and nothing is written.
 static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
     "enqueue_send_one_item",
-    "WITH go AS MATERIALIZED ( \
+    concat!("WITH go AS MATERIALIZED ( \
          SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline \
          FROM (SELECT horsies.horsies_now() AS db_now, horsies.horsies_clock_timestamp() AS called_at) c \
          CROSS JOIN LATERAL ( \
@@ -48,10 +49,9 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
              AND ($24::timestamptz IS NULL \
                  OR (c.db_now - $24::timestamptz <= $25::bigint * interval '1 microsecond' \
                      AND $24::timestamptz - c.called_at <= $25::bigint * interval '1 microsecond')) \
-             AND CASE WHEN $18::boolean THEN cardinality(horsies.horsies_id_range_admit(ARRAY[( \
-                     SELECT p.range_id FROM horsies.horsies_partition_ranges p \
-                     WHERE p.retention_class_id = $13::smallint AND p.lower_id <= $1::uuid AND p.upper_id > $1::uuid \
-                 )])) = 0 ELSE true END \
+             AND CASE WHEN $18::boolean THEN horsies.horsies_id_range_admit_one(( \
+                     SELECT p.range_id FROM (SELECT 1) AS one JOIN ", range_of_id!("$13::smallint", "$1::uuid"), " \
+                 )) ELSE true END \
      ), route_priority AS ( \
          INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
          SELECT go.route_id, $11::smallint FROM go \
@@ -88,7 +88,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
      ) \
      SELECT run.id, run.due_at, run.deadline, run.route_id, \
          horsies.horsies_owe_notice($26::text || run.route_id::text, $27::text) AS owed \
-     FROM run",
+     FROM run"),
     &[
         ParameterType::Uuid, // $1 id
         ParameterType::Uuid, // $2 request_digest
