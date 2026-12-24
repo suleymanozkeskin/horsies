@@ -64,7 +64,7 @@ async def slow(attempt: horsies.AsyncAttempt, value: float) -> horsies.TaskResul
 
 
 @horsies.database_step_task('cost_database_step', timeout=BODY_TIMEOUT, retry=horsies.Retry.none())
-async def one_statement(tx: horsies.AsyncCallerTransaction, value: int) -> horsies.TaskResult[int]:
+async def one_statement(tx: horsies.AsyncCallerTransaction, value: int) -> horsies.DatabaseStepResult[int]:
     await tx.connection.execute('SELECT $1::int', (value,))
     return horsies.Ok(value)
 

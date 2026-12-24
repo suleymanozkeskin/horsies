@@ -35,6 +35,7 @@ use crate::runs::{
     TaskRunStateCode, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
     WorkflowRunStateCode,
 };
+use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
@@ -860,29 +861,36 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
 /// A statement whose future the body drops (a timer around it fired) runs to its end when it had started, and its
 /// writes commit with the step. A dropped statement that had not started when the body ends does not run.
 ///
-/// Values cross as text. Each parameter is a `text`: cast it to the type of its column (`$1::uuid`). `query` reads
-/// columns of the types `bool`, `int2`, `int4`, `int8`, `text`, `varchar`, `bytea`, `uuid` and `timestamptz`, and
-/// arrays of them except `bool`. Cast a column of another type in the statement (`SELECT balance::text ...`).
+/// Each parameter goes to the server with its own type ([`SqlValue`]). A value of an answered row has one of the types of
+/// [`SqlValue`]: cast a column of another type in the statement (`SELECT balance::text ...`, `ids::text`). One statement
+/// answers at most 10,000 rows.
 #[derive(Debug)]
 pub struct StepConnection {
     _private: (),
 }
 
-impl CallerConnection for StepConnection {
-    async fn execute(
+impl StepConnection {
+    /// Runs one statement and answers its rows and the row count of its command.
+    pub async fn execute(
         &mut self,
         statement: &str,
-        params: &[&str],
-    ) -> Result<u64, CallerStatementError> {
+        params: &[SqlValue],
+    ) -> Result<StatementAnswer, DatabaseStatementFailed> {
         unimplemented!("API design crate")
     }
-    async fn query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        unimplemented!("API design crate")
-    }
+}
+
+/// The connection of a [`CallerTransaction`]: the connection of a driver ([`CallerConnection`]), or the
+/// [`StepConnection`] of a database step. Sealed: an application implements `CallerConnection` for its driver.
+pub trait TransactionConnection: transaction_connection::Sealed + Send {}
+
+impl<C: CallerConnection> TransactionConnection for C {}
+impl TransactionConnection for StepConnection {}
+
+mod transaction_connection {
+    pub trait Sealed {}
+    impl<C: super::CallerConnection> Sealed for C {}
+    impl Sealed for super::StepConnection {}
 }
 
 /// The caller's own transaction on the horsies database. Its two objects say when a call takes effect:
@@ -891,11 +899,11 @@ impl CallerConnection for StepConnection {
 /// `Maybe…`: the caller's commit decides. A failed call leaves the transaction able only to roll back (horsies runs a
 /// statement that fails on purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the
 /// caller's driver transaction commits or rolls back, and the borrow ends at the last call.
-pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
+pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: &'c mut C,
 }
 
-impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
+impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
         self.connection
@@ -913,11 +921,11 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
 /// `tx.now()`: the calls that horsies writes in the caller's transaction (`…OnCommit`). The run exists if and only if the
 /// transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
 /// write there; every other call is in `tx.after_commit()`.
-pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
+pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
     connection: &'t mut C,
 }
 
-impl<'t, C: CallerConnection> CallsNow<'t, C> {
+impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -943,11 +951,11 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
 /// `tx.after_commit()`: the held calls (`…Held`). The transaction stores the call, and horsies applies it after the commit.
 /// The apply can refuse the call when the transaction has already committed: `call_answer` reads its answer. A rollback
 /// leaves no call.
-pub struct CallsAfterCommit<'t, C: CallerConnection = StepConnection> {
+pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
     connection: &'t mut C,
 }
 
-impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
+impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,

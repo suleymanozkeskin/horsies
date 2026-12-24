@@ -15,6 +15,7 @@ import pytest
 import horsies
 from horsies.core import compile as compile_mod
 from horsies import (
+    AllOf,
     AsyncAttempt,
     AsyncCallerTransaction,
     AsyncWorkflowContext,
@@ -23,15 +24,16 @@ from horsies import (
     Cap,
     CheckPassed,
     CheckProblemCode,
+    DatabaseStepResult,
     Deadline,
     Definitions,
     EndHook,
+    Err,
     Execution,
     ExecutionKind,
     GraphBuilder,
     GraphEnd,
     InvalidCall,
-    Err,
     InvalidConfig,
     Ok,
     OnStopRequest,
@@ -51,7 +53,6 @@ from horsies import (
     Weekday,
     WhenFull,
     WorkflowResult,
-    AllOf,
 )
 
 _Q = Queue('work', priority=2, cap=Cap.at_most(10))
@@ -146,7 +147,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         return Ok(data.value + 1)
 
     @horsies.database_step_task('record_row', timeout=timedelta(seconds=10), retry=Retry.none())
-    async def record_row(tx: AsyncCallerTransaction, data: _JobInput) -> TaskResult[int]:
+    async def record_row(tx: AsyncCallerTransaction, data: _JobInput) -> DatabaseStepResult[int]:
         _ = tx
         return Ok(data.value)
 
@@ -653,7 +654,7 @@ def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_t
     """The core reports `END_HOOK_TARGET_NOT_QUEUED_TASK` and `SCHEDULE_TARGET_NOT_QUEUED_TASK` for a database step."""
 
     @horsies.database_step_task('db_target', timeout=timedelta(seconds=10), retry=Retry.none())
-    async def db_target(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+    async def db_target(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> DatabaseStepResult[None]:
         _ = (tx, h)
         return Ok(None)
 

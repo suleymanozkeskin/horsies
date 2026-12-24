@@ -22,9 +22,9 @@ CHECK = "--check" in sys.argv
 
 # (source file, impl header as written in the source) of the surfaces that have a blocking twin.
 SURFACES = [
-    ("client.rs", "impl<'c, C: CallerConnection> CallerTransaction<'c, C> {"),
-    ("client.rs", "impl<'t, C: CallerConnection> CallsNow<'t, C> {"),
-    ("client.rs", "impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {"),
+    ("client.rs", "impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {"),
+    ("client.rs", "impl<'t, C: TransactionConnection> CallsNow<'t, C> {"),
+    ("client.rs", "impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {"),
     ("client.rs", "impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {"),
     ("client.rs", "impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {"),
     ("client.rs", "impl Schedules {"),
@@ -121,19 +121,59 @@ pub trait CallerConnection: Send {
     fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
+/// The connection of a blocking [`CallerTransaction`]: the connection of a driver ([`CallerConnection`]), or the
+/// [`StepConnection`] of a database step. Sealed: an application implements `CallerConnection` for its driver.
+pub trait TransactionConnection: transaction_connection::Sealed + Send {}
+
+impl<C: CallerConnection> TransactionConnection for C {}
+impl TransactionConnection for StepConnection {}
+
+mod transaction_connection {
+    use super::{CallerConnection, StepConnection};
+
+    pub trait Sealed {
+        /// The driver connection. `None`: the calls run on the transaction of a database step.
+        fn driver(&mut self) -> Option<&mut dyn CallerConnection>;
+    }
+
+    impl<C: CallerConnection> Sealed for C {
+        fn driver(&mut self) -> Option<&mut dyn CallerConnection> {
+            Some(self)
+        }
+    }
+
+    impl Sealed for StepConnection {
+        fn driver(&mut self) -> Option<&mut dyn CallerConnection> {
+            None
+        }
+    }
+}
+
 /// The async connection that a blocking connection becomes inside a blocking caller transaction: each statement runs
 /// on the calling thread, outside the runtime that drives the call, so that a driver may block on a runtime of its own.
 #[derive(Debug)]
-pub struct ConnectionAdapter<'c, C: CallerConnection> {
+pub struct ConnectionAdapter<'c, C: TransactionConnection> {
     connection: &'c mut C,
 }
 
-impl<C: CallerConnection> crate::CallerConnection for ConnectionAdapter<'_, C> {
+impl<C: TransactionConnection> ConnectionAdapter<'_, C> {
+    fn driver(&mut self) -> &mut dyn CallerConnection {
+        match self.connection.driver() {
+            Some(driver) => driver,
+            None => crate::link::defect(
+                "caller transaction".to_owned(),
+                "a call of a database step ran on a driver connection".to_owned(),
+            ),
+        }
+    }
+}
+
+impl<C: TransactionConnection> crate::CallerConnection for ConnectionAdapter<'_, C> {
     async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        tokio::task::block_in_place(|| self.connection.execute(statement, params))
+        tokio::task::block_in_place(|| self.driver().execute(statement, params))
     }
     async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        tokio::task::block_in_place(|| self.connection.query(statement, params))
+        tokio::task::block_in_place(|| self.driver().query(statement, params))
     }
 }
 
@@ -145,31 +185,29 @@ pub struct StepConnection {
     runtime: BlockingRuntime,
 }
 
-impl CallerConnection for StepConnection {
-    fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        self.runtime.run("StepConnection::execute", crate::CallerConnection::execute(&mut self.inner, statement, params))
-    }
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        self.runtime.run("StepConnection::query", crate::CallerConnection::query(&mut self.inner, statement, params))
+impl StepConnection {
+    /// Runs one statement and answers its rows and the row count of its command.
+    pub fn execute(&mut self, statement: &str, params: &[SqlValue]) -> Result<StatementAnswer, DatabaseStatementFailed> {
+        self.runtime.run("StepConnection::execute", self.inner.execute(statement, params))
     }
 }
 
 /// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
 /// in the transaction, `after_commit()` holds it. No `Drop`.
-pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
+pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: ConnectionAdapter<'c, C>,
     route: crate::client::TransactionRoute,
     runtime: BlockingRuntime,
 }
 
 /// `tx.now()` (blocking): the calls that are written in the transaction, as [`crate::CallsNow`].
-pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
+pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
     connection: ConnectionAdapter<'t, C>,
     route: crate::client::TransactionRoute,
     runtime: BlockingRuntime,
 }
 
-impl<'t, C: CallerConnection> CallsNow<'t, C> {
+impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     /// The runtime and the async transaction of the next call.
     fn next_call(&mut self) -> (&BlockingRuntime, crate::CallerTransaction<'_, ConnectionAdapter<'t, C>>) {
         let inner = crate::CallerTransaction::over(&mut self.connection, self.route.clone());
@@ -178,13 +216,13 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
 }
 
 /// `tx.after_commit()` (blocking): the held calls, as [`crate::CallsAfterCommit`].
-pub struct CallsAfterCommit<'t, C: CallerConnection = StepConnection> {
+pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
     connection: ConnectionAdapter<'t, C>,
     route: crate::client::TransactionRoute,
     runtime: BlockingRuntime,
 }
 
-impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
+impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     /// The runtime and the async transaction of the next call.
     fn next_call(&mut self) -> (&BlockingRuntime, crate::CallerTransaction<'_, ConnectionAdapter<'t, C>>) {
         let inner = crate::CallerTransaction::over(&mut self.connection, self.route.clone());

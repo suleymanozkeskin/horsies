@@ -389,6 +389,7 @@ from horsies import (
     AsyncCallerTransaction,
     AsyncWorkflowContext,
     Completed,
+    DatabaseStepResult,
     Execution,
     NotCompleted,
     NotSent,
@@ -411,7 +412,7 @@ async def send_receipt(attempt: AsyncAttempt, input: Payment) -> TaskResult[str]
 
 
 @horsies.database_step_task("record_payment", timeout=timedelta(seconds=10))
-async def record_payment(tx: AsyncCallerTransaction, input: Payment) -> TaskResult[str]:
+async def record_payment(tx: AsyncCallerTransaction, input: Payment) -> DatabaseStepResult[str]:
     await tx.connection.execute(
         "UPDATE orders SET paid_cents = paid_cents + $1 WHERE order_id = $2",
         (input.cents, input.order_id),
@@ -459,18 +460,26 @@ The step runs in the seat of the wake-up and holds one database connection until
 
 ### The SQL of a Database Step
 
-`tx.connection` is a connection of horsies, not of your driver. It has one method, `execute(sql, params)`, with the placeholders `$1`, `$2` and so on. It gives the rows as a list of tuples. A `def` body takes a `CallerTransaction` and calls the method with no `await`.
+`tx.connection` is a connection of horsies, not of your driver. It has one method, `execute(sql, params)`, with the placeholders `$1`, `$2` and so on. It gives a `StatementAnswer`: `rows` is a tuple with one tuple for each row, and `row_count` is the number of rows that the command read or wrote. `row_count` is `None` for a command that has no count, such as `SET`. A `def` body takes a `CallerTransaction` and calls the method with no `await`.
 
 This is not the connection of your own transaction. In [Send in Your Transaction](/horsies/operations/send-in-your-transaction/) you write SQL on your driver: psycopg takes `%s` and gives a cursor. Here the placeholders are `$1` and `$2`, `%s` is a syntax error, and there is no cursor. The columns have no static types: check or convert a value before you use it.
 
 | Subject | Rule |
 |---------|------|
 | Parameters | `None`, `bool`, `int`, `float`, `str`, `bytes`, `uuid.UUID`, a `datetime` with a time zone, and a `dict` or a `list` (as `jsonb`). Pass a value of another type as text and cast it: `$1::numeric`. `None` goes as `text`: cast it for a column of another type (`$1::integer`). |
-| Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. |
+| Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A function that returns nothing (the type `void`, as `pg_notify`) answers `None`. |
 | Rows of an answer | At most 10,000 for each statement. |
 | Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
 | Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
-| A failed statement | `execute` raises an exception with the attribute `sqlstate`. PostgreSQL refuses each later statement of the transaction, and nothing of it can commit. Let the exception leave the body, or return an error. **Do not catch it and return a value.** |
+| A failed statement | `execute` raises `DatabaseStatementFailed`. After a refusal of the database, nothing of the transaction can commit. Let the exception leave the body, or return an error. **Do not catch it and return a value.** |
+
+The `cause` of `DatabaseStatementFailed` is one of three:
+
+| `cause` | Meaning |
+|---------|---------|
+| `StatementRefusedByDatabase(sqlstate)` | PostgreSQL refused the statement. `sqlstate` is its SQLSTATE, for example `23505`. |
+| `StatementConnectionLost()` | The connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
+| `StatementRefusedByHorsies(code)` | horsies refused the statement or its answer: `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED`, `TIME_ZONE_MISSING` or `NO_OPEN_STEP` (the body has ended). |
 
 ## Members That Did Not Come First
 

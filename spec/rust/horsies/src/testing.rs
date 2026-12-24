@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::blocking_forms;
 use crate::client::{CallerTransaction, Client};
 use crate::code_sets::*;
-use crate::context::{Attempt, AttemptStop};
+use crate::context::{Attempt, AttemptStop, DatabaseStepStop};
 use crate::definitions::{
     BlockingDatabaseStepTask, BlockingTask, DatabaseStepTask, Definitions, Task,
 };
@@ -194,9 +194,9 @@ impl TestRuntime {
         F: for<'c> Fn(
                 &'c mut CallerTransaction<'c>,
                 D::Input,
-            )
-                -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
-            + Send
+            ) -> Pin<
+                Box<dyn Future<Output = Result<D::Output, DatabaseStepStop<D::Error>>> + Send + 'c>,
+            > + Send
             + Sync
             + 'static,
     {
@@ -205,7 +205,10 @@ impl TestRuntime {
     /// Runs `stand_in` in place of the body of blocking database step task `D`.
     pub fn with_blocking_database_step_body<D: BlockingDatabaseStepTask, F>(&self, stand_in: F)
     where
-        F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
+        F: Fn(
+                &mut blocking_forms::CallerTransaction<'_>,
+                D::Input,
+            ) -> Result<D::Output, DatabaseStepStop<D::Error>>
             + Send
             + Sync
             + 'static,

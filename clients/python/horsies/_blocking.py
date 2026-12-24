@@ -6,6 +6,7 @@ and the same bodies as the async classes. This module gives them their public ho
 
 from __future__ import annotations
 
+from horsies.core.caller_tx import StepConnection as StepConnection
 from horsies._blocking_calls import (
     CallerTransaction as CallerTransaction,
     CallsAfterCommit as CallsAfterCommit,

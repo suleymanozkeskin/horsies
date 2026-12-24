@@ -5235,6 +5235,57 @@ export interface CallerConnection {
   query(text: string, params?: readonly unknown[]): Promise<unknown>;
 }
 
+/** What a statement of a database step answers. */
+export interface StatementAnswer {
+  /** Each row is the list of its values in column order. A statement with no result set answers no row. */
+  readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
+  /** The rows that the command read or wrote, also when it answers none of them (`UPDATE` with no `RETURNING`). `null`:
+   * the command has no count (`CREATE TABLE`, `SET`). */
+  readonly rowCount: number | null;
+}
+
+/** The rules of horsies for a statement of a database step.
+ * - `NO_OPEN_STEP`: the body of the step has ended. The statement did not run.
+ * - `TRANSACTION_CONTROL`: the statement starts with a word that controls the transaction (`COMMIT`, `ROLLBACK`,
+ *   `SAVEPOINT`). It did not run.
+ * - `TRANSACTION_ABORTED`: an earlier statement of the transaction failed, or an earlier call in it was refused, so the
+ *   transaction can only roll back. The statement did not run.
+ * - `ANSWER_TOO_LARGE`: the statement ran and answered more than 10,000 rows.
+ * - `COLUMN_TYPE_NOT_SUPPORTED`: the statement ran and answered a column of a type that no value holds. Cast the column in
+ *   the statement (`ids::text`).
+ * - `PARAMETER_REFUSED`: a parameter has a type or a value that no statement takes. The statement did not run. */
+export type StatementRefusalCode =
+  | "NO_OPEN_STEP"
+  | "TRANSACTION_CONTROL"
+  | "TRANSACTION_ABORTED"
+  | "ANSWER_TOO_LARGE"
+  | "COLUMN_TYPE_NOT_SUPPORTED"
+  | "PARAMETER_REFUSED";
+
+/** Why a statement of a database step failed.
+ * - `REFUSED_BY_DATABASE`: the database refused the statement. The transaction of the step can only roll back. `sqlstate`:
+ *   the SQLSTATE that the database gave.
+ * - `CONNECTION_LOST`: the connection of the step was lost, or the statement was not sent on it. Nothing of the
+ *   transaction of the step commits, whatever the body does next. The step is not recorded and uses no attempt of its
+ *   retry policy: the next wake-up runs its body again.
+ * - `REFUSED_BY_HORSIES`: horsies refused the statement, or the answer of a statement that ran. `code`: the rule that it
+ *   broke. */
+export type StatementFailureCause =
+  | { readonly kind: "REFUSED_BY_DATABASE"; readonly sqlstate: string }
+  | { readonly kind: "CONNECTION_LOST" }
+  | { readonly kind: "REFUSED_BY_HORSIES"; readonly code: StatementRefusalCode };
+
+/** The connection of a database step body: its statements run in the transaction of the step, which commits or rolls back
+ * with the step. A statement that controls the transaction (`COMMIT`, `ROLLBACK`, `SAVEPOINT`) is refused.
+ *
+ * A parameter is `null`, a `boolean`, a `number`, a `bigint`, a `string`, a `Uint8Array`, a `Date`, or another object or an
+ * array (as `jsonb`). An answered value has one of these types: cast a column of another type in the statement
+ * (`ids::text`). One statement answers at most 10,000 rows. */
+export interface StepConnection {
+  /** Runs one statement and answers its rows and the row count of its command. */
+  query(text: string, params?: readonly unknown[]): Promise<StatementAnswer>;
+}
+
 /** `tx.now`: the calls that horsies writes in the caller transaction (`…_ON_COMMIT`). The run exists if and only if the
  * transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
  * write there; every other call is in `tx.afterCommit`. */
@@ -5347,7 +5398,7 @@ export interface CallsAfterCommit {
  * - A failed call leaves the transaction able only to roll back: PostgreSQL turns its `COMMIT` into a rollback. So a
  *   call here has no `MAYBE_…`: the commit decides.
  * - `connection` runs application SQL in the same transaction. */
-export interface CallerTransaction<Conn extends CallerConnection = CallerConnection> {
+export interface CallerTransaction<Conn extends CallerConnection = StepConnection> {
   readonly connection: Conn;
   readonly now: CallsNow;
   readonly afterCommit: CallsAfterCommit;

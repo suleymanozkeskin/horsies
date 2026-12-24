@@ -41,6 +41,7 @@ use crate::runs::{
     TaskRunStateCode, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
     WorkflowRunStateCode,
 };
+use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
@@ -1104,9 +1105,9 @@ pub trait CallerConnection: Send {
 /// A statement whose future the body drops (a timer around it fired) runs to its end when it had started, and its
 /// writes commit with the step. A dropped statement that had not started when the body ends does not run.
 ///
-/// Values cross as text. Each parameter is a `text`: cast it to the type of its column (`$1::uuid`). `query` reads
-/// columns of the types `bool`, `int2`, `int4`, `int8`, `text`, `varchar`, `bytea`, `uuid` and `timestamptz`, and
-/// arrays of them except `bool`. Cast a column of another type in the statement (`SELECT balance::text ...`).
+/// Each parameter goes to the server with its own type ([`SqlValue`]). A value of an answered row has one of the types of
+/// [`SqlValue`]: cast a column of another type in the statement (`SELECT balance::text ...`, `ids::text`). One statement
+/// answers at most 10,000 rows.
 #[derive(Debug)]
 pub struct StepConnection {
     requests: crate::step_connection::StepRequests,
@@ -1124,20 +1125,67 @@ impl StepConnection {
     }
 }
 
-impl CallerConnection for StepConnection {
-    async fn execute(
+impl StepConnection {
+    /// Runs one statement and answers its rows and the row count of its command.
+    pub async fn execute(
         &mut self,
         statement: &str,
-        params: &[&str],
-    ) -> Result<u64, CallerStatementError> {
-        self.requests.execute_statement(statement, params).await
+        params: &[SqlValue],
+    ) -> Result<StatementAnswer, DatabaseStatementFailed> {
+        self.requests.run_statement(statement, params).await
     }
-    async fn query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        self.requests.query_statement(statement, params).await
+}
+
+/// The connection of a [`CallerTransaction`]: the connection of a driver ([`CallerConnection`]), or the
+/// [`StepConnection`] of a database step. Sealed: an application implements `CallerConnection` for its driver.
+pub trait TransactionConnection: transaction_connection::Sealed + Send {}
+
+impl<C: CallerConnection> TransactionConnection for C {}
+impl TransactionConnection for StepConnection {}
+
+pub(crate) mod transaction_connection {
+    use super::{CallerConnection, StepConnection};
+
+    // The driver of a transaction whose calls run on a connection of the caller.
+    pub trait Sealed {
+        type Driver: CallerConnection;
+        /// The driver connection. `None`: the calls run on the transaction of a database step.
+        fn driver(&mut self) -> Option<&mut Self::Driver>;
+    }
+
+    impl<C: CallerConnection> Sealed for C {
+        type Driver = C;
+        fn driver(&mut self) -> Option<&mut C> {
+            Some(self)
+        }
+    }
+
+    impl Sealed for StepConnection {
+        type Driver = NoDriver;
+        fn driver(&mut self) -> Option<&mut NoDriver> {
+            None
+        }
+    }
+
+    /// The driver that a database step does not have. No value of it exists.
+    #[derive(Debug)]
+    pub enum NoDriver {}
+
+    impl CallerConnection for NoDriver {
+        async fn execute(
+            &mut self,
+            _statement: &str,
+            _params: &[&str],
+        ) -> Result<u64, super::CallerStatementError> {
+            match *self {}
+        }
+        async fn query(
+            &mut self,
+            _statement: &str,
+            _params: &[&str],
+        ) -> Result<Vec<Vec<Option<String>>>, super::CallerStatementError> {
+            match *self {}
+        }
     }
 }
 
@@ -1147,7 +1195,7 @@ impl CallerConnection for StepConnection {
 /// `Maybe…`: the caller's commit decides. A failed call leaves the transaction able only to roll back (horsies runs a
 /// statement that fails on purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the
 /// caller's driver transaction commits or rolls back, and the borrow ends at the last call.
-pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
+pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     // Always a borrow. The transaction of a driver has a destructor: a field that can own a `C` would make it a part
     // of the destructor of this type, and the borrow would then last until the end of the scope.
     connection: &'c mut C,
@@ -1166,13 +1214,16 @@ pub(crate) enum TransactionRoute {
     },
 }
 
-impl<C: CallerConnection> CallerTransaction<'_, C> {
+impl<C: TransactionConnection> CallerTransaction<'_, C> {
     /// The route of the next call: the caller's connection or the transaction of the step.
-    fn route(&mut self) -> crate::caller_calls::Route<'_, C> {
+    fn route(&mut self) -> crate::caller_calls::Route<'_, C::Driver> {
         match &self.route {
-            TransactionRoute::Client(shared) => crate::caller_calls::Route::Client {
-                shared,
-                connection: &mut *self.connection,
+            TransactionRoute::Client(shared) => match self.connection.driver() {
+                Some(connection) => crate::caller_calls::Route::Client { shared, connection },
+                None => crate::link::defect(
+                    "caller transaction".to_owned(),
+                    "a transaction of the client has the connection of a database step".to_owned(),
+                ),
             },
             TransactionRoute::Step { specs, requests } => {
                 crate::caller_calls::Route::Step { specs, requests }
@@ -1183,7 +1234,7 @@ impl<C: CallerConnection> CallerTransaction<'_, C> {
 
 // The constructors that only the crate uses. They sit in blocks that the generator of the blocking forms
 // (`scripts/gen_blocking.py`) does not copy.
-impl<'c, K: CallerConnection> CallerTransaction<'c, K> {
+impl<'c, K: TransactionConnection> CallerTransaction<'c, K> {
     /// The transaction over `connection`, whose calls take `route`.
     pub(crate) fn over(connection: &'c mut K, route: TransactionRoute) -> CallerTransaction<'c, K> {
         CallerTransaction { connection, route }
@@ -1202,7 +1253,7 @@ impl<'c> CallerTransaction<'c, StepConnection> {
     }
 }
 
-impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
+impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
         self.connection
@@ -1224,16 +1275,16 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
 /// `tx.now()`: the calls that horsies writes in the caller's transaction (`…OnCommit`). The run exists if and only if the
 /// transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
 /// write there; every other call is in `tx.after_commit()`.
-pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
-    route: crate::caller_calls::Route<'t, C>,
+pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
+    route: crate::caller_calls::Route<'t, C::Driver>,
 }
 
-impl<'t, C: CallerConnection> CallsNow<'t, C> {
+impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
-        let run = crate::caller_calls::send_written::<C, In, T, E, TransactionSendReason>(
+        let run = crate::caller_calls::send_written::<C::Driver, In, T, E, TransactionSendReason>(
             &mut self.route,
             &call,
         )
@@ -1247,12 +1298,14 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
         let items: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
             calls.iter().map(|call| (call, None)).collect();
-        let runs =
-            crate::caller_calls::send_batch_written::<C, In, T, E, TransactionBatchSendReason>(
-                &mut self.route,
-                &items,
-            )
-            .await?;
+        let runs = crate::caller_calls::send_batch_written::<
+            C::Driver,
+            In,
+            T,
+            E,
+            TransactionBatchSendReason,
+        >(&mut self.route, &items)
+        .await?;
         Ok(BatchSentOnCommit { runs })
     }
     pub async fn rerun<R: RunRef>(
@@ -1260,7 +1313,7 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
         source: &R,
         reason: &str,
     ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        let run = crate::caller_calls::rerun_written::<C, R, R::TransactionRerunReason>(
+        let run = crate::caller_calls::rerun_written::<C::Driver, R, R::TransactionRerunReason>(
             &mut self.route,
             source,
             reason,
@@ -1273,11 +1326,11 @@ impl<'t, C: CallerConnection> CallsNow<'t, C> {
 /// `tx.after_commit()`: the held calls (`…Held`). The transaction stores the call, and horsies applies it after the commit.
 /// The apply can refuse the call when the transaction has already committed: `call_answer` reads its answer. A rollback
 /// leaves no call.
-pub struct CallsAfterCommit<'t, C: CallerConnection = StepConnection> {
-    route: crate::caller_calls::Route<'t, C>,
+pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
+    route: crate::caller_calls::Route<'t, C::Driver>,
 }
 
-impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
+impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -1286,7 +1339,19 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedSendReason,
     > {
-        let (run, text) = crate::caller_calls::send_held::<C, In, T, E, TransactionKeyedSendReason>(&mut self.route, horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &call, Some(&key)).await?;
+        let (run, text) = crate::caller_calls::send_held::<
+            C::Driver,
+            In,
+            T,
+            E,
+            TransactionKeyedSendReason,
+        >(
+            &mut self.route,
+            horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
+            &call,
+            Some(&key),
+        )
+        .await?;
         Ok(SendHeld {
             call: DeferredSendKeyed::of_text(text, Some(run.clone())),
             run,
@@ -1303,7 +1368,7 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
             items.iter().map(|(call, key)| (call, Some(key))).collect();
         let (runs, text) = crate::caller_calls::send_batch_held::<
-            C,
+            C::Driver,
             In,
             T,
             E,
@@ -1323,7 +1388,7 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
     ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        let (run, text) = crate::caller_calls::start_held::<C, S, TransactionStartReason>(
+        let (run, text) = crate::caller_calls::start_held::<C::Driver, S, TransactionStartReason>(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             &call,
@@ -1340,7 +1405,11 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
-        let (run, text) = crate::caller_calls::start_held::<C, S, TransactionKeyedStartReason>(
+        let (run, text) = crate::caller_calls::start_held::<
+            C::Driver,
+            S,
+            TransactionKeyedStartReason,
+        >(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             &call,
@@ -1357,7 +1426,16 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
         let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
-        let (runs, text) = crate::caller_calls::start_batch_held::<C, S, TransactionBatchStartReason>(&mut self.route, horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &items).await?;
+        let (runs, text) = crate::caller_calls::start_batch_held::<
+            C::Driver,
+            S,
+            TransactionBatchStartReason,
+        >(
+            &mut self.route,
+            horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
+            &items,
+        )
+        .await?;
         Ok(StartBatchHeld {
             call: DeferredStartBatch::of_text(text, runs.first().cloned()),
             runs,
@@ -1370,7 +1448,16 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     {
         let refs: Vec<(&S, Option<&Once>)> =
             items.iter().map(|(call, key)| (call, Some(key))).collect();
-        let (runs, text) = crate::caller_calls::start_batch_held::<C, S, TransactionBatchStartReason>(&mut self.route, horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &refs).await?;
+        let (runs, text) = crate::caller_calls::start_batch_held::<
+            C::Driver,
+            S,
+            TransactionBatchStartReason,
+        >(
+            &mut self.route,
+            horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
+            &refs,
+        )
+        .await?;
         Ok(StartBatchHeld {
             call: DeferredStartBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
@@ -1383,7 +1470,7 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, TransactionSignalReason> {
-        let text = crate::caller_calls::signal_held::<C, W, P, R, K, TransactionSignalReason>(
+        let text = crate::caller_calls::signal_held::<C::Driver, W, P, R, K, TransactionSignalReason>(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             run,
@@ -1403,7 +1490,7 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
         let (run, text) = crate::caller_calls::signal_or_start_held::<
-            C,
+            C::Driver,
             S,
             P,
             R,
@@ -1428,7 +1515,11 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
-        let (run, text) = crate::caller_calls::rerun_held::<C, R, TransactionKeyedRerunReason>(
+        let (run, text) = crate::caller_calls::rerun_held::<
+            C::Driver,
+            R,
+            TransactionKeyedRerunReason,
+        >(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             source,

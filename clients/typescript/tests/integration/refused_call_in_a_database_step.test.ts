@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 import { Client } from "pg";
 
 import {
+  DatabaseStatementFailed,
   Definitions,
   Duration,
   Queue,
@@ -139,7 +140,7 @@ const DEFINITIONS = Definitions({
         .then(() => tx.connection.query("INSERT INTO app_orders (id) VALUES ('late')"))
         .then(
           () => "ran",
-          (error: unknown) => (error instanceof Error && "code" in error ? error.code : error),
+          (error: unknown) => (error instanceof DatabaseStatementFailed ? error.cause : error),
         );
       hurriedSend = tx.now.send(work, { label: "hurried" });
 
@@ -231,7 +232,7 @@ describe("a failure in the transaction of a database step", () => {
 
       assert.equal(ended.value, "returned");
       assert.deepEqual(await storedOf(pg), { rows: ["hurried"], runs: 1 });
-      assert.equal(await lateStatement, "NO_OPEN_STEP");
+      assert.deepEqual(await lateStatement, { kind: "REFUSED_BY_HORSIES", code: "NO_OPEN_STEP" });
       ignore(await hurriedSend);
     });
   });

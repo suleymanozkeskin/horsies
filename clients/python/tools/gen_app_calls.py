@@ -30,7 +30,7 @@ ASYNC_TO_BLOCKING_NAMES = {
     'AsyncFeed': 'Feed',
     'AsyncOps': 'Ops',
     'AsyncDbConnection': 'DbConnection',
-    'AsyncStepConnection': 'BlockingStepConnection',
+    'AsyncStepConnection': 'StepConnection',
 }
 
 

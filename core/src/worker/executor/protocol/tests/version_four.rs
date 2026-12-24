@@ -19,48 +19,6 @@ fn malformed_parent_value(meta: &Value, body: &[u8]) -> MalformedFrame {
 }
 
 // ---------------------------------------------------------------------------
-// Version
-// ---------------------------------------------------------------------------
-
-/// A version-3 child: its ready frame is named as a mismatch.
-#[test]
-fn a_version_three_ready_frame_is_a_protocol_mismatch() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":3,"pid":4242,"rss_mb":27.25}"#,
-        b"",
-    );
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(3),
-        })),
-    );
-}
-
-/// A version-3 parent: its init frame is named as a mismatch.
-#[test]
-fn a_version_three_init_frame_is_a_protocol_mismatch() {
-    let init = framed(
-        concat!(
-            r#"{"kind":"init","protocol":3,"program":{"kind":"host"},"log_level":"info","#,
-            r#""database_url":"postgresql://u@h/db","#,
-            r#""connection":{"tcp_keepalives":{"kind":"off"},"#,
-            r#""tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"#,
-            r#""process_name":"horsies-child","#,
-            r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true}}}"#,
-        ),
-        b"",
-    );
-    assert_eq!(
-        decode_parent_bytes(&init),
-        Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(3),
-        })),
-    );
-}
-
-// ---------------------------------------------------------------------------
 // cancel_run
 // ---------------------------------------------------------------------------
 

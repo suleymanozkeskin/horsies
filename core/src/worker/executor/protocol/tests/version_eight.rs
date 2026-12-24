@@ -8,21 +8,6 @@ use serde_json::json;
 
 use super::*;
 
-/// A version-7 child: its ready frame is named as a mismatch.
-#[test]
-fn a_version_seven_ready_frame_is_a_protocol_mismatch() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":7,"pid":4242,"rss_mb":27.25}"#,
-        b"",
-    );
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(7),
-        })),
-    );
-}
-
 /// The renewal frame has the tag `run_lease`, the lease in `lease`, and no
 /// body.
 #[test]

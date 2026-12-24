@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -234,27 +234,6 @@ def liveness_by_worker_id(
 ) -> dict[str, WorkerLivenessRow]:
     """Index liveness rows by ``worker_id``. Pure."""
     return {row.worker_id: row for row in rows}
-
-
-def all_workers_regained_new_generation(
-    before: Mapping[str, WorkerLivenessRow],
-    after: Mapping[str, WorkerLivenessRow],
-    *,
-    expected_worker_ids: Sequence[str],
-) -> bool:
-    """Return True iff every expected worker held a lock before and holds a strictly newer generation after. Pure."""
-    if not expected_worker_ids:
-        return False
-    for wid in expected_worker_ids:
-        prev = before.get(wid)
-        curr = after.get(wid)
-        if prev is None or curr is None:
-            return False
-        if not prev.lock_held or not curr.lock_held:
-            return False
-        if curr.generation <= prev.generation:
-            return False
-    return True
 
 
 def parse_plpgsql_function_calls_result(

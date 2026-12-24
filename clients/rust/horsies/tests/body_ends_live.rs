@@ -29,8 +29,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horsies::{
     Attempt, AttemptEnd, AttemptFacts, AttemptStop, BatchSendOutcome, BlockingDurableFunction,
-    BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec, BuiltInCode, CallerConnection,
-    CallerTransaction, CancelScope, Client, CommandOutcome, Config, Database, DatabaseStepSpec,
+    BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec, BuiltInCode, CallerTransaction,
+    CancelScope, Client, CommandOutcome, Config, Database, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunEndReason, DurableRunRef, Execution, IsolatedProcesses, NoError, NotCompleted,
     PROCESS_LOSS_CODES, PageRequest, Retry, RunDeadline, RunId, RunStop, RunningSteps, SendOutcome,
@@ -1043,17 +1043,20 @@ impl DatabaseStepTask for MarkingStep {
     fn spec() -> DatabaseStepSpec<Self> {
         DatabaseStepSpec::new(SHORT_TIMEOUT).retry(second_attempt())
     }
-    async fn run(tx: &mut CallerTransaction<'_>, job: Job) -> Result<String, NoError> {
+    async fn run(
+        tx: &mut CallerTransaction<'_>,
+        job: Job,
+    ) -> Result<String, DatabaseStepStop<NoError>> {
         let mut lines = Lines::of_next_body(&job);
         if lines.is_first() {
             lines.go_on_for(SHORT_TIMEOUT + GOES_ON).await;
         }
-        let number = lines.number.to_string();
+        let number = lines.number;
         let marked = tx
             .connection()
             .execute(
                 "INSERT INTO public.body_ends_marks VALUES ($1::int)",
-                &[&number],
+                &[i64::from(number).into()],
             )
             .await;
         lines.end_by_the_code();

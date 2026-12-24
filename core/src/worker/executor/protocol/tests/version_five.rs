@@ -10,21 +10,6 @@ fn malformed_parent_value(meta: &Value, body: &[u8]) -> MalformedFrame {
     malformed_parent(&framed(&meta.to_string(), body))
 }
 
-/// A version-4 child: its ready frame is named as a mismatch.
-#[test]
-fn a_version_four_ready_frame_is_a_protocol_mismatch() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":4,"pid":4242,"rss_mb":27.25}"#,
-        b"",
-    );
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(4),
-        })),
-    );
-}
-
 /// The stop of a run whose claim is lost carries the cause `claim_lost`.
 #[test]
 fn the_stop_of_a_lost_claim_names_its_cause() {

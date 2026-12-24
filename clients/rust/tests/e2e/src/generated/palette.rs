@@ -6,11 +6,11 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask,
     BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec,
-    BuiltInCode, CallerTransaction, DatabaseStepCall, DatabaseStepSpec, DatabaseStepTask,
-    DefinitionRef, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment,
-    NewSegmentWithOpenSteps, Retry, RunDeadline, RunLimit, RunStop, StepEndHookInput, Task,
-    TaskCall, TaskRunRef, TaskSpec, WhenFull, WorkflowContext,
+    BuiltInCode, CallerTransaction, DatabaseStepCall, DatabaseStepSpec, DatabaseStepStop,
+    DatabaseStepTask, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphSpec,
+    InlineStepCall, NewSegment, NewSegmentWithOpenSteps, Retry, RunDeadline, RunLimit, RunStop,
+    StepEndHookInput, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull, WorkflowContext,
 };
 
 use crate::generated::case_model::{Mode, Run as CaseRun, canonical_run};
@@ -252,38 +252,36 @@ pub fn task_body_blocking(
 pub async fn db_body_async(
     tx: &mut CallerTransaction<'_>,
     value: WorkIn,
-) -> Result<TaskOutput, GenError> {
-    use horsies::CallerConnection;
+) -> Result<TaskOutput, DatabaseStepStop<GenError>> {
     let number = match ledger_gen::record_counted_start("database", &value.path).await {
         Ok(number) => number,
         Err(error) => panic!("{}: the ledger start failed: {error}", value.path),
     };
     if let Err(error) = tx
         .connection()
-        .execute(ledger_gen::DB_ROW_INSERT, &[&value.path])
+        .execute(ledger_gen::DB_ROW_INSERT, &[value.path.as_str().into()])
         .await
     {
         panic!("{}: the db row insert failed: {error:?}", value.path);
     }
-    scripted_result(&value, u32::try_from(number).unwrap_or(0))
+    Ok(scripted_result(&value, u32::try_from(number).unwrap_or(0))?)
 }
 
 pub fn db_body_blocking(
     tx: &mut blocking::CallerTransaction<'_>,
     value: WorkIn,
-) -> Result<TaskOutput, GenError> {
+) -> Result<TaskOutput, DatabaseStepStop<GenError>> {
     let number = match ledger_gen::record_counted_start_blocking("database", &value.path) {
         Ok(number) => number,
         Err(error) => panic!("{}: the ledger start failed: {error}", value.path),
     };
-    if let Err(error) = blocking::CallerConnection::execute(
-        tx.connection(),
-        ledger_gen::DB_ROW_INSERT,
-        &[&value.path],
-    ) {
+    if let Err(error) = tx
+        .connection()
+        .execute(ledger_gen::DB_ROW_INSERT, &[value.path.as_str().into()])
+    {
         panic!("{}: the db row insert failed: {error:?}", value.path);
     }
-    scripted_result(&value, u32::try_from(number).unwrap_or(0))
+    Ok(scripted_result(&value, u32::try_from(number).unwrap_or(0))?)
 }
 
 pub async fn hook_body_async(
@@ -390,7 +388,7 @@ macro_rules! palette_db_task {
             async fn run(
                 tx: &mut CallerTransaction<'_>,
                 input: WorkIn,
-            ) -> Result<TaskOutput, GenError> {
+            ) -> Result<TaskOutput, DatabaseStepStop<GenError>> {
                 db_body_async(tx, input).await
             }
         }
@@ -408,7 +406,7 @@ macro_rules! palette_db_task {
             fn run(
                 tx: &mut blocking::CallerTransaction<'_>,
                 input: WorkIn,
-            ) -> Result<TaskOutput, GenError> {
+            ) -> Result<TaskOutput, DatabaseStepStop<GenError>> {
                 db_body_blocking(tx, input)
             }
         }
