@@ -63,8 +63,8 @@ pub(crate) fn api_error_of_refusal(refusal: &Refusal) -> ApiError {
 /// answers 500 `UNEXPECTED_REFUSAL`.
 pub(crate) fn api_error_of_kind(kind: &RefusalKind, detail: &str) -> ApiError {
     let (status, code) = status_and_code(kind);
-    match code == ApiCode::OutcomeUnknown {
-        true => ApiError::outcome_unknown(detail),
+    match code == ApiCode::LostReply {
+        true => ApiError::lost_reply(detail),
         false => ApiError::new(status, code, detail),
     }
 }
@@ -76,73 +76,71 @@ const SERVER_ERROR: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 
 /// The status and the code of the class `kind`. Pure.
 fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
+    use RefusalKind as Kind;
     match kind {
-        RefusalKind::Transient(code) => transient_answer(*code),
-        RefusalKind::Deploy(code) => deploy_answer(*code),
-        RefusalKind::InvalidCall { code, .. } => invalid_call_answer(*code),
-        RefusalKind::RunNotFound => (NOT_FOUND, ApiCode::RunNotFound),
-        RefusalKind::RunDroppedByRetention => (NOT_FOUND, ApiCode::RunDroppedByRetention),
-        RefusalKind::RunNotFoundMayStillCommit => (NOT_FOUND, ApiCode::RunNotFoundMayStillCommit),
-        RefusalKind::WorkerNotFound => (NOT_FOUND, ApiCode::ObjectNotFound),
-        RefusalKind::RunAlreadyEnded { .. } => (CONFLICT, ApiCode::RunAlreadyEnded),
-        RefusalKind::CommandNotAllowedInState { .. } | RefusalKind::CancelRefusedTaskRunning => {
-            (CONFLICT, ApiCode::CommandNotAllowedInState)
-        }
-        RefusalKind::TaskRunIsStepOfWorkflowRun { .. } => {
-            (CONFLICT, ApiCode::TaskRunIsStepOfWorkflowRun)
-        }
-        RefusalKind::CommandOnOwnRun => (CONFLICT, ApiCode::CommandOnOwnRun),
-        RefusalKind::CommandIdReused => (CONFLICT, ApiCode::CommandIdReused),
-        RefusalKind::NotQuarantined => (CONFLICT, ApiCode::NotQuarantined),
-        RefusalKind::QuarantineNotCurrent { .. } => (CONFLICT, ApiCode::QuarantineNotCurrent),
-        RefusalKind::VersionMoveChangesRunLimit => (CONFLICT, ApiCode::VersionMoveChangesRunLimit),
-        RefusalKind::VersionMoveDropsBufferedSignal { .. } => {
+        Kind::Transient(code) => transient_answer(*code),
+        Kind::Deploy(code) => deploy_answer(*code),
+        Kind::InvalidCall { code, .. } => invalid_call_answer(*code),
+        Kind::RunNotFound => (NOT_FOUND, ApiCode::RunNotFound),
+        Kind::RunDroppedByRetention => (NOT_FOUND, ApiCode::RunDroppedByRetention),
+        Kind::RunNotFoundMayStillCommit => (NOT_FOUND, ApiCode::RunNotFoundMayStillCommit),
+        Kind::WorkerNotFound => (NOT_FOUND, ApiCode::WorkerNotFound),
+        Kind::RunAlreadyEnded { .. } => (CONFLICT, ApiCode::RunAlreadyEnded),
+        Kind::CommandNotAllowedInState { .. } => (CONFLICT, ApiCode::CommandNotAllowedInState),
+        Kind::CancelRefusedTaskRunning => (CONFLICT, ApiCode::CancelRefusedTaskRunning),
+        Kind::TaskRunIsStepOfWorkflowRun { .. } => (CONFLICT, ApiCode::TaskRunIsStepOfWorkflowRun),
+        Kind::CommandOnOwnRun => (CONFLICT, ApiCode::CommandOnOwnRun),
+        Kind::CommandIdReused => (CONFLICT, ApiCode::CommandIdReused),
+        Kind::NotQuarantined => (CONFLICT, ApiCode::NotQuarantined),
+        Kind::QuarantineNotCurrent { .. } => (CONFLICT, ApiCode::QuarantineNotCurrent),
+        Kind::VersionMoveChangesRunLimit => (CONFLICT, ApiCode::VersionMoveChangesRunLimit),
+        Kind::VersionMoveDropsBufferedSignal { .. } => {
             (CONFLICT, ApiCode::VersionMoveDropsBufferedSignal)
         }
-        RefusalKind::OutcomeUnknowable { .. } => (CONFLICT, ApiCode::RequestRecordLostToRetention),
-        RefusalKind::WorkerAlreadyDeclaredDead { .. } => (CONFLICT, ApiCode::WorkerDeclaredDead),
-        RefusalKind::ScheduleWasRemoved => (CONFLICT, ApiCode::ScheduleWasRemoved),
-        RefusalKind::OutcomeUnknown { .. } | RefusalKind::OutcomeUnknownCallAgain => {
-            (UNAVAILABLE, ApiCode::OutcomeUnknown)
+        Kind::OutcomeUnknowable { .. } => (CONFLICT, ApiCode::OutcomeUnknowable),
+        Kind::WorkerAlreadyDeclaredDead { .. } => (CONFLICT, ApiCode::WorkerAlreadyDeclaredDead),
+        Kind::ScheduleWasRemoved => (CONFLICT, ApiCode::ScheduleWasRemoved),
+        Kind::OutcomeUnknown { .. } | Kind::OutcomeUnknownCallAgain => {
+            (UNAVAILABLE, ApiCode::LostReply)
         }
-        RefusalKind::FeedPositionAheadOfReader => (CONFLICT, ApiCode::FeedPositionAhead),
-        RefusalKind::FeedGap { .. } => (CONFLICT, ApiCode::FeedGap),
-        RefusalKind::KeyConflict { .. }
-        | RefusalKind::RunOfAnotherDefinition { .. }
-        | RefusalKind::SignalDedupKeyConflict { .. }
-        | RefusalKind::ScheduleNameTaken
-        | RefusalKind::SignalRefusedWorkflowRunEnding
-        | RefusalKind::AttemptLostClaim
-        | RefusalKind::OutputAfterLimit
-        | RefusalKind::InlineStepHasNoOutput
-        | RefusalKind::SignalAlreadyReplied { .. }
-        | RefusalKind::RepeatRefusedFirstCallNotCommitted
-        | RefusalKind::RunLimitFull { .. }
-        | RefusalKind::SignalBufferFull { .. }
-        | RefusalKind::ItemLimitReached { .. }
-        | RefusalKind::ApplyRefused { .. }
-        | RefusalKind::CallerTransactionFailed { .. }
-        | RefusalKind::RerunSourceIsChild { .. }
-        | RefusalKind::TokenOfAnotherRun
-        | RefusalKind::WaitTargetRunsInsideWakeUp
-        | RefusalKind::NewSegmentWithOpenSteps { .. }
-        | RefusalKind::FireTimeTakenByAnotherRun { .. }
-        | RefusalKind::ScheduleOwnedByCode
-        | RefusalKind::BatchItemRefused { .. }
-        | RefusalKind::BatchItemRunLimitFull { .. }
-        | RefusalKind::BatchItemKeyConflict { .. }
-        | RefusalKind::RerunRefusedSourceCompleted
-        | RefusalKind::StepNotInGraph
-        | RefusalKind::IdRangeClosed
-        | RefusalKind::ValueErased
-        | RefusalKind::RerunRefusedSourceNotEnded
-        | RefusalKind::KeyRunEnding { .. }
-        | RefusalKind::KeyRunEndedInsideWindow { .. }
-        | RefusalKind::KeyRunEndedKeyKeptForever { .. }
-        | RefusalKind::StepNotRecordedYet
-        | RefusalKind::GraphNotBuiltYet
-        | RefusalKind::FeedReaderNotRegistered
-        | RefusalKind::ChildStepReleased { .. } => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
+        Kind::FeedPositionAheadOfReader => (CONFLICT, ApiCode::FeedPositionAheadOfReader),
+        Kind::FeedGap { .. } => (CONFLICT, ApiCode::FeedGap),
+        Kind::KeyConflict { .. }
+        | Kind::RunOfAnotherDefinition { .. }
+        | Kind::SignalDedupKeyConflict { .. }
+        | Kind::ScheduleNameTaken
+        | Kind::SignalRefusedWorkflowRunEnding
+        | Kind::AttemptLostClaim
+        | Kind::OutputAfterLimit
+        | Kind::InlineStepHasNoOutput
+        | Kind::SignalAlreadyReplied { .. }
+        | Kind::RepeatRefusedFirstCallNotCommitted
+        | Kind::RunLimitFull { .. }
+        | Kind::SignalBufferFull { .. }
+        | Kind::ItemLimitReached { .. }
+        | Kind::ApplyRefused { .. }
+        | Kind::CallerTransactionFailed { .. }
+        | Kind::RerunSourceIsChild { .. }
+        | Kind::TokenOfAnotherRun
+        | Kind::WaitTargetRunsInsideWakeUp
+        | Kind::NewSegmentWithOpenSteps { .. }
+        | Kind::FireTimeTakenByAnotherRun { .. }
+        | Kind::ScheduleOwnedByCode
+        | Kind::BatchItemRefused { .. }
+        | Kind::BatchItemRunLimitFull { .. }
+        | Kind::BatchItemKeyConflict { .. }
+        | Kind::RerunRefusedSourceCompleted
+        | Kind::StepNotInGraph
+        | Kind::IdRangeClosed
+        | Kind::ValueErased
+        | Kind::RerunRefusedSourceNotEnded
+        | Kind::KeyRunEnding { .. }
+        | Kind::KeyRunEndedInsideWindow { .. }
+        | Kind::KeyRunEndedKeyKeptForever { .. }
+        | Kind::StepNotRecordedYet
+        | Kind::GraphNotBuiltYet
+        | Kind::FeedReaderNotRegistered
+        | Kind::ChildStepReleased { .. } => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
     }
 }
 
@@ -150,7 +148,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
 /// does not exist yet has its own code.
 fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
     match code {
-        TransientCode::IdRangeNotOpen => (UNAVAILABLE, ApiCode::RetentionLeafMissing),
+        TransientCode::IdRangeNotOpen => (UNAVAILABLE, ApiCode::IdRangeNotOpen),
         TransientCode::DatabaseUnreachable
         | TransientCode::DatabaseConnectionLost
         | TransientCode::DatabasePoolWaitTimedOut
@@ -211,12 +209,13 @@ macro_rules! deploy_answer_arms {
             DeployCode::DatabaseOfOtherClientFamily => {
                 (CONFLICT, ApiCode::DatabaseOfOtherClientFamily)
             }
-            DeployCode::QueueNotRegistered
-            | DeployCode::ScheduleNotRegistered
-            | DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::ObjectNotFound),
-            DeployCode::WorkflowVersionNotRegistered | DeployCode::WakeUpRouteNotRegistered => {
-                (CONFLICT, ApiCode::VersionNotRegistered)
+            DeployCode::QueueNotRegistered => (NOT_FOUND, ApiCode::QueueNotRegistered),
+            DeployCode::ScheduleNotRegistered => (NOT_FOUND, ApiCode::ScheduleNotRegistered),
+            DeployCode::RunLimitNotRegistered => (NOT_FOUND, ApiCode::RunLimitNotRegistered),
+            DeployCode::WorkflowVersionNotRegistered => {
+                (CONFLICT, ApiCode::WorkflowVersionNotRegistered)
             }
+            DeployCode::WakeUpRouteNotRegistered => (CONFLICT, ApiCode::WakeUpRouteNotRegistered),
             DeployCode::DatabaseServerDiskFull
             | DeployCode::DatabaseAuthenticationRefused
             | DeployCode::DatabaseAuthorizationSpecificationInvalid
