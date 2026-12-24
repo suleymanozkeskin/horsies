@@ -1216,8 +1216,9 @@ pub fn walk_definition() -> horsies::DefinitionRef<WalkRef> {
 pub fn chain_ref(level: usize, id: horsies::WorkflowRunId) -> ChainRef {
     let wire = serde_json::json!({
         "id": id.to_string(),
-        "name": format!("cmp07_chain_{level}"),
-        "version": 1,
+        "form": "DURABLE_FUNCTION",
+        "workflow_name": format!("cmp07_chain_{level}"),
+        "workflow_version": 1,
     });
     serde_json::from_value(wire).expect("a chain run ref")
 }

@@ -372,6 +372,44 @@ async fn suspended_generation<W: WorkflowRef>(app: &Client, run: &W, what: &str)
     .await
 }
 
+/// The generation of the wake-up of the ended `run` that opened its one wait for a signal: the wake-up during which the
+/// wait was recorded. It can stay on its seat while the wait is open, so the history has it only after its end.
+async fn opening_generation(app: &Client, run: &FulfilOrderRef) -> String {
+    let recorded: Vec<_> = invariants::steps(app, run)
+        .await
+        .into_iter()
+        .filter_map(|step| match step {
+            StepFacts::Ended(ended) if ended.kind == StepKind::WaitForFirst => {
+                Some(ended.recorded_at)
+            }
+            _ => None,
+        })
+        .collect();
+    let [recorded_at] = recorded[..] else {
+        panic!("{}: one ended wait, not {recorded:?}", run.id());
+    };
+    let openers: Vec<u64> = invariants::history(app, run)
+        .await
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::WakeUpEnded {
+                generation,
+                began_at,
+                ended_at,
+                ..
+            } if (began_at..=ended_at).contains(&recorded_at) => Some(generation),
+            _ => None,
+        })
+        .collect();
+    let [opener] = openers[..] else {
+        panic!(
+            "{}: one wake-up recorded the wait, not {openers:?}",
+            run.id()
+        );
+    };
+    opener.to_string()
+}
+
 fn parent_of<'a>(
     span: &CollectedSpan,
     by_id: &BTreeMap<&str, &'a CollectedSpan>,
@@ -486,7 +524,7 @@ fn check_tree_links(result: &RunResult) {
 
 struct RunResult {
     steps: StepsOfRuns,
-    /// Per order run that waited for a signal: the generation of the wake-up that suspended it at that wait.
+    /// Per order run that waited for a signal: the generation of the wake-up that opened that wait.
     wait_opened_in: BTreeMap<String, String>,
     spans: Vec<CollectedSpan>,
     state_trace_id: Option<String>,
@@ -566,13 +604,9 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     let state_trace_id = state.trace_id.clone();
     let root_run_text = root.id().to_string();
     let orders = order_runs(&app, &root).await;
-    let mut wait_opened_in: BTreeMap<String, String> = BTreeMap::new();
     for order_id in APPROVED_ORDERS {
         let run = orders.get(order_id).expect("order run");
         wait_order_open(&app, run, order_id).await;
-        let generation =
-            suspended_generation(&app, run, &format!("{order_id} suspended at its wait")).await;
-        let _previous = wait_opened_in.insert(run.id().to_string(), generation);
         signal_order(&app, run, order_id).await;
     }
     let end = wait_for_end(&app, &root, STEP_BOUND)
@@ -581,6 +615,12 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     let expected = expected_report(&batch());
     // guarantee: E09p
     assert_eq!(end, expected, "the batch report");
+    let mut wait_opened_in: BTreeMap<String, String> = BTreeMap::new();
+    for order_id in APPROVED_ORDERS {
+        let run = orders.get(order_id).expect("order run");
+        let generation = opening_generation(&app, run).await;
+        let _previous = wait_opened_in.insert(run.id().to_string(), generation);
+    }
     let end_text = completed_text(&end);
     invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &end_text).await;
     check_fresh_app_reads(

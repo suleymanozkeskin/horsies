@@ -19,6 +19,9 @@ const CLEAN_EXIT = 0;
 const WORKER_LOGGER = "horsies.worker";
 const BOOT_LINE_START = "worker boot: ";
 
+/** The boot line that is no step: it names the stop grace that the process supervisor has to give. */
+const STOP_GRACE_LINE_START = "worker boot: a graceful stop takes at most ";
+
 /** The steps of a worker boot, in their order. The worker logs one line for each step. */
 const BOOT_STEPS = [
   "memory_fit",
@@ -126,8 +129,11 @@ test("obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_for
 
       const bootLines = lines.filter((line) => String(line["message"] ?? "").startsWith(BOOT_LINE_START));
 
+      const stepLines = bootLines.filter((line) => !String(line["message"]).startsWith(STOP_GRACE_LINE_START));
+
+      assert.equal(bootLines.length - stepLines.length, 1, JSON.stringify(bootLines));
       assert.deepEqual(
-        bootLines.map((line) => line["message"]),
+        stepLines.map((line) => line["message"]),
         BOOT_STEPS.map((step) => `${BOOT_LINE_START}${step}`),
         JSON.stringify(bootLines),
       );

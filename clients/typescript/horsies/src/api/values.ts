@@ -110,6 +110,8 @@ export type RunFilter = T.RunFilter;
  * `await using` block. */
 export type Horsies = T.Horsies;
 
+/** The test runtime in the process, on a real PostgreSQL test database.
+ * It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker. */
 export type TestRuntime = T.TestRuntime;
 
 import { Duration as engine_Duration } from "../engine/units.ts";
