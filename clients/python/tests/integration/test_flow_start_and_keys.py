@@ -25,6 +25,9 @@ from tests.flow_support import (
 )
 
 MINUTE = timedelta(minutes=1)
+# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
+# only ends the retries.
+CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
 
 
 def _graph(name: str) -> horsies.GraphDecorator[Num]:
@@ -291,7 +294,11 @@ async def test_a_start_through_a_handle_that_cannot_reach_the_database_is_not_st
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/x'))
+        created = horsies.AsyncHorsies.create(
+            DEFINITIONS,
+            database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/x'),
+            give_up_after=CLOSED_PORT_GIVE_UP,
+        )
         assert isinstance(created, horsies.Ok), created
         async with created.value as app:
             outcome = await app.start(_two_nodes, Num(n=1))

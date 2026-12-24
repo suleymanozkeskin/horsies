@@ -20,6 +20,9 @@ from tests.flow_support import FlowError, Num, open_runtime, run_idle
 from tests.task_support import WEEK, shared_task
 
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
+# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
+# only ends the retries.
+CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
 ALPHA = horsies.Queue('alpha', priority=5)
 
 
@@ -158,7 +161,9 @@ def _reason_of(answer: object) -> object:  # SAFETY: the answers of five differe
 @pytest.mark.asyncio
 async def test_every_read_of_the_operator_surface_through_an_app_whose_database_does_not_answer_keeps_the_cause_and_can_be_tried_later() -> None:
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(_on_default,)), database=horsies.Database(url=UNREACHABLE_URL)
+        horsies.Definitions(tasks=(_on_default,)),
+        database=horsies.Database(url=UNREACHABLE_URL),
+        give_up_after=CLOSED_PORT_GIVE_UP,
     )
     assert isinstance(created, horsies.Ok), created
     async with created.value as app:

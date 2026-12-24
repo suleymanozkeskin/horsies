@@ -49,6 +49,9 @@ OUTBOX_LOCATOR: Final = 'tests.e2e.scenarios.programs.surface_reasons:app_outbox
 BOUND: Final = timedelta(seconds=90)
 READER_LAG: Final = timedelta(minutes=10)
 FEED_WAIT: Final = timedelta(milliseconds=500)
+# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
+# only ends the retries.
+CLOSED_PORT_GIVE_UP: Final = timedelta(milliseconds=100)
 UTC: Final = ZoneInfo('UTC')
 
 
@@ -1046,6 +1049,7 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
     unreachable = horsies.AsyncHorsies.create(
         prog.definitions,
         database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/surface_unreachable'),
+        give_up_after=CLOSED_PORT_GIVE_UP,
     )
     assert isinstance(unreachable, horsies.Ok), unreachable
     try:
@@ -1680,6 +1684,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
     unreachable = horsies.AsyncHorsies.create(
         prog.definitions,
         database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/surface_call_names'),
+        give_up_after=CLOSED_PORT_GIVE_UP,
     )
     assert isinstance(unreachable, horsies.Ok), unreachable
     try:

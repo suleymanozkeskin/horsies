@@ -24,6 +24,10 @@ from horsies._catalog import wire_ops as wo
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
 
+# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
+# only ends the retries.
+CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
+
 Q_EXT = horsies.Queue('ext_q', priority=1)
 Q_WF = horsies.Queue('ext_wf', priority=2)
 
@@ -414,13 +418,13 @@ async def test_blocking_form_matches_async_form_outcome(
     """Every blocking `Horsies` form matches its `AsyncHorsies` counterpart across success, absent, health, and unreachable DB."""
     if case_name == 'unreachable_database':
         bad_url = 'postgresql://postgres@127.0.0.1:1/horsies_unreachable?connect_timeout=1'
-        ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url))
+        ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url), give_up_after=CLOSED_PORT_GIVE_UP)
         assert isinstance(ac, horsies.Ok)
         async with ac.value as app:
             a_err = await app.ops.database_time()
 
         def _sync_bad() -> horsies.DatabaseTimeOutcome:
-            sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url))
+            sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url), give_up_after=CLOSED_PORT_GIVE_UP)
             assert isinstance(sc, horsies.Ok)
             with sc.value as sync_app:
                 return sync_app.ops.database_time()
@@ -647,7 +651,7 @@ def test_core_log_records_reach_python_logging_after_refresh(db_url: str) -> Non
         root_logger.setLevel(logging.CRITICAL)
         _core.refresh_log_levels()
         bad_url = 'postgresql://postgres@127.0.0.1:1/horsies_log_probe?connect_timeout=1'
-        c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url))
+        c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url), give_up_after=CLOSED_PORT_GIVE_UP)
         assert isinstance(c, horsies.Ok)
         with c.value as app:
             _ = app.ops.database_time()

@@ -21,6 +21,9 @@ from tests.extension.test_extension_bridge_invariants import _run_py
 
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
+# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
+# only ends the retries.
+CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
 LOCATOR = 'tests.e2e.call_kind_apps:cck_app'
 BAD_PRIORITY_LOCATOR = 'tests.e2e.call_kind_apps:cck_bad_priority_app'
 
@@ -146,7 +149,9 @@ async def test_on_a_live_worker_the_calls_of_an_app_whose_database_does_not_answ
             run = await _sent(live, apps.quick_lowest, 6)
             end = await live.wait(run, max_wait=timedelta(seconds=30))
             assert isinstance(end, horsies.Completed) and end.value == 7, end
-            created = horsies.AsyncHorsies.create(apps.CCK_DEFS, database=horsies.Database(url=UNREACHABLE_URL))
+            created = horsies.AsyncHorsies.create(
+                apps.CCK_DEFS, database=horsies.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
+            )
             assert isinstance(created, horsies.Ok), created
             async with created.value as dark:
                 answers = {

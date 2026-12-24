@@ -20,6 +20,9 @@ from tests.task_support import WEEK, shared_graph, shared_task
 
 HOLD = horsies.Queue('ss2_hold', priority=40)
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
+# Nothing listens on port 1: each try is refused at once, so the first refusal comes long before this bound. The bound
+# only ends the retries.
+CLOSED_PORT_GIVE_UP = timedelta(milliseconds=100)
 
 
 @shared_task('ss2_held', queue=HOLD, retention=WEEK)
@@ -211,7 +214,9 @@ def test_the_same_text_that_is_not_a_run_id_gives_the_same_refusal_each_time() -
 
 
 async def _answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:  # SAFETY: the answers of the calls on an app with no database, by call name: outcomes of different classes
-    created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url=UNREACHABLE_URL))
+    created = horsies.AsyncHorsies.create(
+        DEFINITIONS, database=horsies.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
+    )
     assert isinstance(created, horsies.Ok), created
     async with created.value as app:
         return {
@@ -261,7 +266,9 @@ async def test_a_read_through_an_app_whose_database_does_not_answer_names_the_ru
 
 
 async def _task_answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:  # SAFETY: the answers of the calls on an app with no database, by call name: outcomes of different classes
-    created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url=UNREACHABLE_URL))
+    created = horsies.AsyncHorsies.create(
+        DEFINITIONS, database=horsies.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
+    )
     assert isinstance(created, horsies.Ok), created
     async with created.value as app:
         return {
