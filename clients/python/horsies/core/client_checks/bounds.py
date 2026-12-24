@@ -396,7 +396,7 @@ def config_bound_problems(
     name listed twice (`APP_DATABASE_NAME_REPEATED`), and a text that UTF-8 cannot encode. The cluster settings are part
     of the definitions, whose numbers the core checks; every other positive setting goes to the core, which gives its
     cause code. The launch command of the children is a text of the operating system, which the bridge reads as it is."""
-    from horsies._app import LogFormat, ParentCpu
+    from horsies._app import ChildPreload, LogFormat, ParentCpu
 
     found: list[ConfigProblem] = []
     # The scheduler section below owns `scheduler.check_interval` once for all its causes.
@@ -406,11 +406,12 @@ def config_bound_problems(
     if isinstance(worker, Mapping):
         # SAFETY: the isinstance above proves a mapping; the compiled client settings have text keys.
         worker_settings = cast('Mapping[str, object]', worker)
-        parent_cpu = _choice_problem('worker.parent_cpu', worker_settings['parent_cpu'], ParentCpu)
-        if parent_cpu is not None:
-            found.append(parent_cpu)
+        for key, choices in (('parent_cpu', ParentCpu), ('child_preload', ChildPreload)):
+            problem = _choice_problem(f'worker.{key}', worker_settings[key], choices)
+            if problem is not None:
+                found.append(problem)
         for key, value in worker_settings.items():
-            if key not in ('launch', 'parent_cpu'):
+            if key not in ('launch', 'parent_cpu', 'child_preload'):
                 _unreadable_values(f'worker.{key}', value, found)
     for name in map(_shown, duplicate_app_databases):
         found.append(
