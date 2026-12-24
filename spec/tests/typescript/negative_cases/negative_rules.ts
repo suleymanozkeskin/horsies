@@ -3,6 +3,9 @@
 // error (TS2578). `NEG v10-n:` names the rule. Compiled, not run.
 
 import {
+  AllOf,
+  type GraphBuilder,
+  type GraphEnd,
   DeferredCall,
   defineTask,
   Duration,
@@ -323,4 +326,19 @@ export async function signalWaitReadOnADurableRun(app: Horsies, run: DurableRunR
 export async function signalWaitRead(app: Horsies, run: GraphRunRef<unknown, unknown>): Promise<number | undefined> {
   const read = await app.step(run, "ping", Ping);
   return read.kind === "FOUND" && read.value.outcome?.kind === "COMPLETED" ? read.value.outcome.value.at : undefined;
+}
+
+export function endOfANodeWithNoValue(g: GraphBuilder): void {
+  const pause = g.sleep("pause", Duration.seconds(5));
+  const gate = g.join("gate", AllOf([pause]));
+  // @ts-expect-error NEG v10-34: a sleep has no value, so it is no output of a graph.
+  g.end({ output: pause, completesWhen: AllOf([gate]) });
+  // @ts-expect-error NEG v10-35: a join has no value, so it is no output of a graph.
+  g.end({ output: gate, completesWhen: AllOf([gate]) });
+}
+
+/** Positive control of v10-34 and v10-35: a signal wait has a value. */
+export function endOfASignalWait(g: GraphBuilder): GraphEnd<{ readonly at: number }> {
+  const ping = g.signalWait("ping", Ping, { until: Duration.seconds(5) });
+  return g.end({ output: ping, completesWhen: AllOf([ping]) });
 }
