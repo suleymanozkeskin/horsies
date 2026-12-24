@@ -30,6 +30,7 @@ use crate::operations::reads::*;
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::CallName;
 use crate::refusal::{CallField, DefectCause, NameKind, RefusalKind, WorkflowRunId};
+use crate::test_support::listening::until_the_wait_listens;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, ReplyNotComingCause, SentSignalRef, SignalDedup, SignalMatchKey,
@@ -111,7 +112,7 @@ async fn a_wait_for_the_end_wakes_at_the_run_done_notice_before_its_repoll_slice
             )
         })
     };
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    until_the_wait_listens(h.db.url()).await;
     assert!(!waiting.is_finished(), "the run is open: the wait waits");
     durable_turn(&h, completes).await;
     send_owed_notices(&h).await;
@@ -249,7 +250,7 @@ async fn a_state_wait_after_a_token_wakes_at_the_run_change_notice_before_its_re
             (run(&on, wait).await, started.elapsed())
         })
     };
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    until_the_wait_listens(h.db.url()).await;
     assert!(!waiting.is_finished(), "no change yet: the wait waits");
     h.command_applies(id, WorkflowRunCommandAction::Pause).await;
     send_owed_notices(&h).await;
@@ -386,7 +387,7 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_a_second_wait_passe
             (run(&on, wait).await, Instant::now())
         })
     };
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    until_the_wait_listens(h.db.url()).await;
     assert!(
         !waiting.is_finished(),
         "nothing is published: the wait waits"
