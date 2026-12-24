@@ -7,7 +7,7 @@ tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransact
 
 # Send in Your Transaction
 
-`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A call of `tx.now` is written: its runs exist if and only if the transaction commits. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.callAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
+`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A new run with no key is written in your transaction; every other call is held. A call of `tx.now` is written: its runs exist if and only if the transaction commits, and a refusal comes before the commit. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.callAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
 
@@ -131,7 +131,7 @@ export const app = created.value;
 
 | Outcome | Meaning |
 |---------|---------|
-| `COMMITTED` | The transaction committed. `value` is what the body returned. Every `SENT_ON_COMMIT` and `..._HELD` outcome of the body now holds. |
+| `COMMITTED` | The transaction committed. `value` is what the body returned. Every `..._ON_COMMIT` and `..._HELD` outcome of the body now holds. |
 | `ROLLED_BACK` | A horsies call or a SQL statement of the body failed, so PostgreSQL turned the `COMMIT` into a rollback. Nothing is stored. `value` is what the body returned. |
 | `NOT_COMMITTED` | The `BEGIN` or the `COMMIT` failed. Nothing is stored. The same transaction later can work. |
 | `MAYBE_COMMITTED` | The reply of the `COMMIT` was lost, or the server ended the session at the `COMMIT`. The transaction may have committed. Read `reason.runIds`, the runs that the transaction wrote or held, and reconcile. |
@@ -148,12 +148,12 @@ In `place_order.ts` the second order inserts a duplicate row. The statement fail
 
 | Object and calls | Outcome | Form |
 |------------------|---------|------|
-| `tx.now`: `send`, `sendBatch`, `rerun` | `SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `RERUN_ON_COMMIT` | Written with the transaction. The run exists if and only if it commits. |
-| `tx.afterCommit`: `sendKeyed`, `sendBatchKeyed`, `start`, `startKeyed`, `startBatch`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed` | `SEND_HELD`, `START_HELD`, `SEND_BATCH_HELD`, `START_BATCH_HELD`, `SIGNAL_HELD`, `SIGNAL_OR_START_HELD`, `RERUN_HELD` | Held: one row, applied after the commit. No writer of horsies waits for your transaction. |
+| `tx.now`: `send`, `start`, `sendBatch`, `startBatch`, `rerun` | `SENT_ON_COMMIT`, `STARTED_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `BATCH_STARTED_ON_COMMIT`, `RERUN_ON_COMMIT` | Written with the transaction. The run exists if and only if it commits. |
+| `tx.afterCommit`: `sendKeyed`, `sendBatchKeyed`, `startKeyed`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed` | `SEND_HELD`, `START_HELD`, `SEND_BATCH_HELD`, `START_BATCH_HELD`, `SIGNAL_HELD`, `SIGNAL_OR_START_HELD`, `RERUN_HELD` | Held: one row, applied after the commit. No writer of horsies waits for your transaction. |
 
 To start a run once and give it a signal in the same transaction, use `signalOrStart`. A `startKeyed` and then a `signal` to `run` of its answer works only for a new key: when the key has a run already, no run ever gets that id, and the signal is refused after the commit.
 
-A held outcome has a `call` and, for a call that makes a run, the pre-assigned `run`. The run that the apply makes is that run. A signal in the same transaction as the start of its run arrives, because the apply finds the run after the commit.
+A held outcome has a `call` and, for a call that makes a run, the pre-assigned `run`. The run that the apply makes is that run. A signal in the same transaction as the start of its run arrives, because the apply finds the run after the commit. A run of `tx.now.start` can be at work by then. A signal that comes before the run waits for it stays in the buffer of the run.
 
 A rerun reads its source at the call, with a key too. A source that completed, that is open, that does not exist or that is a run of another definition gives `NOT_RERUN` with this reason before the commit.
 
@@ -162,6 +162,29 @@ A call that fails inside `tx` gives a `NOT_...` outcome and leaves the transacti
 The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit. A statement or a call that the body did not await ends before the step does. One that starts after the body returned is refused.
 
 In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCount }`. A row is an array of its values in column order. `rowCount` is the count that PostgreSQL gives for the command, as in `pg`: an `UPDATE` with no `RETURNING` counts the rows that it changed. It is `null` for a command that has no count, for example `CREATE TABLE`, and for a `CREATE TABLE ... AS` that stored no row.
+
+## Start a Workflow in the Transaction
+
+`tx.now.start` writes a new run of a durable function or of a graph, and `tx.now.startBatch` writes 1 to 1,000 runs of one workflow, all or none:
+
+<!-- ts-check: skip partial -- uses app, client, order and the workflow fulfilOrder -->
+```ts
+const placed = await app.inTransaction(client, async (tx) => {
+  await tx.connection.query("INSERT INTO public.orders (id) VALUES ($1)", [order.orderId]);
+
+  return await tx.now.start(fulfilOrder, order);
+});
+
+if (placed.kind === "COMMITTED" && placed.value.kind === "STARTED_ON_COMMIT") {
+  console.log("exists:", placed.value.run.id.toText());
+}
+```
+
+- Nothing of the workflow runs at the start. The transaction writes the row of the run and its first wake-up. After the commit a worker builds the graph, or runs the function for the first time.
+- A refusal comes before the commit: a version that no worker registered, an input that does not fit, an item of a batch (`BATCH_ITEM_REFUSED` with its index).
+- The start does not read a run limit. The run arrives at its limit after the commit, as the run of a send does. At a full limit with `whenFull: "REFUSE"` it ends cancelled with `REFUSED_BY_RUN_LIMIT`, and with `"WAIT"` it waits for a place. `startKeyed` is held, and its answer names a full limit (`RUN_LIMIT_FULL`).
+- A delay and a relative deadline count from the time of the call.
+- There is no answer to read later: the commit decides. After `MAYBE_COMMITTED`, `reason.runIds` holds the run: read `app.state(run)`. `FOUND` means that the transaction committed. `RUN_NOT_FOUND_MAY_STILL_COMMIT` means that no commit is visible yet: the transaction is open, or it rolled back. `RUN_NOT_FOUND` means that the run never exists.
 
 ## Read the Answer of a Held Call
 
@@ -227,7 +250,7 @@ appDatabases: [{ name: "orders", url, relayWake: { kind: "POLL", every: Duration
 - `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with a `url` of a session-mode connection) or `POLL` (with `every`, at least 100 ms). A worker refuses to start when the listen wake does not deliver.
 - `schema` names the schema that holds the outbox table. The default is `public`.
 
-Every call in a transaction on an app database writes one outbox row in that database, in your transaction. The row holds the names, the input and the pre-assigned run id. A call on an app database works while the horsies database is down. A rollback writes nothing. The relay of each worker reads the rows after the commit and applies them. All calls are held, so `tx` has only `tx.afterCommit`, also for `send`, `sendBatch` and `rerun`.
+Every call in a transaction on an app database writes one outbox row in that database, in your transaction. The row holds the names, the input and the pre-assigned run id. A call on an app database works while the horsies database is down. A rollback writes nothing. The relay of each worker reads the rows after the commit and applies them. All calls are held, so `tx` has only `tx.afterCommit`, also for `send`, `start`, `sendBatch`, `startBatch` and `rerun`.
 
 The application installs the outbox table before the worker starts with `app.ops.installOutbox("orders")`. The call is idempotent and works in the app database. `OUTBOX_INSTALLED` created the outbox table, its queue index and its owner table, `OUTBOX_ALREADY_CURRENT` found them current, and `OUTBOX_NOT_INSTALLED` carries the reason and left the database unchanged. An app-outbox row uses payload version 4 (the names form). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `installOutbox` again); an outbox that another horsies installation owns is `DeployError(APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION)`. The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
 

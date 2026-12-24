@@ -439,7 +439,7 @@ async def take_payment(ctx: AsyncWorkflowContext, input: Payment) -> WorkflowRes
 
 The tables of a database step are in the horsies database, and the database role of the worker has the rights to write them. For another database, use a task whose write is safe to repeat.
 
-`tx` is a [caller transaction](/horsies/operations/send-in-your-transaction/). A call of `tx.now` (an unkeyed send, send batch or rerun) is written with the step. A call of `tx.after_commit` (a keyed send, a start, a signal) is held: horsies applies it after the commit.
+`tx` is a [caller transaction](/horsies/operations/send-in-your-transaction/). A call of `tx.now` makes a new run with no key (a send, a start, a batch of each, a rerun), and it is written with the step: the run exists if and only if the step commits. Every other call is in `tx.after_commit` (a keyed call, a signal), and it is held: horsies applies it after the commit.
 
 ### How a Database Step Ends
 

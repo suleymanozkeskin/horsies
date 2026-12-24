@@ -10,10 +10,10 @@ tags: [operations, caller transaction, outbox, app database, transaction, call_a
 
 A caller transaction adds horsies calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The object of the call says when the call takes effect:
 
-- `tx.now` **writes** the call: its run is made in your transaction. The run exists if and only if the transaction commits.
+- `tx.now` **writes** the call: its run is made in your transaction. The run exists if and only if the transaction commits, and a refusal comes before the commit.
 - `tx.after_commit` **holds** the call: a record of the call is written in your transaction. horsies applies the record after the commit, and the apply can still be refused. Read the answer of a held call.
 
-The transaction has no call of its own, so each call shows its guarantee.
+The rule: a new run with no key is written in your transaction; every other call is held. The transaction has no call of its own, so each call shows its guarantee.
 
 `app.transaction(connection)` takes the open connection of your driver and returns the caller transaction. A connection in autocommit, or with no open transaction, is refused `InvalidCall(CALLER_TRANSACTION_NOT_OPEN)`. horsies never commits and never rolls back your transaction. It never changes a setting of it.
 
@@ -36,11 +36,13 @@ Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connecti
 
 | Object | Its calls |
 |--------|-----------|
-| `tx.now` | `send`, `send_batch`, `rerun` |
-| `tx.after_commit` on the horsies database | `send_keyed`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed` |
+| `tx.now` | `send`, `start`, `send_batch`, `start_batch`, `rerun` |
+| `tx.after_commit` on the horsies database | `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed` |
 | `tx.after_commit` on a separate app database | All of these calls |
 
-Each call takes the arguments of the same call of the app. A key, a start and a signal need more than your own rows: another transaction can hold the key or write the run. So horsies holds these calls and applies them after the commit, and no horsies writer waits for your transaction.
+Each call takes the arguments of the same call of the app. A key and a signal need more than your own rows: another transaction can hold the key or write the run. So horsies holds these calls and applies them after the commit, and no horsies writer waits for your transaction.
+
+A signal to a run that the same transaction starts with `tx.now.start` is held, and it arrives after the commit. The run can be at work by then. A signal that comes before the run waits for it stays in the buffer of the run.
 
 To start a run once and give it a signal in the same transaction, use `signal_or_start`. A `start_keyed` and then a `signal` to `run` of its answer works only for a new key: when the key has a run already, no run ever gets that id, and the signal is refused after the commit.
 
@@ -48,8 +50,8 @@ A call in a caller transaction gives one of these:
 
 | Outcome | Meaning |
 |---------|---------|
-| `SentOnCommit(run)` | The send is written in your transaction. `run` exists if and only if the transaction commits. |
-| `SendHeld(run, call)` | The call is held. After your commit horsies applies it. `run` is the run it makes if the apply works. `call` reads the answer. The start, the signal and the rerun have the same form: `StartHeld`, `SignalHeld` and so on. |
+| `SentOnCommit(run)` | The send is written in your transaction. `run` exists if and only if the transaction commits. A start gives `StartedOnCommit(run)`, a rerun `RerunOnCommit(run)`, and a batch `BatchSentOnCommit(runs)` or `BatchStartedOnCommit(runs)`. |
+| `SendHeld(run, call)` | The call is held. After your commit horsies applies it. `run` is the run it makes if the apply works. `call` reads the answer. The keyed start, the signal and the keyed rerun have the same form: `StartHeld`, `SignalHeld` and so on. |
 | `NotSent(CallerTransactionFailed)` | A statement failed on your connection, or your transaction was already aborted. The transaction can only roll back. `reason.cause` names why. |
 | `NotSent(InvalidCall)` or `NotSent(DeployError)` | The call is wrong, or the deployment refuses it. Nothing was written. |
 
@@ -60,6 +62,27 @@ A failed call leaves your transaction able only to roll back. The commit of your
 A call that is cancelled (a timeout, a cancelled `asyncio` task) has no outcome: roll the transaction back. horsies runs no statement on your connection after the cancel.
 
 The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
+
+## Start a Workflow in the Transaction
+
+`tx.now.start` writes a new run of a durable function or of a graph, and `tx.now.start_batch` writes 1 to 1,000 runs of one workflow, all or none:
+
+<!-- check: skip partial -- uses app, conn, order and the workflow fulfil_order -->
+```python
+async with conn.transaction():
+    await conn.execute("INSERT INTO orders (order_id) VALUES (%s)", (order.order_id,))
+    match await app.transaction(conn).now.start(fulfil_order, order):
+        case StartedOnCommit(run):
+            print(f"exists after the commit: {run.id.to_text()}")
+        case NotStarted(reason):
+            raise OrderRefused(f"{reason.code.value}: {reason.detail}")
+```
+
+- Nothing of the workflow runs at the start. The transaction writes the row of the run and its first wake-up. After the commit a worker builds the graph, or runs the function for the first time.
+- A refusal comes before your commit: a version that no worker registered, an input that does not fit, an item of a batch (`BatchItemRefused` with its index).
+- The start does not read a run limit. The run arrives at its limit after the commit, as the run of a send does. At a full limit with `WhenFull.REFUSE` it ends `Cancelled(REFUSED_BY_RUN_LIMIT)`, and with `WhenFull.WAIT` it waits for a place. `start_keyed` is held, and its answer names a full limit (`RunLimitFull`).
+- A delay and a relative deadline count from the time of the call.
+- There is no answer to read later: the commit decides. When the connection is lost at your `COMMIT`, keep the `run` and read `app.state(run)`: `Found` means that the transaction committed. `RunNotFoundMayStillCommit` means that no commit is visible yet: the transaction is open, or it rolled back. `RunNotFound` means that the run never exists.
 
 ## Example: The Order and Its Receipt Commit Together
 

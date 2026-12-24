@@ -16,9 +16,11 @@
 //!      period partition ranges (`horsies_id_range_admit`) and owing a relay
 //!      notice (`horsies_owe_notice('horsies_relay', 'command')`). The worker
 //!      relay applies them after commit.
-//!    - Starts (`kind = 1`), start batches (`kind = 6`), signals (`kind = 2`)
-//!      and signal-or-start calls (`kind = 5`) are always held the same way
-//!      (`held_workflow_calls`, `held_signal_calls`).
+//!    - Unkeyed starts and unkeyed start batches run inline too
+//!      (`crate::workflow_engine::start_statement::inline`). Keyed starts
+//!      (`kind = 1`), start batches with a key (`kind = 6`), signals
+//!      (`kind = 2`) and signal-or-start calls (`kind = 5`) are held the same
+//!      way as keyed sends (`held_workflow_calls`, `held_signal_calls`).
 //! 2. **Separate app database**:
 //!    - Every call (kinds 1 to 7) is inserted into `horsies_app_outbox` in the
 //!      declared schema of the app database ([`AppOutbox`]) inside the

@@ -428,10 +428,10 @@ async function cancelThenRerun(app: Horsies, run: RunRefOf<typeof chargeCard>): 
 ## Caller transactions
 
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the horsies database.
-horsies sends `BEGIN` and `COMMIT`. The object of a call says when the call takes effect:
+horsies sends `BEGIN` and `COMMIT`. A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
 
-- `tx.now` writes the call in that transaction: `send`, `sendBatch`, `rerun`. The run exists if and only if the transaction commits.
-- `tx.afterCommit` holds the call: `sendKeyed`, `sendBatchKeyed`, `start`, `startKeyed`, `startBatch`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed`. horsies applies it after the commit, and the apply can refuse it.
+- `tx.now` writes the call in that transaction: `send`, `start`, `sendBatch`, `startBatch`, `rerun`. The run exists if and only if the transaction commits.
+- `tx.afterCommit` holds the call: `sendKeyed`, `sendBatchKeyed`, `startKeyed`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed`. horsies applies it after the commit, and the apply can refuse it.
 
 `tx` has no call of its own.
 `tx.connection` runs your own SQL in the same transaction.
@@ -489,7 +489,8 @@ export async function runCallerTransactionExample(url: string): Promise<void> {
 
 - A call in a caller transaction has no `MAYBE_...`: a failed call leaves the transaction able only to roll back, and the commit decides.
   The outcome of the whole block is `COMMITTED`, `ROLLED_BACK`, `NOT_COMMITTED` or `MAYBE_COMMITTED` (reconcile by `reason.runIds`).
-- A call of `tx.now` gives `SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT` or `RERUN_ON_COMMIT`.
+- A call of `tx.now` gives `SENT_ON_COMMIT`, `STARTED_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `BATCH_STARTED_ON_COMMIT` or `RERUN_ON_COMMIT`.
+  Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
   A call of `tx.afterCommit` gives a held outcome (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...). Read its answer with `app.callAnswer(held.call)`. A refusal at the apply also writes a `HELD_CALL_REFUSED_EVENT` to the feed and to `app.ops.onNotice`. Its `callId` equals `held.call.id`.
 - `app.inTransaction(connection, { database: "name" }, body)` wraps a connection to a separate app database declared in `appDatabases`.
   Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). It has only `tx.afterCommit`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
