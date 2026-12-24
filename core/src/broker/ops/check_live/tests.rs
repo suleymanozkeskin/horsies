@@ -22,7 +22,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::refresh::{do_registry_duty, RegistryDuty};
+use crate::broker::registries::refresh::{do_registry_duty, RefreshDone, WrittenRows};
 use crate::broker::registries::{
     register_worker, test_durable_body, ClusterSettingsDeclaration, EndHookDeadline, ExecutionMode,
     HookTargetSpec, QueueDeclaration, RegistrationError, RegistrationRequest, RunLimitDeclaration,
@@ -1994,11 +1994,21 @@ async fn waiting_task_runs_of_a_task_that_another_live_worker_has_are_no_finding
         .await
         .expect("stop the last registrant");
 
-    let duty = do_registry_duty(&mut client, fx.ids.worker_id, &request, None)
+    let bound = Duration::from_secs(30);
+    let done = do_registry_duty(&mut client, bound, fx.ids.worker_id, &request, None)
         .await
         .expect("the refresh of the worker that serves on");
 
-    assert_eq!(duty, RegistryDuty::WholeDeclaration);
+    assert!(
+        matches!(
+            done,
+            RefreshDone::Done {
+                rows: WrittenRows::WholeDeclaration,
+                ..
+            }
+        ),
+        "{done:?}"
+    );
     let config = config_of(fx.pool.url());
     let host = empty_host();
     let findings = findings_of(&fx, &inputs_with(&request, &config, &host)).await;

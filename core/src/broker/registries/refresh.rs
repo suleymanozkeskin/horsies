@@ -27,6 +27,23 @@
 //! A worker reads what it has to write in one statement, with no lock
 //! ([`read_registry_duty`]). Only a worker that has to write takes the locks of
 //! a registration, and it reads again under them ([`do_registry_duty`]).
+//!
+//! A refresh writes in two transactions: first the queues, limits, tasks,
+//! workflows and cluster settings that are its duty, then the schedules of its
+//! set, which read the rows of their targets. A name that another set or data
+//! owns refuses the set alone; a start of a worker writes both in one
+//! transaction, and such a name refuses the start. What is true after a failure:
+//!
+//! - The first transaction is refused or fails: nothing of it is written, and
+//!   the schedules are not tried. The next refresh reads the duty again.
+//! - The worker dies between the two, or the second one is refused or fails:
+//!   the rows of the first one stay. The set keeps its old schedules and its old
+//!   registrant, which is gone or older. So the set stays a duty: the next
+//!   refresh of a live worker that declares it writes it. That is this worker,
+//!   or, after its death, another one. While no live worker declares the set, it
+//!   keeps its old schedules.
+//! - A failure can leave the outcome of its commit unknown. The next refresh
+//!   reads what is stored: the registrant of a row that was written is live.
 
 #![deny(
     clippy::too_many_lines,
@@ -38,6 +55,7 @@
 )]
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -46,8 +64,8 @@ use tokio_postgres::{Client, IsolationLevel, Row, Transaction};
 use super::{
     ensure_retention_classes_in_tx, lock_code_schedules_in_tx, lock_registry_in_tx,
     write_code_schedules_in_tx, write_declaration_in_tx, write_tasks_in_tx, CodeSchedules,
-    DeclarationWriter, RegisteredIds, RegistrationError, RegistrationRequest, TaskDeclaration,
-    REGISTRY_REFRESH_INTERVAL,
+    DeclarationWriter, RegisteredIds, RegistrationError, RegistrationRequest,
+    SchedulesOfDeclaration, TaskDeclaration, REGISTRY_REFRESH_INTERVAL,
 };
 use crate::broker::core_rows::{first_row, StatementLog};
 use crate::core::value_codec::ValueCodec;
@@ -102,7 +120,7 @@ static READ_REGISTRY_OWNER: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// What a refresh of the registry has to write, or wrote.
+/// What a refresh of the registry has to write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegistryDuty {
     /// Nothing: the last writer is live and not older than this worker, and so
@@ -265,30 +283,134 @@ pub(crate) async fn read_registry_duty(
     duty_in(first_row(rows).as_ref(), worker_id)
 }
 
-/// Reads the duty of the worker `worker_id` again under the locks of a
-/// registration, and does it with `request`, the declaration that the worker
-/// registered. Gives the duty that it did. One transaction.
+/// Why one transaction of a refresh did not end as a success.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RefreshFailure {
+    /// The bound also covers the commit, so the write may be done. The
+    /// connection can hold the open transaction: the caller closes it.
+    #[error("the transaction did not end within its bound of {bound:?}")]
+    TimeLimitPassed { bound: Duration },
+    /// A rule or a statement refused the write: nothing of the transaction is
+    /// written, unless a failed statement says that the outcome is unknown.
+    #[error("{0}")]
+    Registration(#[from] RegistrationError),
+}
+
+/// What a refresh wrote before the schedules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WrittenRows {
+    /// No row: the schedule set was the only duty, or there was none.
+    NoRow,
+    /// The whole declaration of the worker, without its schedules.
+    WholeDeclaration,
+    /// The rows of these tasks.
+    Tasks(Vec<String>),
+}
+
+/// What a refresh did with the schedule set of the worker.
+#[derive(Debug)]
+pub(crate) enum ScheduleSetWrite {
+    /// Nothing: the worker declares no set, or the registrant of the set is
+    /// live and not older.
+    NotOwed,
+    /// The schedules of the set with this name.
+    Written(String),
+    /// The schedules of the set `schedule_set` are not written, because of
+    /// `cause`. What the refresh wrote before them stays.
+    NotWritten {
+        schedule_set: String,
+        cause: RefreshFailure,
+    },
+}
+
+/// What one refresh of the registry did.
+#[derive(Debug)]
+pub(crate) enum RefreshDone {
+    /// Nothing yet: [`RegistryDuty::LeftToTheNewestWorker`].
+    LeftToTheNewestWorker,
+    /// The rows are committed, whatever became of the schedule set.
+    Done {
+        rows: WrittenRows,
+        schedule_set: ScheduleSetWrite,
+    },
+}
+
+/// Does the duty of the worker `worker_id` with `request`, the declaration that
+/// the worker registered: the rows in one transaction, then the schedules of its
+/// set in a second one. Each transaction reads the duty again under the locks of
+/// a registration and ends within `bound`.
 ///
-/// Errors: [`RegistrationError`] of a registration, and
-/// [`RegistrationError::WorkerNotLive`]. Nothing is written then, unless the
-/// failure says that the outcome is unknown; the next refresh reads the duty
-/// again.
+/// Errors: [`RefreshFailure`] of the first transaction; the second one did not
+/// begin. A failure of the second one is a value of [`ScheduleSetWrite`].
 pub(crate) async fn do_registry_duty(
     client: &mut Client,
+    bound: Duration,
     worker_id: i32,
     request: &RegistrationRequest,
     codec: Option<&dyn ValueCodec>,
-) -> Result<RegistryDuty, RegistrationError> {
-    // The read after the lock must see the commit of the worker that held it.
-    let tx = client
+) -> Result<RefreshDone, RefreshFailure> {
+    let duty = within(bound, write_rows(client, worker_id, request)).await?;
+    let (rows, set_to_write) = match duty {
+        RegistryDuty::LeftToTheNewestWorker => return Ok(RefreshDone::LeftToTheNewestWorker),
+        RegistryDuty::Nothing => (WrittenRows::NoRow, None),
+        RegistryDuty::WholeDeclaration => (
+            WrittenRows::WholeDeclaration,
+            schedule_set_of(request).map(str::to_owned),
+        ),
+        RegistryDuty::TaskRows(tasks) => (WrittenRows::Tasks(tasks), None),
+        RegistryDuty::ScheduleSet(schedule_set) => (WrittenRows::NoRow, Some(schedule_set)),
+        RegistryDuty::TaskRowsAndScheduleSet {
+            tasks,
+            schedule_set,
+        } => (WrittenRows::Tasks(tasks), Some(schedule_set)),
+    };
+    let schedule_set = match set_to_write {
+        None => ScheduleSetWrite::NotOwed,
+        Some(schedule_set) => {
+            let write = write_schedule_set(client, worker_id, request, codec);
+            match within(bound, write).await {
+                Ok(SetDuty::Done) => ScheduleSetWrite::Written(schedule_set),
+                Ok(SetDuty::NotOwed) => ScheduleSetWrite::NotOwed,
+                Err(cause) => ScheduleSetWrite::NotWritten {
+                    schedule_set,
+                    cause,
+                },
+            }
+        }
+    };
+    Ok(RefreshDone::Done { rows, schedule_set })
+}
+
+/// Runs one transaction of a refresh within `bound`.
+async fn within<T>(
+    bound: Duration,
+    work: impl Future<Output = Result<T, RegistrationError>>,
+) -> Result<T, RefreshFailure> {
+    match tokio::time::timeout(bound, work).await {
+        Ok(ended) => ended.map_err(RefreshFailure::Registration),
+        Err(_elapsed) => Err(RefreshFailure::TimeLimitPassed { bound }),
+    }
+}
+
+/// Begins a transaction of a refresh. Its read after the lock must see the
+/// commit of the worker that held it.
+async fn begin(client: &mut Client) -> Result<Transaction<'_>, RegistrationError> {
+    Ok(client
         .build_transaction()
         .isolation_level(IsolationLevel::ReadCommitted)
         .start()
-        .await?;
-    match do_registry_duty_in_tx(&tx, worker_id, request, codec).await {
-        Ok(duty) => {
+        .await?)
+}
+
+/// Commits `tx` when `written` is a success, else rolls it back.
+async fn end<T>(
+    tx: Transaction<'_>,
+    written: Result<T, RegistrationError>,
+) -> Result<T, RegistrationError> {
+    match written {
+        Ok(value) => {
             tx.commit().await?;
-            Ok(duty)
+            Ok(value)
         }
         Err(error) => {
             let _ = tx.rollback().await;
@@ -297,11 +419,11 @@ pub(crate) async fn do_registry_duty(
     }
 }
 
-async fn do_registry_duty_in_tx(
+/// Takes the locks of a registration and reads the duty under them.
+async fn duty_under_the_locks(
     tx: &Transaction<'_>,
     worker_id: i32,
     request: &RegistrationRequest,
-    codec: Option<&dyn ValueCodec>,
 ) -> Result<RegistryDuty, RegistrationError> {
     lock_registry_in_tx(tx).await?;
     let names = task_names_of(request);
@@ -311,33 +433,90 @@ async fn do_registry_duty_in_tx(
             &[&worker_id, &names, &schedule_set_of(request)],
         )
         .await?;
-    let duty = duty_in(row.as_ref(), worker_id)?;
+    duty_in(row.as_ref(), worker_id)
+}
+
+/// The first transaction of a refresh: writes the rows of the duty and leaves
+/// the schedules out. Gives the whole duty.
+async fn write_rows(
+    client: &mut Client,
+    worker_id: i32,
+    request: &RegistrationRequest,
+) -> Result<RegistryDuty, RegistrationError> {
+    let tx = begin(client).await?;
+    let written = write_rows_in_tx(&tx, worker_id, request).await;
+    end(tx, written).await
+}
+
+async fn write_rows_in_tx(
+    tx: &Transaction<'_>,
+    worker_id: i32,
+    request: &RegistrationRequest,
+) -> Result<RegistryDuty, RegistrationError> {
+    let duty = duty_under_the_locks(tx, worker_id, request).await?;
     match &duty {
-        RegistryDuty::Nothing | RegistryDuty::LeftToTheNewestWorker => {}
+        RegistryDuty::Nothing
+        | RegistryDuty::LeftToTheNewestWorker
+        | RegistryDuty::ScheduleSet(_) => {}
         RegistryDuty::WholeDeclaration => {
-            lock_code_schedules_in_tx(tx, &request.code_schedules).await?;
-            let writer = DeclarationWriter::LiveWorker;
+            let schedules = SchedulesOfDeclaration::LeftOut;
             // Boxed: the state of a registration is large.
-            let _ids = Box::pin(write_declaration_in_tx(
-                tx, request, worker_id, writer, codec,
-            ))
-            .await?;
+            let _ids = Box::pin(write_declaration_in_tx(tx, request, worker_id, schedules)).await?;
         }
-        RegistryDuty::TaskRows(tasks) => {
+        RegistryDuty::TaskRows(tasks) | RegistryDuty::TaskRowsAndScheduleSet { tasks, .. } => {
             write_task_rows_in_tx(tx, worker_id, request, tasks).await?;
-        }
-        RegistryDuty::ScheduleSet(_) => {
-            lock_code_schedules_in_tx(tx, &request.code_schedules).await?;
-            write_schedule_set_in_tx(tx, worker_id, request, codec).await?;
-        }
-        RegistryDuty::TaskRowsAndScheduleSet { tasks, .. } => {
-            lock_code_schedules_in_tx(tx, &request.code_schedules).await?;
-            // The tasks first: a schedule reads the row of its target.
-            write_task_rows_in_tx(tx, worker_id, request, tasks).await?;
-            write_schedule_set_in_tx(tx, worker_id, request, codec).await?;
         }
     }
     Ok(duty)
+}
+
+/// What the second transaction of a refresh did.
+enum SetDuty {
+    Done,
+    /// Another worker wrote the registry or the set since the first transaction.
+    NotOwed,
+}
+
+/// The second transaction of a refresh: writes the schedules of the set when the
+/// set is still a duty of the worker.
+async fn write_schedule_set(
+    client: &mut Client,
+    worker_id: i32,
+    request: &RegistrationRequest,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<SetDuty, RegistrationError> {
+    let tx = begin(client).await?;
+    let written = write_schedule_set_in_tx(&tx, worker_id, request, codec).await;
+    end(tx, written).await
+}
+
+async fn write_schedule_set_in_tx(
+    tx: &Transaction<'_>,
+    worker_id: i32,
+    request: &RegistrationRequest,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<SetDuty, RegistrationError> {
+    match duty_under_the_locks(tx, worker_id, request).await? {
+        // A whole declaration is a duty of the next refresh, with its schedules.
+        RegistryDuty::Nothing
+        | RegistryDuty::LeftToTheNewestWorker
+        | RegistryDuty::WholeDeclaration
+        | RegistryDuty::TaskRows(_) => return Ok(SetDuty::NotOwed),
+        RegistryDuty::ScheduleSet(_) | RegistryDuty::TaskRowsAndScheduleSet { .. } => {}
+    }
+    lock_code_schedules_in_tx(tx, &request.code_schedules).await?;
+    let mut ids = RegisteredIds::of_worker(worker_id);
+    let writer = DeclarationWriter::LiveWorker;
+    // Boxed: the state of a registration is large.
+    Box::pin(write_code_schedules_in_tx(
+        tx,
+        &request.code_schedules,
+        writer,
+        codec,
+        &mut ids,
+    ))
+    .await?;
+    Ok(SetDuty::Done)
 }
 
 /// Writes the rows of the tasks `names` of `request` again, with the worker
@@ -357,26 +536,4 @@ async fn write_task_rows_in_tx(
     let mut ids = RegisteredIds::of_worker(worker_id);
     ensure_retention_classes_in_tx(tx, &request.retention_classes, &mut ids).await?;
     write_tasks_in_tx(tx, &tasks, &mut ids).await
-}
-
-/// Writes the schedules of the set of `request` again, with the worker
-/// `worker_id` as the registrant of the set. The state rows of its schedules
-/// are locked.
-async fn write_schedule_set_in_tx(
-    tx: &Transaction<'_>,
-    worker_id: i32,
-    request: &RegistrationRequest,
-    codec: Option<&dyn ValueCodec>,
-) -> Result<(), RegistrationError> {
-    let mut ids = RegisteredIds::of_worker(worker_id);
-    let writer = DeclarationWriter::LiveWorker;
-    // Boxed: the state of a registration is large.
-    Box::pin(write_code_schedules_in_tx(
-        tx,
-        &request.code_schedules,
-        writer,
-        codec,
-        &mut ids,
-    ))
-    .await
 }

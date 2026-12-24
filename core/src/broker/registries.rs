@@ -2782,6 +2782,17 @@ enum DeclarationWriter {
     LiveWorker,
 }
 
+/// What a write of a declaration does with its code schedules.
+#[derive(Clone, Copy)]
+enum SchedulesOfDeclaration<'a> {
+    /// A starting worker writes them with the rest: a refused schedule refuses
+    /// the start.
+    WithTheRest { codec: Option<&'a dyn ValueCodec> },
+    /// A refresh writes them in a transaction of their own: a refused schedule
+    /// stops nothing else.
+    LeftOut,
+}
+
 async fn register_worker_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
@@ -2791,8 +2802,8 @@ async fn register_worker_in_tx(
     lock_code_schedules_in_tx(tx, &req.code_schedules).await?;
     seed_registry_singletons_in_tx(tx).await?;
     let worker_id = insert_worker_row_in_tx(tx, &req.worker).await?;
-    let writer = DeclarationWriter::StartingWorker;
-    let mut ids = write_declaration_in_tx(tx, req, worker_id, writer, codec).await?;
+    let schedules = SchedulesOfDeclaration::WithTheRest { codec };
+    let mut ids = write_declaration_in_tx(tx, req, worker_id, schedules).await?;
     read_attempt_routes_of_queues_in_tx(tx, &mut ids).await?;
     Ok(ids)
 }
@@ -2923,24 +2934,24 @@ pub(crate) async fn insert_worker_row_in_tx(
 
 /// Writes the whole declaration of `req` as the worker `worker_id`, whose row
 /// exists: afterwards the registry holds the queues with their caps, the task
-/// names, the signal bounds, the code schedules and the cluster settings of
-/// `req`, and `horsies_cluster_settings.registered_by` names the worker. The
-/// definition of a code schedule that `req` does not list is deleted; its state
-/// row stays. Does not commit.
+/// names, the signal bounds and the cluster settings of `req`, and
+/// `horsies_cluster_settings.registered_by` names the worker. It holds the code
+/// schedules of `req` too, unless `schedules` leaves them out: the definition of
+/// a schedule of the set that `req` does not list is deleted; its state row
+/// stays. Does not commit.
 ///
 /// Errors: [`RegistrationError`]; the caller rolls back.
 async fn write_declaration_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
     worker_id: i32,
-    writer: DeclarationWriter,
-    codec: Option<&dyn ValueCodec>,
+    schedules: SchedulesOfDeclaration<'_>,
 ) -> Result<RegisteredIds, RegistrationError> {
     let mut ids = RegisteredIds::of_worker(worker_id);
     write_queues_and_limits_in_tx(tx, req, &mut ids).await?;
     let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
     write_tasks_in_tx(tx, &tasks, &mut ids).await?;
-    write_workflows_and_schedules_in_tx(tx, req, writer, codec, &mut ids).await?;
+    write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;
     Ok(ids)
 }
 
@@ -3251,13 +3262,12 @@ async fn write_tasks_in_tx(
 }
 
 /// Steps 10 to 17 of a registration: the workflows with their signals and
-/// versions, the code schedules, the cluster settings and the permit pools of
-/// `req`. The rows of its tasks are written.
+/// versions, the code schedules unless `schedules` leaves them out, the cluster
+/// settings and the permit pools of `req`. The rows of its tasks are written.
 async fn write_workflows_and_schedules_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
-    writer: DeclarationWriter,
-    codec: Option<&dyn ValueCodec>,
+    schedules: SchedulesOfDeclaration<'_>,
     ids: &mut RegisteredIds,
 ) -> Result<(), RegistrationError> {
     let worker_id = ids.worker_id;
@@ -3643,7 +3653,13 @@ async fn write_workflows_and_schedules_in_tx(
     }
 
     // 15. Code-owned schedules, after the rows of their targets.
-    write_code_schedules_in_tx(tx, &req.code_schedules, writer, codec, ids).await?;
+    match schedules {
+        SchedulesOfDeclaration::WithTheRest { codec } => {
+            let writer = DeclarationWriter::StartingWorker;
+            write_code_schedules_in_tx(tx, &req.code_schedules, writer, codec, ids).await?;
+        }
+        SchedulesOfDeclaration::LeftOut => {}
+    }
 
     // 16. Singleton cluster settings (newest registration wins).
     tx.execute(

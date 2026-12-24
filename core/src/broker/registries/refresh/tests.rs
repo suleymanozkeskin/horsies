@@ -21,8 +21,8 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::{
-    do_registry_duty, read_registry_duty, LastWriter, RegistryDuty, RegistryOwner,
-    REGISTRY_HANDOVER_TIME,
+    do_registry_duty, read_registry_duty, LastWriter, RefreshDone, RefreshFailure, RegistryDuty,
+    RegistryOwner, ScheduleSetWrite, WrittenRows, REGISTRY_HANDOVER_TIME,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -193,14 +193,58 @@ async fn stopped(client: &Client, worker_id: i32, ago: Duration) {
     assert_eq!(changed, 1);
 }
 
-async fn refresh(
-    client: &mut Client,
-    worker_id: i32,
-    request: &RegistrationRequest,
-) -> RegistryDuty {
-    do_registry_duty(client, worker_id, request, None)
+/// The bound of each transaction of a refresh, when the test does not cut one.
+const AMPLE: Duration = Duration::from_secs(30);
+
+/// What a refresh wrote when nothing was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Refreshed {
+    LeftToTheNewestWorker,
+    Wrote {
+        rows: WrittenRows,
+        /// The name of the written set.
+        schedule_set: Option<String>,
+    },
+}
+
+fn wrote(rows: WrittenRows, schedule_set: Option<&str>) -> Refreshed {
+    Refreshed::Wrote {
+        rows,
+        schedule_set: schedule_set.map(str::to_owned),
+    }
+}
+
+fn wrote_nothing() -> Refreshed {
+    wrote(WrittenRows::NoRow, None)
+}
+
+/// A whole declaration of one of the two builds, with the schedules of its set.
+fn wrote_the_whole_build() -> Refreshed {
+    wrote(WrittenRows::WholeDeclaration, Some("test-set"))
+}
+
+fn tasks(names: &[&str]) -> WrittenRows {
+    WrittenRows::Tasks(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+async fn refresh(client: &mut Client, worker_id: i32, request: &RegistrationRequest) -> Refreshed {
+    let done = do_registry_duty(client, AMPLE, worker_id, request, None)
         .await
-        .expect("a refresh of a live worker")
+        .expect("a refresh of a live worker");
+    match done {
+        RefreshDone::LeftToTheNewestWorker => Refreshed::LeftToTheNewestWorker,
+        RefreshDone::Done { rows, schedule_set } => Refreshed::Wrote {
+            rows,
+            schedule_set: match schedule_set {
+                ScheduleSetWrite::NotOwed => None,
+                ScheduleSetWrite::Written(name) => Some(name),
+                ScheduleSetWrite::NotWritten {
+                    schedule_set,
+                    cause,
+                } => panic!("the set {schedule_set} is not written: {cause}"),
+            },
+        },
+    }
 }
 
 #[tokio::test]
@@ -211,7 +255,7 @@ async fn a_late_start_of_an_old_build_counts_only_while_its_worker_lives() {
     let old = register(&mut client, &old_build()).await;
 
     let while_old_lives = refresh(&mut client, new, &new_build()).await;
-    assert_eq!(while_old_lives, RegistryDuty::Nothing);
+    assert_eq!(while_old_lives, wrote_nothing());
     assert_eq!(
         registry(&client).await,
         registry_of_the_old_build(old),
@@ -221,7 +265,7 @@ async fn a_late_start_of_an_old_build_counts_only_while_its_worker_lives() {
     stopped(&client, old, Duration::ZERO).await;
     let after_old_stopped = refresh(&mut client, new, &new_build()).await;
 
-    assert_eq!(after_old_stopped, RegistryDuty::WholeDeclaration);
+    assert_eq!(after_old_stopped, wrote_the_whole_build());
     assert_eq!(registry(&client).await, registry_of_the_new_build(new));
     db.drop().await;
 }
@@ -236,18 +280,18 @@ async fn a_worker_of_the_old_build_leaves_the_registry_to_a_live_worker_of_the_n
     stopped(&client, last_new, Duration::ZERO).await;
 
     let of_the_old = refresh(&mut client, old, &old_build()).await;
-    assert_eq!(of_the_old, RegistryDuty::LeftToTheNewestWorker);
+    assert_eq!(of_the_old, Refreshed::LeftToTheNewestWorker);
     assert_eq!(registry(&client).await, registry_of_the_new_build(last_new));
 
     let of_the_new = refresh(&mut client, first_new, &new_build()).await;
-    assert_eq!(of_the_new, RegistryDuty::WholeDeclaration);
+    assert_eq!(of_the_new, wrote_the_whole_build());
     assert_eq!(
         registry(&client).await,
         registry_of_the_new_build(first_new)
     );
 
     let again = refresh(&mut client, old, &old_build()).await;
-    assert_eq!(again, RegistryDuty::Nothing);
+    assert_eq!(again, wrote_nothing());
     db.drop().await;
 }
 
@@ -262,7 +306,7 @@ async fn a_scale_in_of_the_last_registrant_is_one_write_and_then_no_worker_write
 
     let written = refresh(&mut client, second, &new_build()).await;
 
-    assert_eq!(written, RegistryDuty::WholeDeclaration);
+    assert_eq!(written, wrote_the_whole_build());
     assert_eq!(
         registry(&client).await,
         registry_of_the_new_build(second),
@@ -270,7 +314,7 @@ async fn a_scale_in_of_the_last_registrant_is_one_write_and_then_no_worker_write
     );
     for worker in [first, second] {
         let later = refresh(&mut client, worker, &new_build()).await;
-        assert_eq!(later, RegistryDuty::Nothing, "worker {worker}");
+        assert_eq!(later, wrote_nothing(), "worker {worker}");
     }
     db.drop().await;
 }
@@ -286,15 +330,15 @@ async fn an_older_worker_writes_after_the_handover_time_and_a_newer_one_takes_th
     let almost = REGISTRY_HANDOVER_TIME.saturating_sub(Duration::from_secs(5));
     stopped(&client, last, almost).await;
     let early = refresh(&mut client, old, &old_build()).await;
-    assert_eq!(early, RegistryDuty::LeftToTheNewestWorker);
+    assert_eq!(early, Refreshed::LeftToTheNewestWorker);
 
     stopped(&client, last, REGISTRY_HANDOVER_TIME).await;
     let late = refresh(&mut client, old, &old_build()).await;
-    assert_eq!(late, RegistryDuty::WholeDeclaration);
+    assert_eq!(late, wrote_the_whole_build());
     assert_eq!(registry(&client).await, registry_of_the_old_build(old));
 
     let taken_back = refresh(&mut client, new, &new_build()).await;
-    assert_eq!(taken_back, RegistryDuty::WholeDeclaration);
+    assert_eq!(taken_back, wrote_the_whole_build());
     assert_eq!(registry(&client).await, registry_of_the_new_build(new));
     db.drop().await;
 }
@@ -372,7 +416,7 @@ async fn a_schedule_that_a_late_old_build_removed_comes_back_with_its_pause_and_
 
     let duty = refresh(&mut client, new, &new_build()).await;
 
-    assert_eq!(duty, RegistryDuty::WholeDeclaration);
+    assert_eq!(duty, wrote_the_whole_build());
     assert_eq!(nightly(&client).await, Some(paused));
     db.drop().await;
 }
@@ -420,10 +464,7 @@ async fn a_task_that_the_last_writer_does_not_declare_goes_to_the_newest_live_wo
     let late_old = register(&mut client, &old_build()).await;
     let other = register(&mut client, &other_service()).await;
     stopped(&client, late_old, Duration::ZERO).await;
-    let its_task_and_its_set = RegistryDuty::TaskRowsAndScheduleSet {
-        tasks: vec![TASK.to_owned()],
-        schedule_set: "test-set".to_owned(),
-    };
+    let its_task_and_its_set = wrote(tasks(&[TASK]), Some("test-set"));
 
     let by_the_older = refresh(&mut client, older, &old_build()).await;
     assert_eq!(by_the_older, its_task_and_its_set);
@@ -439,7 +480,7 @@ async fn a_task_that_the_last_writer_does_not_declare_goes_to_the_newest_live_wo
     assert_eq!(held.last_writer, other, "the other service keeps the rest");
     for (worker, request) in [(older, old_build()), (new, new_build())] {
         let later = refresh(&mut client, worker, &request).await;
-        assert_eq!(later, RegistryDuty::Nothing, "worker {worker}");
+        assert_eq!(later, wrote_nothing(), "worker {worker}");
     }
     db.drop().await;
 }
@@ -473,11 +514,14 @@ async fn two_workers_that_write_at_the_same_time_leave_the_registry_to_the_newer
         }
     );
 
-    assert_eq!(of_the_newer, RegistryDuty::WholeDeclaration);
+    assert_eq!(of_the_newer, wrote_the_whole_build());
     assert!(
         matches!(
             of_the_older,
-            RegistryDuty::WholeDeclaration | RegistryDuty::Nothing
+            Refreshed::Wrote {
+                rows: WrittenRows::WholeDeclaration | WrittenRows::NoRow,
+                ..
+            }
         ),
         "it wrote before the newer one, or found it live: {of_the_older:?}"
     );
@@ -587,10 +631,15 @@ async fn a_refused_refresh_writes_nothing() {
 
     // The run limit of a task never changes: the stored task has none.
     let conflicting = new_build_with_a_limited_task();
-    let refused = do_registry_duty(&mut client, live, &conflicting, None).await;
+    let refused = do_registry_duty(&mut client, AMPLE, live, &conflicting, None).await;
 
     assert!(
-        matches!(refused, Err(RegistrationError::TaskRunLimitConflict { .. })),
+        matches!(
+            refused,
+            Err(RefreshFailure::Registration(
+                RegistrationError::TaskRunLimitConflict { .. }
+            ))
+        ),
         "got {refused:?}"
     );
     assert_eq!(
@@ -608,18 +657,24 @@ async fn a_refresh_by_a_worker_that_is_not_live_is_refused_with_its_own_cause() 
     let gone = register(&mut client, &new_build()).await;
     stopped(&client, gone, Duration::ZERO).await;
 
-    let not_live = do_registry_duty(&mut client, gone, &old_build(), None).await;
+    let not_live = do_registry_duty(&mut client, AMPLE, gone, &old_build(), None).await;
     let unknown = gone + 1_000;
-    let not_registered = do_registry_duty(&mut client, unknown, &old_build(), None).await;
+    let not_registered = do_registry_duty(&mut client, AMPLE, unknown, &old_build(), None).await;
 
     assert!(
-        matches!(not_live, Err(RegistrationError::WorkerNotLive { worker_id }) if worker_id == gone),
+        matches!(
+            not_live,
+            Err(RefreshFailure::Registration(RegistrationError::WorkerNotLive { worker_id }))
+                if worker_id == gone
+        ),
         "got {not_live:?}"
     );
     assert!(
         matches!(
             not_registered,
-            Err(RegistrationError::WorkerNotRegistered { worker_id }) if worker_id == unknown
+            Err(RefreshFailure::Registration(RegistrationError::WorkerNotRegistered {
+                worker_id
+            })) if worker_id == unknown
         ),
         "got {not_registered:?}"
     );
@@ -706,7 +761,7 @@ async fn the_set_that_a_late_old_build_wrote_comes_back_beside_a_newer_worker_of
     let newest = register(&mut client, &reports).await;
 
     let while_late_lives = refresh(&mut client, live, &new_billing).await;
-    assert_eq!(while_late_lives, RegistryDuty::Nothing);
+    assert_eq!(while_late_lives, wrote_nothing());
     let of_reports = stored_set("reports", newest, &["weekly"]);
     assert_eq!(
         stored_sets(&client).await,
@@ -718,16 +773,10 @@ async fn the_set_that_a_late_old_build_wrote_comes_back_beside_a_newer_worker_of
 
     stopped(&client, late, Duration::ZERO).await;
     let of_the_other_service = refresh(&mut client, newest, &reports).await;
-    assert_eq!(of_the_other_service, RegistryDuty::Nothing);
+    assert_eq!(of_the_other_service, wrote_nothing());
     let after = refresh(&mut client, live, &new_billing).await;
 
-    assert_eq!(
-        after,
-        RegistryDuty::TaskRowsAndScheduleSet {
-            tasks: vec!["billing.task".to_owned()],
-            schedule_set: "billing".to_owned(),
-        }
-    );
+    assert_eq!(after, wrote(tasks(&["billing.task"]), Some("billing")));
     assert_eq!(
         stored_sets(&client).await,
         [
@@ -736,7 +785,7 @@ async fn the_set_that_a_late_old_build_wrote_comes_back_beside_a_newer_worker_of
         ]
     );
     let again = refresh(&mut client, live, &new_billing).await;
-    assert_eq!(again, RegistryDuty::Nothing);
+    assert_eq!(again, wrote_nothing());
     db.drop().await;
 }
 
@@ -767,12 +816,11 @@ async fn an_empty_set_comes_back_after_a_late_old_build_filled_it() {
     let of_no_set = refresh(&mut client, newest, &other_service()).await;
     let done = refresh(&mut client, live, &empty).await;
 
-    let the_set = RegistryDuty::ScheduleSet("billing".to_owned());
-    assert_eq!(read, the_set, "the read with no lock gives the same duty");
-    assert_eq!(done, the_set);
+    assert_eq!(read, RegistryDuty::ScheduleSet("billing".to_owned()));
+    assert_eq!(done, wrote(WrittenRows::NoRow, Some("billing")));
     assert_eq!(
         of_no_set,
-        RegistryDuty::Nothing,
+        wrote_nothing(),
         "a worker that declares no set writes no schedule"
     );
     assert_eq!(
@@ -784,33 +832,282 @@ async fn an_empty_set_comes_back_after_a_late_old_build_filled_it() {
 
 /// The old build of `billing` gave its schedule up, and the service `reports`
 /// took the name. The live worker of `billing` still lists it.
-#[tokio::test]
-async fn a_set_with_a_name_that_another_set_took_is_refused_and_writes_nothing() {
+struct TakenName {
+    db: TestDatabase,
+    client: Client,
+    billing: RegistrationRequest,
+    /// The live worker of `billing`.
+    live: i32,
+    /// The stopped worker of the old build of `billing`.
+    late: i32,
+    /// The worker of `reports`, the newest one.
+    newest: i32,
+}
+
+async fn a_name_that_another_set_took() -> TakenName {
     let db = TestDatabase::create().await;
     let mut client = db.connect().await;
-    let billing = service("billing", &["invoices"]);
+    let mut billing = service("billing", &["invoices"]);
+    billing.cluster_settings.batches_at_once = BATCHES_OF_BILLING;
     let live = register(&mut client, &billing).await;
     let late = register(&mut client, &service("billing", &[])).await;
     let newest = register(&mut client, &service("reports", &["invoices"])).await;
     stopped(&client, late, Duration::ZERO).await;
+    TakenName {
+        db,
+        client,
+        billing,
+        live,
+        late,
+        newest,
+    }
+}
 
-    let refused = do_registry_duty(&mut client, live, &billing, None).await;
+/// The batches at once that only the live build of `billing` declares.
+const BATCHES_OF_BILLING: i32 = 17;
+
+/// The registrant of the task `billing.task`, the worker that wrote the cluster
+/// settings, and their batches at once.
+async fn rows_beside_the_sets(client: &Client) -> (i32, i32, i32) {
+    let row = client
+        .query_one(
+            "SELECT t.registered_by, s.registered_by, s.batches_at_once \
+             FROM horsies.horsies_task_names t \
+             CROSS JOIN horsies.horsies_cluster_settings s \
+             WHERE t.name = 'billing.task'",
+            &[],
+        )
+        .await
+        .expect("read the rows beside the sets");
+    (row.get(0), row.get(1), row.get(2))
+}
+
+/// The refresh wrote `rows`, and the name `invoices` of the set `reports`
+/// refused the set `billing`.
+fn assert_only_the_set_is_refused(done: &RefreshDone, rows: &WrittenRows) {
+    let RefreshDone::Done {
+        rows: written,
+        schedule_set:
+            ScheduleSetWrite::NotWritten {
+                schedule_set,
+                cause:
+                    RefreshFailure::Registration(RegistrationError::ScheduleNameOwnedByOtherSet {
+                        name,
+                        declared_set,
+                        owner_set,
+                    }),
+            },
+    } = done
+    else {
+        panic!("the set alone is refused: {done:?}");
+    };
+    assert_eq!(written, rows);
+    assert_eq!(
+        [schedule_set, name, declared_set, owner_set],
+        ["billing", "invoices", "billing", "reports"]
+    );
+}
+
+#[tokio::test]
+async fn the_task_rows_are_written_although_the_set_is_refused() {
+    let mut case = a_name_that_another_set_took().await;
+
+    for (pass, rows) in [
+        ("the first pass", tasks(&["billing.task"])),
+        ("a later pass", WrittenRows::NoRow),
+    ] {
+        let done = do_registry_duty(&mut case.client, AMPLE, case.live, &case.billing, None)
+            .await
+            .unwrap_or_else(|failed| panic!("{pass}: {failed}"));
+        assert_only_the_set_is_refused(&done, &rows);
+        let (registrant, last_writer, _batches) = rows_beside_the_sets(&case.client).await;
+        assert_eq!(
+            (registrant, last_writer),
+            (case.live, case.newest),
+            "{pass}"
+        );
+        assert_eq!(
+            stored_sets(&case.client).await,
+            [
+                stored_set("billing", case.late, &[]),
+                stored_set("reports", case.newest, &["invoices"]),
+            ],
+            "{pass}"
+        );
+    }
+
+    // `reports` gives the name up.
+    let reports = register(&mut case.client, &service("reports", &["weekly"])).await;
+    let after = refresh(&mut case.client, case.live, &case.billing).await;
+    assert_eq!(after, wrote(WrittenRows::NoRow, Some("billing")));
+    assert_eq!(
+        stored_sets(&case.client).await,
+        [
+            stored_set("billing", case.live, &["invoices"]),
+            stored_set("reports", reports, &["weekly"]),
+        ]
+    );
+    case.db.drop().await;
+}
+
+#[tokio::test]
+async fn the_whole_declaration_is_written_although_the_set_is_refused() {
+    let mut case = a_name_that_another_set_took().await;
+    stopped(&case.client, case.newest, Duration::ZERO).await;
+
+    let done = do_registry_duty(&mut case.client, AMPLE, case.live, &case.billing, None)
+        .await
+        .expect("the rows are written");
+
+    assert_only_the_set_is_refused(&done, &WrittenRows::WholeDeclaration);
+    assert_eq!(
+        rows_beside_the_sets(&case.client).await,
+        (case.live, case.live, BATCHES_OF_BILLING)
+    );
+    assert_eq!(
+        stored_sets(&case.client).await,
+        [
+            stored_set("billing", case.late, &[]),
+            stored_set("reports", case.newest, &["invoices"]),
+        ]
+    );
+
+    let _reports = register(&mut case.client, &service("reports", &[])).await;
+    let after = refresh(&mut case.client, case.live, &case.billing).await;
+    assert_eq!(after, wrote(WrittenRows::NoRow, Some("billing")));
+    assert_eq!(
+        stored_sets(&case.client).await[0],
+        stored_set("billing", case.live, &["invoices"])
+    );
+    case.db.drop().await;
+}
+
+/// A start keeps its one transaction: the refused set refuses the worker.
+#[tokio::test]
+async fn a_start_with_a_refused_set_writes_no_row() {
+    let mut case = a_name_that_another_set_took().await;
+    let before = rows_beside_the_sets(&case.client).await;
+
+    let refused = register_worker(&mut case.client, &case.billing).await;
 
     assert!(
         matches!(
-            &refused,
-            Err(RegistrationError::ScheduleNameOwnedByOtherSet { name, declared_set, owner_set })
-                if name == "invoices" && declared_set == "billing" && owner_set == "reports"
+            refused,
+            Err(RegistrationError::ScheduleNameOwnedByOtherSet { .. })
         ),
         "got {refused:?}"
     );
+    assert_eq!(rows_beside_the_sets(&case.client).await, before);
+    case.db.drop().await;
+}
+
+/// The first transaction of a refresh commits and the second one fails: the
+/// state of a worker that dies between the two. Another live worker with the
+/// set repairs it.
+#[tokio::test]
+async fn a_failed_write_of_the_set_leaves_the_rows_and_another_live_worker_writes_the_set() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let billing = service("billing", &["invoices"]);
+    let other = register(&mut client, &billing).await;
+    let first = register(&mut client, &billing).await;
+    let late = register(&mut client, &service("billing", &[])).await;
+    stopped(&client, late, Duration::ZERO).await;
+    client
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_schedule_sets \
+             ADD CONSTRAINT no_write CHECK (false) NOT VALID",
+        )
+        .await
+        .expect("make each write of a set fail");
+
+    let done = do_registry_duty(&mut client, AMPLE, first, &billing, None)
+        .await
+        .expect("the first transaction commits");
+
+    assert!(
+        matches!(
+            &done,
+            RefreshDone::Done {
+                rows: WrittenRows::WholeDeclaration,
+                schedule_set: ScheduleSetWrite::NotWritten {
+                    schedule_set,
+                    cause: RefreshFailure::Registration(RegistrationError::Statement(_)),
+                },
+            } if schedule_set == "billing"
+        ),
+        "{done:?}"
+    );
+    let (registrant, last_writer, _batches) = rows_beside_the_sets(&client).await;
+    assert_eq!((registrant, last_writer), (first, first));
+    let unrepaired = [stored_set("billing", late, &[])];
+    assert_eq!(stored_sets(&client).await, unrepaired);
+
+    client
+        .batch_execute("ALTER TABLE horsies.horsies_schedule_sets DROP CONSTRAINT no_write")
+        .await
+        .expect("let the writes pass again");
+    stopped(&client, first, Duration::ZERO).await;
+    let repaired = refresh(&mut client, other, &billing).await;
+    assert_eq!(
+        repaired,
+        wrote(WrittenRows::WholeDeclaration, Some("billing"))
+    );
     assert_eq!(
         stored_sets(&client).await,
-        [
-            stored_set("billing", late, &[]),
-            stored_set("reports", newest, &["invoices"]),
-        ]
+        [stored_set("billing", other, &["invoices"])]
     );
+    db.drop().await;
+}
+
+/// The bound of a transaction that the test cuts: the first transaction of the
+/// refresh, a few statements, ends inside it.
+const CUT: Duration = Duration::from_secs(5);
+
+/// A write of the set that waits for a lock past its bound does not take the
+/// answer of the first transaction away.
+#[tokio::test]
+async fn a_write_of_the_set_that_passes_its_bound_leaves_the_rows() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let billing = service("billing", &["invoices"]);
+    let live = register(&mut client, &billing).await;
+    let late = register(&mut client, &billing).await;
+    stopped(&client, late, Duration::ZERO).await;
+    let mut holder = db.connect().await;
+    let held = holder.transaction().await.expect("begin");
+    let _locked = held
+        .execute(
+            "SELECT 1 FROM horsies.horsies_schedule_state FOR UPDATE",
+            &[],
+        )
+        .await
+        .expect("hold the state row of the schedule");
+
+    let mut cut_client = db.connect().await;
+    let done = do_registry_duty(&mut cut_client, CUT, live, &billing, None)
+        .await
+        .expect("the first transaction commits");
+
+    assert!(
+        matches!(
+            &done,
+            RefreshDone::Done {
+                rows: WrittenRows::WholeDeclaration,
+                schedule_set: ScheduleSetWrite::NotWritten {
+                    cause: RefreshFailure::TimeLimitPassed { bound },
+                    ..
+                },
+            } if *bound == CUT
+        ),
+        "{done:?}"
+    );
+    let (registrant, last_writer, _batches) = rows_beside_the_sets(&client).await;
+    assert_eq!((registrant, last_writer), (live, live));
+    held.rollback().await.expect("give the state row back");
+    drop(cut_client);
+    let repaired = refresh(&mut client, live, &billing).await;
+    assert_eq!(repaired, wrote(WrittenRows::NoRow, Some("billing")));
     db.drop().await;
 }
 
