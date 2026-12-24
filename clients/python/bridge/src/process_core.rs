@@ -621,7 +621,7 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO, format='LOG %(name)s 
             let globals = pyo3::types::PyDict::new(py);
             globals.set_item("core", &module)?;
             py.run(
-                c"encoded = core.encode_boot_failed_frame('RESOURCE_SHORTAGE', 'EMFILE', 'OSError', 'too many files')
+                c"encoded = core.encode_preload_ready(4321)
 assert isinstance(encoded, bytes), encoded",
                 Some(&globals),
                 None,

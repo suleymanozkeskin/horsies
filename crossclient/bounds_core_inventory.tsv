@@ -788,6 +788,7 @@ core/src/worker/executor/protocol/bounds.rs	MAX_FAILURE_DETAIL_CHARS	usize	64 * 
 core/src/worker/executor/protocol/bounds.rs	MAX_HANDLER_NAME_CHARS	usize	255	no
 core/src/worker/executor/protocol/bounds.rs	MAX_LEFTOVER_NAME_CHARS	usize	200	no
 core/src/worker/executor/protocol/bounds.rs	MAX_LEFTOVER_TASK_NAMES	usize	10	no
+core/src/worker/executor/protocol/bounds.rs	MAX_PRELOAD_REASON_CHARS	usize	4096	no
 core/src/worker/executor/protocol/bounds.rs	MAX_REFUSAL_REASON_CHARS	usize	4096	no
 core/src/worker/executor/protocol/bounds.rs	MAX_SEATS_PER_SHARED_ASYNC_CHILD	u64	1000	no
 core/src/worker/executor/protocol/bounds.rs	MAX_SEATS_PER_SHARED_THREAD_CHILD	u64	256	no
@@ -801,6 +802,7 @@ core/src/worker/executor/protocol/exit_codes.rs	ENGINE_PANICKED_EXIT_CODE	i32	84
 core/src/worker/executor/protocol/exit_codes.rs	MEMORY_LIMIT_EXIT_CODE	i32	81	no
 core/src/worker/executor/protocol/exit_codes.rs	PARENT_GONE_EXIT_CODE	i32	71	no
 core/src/worker/executor/protocol/exit_codes.rs	PROTOCOL_MISMATCH_EXIT_CODE	i32	78	no
+core/src/worker/executor/protocol/exit_codes.rs	REPARENT_FAILED_EXIT_CODE	i32	76	no
 core/src/worker/executor/protocol/exit_codes.rs	RUN_LEASE_ENDED_EXIT_CODE	i32	83	no
 core/src/worker/executor/protocol/exit_codes.rs	SEAT_LOST_EXIT_CODE	i32	85	no
 core/src/worker/executor/protocol/exit_codes.rs	STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE	i32	74	no
@@ -865,6 +867,14 @@ core/src/worker/executor/supervisor/spawner/oom_score.rs	READ_ATTEMPTS	u32	3	no
 core/src/worker/executor/supervisor/spawner/oom_score.rs	READ_CAPACITY	usize	RECORD_CAPACITY + 1	no
 core/src/worker/executor/supervisor/spawner/oom_score.rs	RECORD_CAPACITY	usize	1 + ERRNO_BYTES	no
 core/src/worker/executor/supervisor/spawner/oom_score.rs	WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE	i16	500	no
+core/src/worker/executor/supervisor/spawner/preload.rs	ORPHAN_SWEEP_LIMIT	u32	64	no
+core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_FORK_TIMEOUT	Duration	Duration::from_secs(5)	no
+core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_READS_PER_PASS	u32	16	no
+core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
+core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_RESTART_DELAY	Duration	Duration::from_secs(5)	no
+core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_RESTART_LIMIT	u32	5	no
+core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_STOP_TIMEOUT	Duration	Duration::from_secs(5)	no
+core/src/worker/executor/supervisor/spawner/preload.rs	SEND_ATTEMPTS	u32	3	no
 core/src/worker/executor/supervisor/spawner/standard_outputs.rs	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
 core/src/worker/executor/wake_up_host.rs	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
 core/src/worker/executor/wake_up_host.rs	PHASE_FINAL_COMMIT	u8	4	no

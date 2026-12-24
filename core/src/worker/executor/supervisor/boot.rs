@@ -196,7 +196,8 @@ pub enum BootEnd {
 /// Name the cause of a boot that ended with `reply` in place of a ready
 /// frame (Python `boot_failure_of`). A child that reports a failed start
 /// hook fails the pool. A child with no frame is read by its exit code: the
-/// hook code fails the pool, the mismatch code is a protocol mismatch, and any other end is
+/// hook code fails the pool, the reparent code is a spawn failure, the mismatch code
+/// is a protocol mismatch, and any other end is
 /// `LostBeforeReady`.
 pub fn boot_end_of(reply: BootReply) -> BootEnd {
     match reply {
@@ -231,7 +232,9 @@ fn boot_end_of_report(frame: &BootFailedFrame) -> BootEnd {
     ))
 }
 
-/// The detail of the failure is the text of `lost`.
+/// The detail of the failure is the text of `lost`. A forked child that did
+/// not reach the worker puts `the forked child did not reach the worker: `
+/// before that text.
 fn boot_end_of_loss(lost: &ChildLost) -> BootEnd {
     let exit_code = match lost.exit {
         ChildExit::Reaped(ReapedExit::ExitedWith(code)) => ChildExitCode::from_code(code),
@@ -250,6 +253,10 @@ fn boot_end_of_loss(lost: &ChildLost) -> BootEnd {
                 detail: BoundedText::cut(&loss),
             }
         }
+        (_, Some(ChildExitCode::ReparentFailed)) => BootFailure::new(
+            BootFailureCause::SpawnFailed,
+            &format!("the forked child did not reach the worker: {loss}"),
+        ),
         (_, Some(ChildExitCode::ProtocolMismatch)) => BootFailure::new(
             BootFailureCause::ProtocolMismatch(MismatchSeen::ChildRefusedInit),
             &loss,
