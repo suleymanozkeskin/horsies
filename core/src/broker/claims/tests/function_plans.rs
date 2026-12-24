@@ -11,6 +11,7 @@ use super::*;
 use crate::catalog::{AttemptEndedBy, SeatEndCode};
 use crate::db::KEPT_SESSION_SETUP_SQL;
 use crate::test_support::connect_collecting_notices;
+use crate::test_support::queue_plans::PLANNERS;
 
 /// `auto_explain` sends the plan of each statement, also inside a function, as a notice.
 const SEND_EACH_PLAN: &str = "LOAD 'auto_explain'; SET auto_explain.log_min_duration = 0; \
@@ -67,7 +68,7 @@ fn quadratic_statements(notices: &[String]) -> Vec<String> {
 
 /// Renews the leases of a claimed batch, begins it and ends it as completed, after
 /// `statistics` on the empty tables. Each call has an effect on every member.
-async fn assert_functions_are_linear(statistics: &str) {
+async fn assert_functions_are_linear(statistics: &str, planner: &str) {
     let fx = TaskSendFixture::new().await;
     let (client, notices) = connect_collecting_notices(fx.pool.url()).await;
     client.batch_execute(statistics).await.expect("statistics");
@@ -77,7 +78,9 @@ async fn assert_functions_are_linear(statistics: &str) {
         .await
         .expect("the keys, the waiters and the places");
     client
-        .batch_execute(&format!("{KEPT_SESSION_SETUP_SQL}; {SEND_EACH_PLAN}"))
+        .batch_execute(&format!(
+            "{KEPT_SESSION_SETUP_SQL}; {planner}; {SEND_EACH_PLAN}"
+        ))
         .await
         .expect("the settings of the session");
 
@@ -147,7 +150,10 @@ async fn assert_functions_are_linear(statistics: &str) {
 
     let sent = std::mem::take(&mut *notices.lock().unwrap_or_else(PoisonError::into_inner));
     let quadratic = quadratic_statements(&sent);
-    assert!(quadratic.is_empty(), "{statistics:?}: {quadratic:#?}");
+    assert!(
+        quadratic.is_empty(),
+        "{statistics:?}, {planner}: {quadratic:#?}"
+    );
     assert!(
         sent.iter()
             .any(|notice| notice.contains("DELETE FROM horsies_attempt_queue")),
@@ -177,10 +183,15 @@ async fn assert_functions_are_linear(statistics: &str) {
 
 #[tokio::test]
 async fn the_functions_of_a_batch_are_linear_on_tables_that_were_never_analysed() {
-    assert_functions_are_linear("SELECT 1").await;
+    assert_functions_are_linear("SELECT 1", PLANNERS[0]).await;
 }
 
 #[tokio::test]
 async fn the_functions_of_a_batch_are_linear_with_statistics_of_empty_tables() {
-    assert_functions_are_linear(READ_WHILE_EMPTY).await;
+    assert_functions_are_linear(READ_WHILE_EMPTY, PLANNERS[0]).await;
+}
+
+#[tokio::test]
+async fn the_functions_of_a_batch_are_linear_with_nested_loops_alone() {
+    assert_functions_are_linear("SELECT 1", PLANNERS[1]).await;
 }

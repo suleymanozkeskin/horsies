@@ -46,7 +46,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
-use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
+use crate::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement};
 use crate::workflow_engine::child_cascade::enter_ending_by_waiting_cancel_in;
 
 /// Default cooperative cancel grace window for a wake-up turn (5 s).
@@ -866,9 +866,22 @@ async fn invoke_release_wake_up(
 // Public SQL-backed wake-up operations
 // ---------------------------------------------------------------------------
 
+/// The status of a begin that did nothing, because its transaction is not
+/// `READ COMMITTED`.
+const NEEDS_TRANSACTION: &str = "NEEDS_TRANSACTION";
+
 /// Begins a claimed wake-up via `horsies_begin_wake_up`: one statement in
 /// autocommit, so one round trip. The function does all its writes in that
 /// statement, which is one transaction.
+///
+/// A session at another isolation level than `READ COMMITTED` (behind PgBouncer
+/// in transaction mode the core cannot set it) gets [`NEEDS_TRANSACTION`] and
+/// nothing is written: the begin is sent again in a `READ COMMITTED`
+/// transaction.
+///
+/// Errors: a failed statement or `COMMIT`, and a row that breaks the contract of
+/// the function. After a lost reply it is unknown whether the wake-up began; a
+/// repeat answers [`BeginWakeUpOutcome::AlreadyBegun`] then.
 pub async fn begin_wake_up(
     pool: &CorePool,
     log: StatementLog,
@@ -887,28 +900,45 @@ pub async fn begin_wake_up(
         .finish();
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_BEGIN_WAKE_UP)?;
-
     let status: String = column(&row, &CALL_BEGIN_WAKE_UP, "begin_status")?;
-    let began_at: Option<DateTime<Utc>> = column(&row, &CALL_BEGIN_WAKE_UP, "began_at")?;
-    let run_state_code: Option<i16> = column(&row, &CALL_BEGIN_WAKE_UP, "run_state")?;
-    let workflow_version_id: Option<i32> =
-        column(&row, &CALL_BEGIN_WAKE_UP, "workflow_version_id")?;
-    let pending_version_id: Option<i32> = column(&row, &CALL_BEGIN_WAKE_UP, "pending_version_id")?;
-    let form_code: Option<i16> = column(&row, &CALL_BEGIN_WAKE_UP, "form")?;
-    let wake_up_placement: Option<i16> = column(&row, &CALL_BEGIN_WAKE_UP, "wake_up_placement")?;
-    let wake_up_crash_count: Option<i16> =
-        column(&row, &CALL_BEGIN_WAKE_UP, "wake_up_crash_count")?;
+    if status != NEEDS_TRANSACTION {
+        return begin_outcome_of(request, &row);
+    }
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let rows = query_in(&mut tx, log, &stmt, deadline).await?;
+    let outcome = begin_outcome_of(request, &one_row(rows, &CALL_BEGIN_WAKE_UP)?)?;
+    tx.commit(deadline).await?;
+    Ok(outcome)
+}
+
+/// The outcome that the row `row` of `horsies_begin_wake_up` names for
+/// `request`. Pure.
+///
+/// Errors: a status or a column that breaks the contract of the function, also
+/// [`NEEDS_TRANSACTION`] from a `READ COMMITTED` transaction.
+fn begin_outcome_of(
+    request: &BeginWakeUpRequest,
+    row: &Row,
+) -> Result<BeginWakeUpOutcome, BrokerError> {
+    let status: String = column(row, &CALL_BEGIN_WAKE_UP, "begin_status")?;
+    let began_at: Option<DateTime<Utc>> = column(row, &CALL_BEGIN_WAKE_UP, "began_at")?;
+    let run_state_code: Option<i16> = column(row, &CALL_BEGIN_WAKE_UP, "run_state")?;
+    let workflow_version_id: Option<i32> = column(row, &CALL_BEGIN_WAKE_UP, "workflow_version_id")?;
+    let pending_version_id: Option<i32> = column(row, &CALL_BEGIN_WAKE_UP, "pending_version_id")?;
+    let form_code: Option<i16> = column(row, &CALL_BEGIN_WAKE_UP, "form")?;
+    let wake_up_placement: Option<i16> = column(row, &CALL_BEGIN_WAKE_UP, "wake_up_placement")?;
+    let wake_up_crash_count: Option<i16> = column(row, &CALL_BEGIN_WAKE_UP, "wake_up_crash_count")?;
     let wake_up_suspect_count: Option<i16> =
-        column(&row, &CALL_BEGIN_WAKE_UP, "wake_up_suspect_count")?;
-    let ended_at: Option<DateTime<Utc>> = column(&row, &CALL_BEGIN_WAKE_UP, "ended_at")?;
-    let run_deadline: Option<DateTime<Utc>> = column(&row, &CALL_BEGIN_WAKE_UP, "deadline")?;
+        column(row, &CALL_BEGIN_WAKE_UP, "wake_up_suspect_count")?;
+    let ended_at: Option<DateTime<Utc>> = column(row, &CALL_BEGIN_WAKE_UP, "ended_at")?;
+    let run_deadline: Option<DateTime<Utc>> = column(row, &CALL_BEGIN_WAKE_UP, "deadline")?;
     let end_window_ends_at: Option<DateTime<Utc>> =
-        column(&row, &CALL_BEGIN_WAKE_UP, "end_window_ends_at")?;
+        column(row, &CALL_BEGIN_WAKE_UP, "end_window_ends_at")?;
     let had_older_running_defect: bool =
-        column(&row, &CALL_BEGIN_WAKE_UP, "had_older_running_defect")?;
-    let run_trace_id: Option<Uuid> = column(&row, &CALL_BEGIN_WAKE_UP, "run_trace_id")?;
-    let run_span_id: Option<i64> = column(&row, &CALL_BEGIN_WAKE_UP, "run_span_id")?;
-    let wake_up_span_id: Option<i64> = column(&row, &CALL_BEGIN_WAKE_UP, "wake_up_span_id")?;
+        column(row, &CALL_BEGIN_WAKE_UP, "had_older_running_defect")?;
+    let run_trace_id: Option<Uuid> = column(row, &CALL_BEGIN_WAKE_UP, "run_trace_id")?;
+    let run_span_id: Option<i64> = column(row, &CALL_BEGIN_WAKE_UP, "run_span_id")?;
+    let wake_up_span_id: Option<i64> = column(row, &CALL_BEGIN_WAKE_UP, "wake_up_span_id")?;
 
     let build_begun = || -> Result<BegunWakeUp, BrokerError> {
         let began_at = began_at.ok_or_else(|| RowDecodeError::Shape {
@@ -3896,6 +3926,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod begin_isolation_tests;
 #[cfg(test)]
 mod database_failure_tests;
 #[cfg(test)]
