@@ -9,6 +9,14 @@
 //! There are two forms of the statement: one for exactly one item ([`one_item`]), and the one
 //! below for a list. They write and refuse the same.
 //!
+//! Both forms write only at READ COMMITTED ([`runs_at_read_committed`]). They insert the route
+//! priority and the key with `ON CONFLICT DO NOTHING`. When another send committed the same row
+//! after the snapshot of the statement, READ COMMITTED sees the conflict and inserts nothing.
+//! Above READ COMMITTED the server refuses the statement with `40001`, and the admission of an
+//! id range locks its row there. The statement has such a level only on a session that the pool
+//! does not set: behind PgBouncer in transaction mode, with a default level above READ
+//! COMMITTED. There it writes nothing, and the transaction sends at READ COMMITTED.
+//!
 //! The steps of the statement run in the order of the transaction, each one after the
 //! rows of the step before it: the admission of the id ranges, the route priorities, the
 //! key, the task runs with their feed events, the queue entries, the notices owed.
@@ -42,7 +50,10 @@ use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSendDue};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::db::{CorePool, ParameterType, Row, StatementFailure, TypedStatement, WorkDeadline};
+use crate::db::{
+    runs_at_read_committed, CorePool, ParameterType, Row, StatementFailure, TypedStatement,
+    WorkDeadline,
+};
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
 /// The largest whole number up to which the server multiplies an interval exactly: it
@@ -77,7 +88,8 @@ pub(crate) enum NotWritten {
     /// The client saw it before the statement: no round trip was used.
     NotAsked(NotAsked),
     /// The server saw it: a registry row that differs, a key that exists, a closed id
-    /// range, a value over the limit, or a time that the rules refuse.
+    /// range, a value over the limit, a time that the rules refuse, or a statement that
+    /// does not run at READ COMMITTED.
     AtTheServer,
 }
 
@@ -154,7 +166,8 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
      ), fits AS MATERIALIZED ( \
          SELECT 1 \
          FROM call c \
-         WHERE $25::bigint <= c.stored_value_limit \
+         WHERE ", runs_at_read_committed!(), " \
+           AND $25::bigint <= c.stored_value_limit \
            AND ($26::timestamptz IS NULL \
                 OR (c.db_now - $26::timestamptz <= $28::bigint * interval '1 microsecond' \
                     AND $27::timestamptz - c.called_at <= $28::bigint * interval '1 microsecond')) \
