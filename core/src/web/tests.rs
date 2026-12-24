@@ -329,7 +329,7 @@ async fn action_guard_order_and_intent_check() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let handler = handler_with_one_try(UNREACHABLE_URL, Actions::Enabled);
     let both = AccessGrant {
         view: Verdict::Allowed,
         act: Verdict::Allowed,
