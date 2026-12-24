@@ -397,6 +397,18 @@ impl ClientCore {
         self.connected(call, &subject, allowed, wait).await
     }
 
+    /// The connected client, after its first call connected it.
+    #[cfg(test)]
+    pub(crate) fn connected_in_test(&self) -> Arc<crate::client::Connected> {
+        use crate::client::connect_stage::ClientStage;
+        match &*self.shared.stage.lock() {
+            ClientStage::Connected(connected) => Arc::clone(connected),
+            ClientStage::NotConnected | ClientStage::Connecting(_) | ClientStage::Closed => {
+                panic!("the client is connected after its first call")
+            }
+        }
+    }
+
     /// The facts of this client that the builds of its calls read.
     fn build_facts(&self) -> BuildFacts {
         BuildFacts {

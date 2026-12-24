@@ -71,7 +71,7 @@ Yes. A queue can have a cap. The cap counts claimed and running attempts and wor
 
 ## How does it compare with Redis-backed or RabbitMQ-backed queues?
 
-Horsies spends database round trips on each run to keep fenced ownership, durable state, typed results, retries, deadlines and workflows. A send takes up to 11 round trips and the end of an attempt takes up to 5. This page states no throughput comparison. Measure both systems on your own workload.
+Horsies spends database round trips on each run to keep fenced ownership, durable state, typed results, retries, deadlines and workflows. A usual send takes 1 round trip and the end of an attempt takes up to 5. This page states no throughput comparison. Measure both systems on your own workload.
 
 The statements that horsies runs and the rows that it writes are in [Database Schema](/horsies/internals/database-schema/). The cost drivers are in [Performance](/horsies/internals/performance/).
 
