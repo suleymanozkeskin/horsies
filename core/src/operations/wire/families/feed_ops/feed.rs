@@ -22,11 +22,11 @@ use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
     FEED_PAGE_EVENTS_MAXIMUM, FEED_READER_MIN_LAG_SECS, TEXT_FORM_MAX_FEED_POSITION,
 };
-use crate::events::{encode_event, AnyEvent, FeedNotice};
+use crate::events::{decode_event, encode_event, AnyEvent, FeedNotice};
 use crate::feed::reader::{FeedMaxLag, FeedMaxLagError, FeedReaderName, READER_NAME_MAX_BYTES};
 use crate::operations::feed::{
-    FeedEventRead, FeedReadAnswer, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt, ReadFeed,
-    ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
+    FeedEventRead, FeedReadAnswer, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt,
+    FeedWindow, ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
@@ -37,7 +37,7 @@ use crate::operations::wire::shape::{
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::CallField;
 use crate::worker::executor::protocol::MAX_EVENT_WIRE_BYTES;
-use crate::{wire_answer, wire_request, wire_union};
+use crate::{wire_answer_rw, wire_request, wire_union_rw};
 
 impl WireShape for FeedReaderName {
     const SHAPE: WireType = WireType::Text {
@@ -168,14 +168,14 @@ wire_request!(ReadFeed {
 
 wire_request!(ReadFeedPosition {});
 
-wire_answer!(FeedReaderRegistered {
+wire_answer_rw!(FeedReaderRegistered {
     position: FeedPositionText = |answer| answer.position,
     already_registered: bool = |answer| answer.already_registered,
-});
+} reads FeedReaderRegistered { position, already_registered });
 
-wire_answer!(FeedReaderRemoved {
+wire_answer_rw!(FeedReaderRemoved {
     already_absent: bool = |answer| answer.already_absent,
-});
+} reads FeedReaderRemoved { already_absent });
 
 /// One event of the feed in the JSON wire form of the event contract
 /// (`[tag, field, ...]`), as the generated event decoder of each client
@@ -199,18 +199,27 @@ impl WriteWire for NoticeDocument {
     }
 }
 
-wire_answer!(FeedEventRead {
+impl ReadWire for NoticeDocument {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        match decode_event(from.json()) {
+            Ok(AnyEvent::FeedNotice(notice)) => Ok(Self(notice)),
+            Err(_not_an_event) => Err(from.shape(ShapeCause::TextNotOfItsType)),
+        }
+    }
+}
+
+wire_answer_rw!(FeedEventRead {
     position: FeedPositionText = |event| event.position,
     at: DateTime<Utc> = |event| event.at,
     notice: NoticeDocument = |event| NoticeDocument(event.notice.clone()),
-});
+} reads FeedEventRead { position, at, notice: notice.0 });
 
-wire_union!(FeedReadAnswer, "kind", {
+wire_union_rw!(FeedReadAnswer, "kind", {
     FeedReadAnswer::Window(window) => "window" {
         events: Items<FeedEventRead, FEED_PAGE_EVENTS_MAXIMUM> = Items(window.events.clone()),
         last_position: FeedPositionText = window.last_position,
-    },
+    } => FeedReadAnswer::Window(FeedWindow { events: events.0, last_position }),
     FeedReadAnswer::Empty { position } => "empty" {
         position: FeedPositionText = *position,
-    },
+    } => FeedReadAnswer::Empty { position },
 });
