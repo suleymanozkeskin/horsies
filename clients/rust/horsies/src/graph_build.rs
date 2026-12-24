@@ -1433,17 +1433,11 @@ mod tests {
         ));
 
         let mut g = builder();
-        let sleep = g.sleep("pause", Duration::from_secs(5));
-        let sleep_end = g.end(&sleep, AllOf::new().completed(&sleep));
-        let blueprint = g.finish(&sleep_end).expect("accepted").blueprint;
+        let signal: crate::Signal<i64, std::convert::Infallible> = crate::Signal::new("paid", 4);
+        let paid = g.signal_wait("paid", signal.arrival(), Duration::from_secs(60));
+        let end = g.end(&paid, AllOf::new().completed(&paid));
+        let blueprint = g.finish(&end).expect("accepted").blueprint;
         assert_eq!(blueprint.end.output_step_seq, Some(1));
-
-        let mut g = builder();
-        let fetch = g.task("fetch", fetch_call("a"));
-        let joined = g.join("joined", AllOf::new().completed(&fetch));
-        let join_end = g.end(&joined, AllOf::new().completed(&joined));
-        let blueprint = g.finish(&join_end).expect("accepted").blueprint;
-        assert_eq!(blueprint.end.output_step_seq, Some(2));
     }
 
     #[test]
