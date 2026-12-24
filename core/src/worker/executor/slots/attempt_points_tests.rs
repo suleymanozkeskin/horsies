@@ -21,6 +21,7 @@ fn task() -> ClaimedTask {
     ClaimedTask {
         task_id: uuid::Uuid::from_u128(1),
         tree_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::from_u128(1)),
+        key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: uuid::Uuid::from_u128(1),
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "demo.task".to_owned(),
