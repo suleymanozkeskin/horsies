@@ -1020,6 +1020,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::AppDatabaseOutboxOfAnotherInstallation => 71,
         DeployCode::DatabaseConnectionVariableRefused => 72,
         DeployCode::RunLimitWaitCycleWithAnotherBuild => 73,
+        DeployCode::AppPreloadRefused => 74,
     }
 }
 

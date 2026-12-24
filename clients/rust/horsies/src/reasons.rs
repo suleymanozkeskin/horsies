@@ -195,6 +195,9 @@ pub enum DeployCode {
     ChildSlotDefectsRepeated,
     /// The settled memory of a ready child process is at or above the memory limit of its kind.
     ChildBaselineOverLimit,
+    /// The preload process of the children did not load the app that they would share. Only a Python worker with
+    /// `child_preload=ChildPreload.APP` meets it. `detail` names the cause.
+    AppPreloadRefused,
     /// `LISTEN` on the session URL was accepted and the `NOTIFY` did not arrive in time.
     SessionUrlKeepsNoSessionState,
     /// `LISTEN` on the relay of an app database was accepted and a `NOTIFY` did not arrive in time.
