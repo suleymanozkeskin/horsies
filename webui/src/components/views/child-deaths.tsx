@@ -42,11 +42,11 @@ function DeathRow({ group, perSquare }: { group: ChildExitGroup; perSquare: numb
         worker {group.worker_id}
       </Link>
       <Exit {...group} />
-      <span className="flex flex-wrap gap-0.75" aria-hidden>
+      <Hint text={`${group.incidents.toLocaleString('en-US')} ${group.incidents === 1 ? 'death' : 'deaths'} with this exit.`} className="flex flex-wrap gap-0.75">
         {Array.from({ length: squaresOf(group.incidents, perSquare) }, (_, place) => (
-          <i key={place} className="size-2.75 rounded-xs bg-error" />
+          <i key={place} className="size-2.75 rounded-xs bg-error" aria-hidden />
         ))}
-      </span>
+      </Hint>
       <span className="text-right font-mono font-semibold tabular-nums">{group.incidents.toLocaleString('en-US')}</span>
       <span className="text-right text-muted-foreground" title={formatTime(group.latest_at)}>
         {formatRelative(group.latest_at)}
