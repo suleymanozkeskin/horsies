@@ -329,6 +329,7 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::ChildBaselineOverLimit => {
             horsies_core::catalog::DeployCode::ChildBaselineOverLimit
         }
+        DeployCode::AppPreloadRefused => horsies_core::catalog::DeployCode::AppPreloadRefused,
         DeployCode::SessionUrlKeepsNoSessionState => {
             horsies_core::catalog::DeployCode::SessionUrlKeepsNoSessionState
         }
@@ -525,6 +526,7 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         horsies_core::catalog::DeployCode::ChildBaselineOverLimit => {
             DeployCode::ChildBaselineOverLimit
         }
+        horsies_core::catalog::DeployCode::AppPreloadRefused => DeployCode::AppPreloadRefused,
         horsies_core::catalog::DeployCode::SessionUrlKeepsNoSessionState => {
             DeployCode::SessionUrlKeepsNoSessionState
         }
@@ -2900,6 +2902,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ChildBaselineOverLimit => {
             Some(horsies_core::refusal::RefusalCode::ChildBaselineOverLimit)
         }
+        ReasonCode::AppPreloadRefused => {
+            Some(horsies_core::refusal::RefusalCode::AppPreloadRefused)
+        }
         ReasonCode::SessionUrlKeepsNoSessionState => {
             Some(horsies_core::refusal::RefusalCode::SessionUrlKeepsNoSessionState)
         }
@@ -3415,6 +3420,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::ChildBaselineOverLimit => {
             Some(ReasonCode::ChildBaselineOverLimit)
+        }
+        horsies_core::refusal::RefusalCode::AppPreloadRefused => {
+            Some(ReasonCode::AppPreloadRefused)
         }
         horsies_core::refusal::RefusalCode::SessionUrlKeepsNoSessionState => {
             Some(ReasonCode::SessionUrlKeepsNoSessionState)
