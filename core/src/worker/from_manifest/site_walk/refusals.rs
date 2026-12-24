@@ -27,6 +27,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use serde_json::json;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -37,11 +38,17 @@ use super::sites::Order;
 use super::{END_BOUND, RUNS_AT_ONCE};
 use crate::catalog::QuarantineReason;
 use crate::db::statement_sites::{SiteEffect, WatchWork};
+use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::test_child::PAUSE_TASK;
 
-/// The input of the task that runs beside the refused wake-ups: it pauses for
-/// longer than the crash limit of wake-ups takes, with the delays between them.
-const PAUSE_BESIDE_THE_RUN: &[u8] = br#"{"micros":5000000}"#;
+/// The input of the task that runs beside the refused wake-ups: it pauses until
+/// `file` exists, which the walk makes after the stop of the run. The pause ends
+/// by itself when the walk no longer waits for the stop.
+fn pause_until(file: &str) -> Vec<u8> {
+    json!({"micros": END_BOUND.as_micros(), "until_file": file})
+        .to_string()
+        .into_bytes()
+}
 
 /// The statement that ends each transaction.
 const COMMIT: &str = "commit";
@@ -137,7 +144,9 @@ async fn run_refusing(
     };
     let served = Served::start(scenario, WatchWork::Record, refuse).await;
     let bench = &served.bench;
-    let beside = bench.send(PAUSE_TASK, PAUSE_BESIDE_THE_RUN).await;
+    let files = TestDir::new();
+    let run_stopped = files.file("run_stopped");
+    let beside = bench.send(PAUSE_TASK, &pause_until(&run_stopped)).await;
     bench.begun(beside).await;
     let run = bench.start_flow(flow).await;
     let mut broken = Vec::new();
@@ -153,6 +162,7 @@ async fn run_refusing(
             "no stop".to_owned()
         }
     };
+    std::fs::write(&run_stopped, b"").expect("end the pause of the task beside the run");
     let after = bench.send(PAUSE_TASK, b"{}").await;
     for (what, task) in [
         ("the task beside the run", beside),
