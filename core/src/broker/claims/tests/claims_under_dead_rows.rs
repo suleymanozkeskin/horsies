@@ -93,6 +93,38 @@ async fn index_entries_of_a_claim(client: &tokio_postgres::Client, values: &str)
     claim_index_entries(plan)
 }
 
+/// Checks that the state of the test tempts the planner: at the page costs of the test, and
+/// with bitmap scans allowed, the claim reads the waiting entries with a bitmap scan.
+async fn assert_a_bitmap_scan_wins_where_it_is_allowed(url: &str) {
+    let session = crate::test_support::connect(url).await;
+    session
+        .batch_execute(&format!(
+            "{KEPT_SESSION_SETUP_SQL}; {COSTS_FOR_A_BITMAP_SCAN}; SET enable_bitmapscan = on"
+        ))
+        .await
+        .expect("a session that allows bitmap scans");
+    let plan = session
+        .simple_query(&format!(
+            "EXPLAIN (GENERIC_PLAN, COSTS OFF) {}",
+            CLAIM_ATTEMPTS_SIMPLE.sql()
+        ))
+        .await
+        .expect("plan the claim");
+    let lines: Vec<&str> = plan
+        .iter()
+        .filter_map(|message| match message {
+            tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Bitmap Index Scan on horsies_attempt_queue_claim")),
+        "the claim takes no bitmap scan where it is allowed, so this test proves nothing: {lines:#?}"
+    );
+}
+
 #[tokio::test]
 async fn a_claim_gets_no_index_entry_of_a_task_that_ended() {
     let fx = TaskSendFixture::new().await;
@@ -102,6 +134,7 @@ async fn a_claim_gets_no_index_entry_of_a_task_that_ended() {
         .batch_execute(NO_AUTOVACUUM)
         .await
         .expect("no vacuum of the queue");
+    assert_a_bitmap_scan_wins_where_it_is_allowed(fx.pool.url()).await;
     let values = claim_values(fx.ids.worker_id);
     client
         .batch_execute(&format!(
