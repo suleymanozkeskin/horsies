@@ -790,7 +790,7 @@ async fn a_read_wakes_at_the_doorbell_notice_of_a_sequencer_before_its_next_poll
     let (read, ()) = tokio::join!(
         read_feed_polling(&context, &request, Duration::from_secs(3_600)),
         async {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            crate::test_support::listening::until_the_wait_listens(fx.pool.url()).await;
             sequence(&fx).await;
             send_every_owed_notice(&fx.pool).await;
         }

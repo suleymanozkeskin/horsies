@@ -1160,8 +1160,10 @@ mod tests {
     #[test]
     fn validation_report_display_empty() {
         let report = ValidationReport::new("empty_phase");
-        let s = report.to_string();
-        assert!(s.contains("0") || s.is_empty() || s.contains("no errors"));
+        assert_eq!(
+            report.to_string(),
+            "error: aborting due to 0 previous errors"
+        );
     }
 
     #[test]
