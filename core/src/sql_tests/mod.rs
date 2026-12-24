@@ -6,9 +6,8 @@
 //!   ([`harness::BaselineDatabase`]): the text of every file of the baseline
 //!   applied to an empty database in one transaction, with no client family
 //!   row unless the test applies one.
-//! - The `v57` module runs the 12 baseline schema verification suites directly
-//!   against `0001_schema.sql`, `0002_compact_checks.sql` and
-//!   `0002_row_rules.sql`.
+//! - The `v57` module runs the 11 baseline schema verification suites directly
+//!   against `0001_schema.sql` and `0002_row_rules.sql`.
 //! - The `state_events` module runs every pair of a state and an event of a task
 //!   run and of a workflow run against its table.
 //! - The `workflow_measures` module measures the work of the workflow write
