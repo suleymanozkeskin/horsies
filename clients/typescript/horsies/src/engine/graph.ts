@@ -834,6 +834,9 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         value(): P {
           return makeBindingProxy<P>({ builder: builderId, kind: "NODE_VALUE", sourceStepSeq: stepSeq });
         },
+        outcome(): NodeOutcome<P, never> {
+          return makeBindingProxy<NodeOutcome<P, never>>({ builder: builderId, kind: "NODE_OUTCOME", sourceStepSeq: stepSeq });
+        },
       });
     },
 
@@ -860,6 +863,9 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       return Object.freeze({
         ...base,
         sleep: true as const,
+        outcome(): NodeOutcome<null, never> {
+          return makeBindingProxy<NodeOutcome<null, never>>({ builder: builderId, kind: "NODE_OUTCOME", sourceStepSeq: stepSeq });
+        },
       });
     },
 
@@ -878,11 +884,14 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       return Object.freeze({
         ...base,
         join,
+        outcome(): NodeOutcome<null, never> {
+          return makeBindingProxy<NodeOutcome<null, never>>({ builder: builderId, kind: "NODE_OUTCOME", sourceStepSeq: stepSeq });
+        },
       });
     },
 
     end<EO>(rule: {
-      readonly output: WorkNode<EO, unknown>;
+      readonly output: WorkNode<EO, unknown> | SignalWaitNode<EO>;
       readonly completesWhen: Join;
     }): GraphEnd<EO> {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
