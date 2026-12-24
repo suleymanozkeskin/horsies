@@ -331,7 +331,11 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
             let live = app
                 .ops()
                 .list_runs(
-                    RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]),
+                    RunFilter::open_task_runs().states(&[
+                        horsies::TaskRunOpenCode::Claimed,
+                        horsies::TaskRunOpenCode::Running,
+                        horsies::TaskRunOpenCode::Cancelling,
+                    ]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await
@@ -339,7 +343,8 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
             let open_workflows = app
                 .ops()
                 .list_runs(
-                    RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]),
+                    RunFilter::open_workflow_runs()
+                        .states(&[horsies::OpenWorkflowRunState::Active]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await

@@ -488,7 +488,7 @@ async fn a_page_cursor_of_a_newer_format_is_refused_by_the_lists() {
                 client
                     .ops()
                     .list_runs(
-                        horsies::RunFilter::workflow_runs(),
+                        horsies::RunFilter::open_workflow_runs(),
                         PageRequest::after(cursor, 10),
                     )
                     .await

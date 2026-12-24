@@ -635,7 +635,11 @@ impl RelayScenario {
         let ended = async || {
             for open_runs in [
                 RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]),
-                RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Claimed, horsies::TaskRunOpenCode::Running, horsies::TaskRunOpenCode::Cancelling]),
+                RunFilter::open_task_runs().states(&[
+                    horsies::TaskRunOpenCode::Claimed,
+                    horsies::TaskRunOpenCode::Running,
+                    horsies::TaskRunOpenCode::Cancelling,
+                ]),
             ] {
                 let listed = app
                     .ops()

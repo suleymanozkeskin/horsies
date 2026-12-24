@@ -493,24 +493,18 @@ async fn scenario(mode: Mode) {
             [graphed_run.id().to_string()].into_iter().collect(),
         ),
     ] {
-        let filter = match definition {
+        let found = match definition {
             WorkflowFilter::Session => {
-                RunFilter::workflow_runs().definition(program::session_definition())
+                invariants::every_workflow_run(&app, program::session_definition()).await
             }
             WorkflowFilter::Orchestrate => {
-                RunFilter::workflow_runs().definition(program::orchestrate_definition())
+                invariants::every_workflow_run(&app, program::orchestrate_definition()).await
             }
             WorkflowFilter::Graph => {
-                RunFilter::workflow_runs().definition(program::vendor_graph_definition())
+                invariants::every_workflow_run(&app, program::vendor_graph_definition()).await
             }
         };
-        let found = app
-            .ops()
-            .list_runs(filter, PageRequest::first(invariants::PAGE_SIZE))
-            .await
-            .expect("workflow runs");
         let got: std::collections::BTreeSet<String> = found
-            .items
             .iter()
             .map(|item| RunSummary::run(item).to_string())
             .collect();
@@ -519,7 +513,9 @@ async fn scenario(mode: Mode) {
     let refused_tasks = app
         .ops()
         .list_runs(
-            RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS).definition(program::call_definition()),
+            RunFilter::ended_task_runs()
+                .ends(horsies::NOT_COMPLETED_ENDS)
+                .definition(program::call_definition()),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await

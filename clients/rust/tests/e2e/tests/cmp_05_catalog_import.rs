@@ -398,25 +398,29 @@ async fn scenario(mode: Mode) {
         .filter(|(_, reason)| *reason == QuarantineReason::GraphBuildRefused)
         .map(|(name, _)| children[name].id().clone())
         .collect();
-    let of_reason =
-        quarantined_runs(RunFilter::quarantined_workflow_runs().reasons(&[QuarantineReason::GraphBuildRefused]))
-            .await;
+    let of_reason = quarantined_runs(
+        RunFilter::quarantined_workflow_runs().reasons(&[QuarantineReason::GraphBuildRefused]),
+    )
+    .await;
     // guarantee: E01p
     assert_eq!(of_reason, refused, "quarantined run list by a filter");
     let shard_children: HashSet<WorkflowRunId> = ["import/shards", "rebuild/shards"]
         .iter()
         .map(|name| children[name].id().clone())
         .collect();
-    let of_definition =
-        quarantined_runs(RunFilter::quarantined_workflow_runs().definition(program::shard_definition())).await;
+    let of_definition = quarantined_runs(
+        RunFilter::quarantined_workflow_runs().definition(program::shard_definition()),
+    )
+    .await;
     // guarantee: E01p
     assert_eq!(
         of_definition, shard_children,
         "quarantined run list by a filter"
     );
-    let of_unused_reason =
-        quarantined_runs(RunFilter::quarantined_workflow_runs().reasons(&[QuarantineReason::JournalMismatch]))
-            .await;
+    let of_unused_reason = quarantined_runs(
+        RunFilter::quarantined_workflow_runs().reasons(&[QuarantineReason::JournalMismatch]),
+    )
+    .await;
     // guarantee: E01p
     assert_eq!(
         of_unused_reason,

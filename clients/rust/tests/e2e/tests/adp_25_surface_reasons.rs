@@ -1776,7 +1776,8 @@ fn in_span<F: Future>(trace_id: u128, call: F) -> InSpan<F> {
     }
 }
 
-async fn list_run_rows(app: &Client, filter: RunFilter) -> Vec<RunSummary> {
+async fn list_run_rows(app: &Client, filter: impl Into<RunFilter>) -> Vec<RunSummary> {
+    let filter = filter.into();
     let mut rows = Vec::new();
     let mut page = PageRequest::first(invariants::PAGE_SIZE);
     for _ in 0..invariants::PAGE_BOUND {
@@ -2022,7 +2023,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     );
     let rows = list_run_rows(
         &app,
-        RunFilter::workflow_runs().definition(program::SrWaitGo::definition()),
+        RunFilter::open_workflow_runs().definition(program::SrWaitGo::definition()),
     )
     .await;
     let paused_rows: Vec<_> = rows
@@ -2272,7 +2273,8 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     assert_eq!(graph_state.form, WorkflowForm::Graph, "{graph_state:?}");
     let graph_rows = list_run_rows(
         &app,
-        RunFilter::workflow_runs().definition(program::SrGraph::definition()),
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+            .definition(program::SrGraph::definition()),
     )
     .await;
     let graph_summary: Vec<_> = graph_rows

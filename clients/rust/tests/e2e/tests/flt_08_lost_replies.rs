@@ -115,16 +115,19 @@ async fn listed_task_runs(app: &Client) -> BTreeSet<String> {
 }
 
 async fn listed_workflow_runs(app: &Client) -> BTreeSet<String> {
-    let found = app
-        .ops()
-        .list_runs(RunFilter::workflow_runs(), PageRequest::first(LIST_PAGE))
-        .await
-        .expect("list workflow runs");
-    found
-        .items
-        .iter()
-        .map(|row| format!("{:?}", row.run()))
-        .collect()
+    let mut runs = BTreeSet::new();
+    for filter in [
+        RunFilter::from(RunFilter::open_workflow_runs()),
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).into(),
+    ] {
+        let found = app
+            .ops()
+            .list_runs(filter, PageRequest::first(LIST_PAGE))
+            .await
+            .expect("list workflow runs");
+        runs.extend(found.items.iter().map(|row| format!("{:?}", row.run())));
+    }
+    runs
 }
 
 fn task_key(id: &horsies::TaskRunId) -> String {

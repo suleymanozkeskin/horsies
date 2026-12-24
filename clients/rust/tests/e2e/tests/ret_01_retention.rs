@@ -215,7 +215,7 @@ async fn held_child_ref(app: &Client) -> Option<program::RetRef> {
     let listed = app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().definition(program::hold_definition()),
+            RunFilter::open_workflow_runs().definition(program::hold_definition()),
             PageRequest::first(10),
         )
         .await

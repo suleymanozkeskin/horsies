@@ -54,9 +54,9 @@ async fn decide<D: DurableFunction, P: Value + Copy>(
 
 /// The runs of the workflow `name` that are active.
 async fn open_runs(app: &Client, name: &str) -> ScenarioResult<Vec<WorkflowRunId>> {
-    let filter = RunFilter::workflow_runs()
+    let filter = RunFilter::open_workflow_runs()
         .name(name)
-        .workflow_state(WorkflowRunStateCode::Active);
+        .states(&[horsies::OpenWorkflowRunState::Active]);
     let mut runs = Vec::new();
     let mut request = PageRequest::first(PAGE_SIZE);
     loop {
