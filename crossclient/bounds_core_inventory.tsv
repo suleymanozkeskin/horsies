@@ -541,6 +541,9 @@ core/src/db/failure.rs	TRANSACTION_ROLLBACK_CLASS	&str	"40"	no
 core/src/db/failure.rs	TRANSIENT_SQLSTATE_CLASSES	[&str; 5]	["08", "40", "53", "55", "57"]	no
 core/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/feed_tap.rs	TAP_GROUPS_MAXIMUM	usize	1_024	no
+core/src/db/leaf_statements.rs	CLASSES_HELD	usize	16	no
+core/src/db/leaf_statements.rs	LEAVES_IN_WORK_OF_ONE_CLASS	usize	2	no
+core/src/db/leaf_statements.rs	TEXTS_OF_ONE_LEAF	usize	7	no
 core/src/db/listener.rs	DEFAULT_PAYLOAD_QUEUE_CAPACITY	usize	4096	no
 core/src/db/listener.rs	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
 core/src/db/listener.rs	LISTENER_STATEMENT_BOUND	Duration	Duration::from_secs(5)	no

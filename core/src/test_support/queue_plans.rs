@@ -90,6 +90,35 @@ pub(crate) fn reads_index(plan: &[String], index: &str) -> bool {
         .any(|line| line.contains("Scan") && line.split_whitespace().any(|word| word == index))
 }
 
+/// The lines of `plan` (text form, as [`plan_in_a_core_session`] gives it)
+/// that read a relation as a whole: a sequential scan, or a scan of an index
+/// with no condition on the index. A statement that a connection holds
+/// prepared keeps the plan of its first use, so a plan that is made for an
+/// empty relation must have none of these lines either.
+pub(crate) fn whole_relation_reads(plan: &[String]) -> Vec<&str> {
+    plan.iter()
+        .enumerate()
+        .filter(|(at, line)| {
+            let by_index = line.contains("Index Scan") || line.contains("Index Only Scan");
+            let with_condition = plan
+                .get(at + 1)
+                .is_some_and(|next| next.contains("Index Cond"));
+            line.contains("Seq Scan") || (by_index && !with_condition)
+        })
+        .map(|(_at, line)| line.as_str())
+        .collect()
+}
+
+/// The lines of `plan` (text form, as [`plan_in_a_core_session`] gives it)
+/// that hold a join filter: the join compares each row of its one side with
+/// each row of its other side, and no index finds the rows that match.
+pub(crate) fn join_filters(plan: &[String]) -> Vec<&str> {
+    plan.iter()
+        .filter(|line| line.contains("Join Filter"))
+        .map(String::as_str)
+        .collect()
+}
+
 /// A statement that works on a batch, and the names of the batch in its plan.
 pub(crate) struct BatchStatement<'a> {
     /// The name of the statement in a failure.

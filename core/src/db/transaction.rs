@@ -316,6 +316,29 @@ impl Transaction<'_> {
         result
     }
 
+    /// Runs in the transaction a query whose text names a leaf and that runs
+    /// for each job or step, as [`PooledConnection::query_leaf`]: the
+    /// connection holds the statement prepared after its first use, also
+    /// when the transaction rolls back. Failures as in [`Transaction::query`]:
+    /// a refusal, also the one for a leaf that is gone (`42P01`), ends the
+    /// transaction, so the caller does not run the statement again in it.
+    pub(crate) async fn query_leaf(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameter_types: &[ParameterType],
+        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        deadline: WorkDeadline,
+    ) -> Result<CountedRows, StatementFailure> {
+        self.ensure_open(name)?;
+        let result = self
+            .connection
+            .query_leaf(name, sql, parameter_types, values, deadline)
+            .await;
+        self.observe(name, &result);
+        result
+    }
+
     /// Runs a transactional [`PartitionDdl`] statement inside this
     /// transaction.
     ///
