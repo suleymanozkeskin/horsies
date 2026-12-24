@@ -284,7 +284,7 @@ impl DatabaseStepTask for RecordPayment {
 - When the run is told to stop while the body runs (a cancel or a fail that includes the running steps, or the deadline of the run), horsies cancels the statement that runs and rolls your writes back. This attempt is not recorded, and the run ends. An end hook of the step runs only when an earlier attempt of the step is recorded.
 - PostgreSQL refuses each statement after a failed one, and nothing of the transaction can commit. Return an error after a failed statement: an `Ok` after it ends the step with `STEP_TRANSACTION_ABORTED`.
 - A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused.
-- `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only.
+- `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only.
 - The tables are in the horsies database, and the database role of the worker has the rights to write them.
 - The step runs in the seat of the wake-up and holds one database connection until it ends. Keep it short. At its timeout (1 second or more) horsies cancels the statement that runs. It does not interrupt other code: the step ends when the body returns. Set the timeout below `.wake_up_time_limit(..)` of the worker, 60 s by default: the check does not compare the two for a database step.
 - `BlockingDatabaseStepTask` is the twin with an `fn` body.

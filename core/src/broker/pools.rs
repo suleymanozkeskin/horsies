@@ -1595,7 +1595,8 @@ mod tests {
 mod kept_session_tests {
     //! The session settings of the core pools on the test server: a connection
     //! that keeps its session runs `jit = off`,
-    //! `plan_cache_mode = force_generic_plan` and `enable_seqscan = off`, sent
+    //! `plan_cache_mode = force_generic_plan`, `enable_seqscan = off` and
+    //! `enable_bitmapscan = off`, sent
     //! once in autocommit when the connection opens, so a rollback of a
     //! transaction on it keeps the settings. In PgBouncer transaction mode the main pool sets nothing (a
     //! session `SET` would reach other clients of the server connection), and
@@ -1624,7 +1625,10 @@ mod kept_session_tests {
                     AS plan_cache_mode_source, \
                 current_setting('enable_seqscan') AS enable_seqscan, \
                 (SELECT source FROM pg_settings WHERE name = 'enable_seqscan') \
-                    AS enable_seqscan_source",
+                    AS enable_seqscan_source, \
+                current_setting('enable_bitmapscan') AS enable_bitmapscan, \
+                (SELECT source FROM pg_settings WHERE name = 'enable_bitmapscan') \
+                    AS enable_bitmapscan_source",
         &[],
     );
 
@@ -1642,6 +1646,8 @@ mod kept_session_tests {
         plan_cache_mode_source: String,
         enable_seqscan: String,
         enable_seqscan_source: String,
+        enable_bitmapscan: String,
+        enable_bitmapscan_source: String,
     }
 
     impl KeptSessionSettings {
@@ -1653,6 +1659,8 @@ mod kept_session_tests {
                 plan_cache_mode_source: "session".to_owned(),
                 enable_seqscan: "off".to_owned(),
                 enable_seqscan_source: "session".to_owned(),
+                enable_bitmapscan: "off".to_owned(),
+                enable_bitmapscan_source: "session".to_owned(),
             }
         }
     }
@@ -1683,6 +1691,12 @@ mod kept_session_tests {
             enable_seqscan_source: row
                 .try_get("enable_seqscan_source")
                 .expect("the enable_seqscan_source column"),
+            enable_bitmapscan: row
+                .try_get("enable_bitmapscan")
+                .expect("the enable_bitmapscan column"),
+            enable_bitmapscan_source: row
+                .try_get("enable_bitmapscan_source")
+                .expect("the enable_bitmapscan_source column"),
         }
     }
 
