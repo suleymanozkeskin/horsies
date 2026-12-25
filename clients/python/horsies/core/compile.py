@@ -10,10 +10,11 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import horsies._core as _core
 from horsies.core.codec_failures import AboveStoredMaximum
+from horsies._catalog.defaults import GIVE_UP_AFTER_MAXIMUM_MICROSECONDS, STORED_VALUE_MAXIMUM
 from horsies.core.bridge_dict import BridgeDict
 from horsies._class_markers import error_code_of, signal_buffer_limit_of
 from horsies._outcome_support import (
@@ -33,7 +34,6 @@ from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
 from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
-from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure, TextAboveLimit
 from horsies.core.events_conv import decode_origin_dict
@@ -1448,8 +1448,6 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
     return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)
 
 
-GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18_446_744_073_709_551_615
-"""The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits (`GiveUpAfter::from_micros`)."""
 
 
 def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | None:

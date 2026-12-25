@@ -15,6 +15,7 @@ pub use crate::core::codec::{
     to_json_writer_strict, JsonConstant, JsonText, JsonTextRefused, StrictJsonError, SyntaxReason,
     UserValueRefused, MAX_JSON_DEPTH, MAX_VALUE_JSON_DEPTH,
 };
+pub use crate::core::defaults::GIVE_UP_AFTER_MAXIMUM_MICROSECONDS;
 pub use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
     whole_limit_key_digest,
