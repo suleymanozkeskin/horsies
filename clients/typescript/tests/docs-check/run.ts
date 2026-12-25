@@ -1,4 +1,5 @@
-// The docs check of TypeScript code blocks: every `ts` block of the TypeScript docs pages and of the skill files
+// The docs check of TypeScript code blocks: every `ts` block of the TypeScript docs pages, of the skill files and of
+// the package READMEs
 // compiles against the client's source, with each compiler of the two lanes (tsc of TypeScript 7, tsc of TypeScript
 // 6.0). The rules of a block and of its markers are in `extract.ts`. Run from `clients/typescript/`:
 //
@@ -14,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import { type CheckReport, checkPages, compileFailedText, type CompilerRun, compileSetupFailedText, type ExtractedPages } from "./check.ts";
 import { extractErrorText, SKIP_KINDS } from "./extract.ts";
-import { type DocRoot, type Page, readDocRoot, walkFailedText } from "./pages.ts";
+import { type DocRoot, type Page, readDocFile, readDocRoot, walkFailedText } from "./pages.ts";
 import { blockProblemText } from "./program.ts";
 
 /** The repository folder. */
@@ -25,6 +26,9 @@ const DOC_ROOTS: readonly DocRoot[] = [
   { path: "website/src/content/docs/typescript", presence: "required" },
   { path: "clients/typescript/horsies/.agents/skills/horsies", presence: "required" },
 ];
+
+/** The docs files that stand outside the roots, from the repository folder: the READMEs of the packages. */
+const DOC_FILES: readonly string[] = ["clients/typescript/horsies/README.md", "clients/typescript/eslint-plugin/README.md"];
 
 /** The exit status of a run. */
 type Verdict = "passed" | "refused" | "toolFailed";
@@ -62,6 +66,19 @@ function rootPages(repositoryDir: string): readonly Page[] | "refused" {
         pages.push(...read.value.pages);
         break;
     }
+  }
+
+  for (const path of DOC_FILES) {
+    const read = readDocFile(repositoryDir, path);
+
+    if (!read.ok) {
+      console.error(walkFailedText(read.error));
+
+      return "refused";
+    }
+
+    console.log(`${path}: 1 page`);
+    pages.push(read.value);
   }
 
   return pages;

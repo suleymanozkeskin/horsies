@@ -41,8 +41,12 @@ from .claim_graph import (
 from .domain import (
     ClaimApprovedView,
     ClaimFailedView,
+    ClaimNotQuarantined,
     ClaimOutcomeView,
     ClaimPendingView,
+    ClaimQuarantined,
+    ClaimQuarantineNotRead,
+    ClaimQuarantineView,
 )
 
 
@@ -75,6 +79,7 @@ def _not_completed_text(step_name: str, reason: RunEndReason) -> str | None:
 
 async def _find_claim_failure_cause(app: AsyncHorsies, run_id: WorkflowRunId) -> str:
     ref = process_insurance_claim.ref(run_id)
+    not_read: list[str] = []
 
     match await app.step(ref, "check_policy", check_policy):
         case Found(step_state):
@@ -87,8 +92,8 @@ async def _find_claim_failure_cause(app: AsyncHorsies, run_id: WorkflowRunId) ->
                         return text
                 case Completed() | SubjectNotEnded():
                     pass
-        case NotRead():
-            pass
+        case NotRead(refused):
+            not_read.append(f"check_policy ({refused.code.value})")
 
     match await app.step(ref, "estimate_damage", estimate_damage):
         case Found(step_state):
@@ -101,8 +106,8 @@ async def _find_claim_failure_cause(app: AsyncHorsies, run_id: WorkflowRunId) ->
                         return text
                 case Completed() | SubjectNotEnded():
                     pass
-        case NotRead():
-            pass
+        case NotRead(refused):
+            not_read.append(f"estimate_damage ({refused.code.value})")
 
     match await app.step(ref, "approve_claim", approve_claim):
         case Found(step_state):
@@ -115,10 +120,23 @@ async def _find_claim_failure_cause(app: AsyncHorsies, run_id: WorkflowRunId) ->
                         return text
                 case Completed() | SubjectNotEnded():
                     pass
-        case NotRead():
-            pass
+        case NotRead(refused):
+            not_read.append(f"approve_claim ({refused.code.value})")
 
+    if not_read:
+        return f"cause not known: these steps were not read: {', '.join(not_read)}"
     return "required claim step did not complete"
+
+
+async def _read_quarantine(app: AsyncHorsies, run_id: WorkflowRunId) -> ClaimQuarantineView:
+    match await app.state(process_insurance_claim.ref(run_id)):
+        case Found(wf_state):
+            quarantine = current_quarantine(wf_state.state)
+            if quarantine is None:
+                return ClaimNotQuarantined()
+            return ClaimQuarantined(reason=f"{quarantine.reason.value}: {quarantine.detail}")
+        case NotRead(refused):
+            return ClaimQuarantineNotRead(code=refused.code.value)
 
 
 async def read_claim_outcome(app: AsyncHorsies, run_id_text: str) -> ClaimOutcomeView:
@@ -146,18 +164,10 @@ async def read_claim_outcome(app: AsyncHorsies, run_id_text: str) -> ClaimOutcom
                 root_cause=f"{ended.code.value}: {ended.detail}",
             )
         case StillOpen(state=state):
-            q_reason: str | None = None
-            match await app.state(ref):
-                case Found(wf_state):
-                    quarantine = current_quarantine(wf_state.state)
-                    if quarantine is not None:
-                        q_reason = f"{quarantine.reason.value}: {quarantine.detail}"
-                case NotRead():
-                    pass
             return ClaimPendingView(
                 run_id=run_id.to_text(),
                 state=state.value,
-                quarantine_reason=q_reason,
+                quarantine=await _read_quarantine(app, run_id),
             )
         case NotRead(ValueErased()):
             return ClaimFailedView(

@@ -644,7 +644,7 @@ codes = ["TEXT_SIZE_OUT_OF_RANGE"]
 
 [family.i_text_nul]
 catalog = "InvalidCallCode"
-source = "core/src/refusal/nul.rs: a key, a name, a reason or a queue name with a NUL character"
+source = "core/src/refusal/text_has_nul.rs: a key, a name, a reason or a queue name with a NUL character"
 codes = ["TEXT_HAS_NUL"]
 
 [family.i_time_maximum]

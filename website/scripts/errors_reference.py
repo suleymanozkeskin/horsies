@@ -7,15 +7,15 @@ does not have, and it cannot lack one that the client has.
 Run with the Python of the client (no `uv run`: it would build the extension):
 
     clients/python/.venv/bin/python website/scripts/errors_reference.py --check
-    clients/python/.venv/bin/python website/scripts/errors_reference.py --write --reasons PATH/reasons.toml
+    clients/python/.venv/bin/python website/scripts/errors_reference.py --write
 
-`--check` compares the codes of each section of the page, and the number of codes
-that the page names, with the enum of the section, and the reason names of the table
-with the reason classes of the client.
-With `--reasons PATH` it also compares the whole page with the generated text.
-`--write` needs `--reasons`: the meanings and the `retry` condition of each reason
-come from the `reasons.toml` of the API model. The meanings of the codes of an
-enum are in this file; a code of an enum without a meaning stops the script.
+`--check` compares the whole page with the generated text, so a change by hand that
+this file does not hold is a difference. It also names each code that a section of the
+page lacks or has too many, against the enum of the section.
+The meanings and the `retry` condition of each reason come from the `reasons.toml` of
+the API model (`--reasons PATH` names another file). The meanings of the codes of an
+enum, and the other text of the page, are in this file; a code of an enum without a
+meaning stops the script.
 
 Exit codes: 0 the page matches, 1 the page differs, 2 the script cannot run.
 """
@@ -37,6 +37,7 @@ from horsies import _app  # noqa: E402  (the client of this checkout, not an ins
 from horsies import _reasons as r  # noqa: E402
 
 PAGE: Final[Path] = REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks' / 'errors.md'
+REASONS: Final[Path] = REPOSITORY / 'spec' / 'model' / 'reasons.toml'
 
 # The reasons whose code comes from an end catalog, not from a call catalog.
 CODE_SOURCE: Final[dict[str, str]] = {
@@ -57,7 +58,7 @@ BUILT_IN = {
     "UNHANDLED_EXCEPTION": "The body raised an exception that it did not catch.",
     "RETURN_TYPE_MISMATCH": "The body returned a value that does not fit the declared output or error types.",
     "RETURN_NOT_A_TASK_RESULT": "The body returned a value that is not a `TaskResult`.",
-    "STORED_INPUT_UNREADABLE": "The stored input could not be decoded into the input type.",
+    "STORED_INPUT_UNREADABLE": "The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input.",
     "TASK_RUN_RECORD_UNREADABLE": "The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part.",
     "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it.",
     "TASK_TIMEOUT": "The attempt ran longer than the `timeout` of the task.",
@@ -83,7 +84,7 @@ BUILT_IN = {
     "FAILED_OUTCOME_RETURNED": "The body returned the failed outcome of one of its calls. `cause` holds the returned outcome.",
     "UNHANDLED_MAYBE_OUTCOME": "The body returned while a `Maybe...` outcome of one of its calls was never looked at.",
     "WORKER_RESOLUTION_ERROR": "The child process has no body for the task.",
-    "WORKER_SERIALIZATION_ERROR": "The stored input is not valid JSON, the result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB).",
+    "WORKER_SERIALIZATION_ERROR": "The result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB).",
     "TASK_CANCELLED": "The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`.",
     "VALUE_TOO_LARGE_TO_RECORD": "A durable step value is over the size limit of a stored value.",
     "VALUE_TOO_LARGE_TO_PUBLISH": "A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish.",
@@ -244,6 +245,20 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
 
+### When a Repeat Is Refused
+
+`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why` says which case it is:
+
+| `reason.why` | What it means | What to do |
+|---|---|---|
+| `ReplyLost` | The reply was lost. | Repeat now: `app.repeat(maybe)`. |
+| `RepeatRefusedFirstMayArrive` | The repeat was refused with the code in `refusal`. The first call did not run then, and it can still arrive. | Repeat at `final_from` or later. That answer is final. |
+| `RepeatRefusedFirstStillRuns` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
+
+`final_from` is five minutes after the first call made its id.
+
+A send with a key is not repeated with `app.repeat(maybe)`: make the same call again. That call has a run id of its own, so its refusal says nothing about the first call. To see whether the first call wrote its run, read `app.state(maybe.run)`. It answers `RUN_NOT_FOUND_MAY_STILL_COMMIT` while the first call can still commit.
+
 ### The Same Call Again
 
 When the reply of a command, a schedule write or a schedule fire is lost, the call gives a `Maybe` outcome with `retry` `SAME_CALL_READS_THE_STATE`, and `app.repeat` does not take it. Each of these calls sets a state, so the same call again is safe: it finds the state that the first call set, or sets it now. Its answers:
@@ -392,32 +407,42 @@ def check_structure(page: str) -> list[str]:
     return problems
 
 
+def read_reasons(path: Path) -> dict[str, dict[str, object]]:
+    """The reasons of the API model, each under its name."""
+    return tomllib.loads(path.read_text())['reason']
+
+
+def check_page(page: str, reasons: dict[str, dict[str, object]]) -> list[str]:
+    """Compare the codes of the page with the client, and its whole text with the generated text. Return one line per
+    difference."""
+    problems = check_structure(page)
+    if generate(reasons) != page:
+        problems.append('the page differs from the generated text: change the text in this script and run --write')
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Generate or check tasks/errors.md.')
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--check', action='store_true', help='compare the page with the enums of the client')
-    mode.add_argument('--write', action='store_true', help='write the page (needs --reasons)')
-    parser.add_argument('--reasons', type=Path, help='path of reasons.toml of the API model')
+    mode.add_argument('--check', action='store_true', help='compare the page with the generated text and the enums of the client')
+    mode.add_argument('--write', action='store_true', help='write the page')
+    parser.add_argument('--reasons', type=Path, default=REASONS, help='path of reasons.toml of the API model')
     arguments = parser.parse_args()
-    reasons: dict[str, dict[str, object]] | None = None
-    if arguments.reasons is not None:
-        reasons = tomllib.loads(arguments.reasons.read_text())['reason']
+    try:
+        reasons = read_reasons(arguments.reasons)
+    except (OSError, tomllib.TOMLDecodeError) as problem:
+        print(f'errors_reference: the reasons of the model cannot be read: {arguments.reasons}: {problem}', file=sys.stderr)
+        return EXIT_CANNOT_RUN
     if arguments.write:
-        if reasons is None:
-            print('errors_reference: --write needs --reasons', file=sys.stderr)
-            return EXIT_CANNOT_RUN
         PAGE.write_text(generate(reasons))
         print(f'written {PAGE}')
         return EXIT_MATCHES
-    page = PAGE.read_text()
-    problems = check_structure(page)
-    if reasons is not None and generate(reasons) != page:
-        problems.append('the page differs from the generated text: run --write')
+    problems = check_page(PAGE.read_text(), reasons)
     for line in problems:
         print(f'errors_reference: {line}', file=sys.stderr)
     if problems:
         return EXIT_DIFFERS
-    print('errors_reference: the page matches the enums of the client')
+    print('errors_reference: the page matches the generated text and the enums of the client')
     return EXIT_MATCHES
 
 

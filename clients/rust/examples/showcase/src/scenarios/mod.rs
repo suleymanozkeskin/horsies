@@ -331,12 +331,18 @@ pub async fn demo_order(app: &Client) -> ScenarioResult<()> {
         }
     };
     match app.wait(&run, std::time::Duration::from_secs(60)).await {
-        Ok(WaitAnswer::Completed(receipt)) => say(format!(
-            "order {order_id}: the customer got the email {}",
-            receipt.template
+        Ok(WaitAnswer::Completed(receipt)) => {
+            say(format!(
+                "order {order_id}: the customer got the email {}",
+                receipt.template
+            ));
+            Ok(())
+        }
+        Ok(WaitAnswer::StillOpen(_)) => {
+            Err(format!("order {order_id}: the workflow is still open"))
+        }
+        Err(error) => Err(format!(
+            "order {order_id}: no result of the workflow: {error}"
         )),
-        Ok(WaitAnswer::StillOpen(_)) => say("the workflow is still open"),
-        Err(error) => say(format!("the workflow failed: {error}")),
     }
-    Ok(())
 }

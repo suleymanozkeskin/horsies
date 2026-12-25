@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use crate::domain::{
     AcmeCode, CourierBooking, Invoice, OrderValidation, PaymentAuthorization, PaymentCapture,
-    PickPack, ShippingLabel, StockRelease, StockReservation, StocktakeSummary, TrackingSeed,
-    ORDER_CAPTURED, ORDER_PACKED, ORDER_SHIPPED, ORDER_VALIDATED,
+    PaymentIntent, PickPack, ShippingLabel, StockRelease, StockReservation, StocktakeSummary,
+    TrackingSeed, ORDER_CAPTURED, ORDER_PACKED, ORDER_SHIPPED, ORDER_VALIDATED,
 };
 use crate::store::Store;
 use crate::{simulate, tuning};
@@ -182,16 +182,27 @@ pub async fn authorize(
 }
 
 /// Settle `hold`, the authorization of `order_id`, and mark the order
-/// captured.
+/// captured. A repeated run finds the capture of the run before it, by the
+/// reference of the hold, and gives it again with `replayed`.
 ///
-/// Errors: `PAYMENT_ALREADY_CAPTURED` when the order has a capture;
+/// Errors: `PAYMENT_ALREADY_CAPTURED` when another hold settled the order;
 /// `STORE_UNAVAILABLE`.
 pub async fn capture(
     store: &Store,
     order_id: &str,
     hold: &PaymentAuthorization,
 ) -> Result<PaymentCapture, AcmeCode> {
-    let capture = store
+    let existing = store
+        .find_payment(order_id, &CAPTURE.to_owned())
+        .await
+        .map_err(|error| store_failure("find_payment", error))?;
+    if let Some(earlier) = existing {
+        if earlier.psp_reference != hold.psp_reference {
+            return Err(AcmeCode::PaymentAlreadyCaptured);
+        }
+        return mark_captured(store, earlier, hold, true).await;
+    }
+    let recorded = store
         .record_payment(
             order_id,
             &CAPTURE.to_owned(),
@@ -201,16 +212,29 @@ pub async fn capture(
         .await
         .map_err(|error| store_failure("record_payment", error))?
         .ok_or(AcmeCode::PaymentAlreadyCaptured)?;
+    mark_captured(store, recorded, hold, false).await
+}
+
+/// Mark the order of the recorded `capture` as captured. A repeated run marks
+/// it too: the run before it can have ended between the capture and the mark.
+///
+/// Errors: `STORE_UNAVAILABLE`.
+async fn mark_captured(
+    store: &Store,
+    capture: PaymentIntent,
+    hold: &PaymentAuthorization,
+    replayed: bool,
+) -> Result<PaymentCapture, AcmeCode> {
     let _updated = store
-        .set_order_status(order_id, &ORDER_CAPTURED.to_owned())
+        .set_order_status(&capture.order_id, &ORDER_CAPTURED.to_owned())
         .await
         .map_err(|error| store_failure("set_order_status", error))?;
     Ok(PaymentCapture {
-        order_id: order_id.to_owned(),
+        order_id: capture.order_id,
         capture_id: capture.payment_id,
         authorization_id: hold.authorization_id.clone(),
         amount_cents: capture.amount_cents,
-        replayed: false,
+        replayed,
     })
 }
 

@@ -170,7 +170,7 @@ describe("Horsies.create pure configuration validation", () => {
       ],
       telemetry: {
         logs: "JSON",
-        metricsPort: 9090,
+        metrics: { port: 9090, host: "0.0.0.0" },
         otlpTraceEndpoint: "http://127.0.0.1:4318",
       },
       valueCodec: {
@@ -808,7 +808,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     const outcomeUnknown = refusalFromRecord(
       domainRecord("OUTCOME_UNKNOWN", {
-        lost_call: { keying: "UNKEYED", text: "ou_test", new_runs: [{ kind: "task", id: SAMPLE_UUID }] },
+        why: { kind: "REPLY_LOST" }, lost_call: { keying: "UNKEYED", text: "ou_test", new_runs: [{ kind: "task", id: SAMPLE_UUID }] },
       }),
     );
 
