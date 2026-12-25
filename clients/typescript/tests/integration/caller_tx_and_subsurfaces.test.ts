@@ -417,7 +417,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
-        waitsOn: [ledgerDbStep],
+        otherTargets: [ledgerDbStep],
       });
 
       const notifiedIds: string[] = [];
@@ -604,7 +604,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
-        waitsOn: [creatorLimitedTask],
+        otherTargets: [creatorLimitedTask],
       });
 
       const defs = Definitions({
@@ -867,7 +867,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         retention: Retention.days(7),
         signals: [ResumeSig],
         endHooks: [EndHook.task(runHookTask)],
-        waitsOn: [childSpawnedTask, childWf],
+        otherTargets: [childSpawnedTask, childWf],
       });
 
       // Versioned durable function v1 & v2 for moveToVersion

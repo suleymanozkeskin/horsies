@@ -2,13 +2,13 @@
 //
 // A wait target is a promise that the core keeps: a step whose target is not listed is refused at run time, and
 // the cycle check of the run limits reads the listed targets. The list is strictly what the definition declares in
-// `waitsOn` plus the targets that the body scan can name at call sites. An unnameable call, an unreadable body, or a
+// `otherTargets` plus the targets that the body scan can name at call sites. An unnameable call, an unreadable body, or a
 // context passed on never expands to every definition in the build. A call whose target the scan cannot name lists its
 // candidates in `among`; without that list, `check` and `create` refuse it with `WAIT_TARGETS_NOT_DECLARED`, also beside a
-// `waitsOn`. For a body that the scan cannot read or follow, `waitsOn` declares the possible targets: with none it is the
+// `otherTargets`. For a body that the scan cannot read or follow, `otherTargets` declares the possible targets: with none it is the
 // same problem, and beside one a context passed on is the finding `WAIT_TARGET_NOT_NAMED`. A call that writes one fixed name
 // under which no definition is listed (a renamed import, a definition that a function makes) is
-// `STEP_CALL_NOT_IN_DEFINITIONS`, and beside a `waitsOn` the same finding: the scan does not follow the name.
+// `STEP_CALL_NOT_IN_DEFINITIONS`, and beside an `otherTargets` the same finding: the scan does not follow the name.
 
 import { targetKindOf, type TargetMethod } from "../check/body_rules.ts";
 import type { CallTarget, ContextTargetCall, ObservingCall } from "../check/body_scan.ts";
@@ -225,7 +225,7 @@ function unnamedTargetReason(call: ContextTargetCall, target: CallTarget, of: Wa
     case "SET_IN_BODY":
       return `${where} with \`${target.path}\`, a name that the ${word} sets itself, so the scan cannot tell which ${kind} it holds; ${repair}`;
     case "PATH":
-      return `${where} with \`${target.path}\`, and no listed ${kind} is declared under that name; call it by the name of its declaration, or list it in waitsOn`;
+      return `${where} with \`${target.path}\`, and no listed ${kind} is declared under that name; call it by the name of its declaration, or list it in otherTargets`;
   }
 }
 
@@ -236,7 +236,7 @@ export type UnresolvedTarget =
   /** The scan cannot tell which definition the body calls. */
   | { readonly kind: "NOT_NAMED"; readonly reason: string };
 
-/** Each target of a scanned call that no listed definition answers, in the order of the calls. A `waitsOn` answers for a
+/** Each target of a scanned call that no listed definition answers, in the order of the calls. An `otherTargets` answers for a
  * `NOT_LISTED` one, and never for a `NOT_NAMED` one: that call needs an `among`. Pure. */
 export function unresolvedCalls(
   sites: SeenCallSites,
@@ -265,7 +265,7 @@ export function unresolvedCalls(
   }
 }
 
-/** What hides calls from the scan. `waitsOn` answers for these calls. */
+/** What hides calls from the scan. `otherTargets` answers for these calls. */
 export type HiddenCalls =
   | { readonly kind: "NONE" }
   /** The source was not scanned. Its own finding names the cause. */
@@ -278,14 +278,14 @@ export function hiddenCalls(sites: SeenCallSites, word: ScannedFunction = "body"
     case "NOT_SCANNED":
       return {
         kind: "NOT_SCANNED",
-        reason: `the ${word} could not be scanned, so its ${WORD_OF_TARGETS[word]} cannot be named; declare the possible targets in waitsOn`,
+        reason: `the ${word} could not be scanned, so its ${WORD_OF_TARGETS[word]} cannot be named; declare the possible targets in otherTargets`,
       };
     case "SCANNED":
       return sites.contextUse === "METHOD_CALLS_ONLY"
         ? { kind: "NONE" }
         : {
             kind: "PASSED_ON",
-            reason: `the ${word} gives its ${WORD_OF_PARAMETER[word]} to code that the check does not read; waitsOn must list each task and workflow that this code can call, or the run is quarantined`,
+            reason: `the ${word} gives its ${WORD_OF_PARAMETER[word]} to code that the check does not read; otherTargets must list each task and workflow that this code can call, or the run is quarantined`,
           };
   }
 }
@@ -319,7 +319,7 @@ function observedDefinitions(
 }
 
 /**
- * Why `waitsOn` does not answer for each call that observes another run, in the order of the calls. The core quarantines a
+ * Why `otherTargets` does not answer for each call that observes another run, in the order of the calls. The core quarantines a
  * run that observes a run whose definition its version does not list, also a run that it started itself. A call whose
  * definition the scan cannot tell is a problem only when `declared` is empty: another entry may be its definition. Pure.
  */
@@ -343,14 +343,14 @@ export function undeclaredObservedRuns(input: {
     const which =
       first === undefined
         ? "the definition of the run is not written at the call"
-        : `waitsOn does not list ${JSON.stringify(first.name)}`;
+        : `otherTargets does not list ${JSON.stringify(first.name)}`;
 
-    return [`the body observes another run (${call.path}), and ${which}; list its definition in waitsOn`];
+    return [`the body observes another run (${call.path}), and ${which}; list its definition in otherTargets`];
   });
 }
 
 /**
- * The step targets of a durable function: what `waitsOn` declares plus the targets that scanned call sites name. Pure.
+ * The step targets of a durable function: what `otherTargets` declares plus the targets that scanned call sites name. Pure.
  */
 export function durableStepTargets(input: {
   readonly declared: readonly WaitTargetDto[];

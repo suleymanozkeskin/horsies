@@ -120,7 +120,7 @@ class Ask:
 
 
 @horsies.durable_function(
-    'rule_sender', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, waits_on=(target,)
+    'rule_sender', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(target,)
 )
 async def sender(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.WorkflowResult[str]:
     run = target.ref(ask.run)

@@ -370,7 +370,7 @@ def program(mode: Mode) -> Program:
             execution=mode.execution,
             deadline=WORKFLOW_DEADLINE,
             signals=(PaymentConfirmed,),
-            waits_on=(open_step,),
+            other_targets=(open_step,),
         )
         def err_after_start(
             ctx: horsies.WorkflowContext, value: OrderRef
@@ -410,7 +410,7 @@ def program(mode: Mode) -> Program:
             execution=mode.execution,
             deadline=WORKFLOW_DEADLINE,
             signals=(PaymentConfirmed,),
-            waits_on=(open_step,),
+            other_targets=(open_step,),
         )
         async def err_after_start(
             ctx: horsies.AsyncWorkflowContext, value: OrderRef

@@ -28,7 +28,7 @@ def _discount() -> int:
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
-    waits_on=(_charge,),
+    other_targets=(_charge,),
 )
 async def _order(ctx: horsies.AsyncWorkflowContext, cents: int) -> horsies.WorkflowResult[int]:
     """Step 1 records the discount, and step 2 charges the rest."""
