@@ -1086,6 +1086,47 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-refused-repeat-asks-whether-the-first-copy-can-still-commit"
+file = "core/src/broker/repeat.rs"
+find = '''        FirstCopy::Unsettled(first) => Err(RepeatSendError::RefusedWhileFirstCanCommit {
+            refusal: ended,
+            first,
+        }),
+'''
+replace = '''        FirstCopy::Unsettled(_) => Err(ended.into()),
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = "WHEN pg_try_advisory_xact_lock($29::integer, hashtext($1::uuid::text)) \\"
+replace = "WHEN $29::integer > 0 \\"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_that_is_refused_while_the_first_copy_runs_does_not_say_that_nothing_is_written --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-by-a-transaction-holds-the-lock-of-its-call"
+file = "core/src/broker/enqueue_task.rs"
+find = "CallLock::Asked(first.task_run_id)"
+replace = "{ let _id = first.task_run_id; CallLock::NotAsked }"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_send_by_a_transaction_holds_the_call_lock_until_it_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-takes-the-lock-of-its-call-before-it-commits"
+file = "core/src/broker/enqueue_task.rs"
+find = "    if let CallLockState::HeldByAnotherCopy(first_id) = applied.call_lock {"
+replace = "    if let CallLockState::HeldByAnotherCopy(first_id) = CallLockState::NotAsked {"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_another_copy_waits_for_the_call_lock_before_it_commits --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-relay-without-its-listen-tries-it-again"
 file = "core/src/worker/relay/app_databases.rs"
 find = "    let listen = relay.wake.listen_again(&relay.pool, &schedule, &stop);"
