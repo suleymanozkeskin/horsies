@@ -333,7 +333,7 @@ async def test_obs_04_the_task_route_names_the_last_stored_chunk_of_a_cut_output
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         web = app.ops.web_ui(allow_commands=False)
-        cut_after: dict[str, object] = {}
+        cut_after: JsonObject = {}
         for task in (prog.step, prog.cut_output):
             sent = await when_range_open(lambda: app.send(task, obs.WorkIn(label='obs04-cut')))
             assert isinstance(sent, horsies.Sent), sent
