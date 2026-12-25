@@ -1145,7 +1145,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-deploy-of-the-test-runtime-drops-the-earlier-code-after-its-lock"
+id = "a-test-runtime-deploy-drops-the-earlier-code-after-its-lock"
 file = "core/src/test_runtime/mod.rs"
 find = '''        let earlier = std::mem::replace(
             &mut *self.code.lock().unwrap_or_else(PoisonError::into_inner),
