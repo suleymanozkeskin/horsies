@@ -1,5 +1,5 @@
 // The scan of a graph builder: the targets of its node calls are step definitions of the version, on each branch of the
-// builder. A target that the scan cannot name is refused with no `waitsOn`, and is a finding with one.
+// builder. A call whose target the scan cannot name lists its candidates in `among`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -16,6 +16,9 @@ const WORKFLOW = { version: 1, input: h.int(), output: h.int(), execution: "SHAR
 const Small = defineTask({ name: "gnt_small", ...TASK });
 const Large = defineTask({ name: "gnt_large", ...TASK });
 const Unlisted = defineTask({ name: "gnt_unlisted", ...TASK });
+
+/** One fixed name that is not the one of the declaration, as a renamed import gives it. */
+const RenamedLarge = Large;
 const Review = defineDurableFunction({ name: "gnt_review", ...WORKFLOW });
 const Plain = defineGraph({ name: "gnt_plain", ...WORKFLOW });
 const Declared = defineGraph({ name: "gnt_declared", ...WORKFLOW, waitsOn: [Small, Large] });
@@ -81,7 +84,7 @@ describe("the targets of a graph builder", () => {
     });
 
     assert.deepEqual(problems.map(([code]) => code), ["WAIT_TARGETS_NOT_DECLARED"]);
-    assert.match(problems[0]?.[1] ?? "", /^the builder calls task with `picked`, a name that the builder sets itself/u);
+    assert.match(problems[0]?.[1] ?? "", /^the builder calls task at .* with `picked`, a name that the builder sets itself/u);
   });
 
   it("are refused with no waitsOn when the builder object goes to other code", () => {
@@ -95,7 +98,7 @@ describe("the targets of a graph builder", () => {
     assert.deepEqual(problems.map(([code]) => code), ["WAIT_TARGETS_NOT_DECLARED"]);
   });
 
-  it("are one finding for each call that the scan cannot name beside a waitsOn", () => {
+  it("are one problem for each call that the scan cannot name, also beside a waitsOn", () => {
     const { problems } = checked(Declared, (g, value) => {
       const picked = value > 100 ? Large : Small;
       const before = g.task("before", Small, value);
@@ -105,8 +108,28 @@ describe("the targets of a graph builder", () => {
       return g.end({ output: after, completesWhen: AllOf([after]) });
     });
 
-    assert.deepEqual(problems.map(([code]) => code), ["WAIT_TARGET_NOT_NAMED", "WAIT_TARGET_NOT_NAMED"]);
+    assert.deepEqual(problems.map(([code]) => code), ["WAIT_TARGETS_NOT_DECLARED", "WAIT_TARGETS_NOT_DECLARED"]);
     assert.notEqual(problems[0]?.[1], problems[1]?.[1]);
+  });
+
+  it("are one finding beside a waitsOn for a fixed name that the scan does not follow, such as a renamed import", () => {
+    const { problems } = checked(Declared, (g, value) => {
+      const work = g.task("work", RenamedLarge, value);
+
+      return g.end({ output: work, completesWhen: AllOf([work]) });
+    });
+
+    assert.deepEqual(problems.map(([code]) => code), ["WAIT_TARGET_NOT_NAMED"]);
+  });
+
+  it("are the definitions in the among of a node", () => {
+    const { problems } = checked(Plain, (g, value) => {
+      const work = g.task("work", value > 100 ? Large : Small, value, { among: [Small, Large] });
+
+      return g.end({ output: work, completesWhen: AllOf([work]) });
+    });
+
+    assert.deepEqual(problems, []);
   });
 
   it("give no finding beside a waitsOn when the scan names each one", () => {

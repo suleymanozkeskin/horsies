@@ -759,6 +759,7 @@ pub enum CheckProblemCode {
     PublishedValueNotDeclared,
     SleepLongerThanDeadline,
     NodeDefinitionNotInDefinitions,
+    NodeDefinitionNotInCandidates,
     GraphNestsItselfWithoutWaitsFor,
     ChildNestingCannotEnd,
     RunLimitKeyIsNodeReference,
