@@ -198,6 +198,7 @@ check passed: 4 definitions, 2 builders
 [DEFAULT] queue (workflow review version 1): default (priority 50)
 [DEFAULT] queue (workflow pipeline version 1): default (priority 50)
 [DEFAULT] queue (workflow report version 1): default (priority 50)
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 total: 12
 failed: value -3: END_JOIN_NOT_MET
 ```
@@ -224,12 +225,12 @@ A node that reads the value of the child must wait for it, as for a task node (s
 
 `ctx.startChild(workflow, input, { whenParentEnds })` starts the child and gives a `ChildPending`: a `Pending` for `waitFirst`, `waitAll` and `waitAllList`, with `run` as the child's typed run ref. Pass it to `waitFirst`, `waitAll`, `waitAllList` or `stopSteps`; pass `pending.run` to `ctx.signal` to signal the child. A signal sent to the parent is never routed to the child. `whenParentEnds` is required:
 
-A full run limit with `whenFull: "REFUSE"`, or the nesting depth, can refuse a child at its start. The child then has no run, and its outcome names the cause. `runChild` returns that outcome, and a wait on the `ChildPending` gives it. A parent that neither waits for a refused child nor passes it to `stopSteps` ends with `UNHANDLED_FAILED_OUTCOME`.
-
 | Value | When the parent ends first |
 |-------|----------------------------|
 | `"CANCEL"` | The child is cancelled (`CANCELLED_BY_PARENT`). |
 | `"KEEP_RUNNING"` | The child keeps running. The parent step ends `KEPT_RUNNING`. |
+
+A full run limit with `whenFull: "REFUSE"`, or the nesting depth, can refuse a child at its start. The child then has no run, and its outcome names the cause. `runChild` returns that outcome, and a wait on the `ChildPending` gives it. A parent that neither waits for a refused child nor passes it to `stopSteps` ends with `UNHANDLED_FAILED_OUTCOME`.
 
 ## How a Child Ends
 
@@ -237,7 +238,7 @@ A child ends like any workflow run: `COMPLETED`, a declared error, `NOT_COMPLETE
 
 - A durable parent that returns a `NOT_COMPLETED` answer ends failed, with the child as the cause.
 - A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, no new node starts, every node that has not started is skipped, and the run ends when its running attempts finish.
-- A cancel of the parent cancels a running child: its steps and children get `CANCELLED_BY_PARENT`, unless the parent used `KEEP_RUNNING`.
+- A cancel of the parent cancels its running children with `CANCELLED_BY_PARENT`, and so their own children. The task steps of each cancelled run end with `CANCELLED_BY_WORKFLOW_ENDING`. A child of `KEEP_RUNNING` goes on.
 
 ## Limits
 
