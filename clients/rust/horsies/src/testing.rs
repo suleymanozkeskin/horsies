@@ -398,7 +398,7 @@ impl TestRuntime {
         let specs = Arc::clone(&self.specs);
         let body: horsies_core::testing::BlockingStandIn =
             Arc::new(move |handle, view: AttemptView| {
-                let attempt = blocking_forms::Attempt::of(Attempt::of_stand_in(
+                let attempt = blocking_forms::Attempt::of_current_scope(Attempt::of_stand_in(
                     handle,
                     &view,
                     Arc::clone(&specs),
