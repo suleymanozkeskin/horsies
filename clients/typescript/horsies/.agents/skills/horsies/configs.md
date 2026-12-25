@@ -190,10 +190,11 @@ The CLI has no installation reset.
 | Code | Meaning |
 |---|---|
 | 0 | Nothing was listed. |
-| 1 | Findings only. |
-| 2 | A problem, or a live check that the deployment refused. |
-| 3 | A live check that a transient fault stopped. Run it again. |
-| 5 | The module raised on import, or exports no app and no `definitions`. |
+| 3 | The deployment refused the live check. |
+| 4 | A transient fault stopped the live check. Run it again. |
+| 6 | The module raised on import, or exports no app and no `definitions`. |
+| 7 | Findings only. |
+| 8 | At least one problem. |
 | 64 | The command line is wrong. |
 | 70 | An error stopped the check. The stack is on stderr. |
 

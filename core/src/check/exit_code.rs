@@ -2,7 +2,9 @@
 //! one closed set for the three clients.
 //!
 //! The number of each variant is part of the command line contract: a
-//! program that runs the command reads it.
+//! program that runs the command reads it. A number has one meaning over all
+//! commands: an end that `worker` has too has the number of `WorkerExitCode`,
+//! and an end that only `check` has takes a number that `worker` never gives.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,17 +20,19 @@
 pub enum CheckExitCode {
     /// The check ran and listed no problem and no finding (`0`).
     Passed,
-    /// The check ran and listed findings only (`1`).
-    Findings,
-    /// The check ran and listed at least one problem, or a live check could
-    /// not run because the deployment refused it (`2`).
-    Problems,
-    /// A live check could not run for a cause that may clear (`3`).
+    /// The deployment refused the live check, so it did not run (`3`).
+    DeploymentProblem,
+    /// A live check could not run for a cause that may clear (`4`).
     Transient,
     /// The module of the app raised when the command loaded it, or it holds
-    /// nothing to check (`5`). The `worker` command uses `5` for a stop by
-    /// the liveness watch: the two commands do not share a process.
+    /// nothing to check (`6`).
     AppImportRaised,
+    /// The check ran and listed findings only (`7`). It is not `1`: a language
+    /// runtime ends with `1` after an error that nobody caught, and a CI job
+    /// that accepts findings must not accept such a crash.
+    Findings,
+    /// The check ran and listed at least one problem (`8`).
+    Problems,
     /// The command line was called wrong: `EX_USAGE` of `sysexits.h` (`64`).
     UsageInvalid,
     /// The check did not come to an end: a defect stopped it. `EX_SOFTWARE` of
@@ -48,12 +52,13 @@ pub enum NotRunCause {
 
 impl CheckExitCode {
     /// Every variant.
-    pub const ALL: [CheckExitCode; 7] = [
+    pub const ALL: [CheckExitCode; 8] = [
         CheckExitCode::Passed,
-        CheckExitCode::Findings,
-        CheckExitCode::Problems,
+        CheckExitCode::DeploymentProblem,
         CheckExitCode::Transient,
         CheckExitCode::AppImportRaised,
+        CheckExitCode::Findings,
+        CheckExitCode::Problems,
         CheckExitCode::UsageInvalid,
         CheckExitCode::CheckCrashed,
     ];
@@ -62,10 +67,11 @@ impl CheckExitCode {
     pub const fn number(self) -> u8 {
         match self {
             CheckExitCode::Passed => 0,
-            CheckExitCode::Findings => 1,
-            CheckExitCode::Problems => 2,
-            CheckExitCode::Transient => 3,
-            CheckExitCode::AppImportRaised => 5,
+            CheckExitCode::DeploymentProblem => 3,
+            CheckExitCode::Transient => 4,
+            CheckExitCode::AppImportRaised => 6,
+            CheckExitCode::Findings => 7,
+            CheckExitCode::Problems => 8,
             CheckExitCode::UsageInvalid => 64,
             CheckExitCode::CheckCrashed => 70,
         }
@@ -75,10 +81,11 @@ impl CheckExitCode {
     pub const fn as_text(self) -> &'static str {
         match self {
             CheckExitCode::Passed => "PASSED",
-            CheckExitCode::Findings => "FINDINGS",
-            CheckExitCode::Problems => "PROBLEMS",
+            CheckExitCode::DeploymentProblem => "DEPLOYMENT_PROBLEM",
             CheckExitCode::Transient => "TRANSIENT",
             CheckExitCode::AppImportRaised => "APP_IMPORT_RAISED",
+            CheckExitCode::Findings => "FINDINGS",
+            CheckExitCode::Problems => "PROBLEMS",
             CheckExitCode::UsageInvalid => "USAGE_INVALID",
             CheckExitCode::CheckCrashed => "CHECK_CRASHED",
         }
@@ -106,7 +113,7 @@ impl CheckExitCode {
     pub const fn of_not_run(cause: NotRunCause) -> CheckExitCode {
         match cause {
             NotRunCause::TransientFault => CheckExitCode::Transient,
-            NotRunCause::DeployRefusal => CheckExitCode::Problems,
+            NotRunCause::DeployRefusal => CheckExitCode::DeploymentProblem,
         }
     }
 }
@@ -114,6 +121,7 @@ impl CheckExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worker::run_end::WorkerExitCode;
 
     #[test]
     fn each_variant_has_its_number() {
@@ -125,12 +133,39 @@ mod tests {
             numbers,
             vec![
                 (CheckExitCode::Passed, 0),
-                (CheckExitCode::Findings, 1),
-                (CheckExitCode::Problems, 2),
-                (CheckExitCode::Transient, 3),
-                (CheckExitCode::AppImportRaised, 5),
+                (CheckExitCode::DeploymentProblem, 3),
+                (CheckExitCode::Transient, 4),
+                (CheckExitCode::AppImportRaised, 6),
+                (CheckExitCode::Findings, 7),
+                (CheckExitCode::Problems, 8),
                 (CheckExitCode::UsageInvalid, 64),
                 (CheckExitCode::CheckCrashed, 70),
+            ]
+        );
+    }
+
+    /// The core ends a worker with 0 to 5. The clients give the other numbers of
+    /// `worker` (6, 64 and 70), and their tests compare those with this set.
+    #[test]
+    fn a_number_that_the_core_gives_for_a_worker_means_the_same_for_a_check() {
+        let shared: Vec<(CheckExitCode, WorkerExitCode)> = CheckExitCode::ALL
+            .into_iter()
+            .filter_map(|code| {
+                WorkerExitCode::from_code(i32::from(code.number())).map(|worker| (code, worker))
+            })
+            .collect();
+        assert_eq!(
+            shared,
+            vec![
+                (CheckExitCode::Passed, WorkerExitCode::Stopped),
+                (
+                    CheckExitCode::DeploymentProblem,
+                    WorkerExitCode::DeploymentProblem
+                ),
+                (
+                    CheckExitCode::Transient,
+                    WorkerExitCode::DatabaseUnreachable
+                ),
             ]
         );
     }
@@ -170,7 +205,7 @@ mod tests {
         );
         assert_eq!(
             CheckExitCode::of_not_run(NotRunCause::DeployRefusal),
-            CheckExitCode::Problems
+            CheckExitCode::DeploymentProblem
         );
     }
 }

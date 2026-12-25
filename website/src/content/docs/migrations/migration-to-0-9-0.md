@@ -182,7 +182,7 @@ The metrics that keep their name have other label values: a state is `WAITING` i
 | `horsies scheduler <app>` | The scheduler runs inside the worker: `AsyncHorsies.create(..., scheduler=Scheduler())`. |
 | `horsies web <app>` | `app.ops.web_ui(allow_commands=False)` gives an ASGI app that you mount. |
 | `horsies metrics` | The web UI serves the fleet metrics at `GET <mount>/metrics`. See [Fleet Collector](/horsies/observability/fleet-collector/). |
-| `horsies check <app>` | `horsies check <app>` and `horsies check <app> --live`. Exit codes: 0, 1 findings, 2 problems, 3 transient, 5 import raised, 64 bad arguments. |
+| `horsies check <app>` | `horsies check <app>` and `horsies check <app> --live`. Exit codes: 0 nothing found, 7 findings, 8 problems, 3 the deployment refused the live check, 4 transient, 6 import raised, 64 bad arguments, 70 the check crashed. A CI job that accepts findings accepts 7. The code 1 is never of the check. |
 | Worker exit codes | The codes name the cause: 0 stopped, 1 invalid configuration or definition, 2 no worker configuration in the app, 3 a deployment problem (schema, registration, rights), 4 database unreachable, 5 stopped itself before its lease expired, 6 module import failed, 64 wrong command line. A newer schema that refuses a start or stops a running worker exits 3. See [CLI Reference](/horsies/cli/). |
 
 The first worker of a build installs the schema. There is no `upgrade` command.

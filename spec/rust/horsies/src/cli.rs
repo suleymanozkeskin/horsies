@@ -38,7 +38,7 @@ pub fn run(client: Client) -> std::process::ExitCode {
 /// Creates the blocking client of `definitions` and `config`, and runs the command that the process arguments name on
 /// it, as [`run`] does.
 ///
-/// A refused `Client::create` is an answer of the command: `check` prints each problem on standard error and exits 2,
+/// A refused `Client::create` is an answer of the command: `check` prints each problem on standard error and exits 8,
 /// and `worker` prints them and exits 1. `--help`, `--version` and a wrong command line answer as they always do. A
 /// child process of a worker whose client is refused prints the problems and exits 1, and its worker names them.
 ///
