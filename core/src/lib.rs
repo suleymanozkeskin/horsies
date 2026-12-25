@@ -235,6 +235,7 @@ pub(crate) use crate::catalog::{
     RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, UnknownCatalogCode,
     WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin,
     WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
+    TIMEOUT_CODES,
 };
 pub(crate) use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
