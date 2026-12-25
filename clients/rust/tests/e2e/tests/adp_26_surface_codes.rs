@@ -15,7 +15,7 @@ use horsies::{
     ScheduleCreateOutcome, ScheduleCreateReason, SchedulePattern, SendOutcome, SendReason,
     SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, Task,
     TaskRunEndReason, TaskRunId, ValueCodec, WaitError, WaitReadReason, WorkflowRunOpenCode,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 use horsies_core::text_forms::TaskRunIdText;
 use horsies_e2e::flt_helpers::start_run;
@@ -729,7 +729,7 @@ async fn wait_ending(app: &Client, run: &DurableRunRef<Label, Done, NoError>, wh
             let state = app.state(run).await.expect("the run state");
             matches!(
                 &state.state,
-                WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending
+                WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending
             )
             .then_some(())
         },

@@ -10,7 +10,7 @@ use horsies::{
     AttemptStop, CallerTransaction, ChildAtParentEnd, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Once,
     RunDeadline, RunStop, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, WorkflowContext, WorkflowRunStatus,
+    TestSettings, WorkflowContext, WorkflowRunState,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -205,7 +205,7 @@ async fn a_call_on_a_target_that_the_definitions_do_not_list_quarantines_the_run
                 };
                 let _steps = runtime.run_until_idle(100).await.expect("idle");
                 let reason = match runtime.app().state(&run).await.expect("a state").state {
-                    WorkflowRunStatus::Quarantined(quarantined) => {
+                    WorkflowRunState::Quarantined(quarantined) => {
                         quarantined.quarantine.reason.to_string()
                     }
                     other => format!("not quarantined: {other}"),

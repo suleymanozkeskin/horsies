@@ -1123,7 +1123,7 @@ export interface RunEnded {
   readonly text: string;
 }
 /** The state of a task run: open (with its state code), or ended (with its end). */
-export type TaskRunStatus = TaskRunOpen | RunEnded;
+export type TaskRunState = TaskRunOpen | RunEnded;
 
 /** A task run that waits on a named queue for a worker. */
 export interface OnQueue {
@@ -1143,8 +1143,8 @@ export type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun;
 
 /** Where a task run is in its life, with its facts. `traceId` comes from the caller's active OpenTelemetry span when
  * the run was sent (absent: none). Absent `deadline`, `idempotencyKey`, `traceId`: none. */
-export interface TaskRunState {
-  readonly state: TaskRunStatus;
+export interface TaskRunFacts {
+  readonly state: TaskRunState;
   readonly taskName: string;
   readonly queue: TaskRunQueue;
   readonly origin: Origin;
@@ -1241,7 +1241,7 @@ export interface WorkflowRunQuarantinedWhilePaused {
   readonly text: string;
 }
 /** The state of a workflow run, with the data that only that state has. */
-export type WorkflowRunStatus =
+export type WorkflowRunState =
   | WorkflowRunOpen
   | WorkflowRunPaused
   | WorkflowRunQuarantined
@@ -1250,8 +1250,8 @@ export type WorkflowRunStatus =
 
 /** Where a workflow run is in its life, the commands that its state allows now, and its facts. `traceId` comes from the
  * caller's active OpenTelemetry span when the run was started (absent: none). */
-export interface WorkflowRunState {
-  readonly state: WorkflowRunStatus;
+export interface WorkflowRunFacts {
+  readonly state: WorkflowRunState;
   readonly allowedCommands: ReadonlySet<WorkflowCommand>;
   readonly workflowName: string;
   readonly workflowVersion: number;
@@ -1459,7 +1459,7 @@ export interface TaskRunSummary {
   readonly run: TaskRunId;
   readonly form: "TASK";
   readonly name: string;
-  readonly state: TaskRunStatus;
+  readonly state: TaskRunState;
   readonly sentAt: Date;
 }
 /** One workflow-run row of a run list. `form` names the form of the run, so a tool makes the ref of that form
@@ -1471,7 +1471,7 @@ export interface WorkflowRunSummary {
   readonly form: "DURABLE_FUNCTION" | "GRAPH";
   readonly name: string;
   readonly workflowVersion: number;
-  readonly state: WorkflowRunStatus;
+  readonly state: WorkflowRunState;
   readonly sentAt: Date;
 }
 /** One row of a run list: a task run or a workflow run. */
@@ -4074,7 +4074,7 @@ export type ChangeOfApi = {
   state(
     run: AnyWorkflowRunRef,
     after?: ChangeToken | undefined,
-  ): WaitMember<Seen<WorkflowRunState> | NotRead<TokenOfAnotherRun | TargetNotReadable | RecordedReadFaults>, "ChangeOf">;
+  ): WaitMember<Seen<WorkflowRunFacts> | NotRead<TokenOfAnotherRun | TargetNotReadable | RecordedReadFaults>, "ChangeOf">;
   /** Waits for the next published value after `after` (absent: the latest one, or the first publish). */
   published<V>(
     run: AnyRunRef,
@@ -4397,8 +4397,8 @@ export interface WriteCalls<Self extends WriteCaller> {
     options: DedupedSignalOrStartOptions<M>,
   ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
   /** One read of the state of another run (not for polling loops in a task body). */
-  state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunState>>;
-  state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunState>>;
+  state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunFacts>>;
+  state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunFacts>>;
   /** The ref of a workflow run from its id alone, of the form that the run has (`form`: `"DURABLE_FUNCTION"` or
    * `"GRAPH"`), with its values left encoded. To make a ref of a form that the caller knows, use `DurableRunRef.ofId`
    * or `GraphRunRef.ofId`. */
@@ -4591,8 +4591,8 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   /** A recorded read of the state of another run. */
-  state(run: AnyTaskRunRef): Promise<Found<TaskRunState> | NotRead<RecordedStateReason>>;
-  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunState> | NotRead<RecordedStateReason>>;
+  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReason>>;
+  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReason>>;
   /** A recorded read of the latest value that another run published under this name. */
   published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>>;
   /** Publishes the latest value of a declared name. No outcome. A value over the registered limit quarantines the run. */
@@ -5804,11 +5804,11 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after?: undefined; readonly maxWait: Duration },
-  ): Promise<Seen<WorkflowRunState> | NoChangeYet | NotRead<WaitChangeReason>>;
+  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<WaitChangeReason>>;
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
-  ): Promise<Seen<WorkflowRunState> | NoChangeYet | NotRead<WaitChangeAfterTokenReason>>;
+  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<WaitChangeAfterTokenReason>>;
   /** Waits for the next published value after `after` (absent: the latest one, or the first publish), up to `maxWait`
    * (>= 0; zero reads once). A run that ended with no newer value answers `NO_MORE_VALUES` at once. */
   waitPublished<V, Ref extends AnyRunRef>(

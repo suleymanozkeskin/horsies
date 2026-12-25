@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use horsies::{
     ChildProcessFacts, ChildProcessState, Client, DrainClock, ExecutionKind, HealthCheckName,
-    HealthCheckStatus, RunRef, SendOutcome, TaskRunOpenCode, TaskRunStatus, WorkerEntry,
+    HealthCheckStatus, RunRef, SendOutcome, TaskRunOpenCode, TaskRunState, WorkerEntry,
     WorkerFacts,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -45,12 +45,12 @@ async fn facts_until(app: &Client, met: impl Fn(&WorkerFacts) -> bool, what: &st
 
 async fn until_open_state<R>(app: &Client, run: &R, code: TaskRunOpenCode)
 where
-    R: RunRef<State = horsies::TaskRunState>,
+    R: RunRef<Facts = horsies::TaskRunFacts>,
 {
     wait_until(
         async || {
             let state = app.state(run).await.expect("the run state");
-            matches!(&state.state, TaskRunStatus::Open(open) if open.code == code).then_some(())
+            matches!(&state.state, TaskRunState::Open(open) if open.code == code).then_some(())
         },
         Duration::from_secs(30),
         &format!("the run {code:?}"),
@@ -178,7 +178,7 @@ async fn adp_08_a_worker_without_the_body_of_a_task_reports_it_in_its_snapshot_a
     );
     // The run is released, not failed: it waits for a worker that has the body.
     let state = app.state(&run).await.expect("the run state");
-    assert!(matches!(state.state, TaskRunStatus::Open(_)), "{state:?}");
+    assert!(matches!(state.state, TaskRunState::Open(_)), "{state:?}");
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }

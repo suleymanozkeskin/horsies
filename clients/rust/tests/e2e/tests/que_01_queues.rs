@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandOutcome, RunEndKind, RunSummary, StartOutcome, StepFacts, StepKind, TaskRunId,
-    TaskRunQueue, TaskRunState, WaitAnswer, WorkflowRef, WorkflowRunEvent,
+    Client, CommandOutcome, RunEndKind, RunSummary, StartOutcome, StepFacts, StepKind,
+    TaskRunFacts, TaskRunId, TaskRunQueue, WaitAnswer, WorkflowRef, WorkflowRunEvent,
 };
 use horsies_e2e::flt_helpers::{check_queue_state, max_overlap};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -287,7 +287,7 @@ async fn scenario(mode: Mode) {
     assert_eq!(sweep_end, completed_ran("sweep", SWEEP_PRIORITIES.len()));
     assert_eq!(rush_end, completed_ran("rush", URGENT_STEPS as usize + 1));
 
-    // TaskRunState.queue names each step's queue, the child graph's tasks on their own queue.
+    // TaskRunFacts.queue names each step's queue, the child graph's tasks on their own queue.
     let sweep_numbers: Vec<u32> = invariants::steps(&app, &sweep)
         .await
         .iter()
@@ -318,7 +318,7 @@ async fn scenario(mode: Mode) {
     for node_id in ["first", "second"] {
         let made = wait_step_run_id(&app, &child, StepAddress::Node(node_id), node_id).await;
         let task_id = invariants::task_id(made, node_id);
-        let state: TaskRunState = app
+        let state: TaskRunFacts = app
             .state(&program::report_task_ref(task_id))
             .await
             .expect("report task state");

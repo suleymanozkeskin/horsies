@@ -9,7 +9,7 @@ use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, Deadline, KeyedSendOutcome,
     Once, OutputWaitAnswer, PublishedAnswer, ReadReason, RunEndKind, SendInvalid, SendOutcome,
     SendReason, Task, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TaskRunQueue,
-    TaskRunStatus, Timestamp, WaitAnswer, WaitError,
+    TaskRunState, Timestamp, WaitAnswer, WaitError,
 };
 use horsies_test_worker::harness::{
     Must, Suite, cancelled, deadline_passed, failed, succeeded, system_failure, wait_running,
@@ -572,7 +572,7 @@ async fn test_run_reads_and_attempt_records() {
         "{open:?}"
     );
     assert_eq!(open.priority, DEFAULT_QUEUE_PRIORITY);
-    assert!(matches!(open.state, TaskRunStatus::Open(_)), "{open:?}");
+    assert!(matches!(open.state, TaskRunState::Open(_)), "{open:?}");
     suite
         .app
         .cancel(
@@ -588,7 +588,7 @@ async fn test_run_reads_and_attempt_records() {
         .await
         .must("state after the cancel");
     assert!(
-        matches!(&closed.state, TaskRunStatus::Ended(ended) if ended.end == RunEndKind::Cancelled),
+        matches!(&closed.state, TaskRunState::Ended(ended) if ended.end == RunEndKind::Cancelled),
         "{closed:?}"
     );
 

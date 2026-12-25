@@ -341,7 +341,7 @@ import type {
   TaskDefinition,
   TaskRunId,
   TaskRunRef,
-  TaskRunState,
+  TaskRunFacts,
   TaskRunStateCode,
   Telemetry,
   ValueCodec,
@@ -354,7 +354,7 @@ import type {
   WorkflowRunEvent,
   WorkflowRunId,
   WorkflowRunRef,
-  WorkflowRunState,
+  WorkflowRunFacts,
   WorkflowRunStateCode,
   AnyDurableRunRef,
   CancelScope,
@@ -1723,7 +1723,7 @@ function decodeIdempotencyKeyField(
   return makeValueErased(call);
 }
 
-function decodeTaskStateAnswerRecord(ans: ReadTaskStateAns): TaskRunState {
+function decodeTaskStateAnswerRecord(ans: ReadTaskStateAns): TaskRunFacts {
   const run = ans.run;
   const state: TaskRunStateCode = ans.state.kind === "live" ? ans.state.facts.stateCode : "ENDED";
   const end: RunEndKind | undefined = ans.state.kind === "ended" ? ans.state.end.outcome : undefined;
@@ -1756,7 +1756,7 @@ interface WireWorkflowDetailLike {
     readonly stateCode: WorkflowRunStateCode;
     readonly allowedCommands: ReadonlyArray<WorkflowCommand>;
     readonly endKind: RunEndKind | null;
-    readonly limitPlace: WorkflowRunState["limitPlace"];
+    readonly limitPlace: WorkflowRunFacts["limitPlace"];
     readonly pauseReason: "OPERATOR" | "RUN" | "PARENT" | null;
     readonly quarantine: {
       readonly id: bigint;
@@ -1777,7 +1777,7 @@ interface WireWorkflowDetailLike {
 function decodeWorkflowStateAnswerRecord(
   detail: WireWorkflowDetailLike,
   call: CallName,
-): WorkflowRunState {
+): WorkflowRunFacts {
   const run = detail.run;
   const idempotencyKey = decodeIdempotencyKeyField(run.idempotencyKey, call);
 
