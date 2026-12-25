@@ -223,6 +223,15 @@ async fn list_tasks(
     Ok(Json(task_page(&page, cursor)))
 }
 
+/// The answer for a run whose output partition does not exist, while the reads before found the run.
+/// The text names no cause: retention can have dropped the partition, or somebody did it by hand.
+fn output_partition_gone(task_run_id: Uuid, leaf_name: &str) -> ApiError {
+    ApiError::not_found(
+        ApiCode::RunDroppedByRetention,
+        format!("the partition {leaf_name} of task run {task_run_id} is gone"),
+    )
+}
+
 /// The attempts of the task run `task_run_id`, each with its output when that was cut.
 async fn attempt_views(
     pool: &crate::db::CorePool,
@@ -249,11 +258,9 @@ async fn attempt_views(
             .iter()
             .map(|entry| AttemptView::of(entry, &cut))
             .collect()),
-        // The run had its leaf in the reads above, so retention dropped it.
-        CutOutputList::MissingLeaf { .. } => Err(task_absence(
-            task_run_id,
-            TaskAbsenceReason::RunDroppedByRetention,
-        )),
+        CutOutputList::MissingLeaf { leaf_name } => {
+            Err(output_partition_gone(task_run_id, &leaf_name))
+        }
     }
 }
 

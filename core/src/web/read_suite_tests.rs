@@ -13,6 +13,8 @@ use super::feed_stream::StreamLimits;
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler};
 use super::{Actions, WebHandlerConfig, WebUiConfig};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::output_chunks::cut_output_for_test;
+use crate::broker::output_chunks::tests::send_and_begin;
 use crate::feed::packed::FeedEventKind;
 use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
 use crate::feed::support::{event_of, write_group};
@@ -856,4 +858,34 @@ fn the_routes_of_phase_two_need_the_verdicts_that_the_guards_read() {
         route_access(Actions::Disabled, &Method::POST, "/api/workers/3/drain").need,
         AccessNeed::View
     );
+}
+
+/// The output partition of a run is gone and the run is still there. The answer names the
+/// partition, and it does not say that retention dropped it: here a statement by hand did.
+#[tokio::test]
+async fn the_detail_of_a_run_names_its_output_partition_that_is_gone_and_no_cause() {
+    let fx = TaskSendFixture::new().await;
+    let (run, fence) = send_and_begin(&fx, "web-no-leaf").await;
+    let _ = cut_output_for_test(&fx.core, fence, fx.period_14d_class)
+        .await
+        .expect("the output is cut");
+    let leaf: String = sql::query_scalar(
+        "SELECT tableoid::regclass::text FROM horsies.horsies_task_run_output \
+         WHERE task_run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the partition of the output");
+    sql::query(&format!("DROP TABLE {leaf}"))
+        .execute(&fx.pool)
+        .await
+        .expect("the partition is dropped");
+
+    let (status, body) = get(&handler_on(fx.pool.url()), &format!("/api/tasks/{run}")).await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let partition = leaf.trim_start_matches("horsies.");
+    let expected = format!("the partition {partition} of task run {run} is gone");
+    assert_eq!(body["detail"], expected, "{body}");
 }
