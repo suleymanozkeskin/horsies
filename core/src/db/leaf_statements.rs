@@ -36,7 +36,7 @@ impl LeafStatementBound {
 }
 
 /// The statement texts that the engine holds prepared for the leaves of one
-/// period of one retention class, 25 in five groups.
+/// period of one retention class, 29 in seven groups.
 ///
 /// Of a claim and a begin, 4:
 /// - the read of the task inputs, in its two forms (with and without the
@@ -55,11 +55,18 @@ impl LeafStatementBound {
 /// - the update of the step rows that end;
 /// - the update of the step counters of the run.
 ///
-/// Of the start of queued steps, 4:
-/// - of one step: the insert of the step, and the count of one more open step
-///   on the run;
-/// - of a batch start: the insert of the steps, and the count of them on the
-///   run.
+/// Of each call that starts work, 1:
+/// - the look for an accepted stop of the run, in a transaction and outside
+///   one.
+///
+/// Of the start of queued steps, 6:
+/// - of one step: the insert of its task run, the insert of the step, and the
+///   count of one more open step on the run;
+/// - of a batch start: the insert of the task runs, the insert of the steps,
+///   and the count of them on the run.
+///
+/// Of the start of a child run, 1:
+/// - the insert of the child run, which reads the row of its parent run.
 ///
 /// Of an inline step, at the begin and at the end of an attempt, 6:
 /// - the lock of the run;
@@ -75,7 +82,7 @@ impl LeafStatementBound {
 ///
 /// A statement that begins to use `PooledConnection::query_leaf` adds its
 /// forms here.
-const TEXTS_OF_ONE_LEAF: usize = 25;
+const TEXTS_OF_ONE_LEAF: usize = 29;
 
 /// The leaves of one retention class that take work at one time: the leaf
 /// of now, and the leaf before it for the jobs that end after the change of
@@ -87,12 +94,19 @@ const LEAVES_IN_WORK_OF_ONE_CLASS: usize = 2;
 ///
 /// The server keeps a prepared statement with its plan in the process of its
 /// connection. Measured with PostgreSQL 18.2 for one statement: a read by a
-/// whole key 20 kB, an update of the run row 38 kB, the linger read 173 kB.
-/// The [`TEXTS_OF_ONE_LEAF`] texts of one leaf are about 1 MB together. Every
-/// pooled connection of every process can reach the bound, so the value
+/// whole key 20 kB, an update of the run row 38 kB, the linger read 173 kB,
+/// the look for an accepted stop 41 kB, the insert of the task run of a
+/// queued step 163 kB, the insert of a child run 198 kB.
+/// The [`TEXTS_OF_ONE_LEAF`] texts of one leaf are about 1.6 MB together.
+/// Every pooled connection of every process can reach the bound, so the value
 /// counts once for each connection of a deployment. With 4 classes the bound
-/// is about 8 MB for a connection, and a connection that works for two
-/// classes (about 4 MB) is below it.
+/// is about 13 MB for a connection, and a connection that works for two
+/// classes (about 6 MB) is below it.
+///
+/// A statement that names the partitioned parent table in place of a leaf
+/// keeps a plan with a part for each leaf of that table, of every retention
+/// class: the look for an accepted stop keeps 0.5 MB with 31 leaves of the
+/// runs and 2 MB with 91.
 ///
 /// A larger value lets the server keep more memory for each connection. A
 /// smaller value makes a connection that works for more classes at one time
@@ -311,7 +325,7 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
-        // 25 texts, 2 leaves of a class, 4 classes.
-        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 200);
+        // 29 texts, 2 leaves of a class, 4 classes.
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 232);
     }
 }
