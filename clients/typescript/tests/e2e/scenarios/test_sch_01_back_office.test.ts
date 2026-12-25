@@ -5,6 +5,7 @@
 // `test_ts_bug_limits_list_runs_workflow_summary.test.ts`).
 
 import assert from "node:assert/strict";
+import { Instant } from "../../../horsies/src/engine/value_kinds.ts";
 import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
@@ -121,13 +122,13 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           app,
           prog.syncAccounts,
           after,
-          lastBefore,
+          Instant.fromDate(lastBefore),
           EVERY,
           SYNC_CATCH_UP,
           { subject: "sync" },
         );
         // guarantee: SC9
-        assert.ok(downSince.getTime() >= syncFirst.fireTime.toDate().getTime(), JSON.stringify({ downSince, syncFirst }));
+        assert.ok(downSince.toDate().getTime() >= syncFirst.fireTime.toDate().getTime(), JSON.stringify({ downSince, syncFirst }));
 
         // A long quota_check holds the only place: the next fire of `quota` is refused and stays refused.
         const holderStart = await helpers_g.databaseTime(app);
@@ -158,7 +159,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
               if (
                 entry.kind === "FIRE_REFUSED"
                 && entry.code === "RUN_LIMIT_FULL"
-                && entry.fireTime.toDate().getTime() > holderStart.getTime()
+                && entry.fireTime.toDate().getTime() > holderStart.toDate().getTime()
               ) {
                 return entry;
               }
@@ -213,7 +214,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         const pausedAt = await helpers_g.databaseTime(app);
 
         const unbuiltFire = await harness.waitUntil(
-          async () => (await helpers_g.firesOf(app, "rollup")).find((fire) => fire.fireTime.toDate().getTime() > pausedAt.getTime()),
+          async () => (await helpers_g.firesOf(app, "rollup")).find((fire) => fire.fireTime.toDate().getTime() > pausedAt.toDate().getTime()),
           { bound: STEP_BOUND, what: "a rollup fire while its queue is paused" },
         );
 

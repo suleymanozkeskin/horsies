@@ -34,6 +34,8 @@ import {
   type Shipment,
 } from "./programs/fulfilment.ts";
 import { MoveGo, program as versionRefusalProgram } from "./programs/version_refusal.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { microsOf } from "./time.ts";
 
 const PLAN = uniform("shared_async");
 const END_BOUND = H.Duration.seconds(90);
@@ -227,12 +229,9 @@ function hasToText(value: unknown): value is { toText(): string } {
 }
 
 function assertFeedValueEqual(left: unknown, right: unknown, where: string): void {
-  if (left instanceof Date || right instanceof Date) {
-    assert.ok(left instanceof Date && right instanceof Date, `${where}: date differs`);
-
-    if (left instanceof Date && right instanceof Date) {
-      assert.equal(left.getTime(), right.getTime(), where);
-    }
+  if (isInstant(left) || isInstant(right)) {
+    assert.ok(isInstant(left) && isInstant(right), `${where}: one side is no Instant`);
+    assert.equal(left.epochMicroseconds, right.epochMicroseconds, where);
 
     return;
   }
@@ -305,7 +304,7 @@ function eventContainsNeedle(value: unknown, needles: readonly string[]): boolea
     return needles.some((needle) => value.toString().includes(needle));
   }
 
-  if (value === null || typeof value !== "object" || value instanceof Date) {
+  if (value === null || typeof value !== "object" || isInstant(value)) {
     return false;
   }
 
@@ -394,14 +393,14 @@ function oneStartAndOneEndPerRun(events: readonly H.EventAtPosition<H.FeedEvent>
 
 /** Each event carries the database time at which it happened: inside the two clock reads around the program, and no run
  * ends before it starts. */
-function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earliest: Date, latest: Date): void {
-  const started = new Map<string, Date>();
+function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earliest: H.Instant, latest: H.Instant): void {
+  const started = new Map<string, H.Instant>();
 
   for (const item of events) {
     const event = item.event;
 
     // guarantee: O1
-    assert.ok(earliest <= item.at && item.at <= latest, `${event.kind} at ${item.at.toDate().toISOString()}, outside ${earliest.toISOString()} to ${latest.toISOString()}`);
+    assert.ok(microsOf(earliest) <= microsOf(item.at) && microsOf(item.at) <= microsOf(latest), `${event.kind} at ${item.at.toJSON()}, outside ${earliest.toJSON()} to ${latest.toJSON()}`);
 
     if (event.kind === "TASK_RUN_SENT_EVENT" || event.kind === "WORKFLOW_RUN_STARTED_EVENT") {
       started.set(event.run.toText(), item.at);
@@ -411,7 +410,7 @@ function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earl
       const startedAt = helpersH.must(started.get(event.run.toText()), `no start of ${event.run.toText()}`);
 
       // guarantee: O1
-      assert.ok(startedAt <= item.at, `${event.run.toText()} ended at ${item.at.toDate().toISOString()}, before its start at ${startedAt.toISOString()}`);
+      assert.ok(microsOf(startedAt) <= microsOf(item.at), `${event.run.toText()} ended at ${item.at.toJSON()}, before its start at ${startedAt.toJSON()}`);
     }
   }
 }
@@ -456,10 +455,10 @@ async function readToSentEvent(
   run: H.TaskRunId,
 ): Promise<{ readonly seen: H.EventAtPosition<H.FeedEvent>[]; readonly position: H.FeedPosition }> {
   const seen: H.EventAtPosition<H.FeedEvent>[] = [];
-  const deadline = (await databaseTime(app)).getTime() + harness.durationMs(END_BOUND);
+  const deadline = (await databaseTime(app)).toDate().getTime() + harness.durationMs(END_BOUND);
   let position = after;
 
-  while ((await databaseTime(app)).getTime() < deadline) {
+  while ((await databaseTime(app)).toDate().getTime() < deadline) {
     const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
 
     if (window.kind === "FEED_EMPTY") {
@@ -593,8 +592,8 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         const wholeItem = helpersH.must(whole[index], `missing whole event ${String(index)}`);
 
         assert.equal(pagedItem.position.toText(), wholeItem.position.toText(), `position ${String(index)}`);
-        assert.ok(pagedItem.at instanceof Date && wholeItem.at instanceof Date, `at ${String(index)}: date differs`);
-        assert.equal(pagedItem.at.getTime(), wholeItem.at.getTime(), `at ${String(index)}`);
+        assert.ok(isInstant(pagedItem.at) && isInstant(wholeItem.at), `at ${String(index)}: date differs`);
+        assert.equal(pagedItem.at.toDate().getTime(), wholeItem.at.toDate().getTime(), `at ${String(index)}`);
         assertFeedValueEqual(pagedItem.event, wholeItem.event, `event ${String(index)}`);
       }
 

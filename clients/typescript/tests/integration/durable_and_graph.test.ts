@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -851,7 +852,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         );
 
         assert.equal(reqRes.kind, "END_REQUEST_RECORDED");
-        assert.ok(reqRes.kind === "END_REQUEST_RECORDED" && reqRes.windowEndsAt instanceof Date);
+        assert.ok(reqRes.kind === "END_REQUEST_RECORDED" && isInstant(reqRes.windowEndsAt));
 
         await runIdle(rt);
         const erEnd = await rt.app.wait(erStarted.run, { maxWait: Duration.seconds(5) });
@@ -1322,7 +1323,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         if (notMetRes.kind === "NOT_COMPLETED" && notMetRes.reason.kind === "END_JOIN_NOT_MET") {
           assert.ok(notMetRes.reason.notCompleted.includes("fin"));
           assert.ok(notMetRes.reason.total >= 1);
-          assert.ok(notMetRes.reason.endedAt instanceof Date);
+          assert.ok(isInstant(notMetRes.reason.endedAt));
         } else {
           assert.fail(`expected END_JOIN_NOT_MET, got ${JSON.stringify(notMetRes)}`);
         }

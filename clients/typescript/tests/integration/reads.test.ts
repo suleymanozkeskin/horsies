@@ -24,6 +24,7 @@ import {
 } from "../../horsies/src/index.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 
 const Rejected = defineError("REJECTED", h.object({ why: h.string() }));
 const Progress = definePublishedValue({ name: "progress", value: h.int() });
@@ -140,7 +141,7 @@ describe("reads and waits of the app (v10 outcomes)", () => {
       assert.equal(failed.reason.kind, "BUILT_IN_FAILURE");
       assert.equal(failed.reason.code, "UNHANDLED_EXCEPTION");
       assert.equal(failed.reason.retry, "NEVER");
-      assert.ok(failed.reason.endedAt instanceof Date);
+      assert.ok(isInstant(failed.reason.endedAt));
     });
   });
 

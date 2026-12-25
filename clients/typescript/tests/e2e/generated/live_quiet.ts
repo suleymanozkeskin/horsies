@@ -5,6 +5,8 @@ import * as H from "../../../horsies/src/index.ts";
 import type { Palette } from "./palette.ts";
 import { PAGE_BOUND, PAGE_SIZE, indexRuns } from "./runs.ts";
 import type { EngineFailure, RunHandle } from "./runs.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import type { Instant } from "../../../horsies/src/engine/value_kinds.ts";
 
 export interface Quiet {
   readonly kind: "quiet";
@@ -123,7 +125,7 @@ export async function inFlightTaskRuns(app: any): Promise<number | EngineFailure
 }
 
 interface HistoryEntry {
-  readonly at: Date;
+  readonly at: Instant;
   readonly event: any;
 }
 
@@ -157,7 +159,7 @@ async function readHistory(app: any, handle: RunHandle): Promise<HistoryEntry[] 
     const value = asRecord(asRecord(found).value);
 
     for (const item of value.items as any[]) {
-      events.push({ at: asRecord(item).at as Date, event: asRecord(item).event });
+      events.push({ at: asRecord(item).at as Instant, event: asRecord(item).event });
     }
 
     after = value.nextPage;
@@ -170,7 +172,7 @@ async function readHistory(app: any, handle: RunHandle): Promise<HistoryEntry[] 
   return { call: "app.history", detail: `more than ${PAGE_BOUND} pages` };
 }
 
-async function taskEndTime(app: any, handle: RunHandle): Promise<Date | null | QuietDefect | EngineFailure> {
+async function taskEndTime(app: any, handle: RunHandle): Promise<Instant | null | QuietDefect | EngineFailure> {
   let found: unknown;
 
   try {
@@ -192,7 +194,7 @@ async function taskEndTime(app: any, handle: RunHandle): Promise<Date | null | Q
     return { call: "app.attempts", detail: JSON.stringify(found) };
   }
 
-  let latest: Date | null = null;
+  let latest: Instant | null = null;
 
   for (const attempt of asRecord(found).value as any[]) {
     if (asRecord(attempt).kind !== "ENDED") {
@@ -200,9 +202,9 @@ async function taskEndTime(app: any, handle: RunHandle): Promise<Date | null | Q
     }
 
     const end = asRecord(asRecord(attempt).end);
-    const endedAt = end.endedAt as Date | undefined;
+    const endedAt = end.endedAt as Instant | undefined;
 
-    if (endedAt instanceof Date && (latest === null || endedAt.getTime() > latest.getTime())) {
+    if (isInstant(endedAt) && (latest === null || endedAt.toDate().getTime() > latest.toDate().getTime())) {
       latest = endedAt;
     }
   }
@@ -213,7 +215,7 @@ async function taskEndTime(app: any, handle: RunHandle): Promise<Date | null | Q
 interface Sweep {
   readonly openTasks: readonly string[];
   readonly histories: ReadonlyMap<string, readonly HistoryEntry[]>;
-  readonly taskEnds: ReadonlyMap<string, Date | null>;
+  readonly taskEnds: ReadonlyMap<string, Instant | null>;
   readonly makers: ReadonlyMap<string, string | null>;
 }
 
@@ -223,7 +225,7 @@ function fingerprint(sweep: Sweep): string {
     histories: [...sweep.histories.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([path, events]) => [path, events.length]),
     taskEnds: [...sweep.taskEnds.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([path, ended]) => [path, ended === null ? null : ended.getTime()]),
+      .map(([path, ended]) => [path, ended === null ? null : ended.toDate().getTime()]),
   });
 }
 
@@ -235,7 +237,7 @@ async function sweep(app: any, pal: Palette): Promise<Sweep | QuietDefect | Engi
   }
 
   const histories = new Map<string, readonly HistoryEntry[]>();
-  const taskEnds = new Map<string, Date | null>();
+  const taskEnds = new Map<string, Instant | null>();
   const makers = new Map<string, string | null>();
   const paths = [...indexed.keys()].sort();
 
@@ -259,7 +261,7 @@ async function sweep(app: any, pal: Palette): Promise<Sweep | QuietDefect | Engi
     } else {
       const endedAt = await taskEndTime(app, handle);
 
-      if (endedAt instanceof Date || endedAt === null) {
+      if (isInstant(endedAt) || endedAt === null) {
         taskEnds.set(path, endedAt);
       } else {
         return endedAt;
@@ -281,10 +283,10 @@ export function judgeSweep(sweepValue: Sweep): Quiet | Busy {
     return { kind: "busy", subject: "task runs", cause: sweepValue.openTasks.join("; ") };
   }
 
-  const ends = new Map<string, Date | null>();
+  const ends = new Map<string, Instant | null>();
 
   for (const [path, events] of sweepValue.histories) {
-    let ended: Date | null = null;
+    let ended: Instant | null = null;
 
     for (const entry of events) {
       if (entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT") {
@@ -296,7 +298,7 @@ export function judgeSweep(sweepValue: Sweep): Quiet | Busy {
     ends.set(path, ended);
   }
 
-  const causes = new Map<string, Date[]>();
+  const causes = new Map<string, Instant[]>();
 
   for (const path of sweepValue.histories.keys()) {
     causes.set(path, []);
@@ -358,8 +360,8 @@ export function judgeSweep(sweepValue: Sweep): Quiet | Busy {
     const causeTimes = causes.get(path) ?? [];
 
     if (causeTimes.length > 0) {
-      const latestCause = Math.max(...causeTimes.map((date) => date.getTime()));
-      const beganAt = (last.event.beganAt as Date).getTime();
+      const latestCause = Math.max(...causeTimes.map((date) => date.toDate().getTime()));
+      const beganAt = (last.event.beganAt as Instant).toDate().getTime();
 
       if (beganAt <= latestCause) {
         return { kind: "busy", subject: path, cause: "a cause came after the last wake-up began" };

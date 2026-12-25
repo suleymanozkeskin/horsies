@@ -463,8 +463,8 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
             const ackTime = ack.recordedAt.toDate().getTime();
 
             assert.ok(
-              acceptedAt.getTime() <= ackTime && ackTime <= endedAt.getTime(),
-              `${orderId}: accepted ${acceptedAt.toISOString()}, ack ${ack.recordedAt.toDate().toISOString()}, ended ${endedAt.toISOString()}`,
+              acceptedAt.toDate().getTime() <= ackTime && ackTime <= endedAt.toDate().getTime(),
+              `${orderId}: accepted ${acceptedAt.toDate().toISOString()}, ack ${ack.recordedAt.toDate().toISOString()}, ended ${endedAt.toDate().toISOString()}`,
             );
             assert.equal(invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT").length, 1, JSON.stringify(events));
             assert.deepEqual(invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT"), [], JSON.stringify(events));
@@ -637,8 +637,8 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
         if (endedEntry !== undefined && stepAttempts[0]?.kind === "ENDED") {
           // guarantee: D36p
           assert.ok(
-            stepAttempts[0].end.endedAt.toDate().getTime() <= endedEntry.at.getTime(),
-            `${stepAttempts[0].end.endedAt.toDate().toISOString()} > ${endedEntry.at.toISOString()}`,
+            stepAttempts[0].end.endedAt.toDate().getTime() <= endedEntry.at.toDate().getTime(),
+            `${stepAttempts[0].end.endedAt.toDate().toISOString()} > ${endedEntry.at.toDate().toISOString()}`,
           );
         }
 
@@ -757,9 +757,9 @@ describe("DUR-01 a timer wins a tie with a signal", () => {
         const due = Number(helpersH.must(rows[0], "no wait step")["due_ms"]);
 
         const queued = await withRunLockHeld(url, run, async (lock) => {
-          assert.ok((await helpersG.databaseTime(app)).getTime() < due, "the test held the lock after the time of the wait");
+          assert.ok((await helpersG.databaseTime(app)).toDate().getTime() < due, "the test held the lock after the time of the wait");
           await lock.waitForWaiters(1, "the wake-up at the time of the wait");
-          assert.ok((await helpersG.databaseTime(app)).getTime() >= Math.floor(due), "a wake-up stood at the lock before the time of the wait");
+          assert.ok((await helpersG.databaseTime(app)).toDate().getTime() >= Math.floor(due), "a wake-up stood at the lock before the time of the wait");
           const first = await lock.queue(() => app.signal(run, win.Nudge, { value: "first" }), "the first signal behind it");
           const second = await lock.queue(() => app.signal(run, win.Nudge, { value: "second" }), "the second signal behind it");
 

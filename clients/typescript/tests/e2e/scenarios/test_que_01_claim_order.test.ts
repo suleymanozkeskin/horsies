@@ -63,7 +63,7 @@ describe("QUE-01 the claim order of one queue", () => {
         await helpersH.liveWorkerId(app, worker.pid);
         await mix.sendTask(app, prog.hold, { key: SEAT });
         await mix.waitBodyStarts(url, "hold", SEAT, 1);
-        const earlier = new Date((await helpersG.databaseTime(app)).getTime() + FIRST_DUE_AFTER_MS);
+        const earlier = new Date((await helpersG.databaseTime(app)).toDate().getTime() + FIRST_DUE_AFTER_MS);
         const later = new Date(earlier.getTime() + 1_000);
 
         // The runs that are sent first have the lower ids and the later due time: an order by id alone puts them first.

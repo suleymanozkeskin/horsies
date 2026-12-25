@@ -55,7 +55,7 @@ describe("an error code that the definition of the reader does not declare", () 
   });
 
   test("in the outcome of a node that a body takes as its input, makes the input unreadable", () => {
-    const outcome = { kind: "ERR", error_code: NEW_CODE, ended_at: ENDED_AT.toISOString() };
+    const outcome = { kind: "ERR", error_code: NEW_CODE, ended_at: ENDED_AT.toJSON() };
     const decoded = decodeSchemaBytes(h.nodeOutcome(charge), bytes(JSON.stringify(outcome)));
 
     assert.ok(!decoded.ok, JSON.stringify(decoded));

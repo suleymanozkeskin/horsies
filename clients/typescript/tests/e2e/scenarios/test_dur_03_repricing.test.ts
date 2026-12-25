@@ -464,7 +464,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           const lastEffectAt = microsToDate(lastEffect);
 
           assert.ok(
-            (endedAll[0]?.getTime() ?? 0) >= lastEffectAt.getTime(),
+            (endedAll[0]?.toDate().getTime() ?? 0) >= lastEffectAt.getTime(),
             `${JSON.stringify(endedAll)} before last effect ${lastEffectAt.toISOString()}`,
           );
           const workerW1 = workerIds.get("w1");

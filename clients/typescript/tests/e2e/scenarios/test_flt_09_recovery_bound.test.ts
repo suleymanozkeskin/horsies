@@ -17,7 +17,7 @@ const LABEL = "T";
 const MACHINE_SLACK_MS = 3000;
 const END_AFTER_KILL_BOUND_MS = helpersI.DEATH_WATCH_BOUND_MS + MACHINE_SLACK_MS;
 
-async function beatOf(app: H.Horsies, worker: H.WorkerId): Promise<Date> {
+async function beatOf(app: H.Horsies, worker: H.WorkerId): Promise<H.Instant> {
   const health = await app.ops.health();
 
   // guarantee: B23
@@ -98,7 +98,7 @@ describe("FLT-09 recovery bound", () => {
 
         assert.equal(ended.kind, "ENDED", JSON.stringify(facts));
         const endedAt = ended.end.endedAt;
-        const afterLastBeat = endedAt.toDate().getTime() - lastBeat.getTime();
+        const afterLastBeat = endedAt.toDate().getTime() - lastBeat.toDate().getTime();
         const afterKill = endedAt.toDate().getTime() - killedAt.getTime();
 
         console.log(

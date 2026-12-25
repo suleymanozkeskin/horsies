@@ -582,7 +582,7 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
           assert.equal(late.reason?.end, "COMPLETED", JSON.stringify(late));
           // guarantee: R31p
           // guarantee: W3
-          assert.equal(late.reason?.endedAt?.getTime(), p1EndedEntry.at.getTime(), JSON.stringify(late));
+          assert.equal(late.reason?.endedAt?.getTime(), p1EndedEntry.at.toDate().getTime(), JSON.stringify(late));
 
           const latePause = await app.pause(p1.root, { reason: "pause after end" });
 

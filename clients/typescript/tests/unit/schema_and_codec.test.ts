@@ -343,7 +343,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     const releasedReason = (released as unknown as { reason: { kind: string; releasedAt: Instant } }).reason;
 
     assert.equal(releasedReason.kind, "CHILD_STEP_RELEASED");
-    assert.equal(releasedReason.releasedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+    assert.equal(releasedReason.releasedAt.toJSON(), "2026-06-15T10:06:00Z");
 
     const cancelled = fromWireJsonValue(outcomeSchema, {
       kind: "CANCELLED",
@@ -394,7 +394,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     assert.equal(joinReason.kind, "END_JOIN_NOT_MET");
     assert.deepEqual(joinReason.notCompleted, ["step_a", "step_b"]);
     assert.equal(joinReason.total, 3);
-    assert.equal(joinReason.endedAt.toISOString(), "2026-06-15T10:07:00.000Z");
+    assert.equal(joinReason.endedAt.toJSON(), "2026-06-15T10:07:00Z");
   });
 
   it("refuses to invent missing ended_at or cause on CANCELLED, DEADLINE_PASSED, and END_JOIN_NOT_MET", () => {

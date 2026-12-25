@@ -115,7 +115,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         await harness.waitUntil(
           async () =>
-            (await helpers_g.firesOf(app, "tick")).some((fire) => fire.fireTime.toDate().getTime() > restartedAt.getTime())
+            (await helpers_g.firesOf(app, "tick")).some((fire) => fire.fireTime.toDate().getTime() > restartedAt.toDate().getTime())
               ? true
               : undefined,
           { bound: STEP_BOUND, what: "a tick fire by a restarted scheduler" },
@@ -155,7 +155,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
           NIGHTLY_CATCH_UP,
           { subject: "nightly" },
         );
-        assert.ok(pausedAt.getTime() >= lastBefore.toDate().getTime(), JSON.stringify({ pausedAt, lastBefore }));
+        assert.ok(pausedAt.toDate().getTime() >= lastBefore.toDate().getTime(), JSON.stringify({ pausedAt, lastBefore }));
 
         // A fire by hand: Fired once, then AlreadyFired with the same run.
         const byHand = new Date(lastBefore.toDate().getTime() - 3_600_000);
@@ -271,12 +271,12 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
           assert.notEqual(nextFireAt, undefined, JSON.stringify(auditState.value));
           assert.ok(
             nextFireAt !== undefined
-              && nextFireAt.toDate().getTime() >= changedAt.getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) - harness.durationMs(SETTLE),
+              && nextFireAt.toDate().getTime() >= changedAt.toDate().getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) - harness.durationMs(SETTLE),
             JSON.stringify(auditState.value),
           );
           assert.ok(
             nextFireAt !== undefined
-              && nextFireAt.toDate().getTime() <= changedAt.getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) + harness.durationMs(STEP_BOUND),
+              && nextFireAt.toDate().getTime() <= changedAt.toDate().getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) + harness.durationMs(STEP_BOUND),
             JSON.stringify(auditState.value),
           );
         }

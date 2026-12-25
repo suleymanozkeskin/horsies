@@ -12,6 +12,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as ledger from "./ledger.ts";
 import { microsOf, microsText } from "./time.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
 
 export const PAGE_SIZE = 1_000;
 /** The largest page of a read (the API bound); a scenario's runs have far fewer events or steps. */
@@ -33,7 +34,7 @@ const WAKE_UP_POLL_MS = 250;
 const ZERO_WAIT = H.Duration.microseconds(0);
 
 export interface HistoryEntry {
-  readonly at: Date;
+  readonly at: H.Instant;
   readonly event: H.WorkflowRunEvent;
 }
 
@@ -173,13 +174,13 @@ export function decodePairKey(key: string): readonly [string, string] {
   return [parsed[0] as string, parsed[1] as string];
 }
 
-function timeOf(value: unknown, subject: string): Date {
-  assert.ok(value instanceof Date && !Number.isNaN(value.getTime()), `${subject}: expected a valid Date, got ${String(value)}`);
+function timeOf(value: unknown, subject: string): H.Instant {
+  assert.ok(isInstant(value), `${subject}: expected an Instant, got ${String(value)}`);
 
   return value;
 }
 
-function microsOfValue(value: Date): number {
+function microsOfValue(value: H.Instant): number {
   return microsOf(value);
 }
 
@@ -995,7 +996,7 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
           const facts = await attempts(app, H.TaskRunRef.ofId(step.run.run as H.TaskRunId));
 
           for (const attempt of facts) {
-            const began = (attempt as { readonly beganAt?: Date | undefined }).beganAt;
+            const began = (attempt as { readonly beganAt?: H.Instant | undefined }).beganAt;
 
             if (began !== undefined) {
               const at = timeOf(began, `${subject} attempt ${String(attempt.number)} beganAt`);
@@ -1143,7 +1144,7 @@ export function checkAttemptSequence(
 
     previousNumber = number;
     const claimed = microsOfValue(timeOf(attempt.claimedAt, `${subject}: attempt ${String(number)} claimedAt`));
-    const began = (attempt as { readonly beganAt?: Date | undefined }).beganAt;
+    const began = (attempt as { readonly beganAt?: H.Instant | undefined }).beganAt;
     let ended: number;
 
     if (attempt.kind === "ENDED") {
@@ -1419,8 +1420,8 @@ export async function checkLostWakeUps(
 }
 
 function typedValueEqual(left: unknown, right: unknown): boolean {
-  if (left instanceof Date || right instanceof Date) {
-    return left instanceof Date && right instanceof Date && left.getTime() === right.getTime();
+  if (isInstant(left) || isInstant(right)) {
+    return isInstant(left) && isInstant(right) && left.epochMicroseconds === right.epochMicroseconds;
   }
 
   const leftId = left !== null && typeof left === "object" && typeof (left as { toText?: unknown }).toText === "function";

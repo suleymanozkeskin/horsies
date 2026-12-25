@@ -420,7 +420,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
     for (const child of children.values()) {
       for (const entry of await invariants.history(app, child)) {
         if (entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT") {
-          childEndTimes.push(entry.at.getTime());
+          childEndTimes.push(entry.at.toDate().getTime());
         }
       }
     }
@@ -436,7 +436,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
           && entry.event.stepKind === "WAIT_FOR_ALL"
           && entry.event.state === "SUCCEEDED",
       )
-      .map((entry) => entry.at.getTime());
+      .map((entry) => entry.at.toDate().getTime());
 
     assert.ok(
       waitEnds.length === 1 && (waitEnds[0] ?? 0) >= lastChildEnd,

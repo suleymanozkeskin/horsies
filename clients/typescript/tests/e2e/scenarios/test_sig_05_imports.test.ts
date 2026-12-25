@@ -100,7 +100,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
           }
 
           // The end request: recorded once per run; a second request keeps the first window.
-          const windows = new Map<string, Date>();
+          const windows = new Map<string, H.Instant>();
 
           for (const [job, root] of roots) {
             const requested = await app.requestEnd(root, { window: WINDOW, reason: `${job}: shut down` });
@@ -131,7 +131,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
           if (again.kind === "EARLIER_END_REQUEST_KEPT") {
             // guarantee: X07p
             assert.ok(
-              firstWindow !== undefined && again.windowEndsAt.toDate().getTime() === firstWindow.getTime(),
+              firstWindow !== undefined && again.windowEndsAt.toDate().getTime() === firstWindow.toDate().getTime(),
               JSON.stringify(again),
             );
           }
@@ -198,13 +198,13 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
             const windowEndsAt = windows.get(job);
 
             assert.ok(endingAt !== undefined && windowEndsAt !== undefined, `${job}: no ending or no window`);
-            const times = `the ending began at ${endingAt.toISOString()}, its window ends at ${windowEndsAt.toISOString()}`;
+            const times = `the ending began at ${endingAt.toDate().toISOString()}, its window ends at ${windowEndsAt.toDate().toISOString()}`;
 
             if (cancelCode === "END_WINDOW_PASSED") {
               // guarantee: P8-7
-              assert.ok(endingAt.getTime() >= windowEndsAt.getTime(), `${job}: before its window: ${times}`);
+              assert.ok(endingAt.toDate().getTime() >= windowEndsAt.toDate().getTime(), `${job}: before its window: ${times}`);
             } else {
-              assert.ok(endingAt.getTime() < windowEndsAt.getTime(), `${job}: after its window: ${times}`);
+              assert.ok(endingAt.toDate().getTime() < windowEndsAt.toDate().getTime(), `${job}: after its window: ${times}`);
             }
 
             if (job === "JA") {
@@ -229,7 +229,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
               )?.at;
 
               assert.ok(endedAt !== undefined, "no end event");
-              assert.ok(onlyFlush.recordedAt.toDate().getTime() <= endedAt.getTime(), `${onlyFlush.recordedAt.toDate().toISOString()} after ${endedAt.toISOString()}`);
+              assert.ok(onlyFlush.recordedAt.toDate().getTime() <= endedAt.toDate().getTime(), `${onlyFlush.recordedAt.toDate().toISOString()} after ${endedAt.toDate().toISOString()}`);
 
               const flushEffectAt = events.find(
                 (entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT",

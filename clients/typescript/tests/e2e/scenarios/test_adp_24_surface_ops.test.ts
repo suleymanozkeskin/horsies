@@ -997,14 +997,14 @@ const QUARANTINE_ROUNDS = 5;
 
 /** The database times of one round: before the call of `waitChange`, of the quarantine, and after its return. */
 interface QuarantineRound {
-  readonly calledAt: Date;
-  readonly quarantinedAt: Date;
-  readonly returnedAt: Date;
+  readonly calledAt: H.Instant;
+  readonly quarantinedAt: H.Instant;
+  readonly returnedAt: H.Instant;
 }
 
 /** Wait for the next change of an open run, then let its code fail: the wait returns the quarantined state. */
 async function quarantineRound(app: H.Horsies, prog: faultOnSignal.Program, label: string): Promise<QuarantineRound> {
-  const databaseTime = async (): Promise<Date> => ofKind(await app.ops.databaseTime(), "FOUND", "the database time").value;
+  const databaseTime = async (): Promise<H.Instant> => ofKind(await app.ops.databaseTime(), "FOUND", "the database time").value;
   const run = await helpersH.startWorkflow(app, prog.faultOnSignal, { label });
 
   await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: `${label} waits for its signal` });
@@ -1050,7 +1050,7 @@ test("adp_24_wait_change_returns_at_once_when_the_run_is_quarantined", async () 
         rounds.push(await quarantineRound(app, prog, `round-${String(number)}`));
       }
 
-      const shown = rounds.filter((done) => done.quarantinedAt.getTime() - done.calledAt.getTime() < NOTICE_ROOM_MS);
+      const shown = rounds.filter((done) => done.quarantinedAt.toDate().getTime() - done.calledAt.toDate().getTime() < NOTICE_ROOM_MS);
 
       assert.ok(
         shown.length > 0,
@@ -1058,7 +1058,7 @@ test("adp_24_wait_change_returns_at_once_when_the_run_is_quarantined", async () 
       );
       // guarantee: R47p
       assert.ok(
-        shown.every((done) => done.returnedAt.getTime() - done.calledAt.getTime() < REPOLL_SLICE_MS),
+        shown.every((done) => done.returnedAt.toDate().getTime() - done.calledAt.toDate().getTime() < REPOLL_SLICE_MS),
         `wait_change returned at the next read of a wait that hears no notice: ${JSON.stringify(shown)}`,
       );
     });

@@ -533,7 +533,7 @@ describe("CTL-02 durable parents under pause and both cancel policies", () => {
               )?.at;
 
               assert.ok(endedAt !== undefined, `${batch.label} ${role}: no end event`);
-              assert.ok((found as any).value.facts.recordedAt.getTime() <= endedAt.getTime(), `${batch.label} ${role}`);
+              assert.ok((found as any).value.facts.recordedAt.getTime() <= endedAt.toDate().getTime(), `${batch.label} ${role}`);
             }
           }
 
@@ -719,7 +719,7 @@ test("ctl_03_the_deadline_of_a_delayed_start_counts_from_its_due_time", async ()
 
       // guarantee: R52p
       assert.ok(
-        helpersH.must(ended, "no end event").at.getTime() >= dueAt + deadlineMs,
+        helpersH.must(ended, "no end event").at.toDate().getTime() >= dueAt + deadlineMs,
         `ended at ${JSON.stringify(ended)}, before the deadline of ${JSON.stringify(facts)}`,
       );
       await invariants.checkEffectsOnce(url, {});

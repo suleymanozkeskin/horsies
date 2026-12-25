@@ -175,7 +175,7 @@ describe("MOD-04 one seat", () => {
             const endedAt = helpersH.must(endEntry, `${run}: no workflow run ended event`).at;
 
             assert.ok(
-              suspendedEvents.every((wakeUp) => wakeUp.endedAt.toDate().getTime() <= endedAt.getTime()),
+              suspendedEvents.every((wakeUp) => wakeUp.endedAt.toDate().getTime() <= endedAt.toDate().getTime()),
               `${run}: ${JSON.stringify(suspendedEvents)}`,
             );
             suspended += suspendedEvents.length;

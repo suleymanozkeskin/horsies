@@ -318,7 +318,7 @@ async function exercise(
   // made at the end or later.
   // The replay is made 2 s before the keep end: a margin for the call itself, far under the 12 s window.
   const end = await keepEnd(url, first.run);
-  const remaining = end.getTime() - 2_000 - (await helpersG.databaseTime(app)).getTime();
+  const remaining = end.getTime() - 2_000 - (await helpersG.databaseTime(app)).toDate().getTime();
 
   if (remaining > 0) {
     await helpersG.passDatabaseTime(app, H.Duration.milliseconds(remaining), `${name}: inside the last 2 s of keep`);

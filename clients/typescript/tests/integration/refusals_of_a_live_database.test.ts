@@ -453,7 +453,7 @@ describe("a stored value that the call cannot use", () => {
         "SCHEDULE_CREATED",
       ));
 
-      const fireTime = assertOk(await rt.clock.now());
+      const fireTime = assertOk(await rt.clock.now()).toDate();
 
       fireTime.setUTCMinutes(0, 0, 0);
 

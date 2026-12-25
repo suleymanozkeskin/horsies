@@ -8,6 +8,7 @@ import {
   failureMessageText,
   requireEndedFailure,
 } from "../../horsies/src/engine/context.ts";
+import type { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 const RELEASED_AT_MICROS = 1_765_800_000_000_001;
 const CHILD_RUN = "01990000-0000-7000-8000-000000000001";
@@ -26,12 +27,12 @@ describe("the facts that the core gives a durable body", () => {
     // SAFETY: the released answer decodes to NOT_COMPLETED whose reason is the ChildStepReleased record.
     const released = outcome as unknown as {
       readonly kind: string;
-      readonly reason: { readonly kind: string; readonly releasedAt: Date };
+      readonly reason: { readonly kind: string; readonly releasedAt: Instant };
     };
 
     assert.equal(released.kind, "NOT_COMPLETED");
     assert.equal(released.reason.kind, "CHILD_STEP_RELEASED");
-    assert.equal(released.reason.releasedAt.getTime(), Math.floor(RELEASED_AT_MICROS / 1000));
+    assert.equal(released.reason.releasedAt.epochMicroseconds, BigInt(RELEASED_AT_MICROS));
   });
 
   it("a failure with a given message gives its text", () => {

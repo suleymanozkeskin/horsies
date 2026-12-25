@@ -233,7 +233,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
                 && entry.event.step === managerNumber
                 && entry.event.state === "SUCCEEDED",
             )
-            .map((entry) => entry.at.getTime());
+            .map((entry) => entry.at.toDate().getTime());
 
           assert.ok(managerSucceeded.length > 0, "no manager SUCCEEDED record");
           const managerEndedAt = Math.max(...managerSucceeded);
@@ -244,7 +244,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
               (entry): entry is invariants.HistoryEntry & { readonly event: H.StepRecordedEvent } =>
                 entry.event.kind === "STEP_RECORDED_EVENT" && entry.event.step === sleepNumber,
             )
-            .map((entry) => [entry.at.getTime(), entry.event.state] as const);
+            .map((entry) => [entry.at.toDate().getTime(), entry.event.state] as const);
 
           assert.ok(records.length > 0, "no sleep records");
           const began = Math.min(...records.map(([at]) => at));
@@ -446,7 +446,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           );
 
           const nowDb = await helpersG.databaseTime(app);
-          const nowDbMs = nowDb.getTime();
+          const nowDbMs = nowDb.toDate().getTime();
           const nowMono = performance.now();
 
           const answers = await Promise.all(
@@ -542,7 +542,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
             async () => {
               const now = await helpersG.databaseTime(app);
 
-              return now.getTime() >= equalDue + 50 ? true : undefined;
+              return now.toDate().getTime() >= equalDue + 50 ? true : undefined;
             },
             {
               bound: H.Duration.milliseconds(EQUAL_TIMEOUT_MS + harness.STEP_BOUND.microseconds / 1000),
@@ -652,7 +652,7 @@ describe("SIG-03 a sleep node holds no seat and no claim", () => {
           [runUuid(run)],
         );
 
-        assert.ok((await helpersG.databaseTime(app)).getTime() < due, "the queues were read after the sleep");
+        assert.ok((await helpersG.databaseTime(app)).toDate().getTime() < due, "the queues were read after the sleep");
         // guarantee: G01p
         assert.deepEqual(
           wakeUps,

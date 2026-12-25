@@ -15,6 +15,7 @@ import { PAGE_BOUND, PAGE_SIZE, indexRuns } from "./runs.ts";
 import type { EngineFailure, RunHandle } from "./runs.ts";
 import { GEN_PUBLISHED } from "./signals.ts";
 import { unmodelled, valueJson, viewOfOutcome } from "./views.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
 
 export const SCHEMA_VERSION = 1;
 const NO_WAIT = H.Duration.microseconds(0);
@@ -607,7 +608,7 @@ async function observeTask(
     for (const attempt of list) {
       const rec = asRecord(attempt);
 
-      if (rec.number === 1 && rec.beganAt instanceof Date) {
+      if (rec.number === 1 && isInstant(rec.beganAt)) {
         firstBegins.set(handle.path, rec.beganAt);
       }
     }

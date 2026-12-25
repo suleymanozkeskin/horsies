@@ -28,6 +28,7 @@ import { besideOf, mostAtOnce, rowOf, seatOf, startedBeside, startedWhileItRan, 
 import { BodyReader, processLives, tellOfTheStop, textOfBody, type BodyLife } from "../support/body_end_lines.ts";
 import { endedWithin, spawnWorker } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import type * as H from "../../horsies/src/index.ts";
 
 const LIST = path.resolve(import.meta.dirname, "../../../../core/tests/fixtures/body_ends/cases.toml");
 const CASES = casesOf(TOML.parse(readFileSync(LIST, "utf8"))).present;
@@ -130,7 +131,7 @@ type StartedRun = { readonly kind: "TASK"; readonly run: TaskRunRef<Place, null,
  * body. `firstEndedAt`: the end of the first work on a seat. */
 interface RunRecord {
   readonly codes: readonly string[];
-  readonly firstEndedAt: Date;
+  readonly firstEndedAt: H.Instant;
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -358,10 +359,10 @@ function nextOf({ body }: BodyEndCase, codes: readonly string[], bodies: number,
 
 /** Whether the body `first`, or its work, wrote a line after `endedAt`, the recorded end of what held its seat. One end comes
  * first by the rule: the end that a durable body gives its run is written before the work that the body left has ended. Pure. */
-function writesAfterItsEnd({ body, stop, next }: BodyEndCase, first: BodyLife, endedAt: Date): boolean {
+function writesAfterItsEnd({ body, stop, next }: BodyEndCase, first: BodyLife, endedAt: H.Instant): boolean {
   const endComesFirst = body === "DURABLE_BODY" && stop === "NOTHING" && next === "NOTHING";
 
-  return !endComesFirst && first.lastLineAt > endedAt.getTime();
+  return !endComesFirst && first.lastLineAt > endedAt.toDate().getTime();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -549,7 +550,7 @@ async function resultOf(served: Served, waiting: WaitingRuns, bodyCase: BodyEndC
       `run: ${runEnd}`,
       ...(await whyHeld(app, started, runEnd)),
       `ends: ${record.codes.join(", ")}`,
-      `first end: ${String(record.firstEndedAt.getTime())}`,
+      `first end: ${String(record.firstEndedAt.toDate().getTime())}`,
       ...bodies.map((body) => textOfBody(body)),
     ].join("\n"),
   };

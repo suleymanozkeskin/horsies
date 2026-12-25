@@ -1,12 +1,16 @@
-// Microsecond times of the end-to-end checks. The ledger holds whole microseconds from PostgreSQL; a TypeScript
-// `Date` (from the public API) holds milliseconds. A time that the API gives as a `Date` is compared at millisecond
-// precision: `microsOf` scales its milliseconds to microseconds with the sub-millisecond part as zero.
+// Microsecond times of the end-to-end checks. The ledger holds whole microseconds from PostgreSQL, and a time of the
+// public API is an `Instant`, which holds them too.
+
+import { timeToMicros } from "../../../horsies/src/engine/value_kinds.ts";
+
+/** An instant in whole microseconds since 1970-01-01T00:00:00Z. */
+import type * as H from "../../../horsies/src/index.ts";
 
 export type Micros = number;
-/** An instant in whole microseconds since 1970-01-01T00:00:00Z. */
 
-export function microsOf(value: Date): Micros {
-  return value.getTime() * 1_000;
+/** The microseconds of a time of the public API, or of a `Date` that the test took itself. */
+export function microsOf(value: Date | H.Instant): Micros {
+  return timeToMicros(value);
 }
 
 export function microsToDate(micros: Micros): Date {

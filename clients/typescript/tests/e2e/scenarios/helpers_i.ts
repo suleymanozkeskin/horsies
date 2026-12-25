@@ -59,7 +59,7 @@ export async function nodeRead<I, O, E>(
   return found.value;
 }
 
-export function attemptInterval(attempt: H.AttemptFacts): [Date, Date] {
+export function attemptInterval(attempt: H.AttemptFacts): [H.Instant, H.Instant] {
   assert.equal(attempt.kind, "ENDED", JSON.stringify(attempt));
 
   if (attempt.kind !== "ENDED") {
@@ -171,14 +171,14 @@ export async function workerFacts(app: H.Horsies, worker: H.WorkerId): Promise<H
 }
 
 /** The state of `worker` once it beat after `lastBeat`, or once it is no longer LIVE. */
-export async function stateAtNextBeat(app: H.Horsies, worker: H.WorkerId, lastBeat: Date): Promise<H.WorkerStateCode> {
+export async function stateAtNextBeat(app: H.Horsies, worker: H.WorkerId, lastBeat: H.Instant): Promise<H.WorkerStateCode> {
   return await harness.waitUntil(
     async () => {
       const facts = await workerFacts(app, worker);
 
-      return facts.state !== "LIVE" || facts.lastBeatAt.toDate().getTime() > lastBeat.getTime() ? facts.state : undefined;
+      return facts.state !== "LIVE" || facts.lastBeatAt.toDate().getTime() > lastBeat.toDate().getTime() ? facts.state : undefined;
     },
-    { bound: harness.STEP_BOUND, what: `a beat of worker ${worker.toText()} after ${lastBeat.toISOString()}` },
+    { bound: harness.STEP_BOUND, what: `a beat of worker ${worker.toText()} after ${lastBeat.toDate().toISOString()}` },
   );
 }
 

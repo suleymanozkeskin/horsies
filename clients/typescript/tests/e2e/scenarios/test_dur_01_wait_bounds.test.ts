@@ -77,7 +77,7 @@ async function ringUntilTheWaitsReturn(
       const sent = await app.send(prog.tick, { label: "tick" });
 
       assert.equal(sent.kind, "SENT", JSON.stringify(sent));
-      const now = (await databaseTime(app)).getTime();
+      const now = (await databaseTime(app)).toDate().getTime();
       const waits = new Map<Awaited, H.StepFacts>();
 
       for (const awaited of AWAITED) {
@@ -282,7 +282,7 @@ describe("DUR-01 waits for events outside the run return at their until bound", 
         )?.at;
 
         assert.ok(endingAt !== undefined, "the run has no ending by its deadline");
-        const lateMs = endingAt.getTime() - deadlineMs;
+        const lateMs = endingAt.toDate().getTime() - deadlineMs;
 
         // guarantee: R52p
         assert.ok(

@@ -117,7 +117,7 @@ export function stateChangeTime(
   events: readonly invariants.HistoryEntry[],
   state: H.WorkflowRunStateCode,
   cause: H.StateChangeCause,
-): Date | undefined {
+): H.Instant | undefined {
   for (const entry of events) {
     if (
       entry.event.kind === "WORKFLOW_RUN_STATE_CHANGED_EVENT"
@@ -136,14 +136,14 @@ export async function waitStateChange(
   run: invariants.AnyWorkflowRunRef,
   state: H.WorkflowRunStateCode,
   cause: H.StateChangeCause,
-): Promise<Date> {
+): Promise<H.Instant> {
   return await waitUntil(
     async () => stateChangeTime(await invariants.history(app, run), state, cause),
     { bound: STEP_BOUND, what: `${run.id.toText()} state ${state} by ${cause}` },
   );
 }
 
-export function endEventTime(events: readonly invariants.HistoryEntry[]): Date {
+export function endEventTime(events: readonly invariants.HistoryEntry[]): H.Instant {
   const ends = events
     .filter((entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT")
     .map((entry) => entry.at);
@@ -194,7 +194,7 @@ export async function stopRunWhileThreadBodyRuns(
     readonly threadGate: string;
     readonly threadEffect: string;
   },
-): Promise<{ readonly endingAt: Date; readonly end: invariants.WaitLike }> {
+): Promise<{ readonly endingAt: H.Instant; readonly end: invariants.WaitLike }> {
   for (const [gate, effect] of options.finished) {
     await ledger.openGate(url, gate);
     await waitEffect(url, effect, key);
@@ -235,7 +235,7 @@ export async function checkThreadStepEndedBetween(
   threadRun: invariants.AnyTaskRunRef,
   effect: string,
   key: string,
-  endingAt: Date,
+  endingAt: H.Instant,
 ): Promise<void> {
   const events = await invariants.history(app, root);
   const endedAt = microsOf(endEventTime(events));

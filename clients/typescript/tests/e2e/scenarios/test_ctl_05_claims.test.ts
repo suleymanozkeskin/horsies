@@ -212,8 +212,8 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
           assert.ok(verifyEndedAt !== undefined, "verify has no end event");
           assert.ok(resumedEntry !== undefined, "C1 has no resume entry");
           assert.ok(
-            verifyEndedAt.getTime() > resumedEntry.at.getTime(),
-            `${verifyEndedAt.toISOString()} <= ${resumedEntry.at.toISOString()}`,
+            verifyEndedAt.toDate().getTime() > resumedEntry.at.toDate().getTime(),
+            `${verifyEndedAt.toDate().toISOString()} <= ${resumedEntry.at.toDate().toISOString()}`,
           );
 
           const taskFacts = await helpersL.stepFacts(app, c1, "TASK");

@@ -76,12 +76,12 @@ async function startWithHeldStep(
 
 /** The times of the two ends and of the begin of the next wake-up, in the order that the held row gives. Each of the two
  * ends reads its time after it has the lock of the run, so the times give the order of the writes. */
-function timesInOrder(row: HeldRow, times: { readonly suspend: Date; readonly stepEnd: Date; readonly next: Date }): number[] {
+function timesInOrder(row: HeldRow, times: { readonly suspend: H.Instant; readonly stepEnd: H.Instant; readonly next: H.Instant }): number[] {
   switch (row) {
     case "WAKE_UP_ENTRY":
-      return [times.suspend.getTime(), times.stepEnd.getTime(), times.next.getTime()];
+      return [times.suspend.toDate().getTime(), times.stepEnd.toDate().getTime(), times.next.toDate().getTime()];
     case "RUN":
-      return [times.stepEnd.getTime(), times.suspend.getTime(), times.next.getTime()];
+      return [times.stepEnd.toDate().getTime(), times.suspend.toDate().getTime(), times.next.toDate().getTime()];
   }
 }
 
