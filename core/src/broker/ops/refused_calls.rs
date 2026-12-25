@@ -142,7 +142,11 @@ fn decode_row(row: &crate::db::Row) -> Result<RefusedRow, RefusedCallsError> {
     let answer = CallerCommandAnswerCode::Refused.to_db_code();
     let refusal = match decode_command_answer(kind, answer, detail.as_deref())? {
         CallAnswerOutcome::RefusedAtApply(refusal) => notice_of(&refusal),
-        other => {
+        other @ (CallAnswerOutcome::Applied(_)
+        | CallAnswerOutcome::NotYetApplied
+        | CallAnswerOutcome::NotCommittedYet
+        | CallAnswerOutcome::NotCommitted
+        | CallAnswerOutcome::OutcomeUnknowable(_)) => {
             return Err(RefusedCallsError::StoredRefusal {
                 cause: format!("the answer of a refused call reads as {other:?}"),
             })

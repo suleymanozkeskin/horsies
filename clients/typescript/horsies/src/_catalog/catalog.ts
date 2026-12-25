@@ -635,6 +635,7 @@ export const CheckProblemCode = {
   ENDED_NODE_REQUIRED_BY_END_JOIN: "ENDED_NODE_REQUIRED_BY_END_JOIN",
   WAIT_TARGET_NOT_NAMED: "WAIT_TARGET_NOT_NAMED",
   STOP_REQUEST_NOT_READ: "STOP_REQUEST_NOT_READ",
+  HELD_CALLS_REFUSED: "HELD_CALLS_REFUSED",
 } as const;
 
 export type CheckProblemCode = (typeof CheckProblemCode)[keyof typeof CheckProblemCode];

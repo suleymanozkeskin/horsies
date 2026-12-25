@@ -1509,6 +1509,9 @@ class CheckProblemCode(Enum):
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel."""
 
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    """The check problem `HELD_CALLS_REFUSED`."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""

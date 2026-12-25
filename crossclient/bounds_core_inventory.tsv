@@ -128,6 +128,8 @@ core/src/broker/ops/limits.rs	LIMIT_RUNS_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/list_runs/filter.rs	RUN_LIST_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/list_runs/read.rs	ABOVE_EVERY_RUN	RunPlace	(Uuid::max(), i16::MAX)	no
 core/src/broker/ops/list_runs/read.rs	BELOW_EVERY_RUN	RunPlace	(Uuid::nil(), i16::MIN)	no
+core/src/broker/ops/refused_calls.rs	REFUSED_CALLS_MAXIMUM	usize	10_000	no
+core/src/broker/ops/refused_calls.rs	REFUSED_CALLS_WINDOW	Duration	Duration::from_secs(24 * 60 * 60)	no
 core/src/broker/ops/worker_facts.rs	WORKER_FACTS_MAXIMUM	usize	10_000	no
 core/src/broker/ops/worker_load.rs	LOAD_BUCKETS	i32	240	no
 core/src/broker/outbox/call_names.rs	OUTBOX_PAYLOAD_VERSION	u8	4	no
@@ -619,10 +621,10 @@ core/src/operations/wire/families/commands/values.rs	MAX_OPEN_MAXIMUM	i64	RUN_LI
 core/src/operations/wire/families/commands/values.rs	PAGE_SIZE_MAXIMUM	i64	PAGE_MAXIMUM as i64	no
 core/src/operations/wire/families/commands/values.rs	VERSION_MAXIMUM	i64	VersionNumber::MAXIMUM as i64	no
 core/src/operations/wire/families/feed_ops/feed.rs	MICROS_PER_SECOND	i64	1_000_000	no
-core/src/operations/wire/families/feed_ops/health.rs	HEALTH_CHECKS_MAXIMUM	usize	7	no
 core/src/operations/wire/families/feed_ops/health.rs	HEALTH_DETAIL_WIRE_MAXIMUM	usize	64 * 1024	no
 core/src/operations/wire/families/feed_ops/health.rs	MEMORY_BYTES_MAXIMUM	i64	i64::MAX	no
 core/src/operations/wire/families/feed_ops/health.rs	OCCUPANTS_MAXIMUM	i64	MAX_CHILD_OCCUPANTS as i64	no
+core/src/operations/wire/families/feed_ops/health.rs	REFUSAL_CODE_MAX_BYTES	usize	64	no
 core/src/operations/wire/families/feed_ops/kit.rs	I32_MAXIMUM	i64	i32::MAX as i64	no
 core/src/operations/wire/families/feed_ops/kit.rs	I32_MINIMUM	i64	i32::MIN as i64	no
 core/src/operations/wire/families/feed_ops/kit.rs	UNSIGNED_COUNT_MAXIMUM	i64	u32::MAX as i64	no

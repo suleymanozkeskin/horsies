@@ -390,8 +390,18 @@ def _settle_problems(answer: JsonObject) -> bool:
     return bool(problems)
 
 
+_REFUSAL_CODE_OF_KIND: Final[Mapping[str, str]] = {
+    'REASON': 'RUN_LIMIT_FULL',
+    'DEPLOY': 'TASK_NOT_REGISTERED',
+    'INVALID_CALL': 'INPUT_REFUSED',
+}
+"""A code of each kind of refusal of a held call: the shape states the code as a text of any kind."""
+
+
 def _settle_health(answer: JsonObject) -> bool:
-    """The busy seats of a worker are its running attempts and wake-ups."""
+    """The busy seats of a worker are its running attempts and wake-ups, and the code of a refused call is one of its kind."""
+    for refused in objects_of(object_of(answer['refused_held_calls'])['by_code']):
+        refused['code'] = _REFUSAL_CODE_OF_KIND[text_of(refused['kind'])]
     for part in (part for part in objects_in(answer) if 'seats_busy' in part):
         part['seats_busy'] = whole_number_of(part['attempts_running']) + whole_number_of(part['wake_ups_running'])
     return True

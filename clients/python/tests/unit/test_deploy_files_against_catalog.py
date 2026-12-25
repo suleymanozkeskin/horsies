@@ -40,6 +40,7 @@ ALERT_NAMES = (
     'HorsiesFleetQueryFailed',
     'HorsiesWorkflowRunQuarantined',
     'HorsiesScheduleFireRefused',
+    'HorsiesHeldCallRefused',
     'HorsiesHeldEndsRefused',
     'HorsiesReaperPassFailing',
     'HorsiesFeedSequencerStalled',
