@@ -705,7 +705,7 @@ describe("caller transactions on a live worker", () => {
         ] as const) {
           const callId: string = held["call"].id;
 
-          await answerOf(() => app.callAnswer(held["call"]), `the refused call ${callId}`);
+          ignore(await answerOf(() => app.callAnswer(held["call"]), `the refused call ${callId}`));
           await until(() => linesOf(callId).length, 1, `the notice of the refused call ${callId}`);
           assert.deepEqual(linesOf(callId), [{ callId, ...facts }]);
           assert.equal(parseHeldCall(held["call"].toText()).id, callId);
