@@ -723,6 +723,9 @@ async fn read_step_end_row_in(
     step_seq: i32,
     deadline: WorkDeadline,
 ) -> Result<Option<Row>, BrokerError> {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     let sql = format!(
         "{in_drop_order}\
          SELECT s.state, s.task_run_id, s.child_workflow_run_id, s.ended_at, o.outcome_kind, \

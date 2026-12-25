@@ -213,6 +213,9 @@ fn task_values_sql(values_leaf: &str) -> String {
 }
 
 fn workflow_values_sql(leaves: &WorkflowRunLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
         "{in_drop_order}\
          SELECT v.name, v.publish_count, v.published_at, v.step_seq, v.step_kind, \

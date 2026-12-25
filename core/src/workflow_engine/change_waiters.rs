@@ -645,6 +645,9 @@ async fn read_workflow_end_causes_in(
 }
 
 fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
         "{in_drop_order}\
          SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.ended_at, w.result_or_error, \

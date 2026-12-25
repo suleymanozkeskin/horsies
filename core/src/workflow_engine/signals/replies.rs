@@ -152,6 +152,9 @@ async fn absence_of_receiver_in(
 }
 
 fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
         "{in_drop_order}\
          SELECT r.state, r.root_workflow_run_id, rep.step_seq AS reply_step, \
@@ -237,6 +240,9 @@ pub(crate) async fn read_reply_facts_in_tx(
 /// The statement of [`read_reply_facts_in_tx`]: for each signal, one probe of an index of
 /// each table. `OFFSET 0` keeps the planner from a join over all rows of the receiver.
 fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
         "{in_drop_order}\
          SELECT r.state, r.root_workflow_run_id, sg.signal_seq, sg.consumed_by_step_seq, \

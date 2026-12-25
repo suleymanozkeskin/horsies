@@ -123,6 +123,9 @@ struct RunLeaves {
 /// the value name's id when the workflow declares it, and the publishing
 /// step, its kind and its stored value when the run published it.
 fn read_sql(leaves: &RunLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
         "{in_drop_order}\
          SELECT r.root_workflow_run_id, r.state, r.state_change_seq, vn.value_name_id, pv.step_seq, \
