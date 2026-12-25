@@ -235,7 +235,7 @@ See [Cancellation](/horsies/typescript/tasks/cancellation/#how-a-running-body-st
 
 ## The Body
 
-`implement(task, async (attempt, input) => ...)` gives the body. It returns a `TaskResult`. Write the return type of the body, `Promise<TaskResult<O, E>>`: the type checker then refuses a declared error that the task does not list, on the line that returns it.
+`implement(task, async (attempt, input) => ...)` gives the body. It returns a `TaskResult`. Write the return type of the body, `Promise<TaskResult<O, E>>`: the type checker then refuses a declared error that the task does not list, on the line that returns it. The ESLint rule `horsies/implement-return-type` asks for it.
 
 - `ok(value)` ends the run as completed with the value.
 - `err(error)` ends the run with a declared error. The error value comes from the error definition that the task lists in `errors`, such as `err(DivisionByZero({ numerator: 7 }))`.
@@ -262,6 +262,24 @@ The attempt gives the facts of this try:
 ## Definitions
 
 `Definitions({ tasks, workflows, schedules, defaultRetention })` is a pure value. `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. A task that another definition uses must be in the list: otherwise `Horsies.create` refuses with `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call of a durable body), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node) or `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `otherTargets`). A send or a start of a durable body is refused with `SENT_RUN_NOT_IN_DEFINITIONS` when its source file shows the unlisted definition: the file declares it at module level and implements the body there. For another send of an unlisted definition (an import, an alias), the run is quarantined at the call with the same code.
+
+A process that runs no body can list the definition in place of the implementation, so it imports no code of the worker. This applies to an app with no `worker` and to `check(definitions)`:
+
+```typescript
+import { Definitions, defineTask, Duration, h } from "horsies";
+
+const greet = defineTask({
+  name: "greet",
+  input: h.string(),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(10),
+});
+
+export const definitions = Definitions({ tasks: [greet] });
+```
+
+An app with a `worker` and a `TestRuntime` run the bodies. They refuse a definition with no body with `IMPLEMENTATION_NOT_LISTED`.
 
 ## Queues
 

@@ -2069,7 +2069,17 @@ cell = "retry-schedule/policy"
 guarantee = "retry-schedule"
 client = "core"
 runner = "cargo"
-id = "horsies-core --exact worker::retry::tests::the_cap_applies_before_symmetric_jitter_and_the_floor_last"
+id = "horsies-core --exact worker::retry::tests::a_delay_at_the_maximum_spreads_below_it_and_the_floor_is_last"
+requires = []
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "retry-schedule/policy"
+guarantee = "retry-schedule"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::retry::tests::no_delay_is_above_the_maximum_at_any_jitter"
 requires = []
 kind = "LINK"
 cargo_target = "lib"

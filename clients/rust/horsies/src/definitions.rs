@@ -450,7 +450,8 @@ impl<E: HorsiesError> Retry<E> {
             on_built_in: Vec::new(),
         }
     }
-    /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. No call: no jitter.
+    /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. A delay of `exponential` is never above its `max_delay`,
+    /// with its jitter too. No call: no jitter.
     pub fn jitter_pct(mut self, pct: u32) -> Retry<E> {
         match &mut self.policy {
             RetryPolicy::Fixed { jitter_pct, .. } | RetryPolicy::Exponential { jitter_pct, .. } => {

@@ -271,12 +271,12 @@ async def _end_with_stored_input[In, T, E: horsies.Error](
         pytest.param('{"count":' + '[' * 301 + ']' * 301 + '}', 'nested deeper than 300 levels', id='nested-past-the-bound'),
     ],
 )
-async def test_a_stored_input_that_is_no_valid_json_ends_the_run_as_a_serialization_error_and_the_body_does_not_run(
+async def test_a_stored_input_that_is_no_valid_json_ends_the_run_as_stored_input_unreadable_and_the_body_does_not_run(
     db_url: str, stored_json: str, phrase: str
 ) -> None:
     ended = await _end_with_stored_input(db_url, _strict_input, Strict(count=1), stored_json)
     failure = system_failure_text(ended)
-    assert failure.code is horsies.BuiltInCode.WORKER_SERIALIZATION_ERROR, failure
+    assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, failure
     assert failure.detail.startswith('stored input refused: '), failure.detail
     assert phrase in failure.detail, failure.detail
 

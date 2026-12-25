@@ -24,7 +24,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `RETURN_TYPE_MISMATCH` | The body returned a value that does not fit the declared output or error types. |
 | `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult`. |
 | `RESULT_DOES_NOT_READ_BACK` | The returned value, or the data of a returned error, reads back from its stored form as another value. Nothing is stored. The message names the class and the field. See [A Value Reads Back Equal](/horsies/tasks/defining-tasks/#a-value-reads-back-equal). |
-| `STORED_INPUT_UNREADABLE` | The stored input could not be decoded into the input type. |
+| `STORED_INPUT_UNREADABLE` | The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input. |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part. |
 | `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. |
 | `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
@@ -51,7 +51,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `FAILED_OUTCOME_RETURNED` | The body returned the failed outcome of one of its calls. `cause` holds the returned outcome. |
 | `UNHANDLED_MAYBE_OUTCOME` | The body returned while a `Maybe...` outcome of one of its calls was never looked at. |
 | `WORKER_RESOLUTION_ERROR` | The child process has no body for the task. |
-| `WORKER_SERIALIZATION_ERROR` | The stored input is not valid JSON, the result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB). |
+| `WORKER_SERIALIZATION_ERROR` | The result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB). |
 | `TASK_CANCELLED` | The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`. |
 | `VALUE_TOO_LARGE_TO_RECORD` | A durable step value is over the size limit of a stored value. |
 | `VALUE_TOO_LARGE_TO_PUBLISH` | A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish. |
@@ -201,6 +201,20 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `SAME_CALL_READS_THE_STATE` | The write may have happened (a command, a schedule write, a schedule fire). The same call again is safe: it finds the state that the first call set, or sets it now, and its answer says which state it found. `app.repeat` does not take it. See [The Same Call Again](#the-same-call-again). |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
+
+### When a Repeat Is Refused
+
+`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why` says which case it is:
+
+| `reason.why` | What it means | What to do |
+|---|---|---|
+| `ReplyLost` | The reply was lost. | Repeat now: `app.repeat(maybe)`. |
+| `RepeatRefusedFirstMayArrive` | The repeat was refused with the code in `refusal`. The first call did not run then, and it can still arrive. | Repeat at `final_from` or later. That answer is final. |
+| `RepeatRefusedFirstStillRuns` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
+
+`final_from` is five minutes after the first call made its id.
+
+A send with a key is not repeated with `app.repeat(maybe)`: make the same call again. That call has a run id of its own, so its refusal says nothing about the first call. To see whether the first call wrote its run, read `app.state(maybe.run)`. It answers `RUN_NOT_FOUND_MAY_STILL_COMMIT` while the first call can still commit.
 
 ### The Same Call Again
 
