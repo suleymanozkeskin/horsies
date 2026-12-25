@@ -24,11 +24,11 @@ import {
   namedStepTargets,
   targetCandidates,
   undeclaredObservedRuns,
-  unnamedTargetFindings,
-  unresolvedTargets,
+  hiddenCalls,
+  unresolvedCalls,
 } from "./wait_targets.ts";
 import { definitionsInFile, provenUnlistedSends } from "../check/unlisted_sends.ts";
-import type { SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
+import type { ScannedFunction, SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
 import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
 import { codeMemberDetail, declaresCodeMember, errorDataSchemaOf } from "../check/error_data.ts";
 import { collectRecordUnions } from "../check/record_unions.ts";
@@ -528,11 +528,36 @@ function undeclaredPatches(asked: readonly AskedPatch[], declared: readonly stri
   });
 }
 
+/** The problem or the finding of calls that the scan cannot see: `WAIT_TARGETS_NOT_DECLARED` with no `waitsOn`, and the finding
+ * `WAIT_TARGET_NOT_NAMED` for a first parameter that is passed on beside one. Pure. */
+function hiddenCallProblems(input: {
+  readonly sites: SeenCallSites;
+  readonly word: ScannedFunction;
+  readonly declaresWaitsOn: boolean;
+  readonly subject: CheckSubject;
+  readonly site: SourceSite | undefined;
+}): readonly BodyCheckProblem[] {
+  const { subject, site } = input;
+  const hidden = hiddenCalls(input.sites, input.word);
+
+  switch (hidden.kind) {
+    case "NONE":
+      return [];
+    case "NOT_SCANNED":
+      return input.declaresWaitsOn ? [] : [{ code: "WAIT_TARGETS_NOT_DECLARED", subject, detail: hidden.reason, site }];
+    case "PASSED_ON":
+      return [
+        { code: input.declaresWaitsOn ? "WAIT_TARGET_NOT_NAMED" : "WAIT_TARGETS_NOT_DECLARED", subject, detail: hidden.reason, site },
+      ];
+  }
+}
+
 /**
- * The problems of the node targets that the scan of a graph builder cannot name: `WAIT_TARGETS_NOT_DECLARED`, one time, with
- * no `waitsOn`, and `WAIT_TARGET_NOT_NAMED` for each call beside one. `hasUnlistedNode`: a node of a checked graph has a target
- * that the definitions do not list. The core refuses that node at its place (`NODE_DEFINITION_NOT_IN_DEFINITIONS`), and the
- * scan cannot tell which call made it, so a call that writes a name of no listed definition is no second problem. Pure.
+ * The problems of the node targets that the scan of a graph builder cannot name: `WAIT_TARGETS_NOT_DECLARED` for each call,
+ * also beside a `waitsOn`, and the ones of the calls that it cannot see. `hasUnlistedNode`: a node of a checked graph has a
+ * target that the definitions do not list. The core refuses that node at its place (`NODE_DEFINITION_NOT_IN_DEFINITIONS`),
+ * and the scan cannot tell which call made it, so a call that writes a name of no listed definition is no second problem.
+ * Pure.
  */
 function builderTargetProblems(input: {
   readonly sites: SeenCallSites;
@@ -542,17 +567,21 @@ function builderTargetProblems(input: {
   readonly subject: CheckSubject;
   readonly site: SourceSite | undefined;
 }): readonly BodyCheckProblem[] {
-  const { sites, candidates, subject, site } = input;
+  const { sites, declaresWaitsOn, subject, site } = input;
 
-  if (input.declaresWaitsOn) {
-    return unnamedTargetFindings(sites, candidates, "builder").map((detail) => ({ code: "WAIT_TARGET_NOT_NAMED", subject, detail, site }));
-  }
-
-  const unresolved = unresolvedTargets(sites, candidates, "builder").find(
+  const unresolved = unresolvedCalls(sites, input.candidates, "builder").filter(
     (entry) => entry.kind === "NOT_NAMED" || !input.hasUnlistedNode,
   );
 
-  return unresolved === undefined ? [] : [{ code: "WAIT_TARGETS_NOT_DECLARED", subject, detail: unresolved.reason, site }];
+  return [
+    ...hiddenCallProblems({ sites, word: "builder", declaresWaitsOn, subject, site }),
+    ...unresolved.map((entry): BodyCheckProblem => ({
+      code: entry.kind === "NOT_LISTED" && declaresWaitsOn ? "WAIT_TARGET_NOT_NAMED" : "WAIT_TARGETS_NOT_DECLARED",
+      subject,
+      detail: entry.reason,
+      site,
+    })),
+  ];
 }
 
 /** Serialize a `Definitions` bundle into `DefinitionsBundleDto` + `CodeManifestDto`. */
@@ -944,47 +973,46 @@ export function serializeDefinitions(
         self: durDef.name,
       });
 
-      // `waitsOn` answers for a target that the scan cannot resolve. The core refuses a call in the scan whose target is
-      // not a step definition of the version (`STEP_CALL_NOT_IN_DEFINITIONS`), so a name that no listed definition has
-      // goes to the core as a call.
-      const unresolved = bodyScan !== undefined && explicitWaits.length === 0 ? unresolvedTargets(sites, candidates) : [];
+      // With no `waitsOn`, the core refuses a call in the scan whose target is not a step definition of the version
+      // (`STEP_CALL_NOT_IN_DEFINITIONS`), so a name that no listed definition has goes to the core as a call.
+      const declaresWaitsOn = explicitWaits.length > 0;
+      const unresolved = bodyScan !== undefined ? unresolvedCalls(sites, candidates) : [];
 
       const isStepDefinition = (target: WaitTargetDto): boolean =>
         stepDefs.some((listed) => listed.kind === target.kind && listed.name === target.name);
 
       const unlistedCalls = dedupe(
-        unresolved.flatMap((entry) => (entry.kind === "NOT_LISTED" && !isStepDefinition(entry.target) ? [entry.target] : [])),
+        unresolved.flatMap((entry) =>
+          entry.kind === "NOT_LISTED" && !declaresWaitsOn && !isStepDefinition(entry.target) ? [entry.target] : [],
+        ),
       );
 
-      const unnamed = unresolved.find((entry) => entry.kind === "NOT_NAMED" || isStepDefinition(entry.target));
+      const subjectOfTargets = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
 
-      if (unnamed !== undefined) {
-        hostProblemsDto.push(
-          ...toHostProblemDtos([
-            {
-              code: "WAIT_TARGETS_NOT_DECLARED",
-              subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
-              detail: unnamed.reason,
+      const unnamed = unresolved.filter((entry) => entry.kind === "NOT_NAMED" || declaresWaitsOn || isStepDefinition(entry.target));
+
+      const hidden =
+        bodyScan === undefined
+          ? []
+          : hiddenCallProblems({
+              sites,
+              word: "body",
+              declaresWaitsOn,
+              subject: subjectOfTargets,
               site: impl._site,
-            },
-          ]),
-        );
-      }
+            });
 
-      if (explicitWaits.length > 0) {
-        const subject = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
-
-        hostProblemsDto.push(
-          ...toHostProblemDtos(
-            unnamedTargetFindings(sites, candidates, "body").map((detail) => ({
-              code: "WAIT_TARGET_NOT_NAMED",
-              subject,
-              detail,
-              site: impl._site,
-            })),
-          ),
-        );
-      }
+      hostProblemsDto.push(
+        ...toHostProblemDtos([
+          ...hidden,
+          ...unnamed.map((entry) => ({
+            code: entry.kind === "NOT_LISTED" && declaresWaitsOn ? ("WAIT_TARGET_NOT_NAMED" as const) : ("WAIT_TARGETS_NOT_DECLARED" as const),
+            subject: subjectOfTargets,
+            detail: entry.reason,
+            site: impl._site,
+          })),
+        ]),
+      );
 
       const bodySourceFile = impl._site === undefined ? undefined : options?.readSource?.(impl._site.file);
 

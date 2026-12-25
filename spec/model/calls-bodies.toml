@@ -149,7 +149,7 @@ name = "run_step"
 family = "step"
 targets = ["task"]
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["step_end"]
 
@@ -160,7 +160,7 @@ surfaces = ["workflow_context"]
 name = "start_step"
 family = "value"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 returns = "Pending of the run_step outcome"
 
 [[call]]
@@ -170,7 +170,7 @@ surfaces = ["workflow_context"]
 name = "start_steps"
 family = "value"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "1..10,000 StepItem of the task" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "1..10,000 StepItem of the task" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 returns = "list of Pending of the run_step outcome, in item order"
 
 [[call]]
@@ -181,7 +181,7 @@ name = "run_inline_step"
 family = "step"
 targets = ["task"]
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["step_end"]
 
@@ -193,7 +193,7 @@ name = "run_database_step"
 family = "step"
 targets = ["task"]
 blocking = true
-inputs = [{ name = "task", type = "DatabaseStepTask[In, T, E]" }, { name = "input", type = "In" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+inputs = [{ name = "task", type = "DatabaseStepTask[In, T, E]" }, { name = "input", type = "In" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DatabaseStepTask[In, T, E]", default = "none" }]
 outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["step_end"]
 
@@ -205,7 +205,7 @@ name = "run_child"
 family = "step"
 targets = ["durable"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+inputs = [{ name = "workflow", type = "DurableFunction[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction[In, T, E]", default = "none" }]
 outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["child_end"]
 
@@ -217,7 +217,7 @@ name = "run_child"
 family = "step"
 targets = ["graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "Graph[In, T]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+inputs = [{ name = "workflow", type = "Graph[In, T]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Graph[In, T]", default = "none" }]
 outcomes = ["Completed", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }]
 codes = ["child_end"]
 
@@ -229,7 +229,7 @@ name = "start_child"
 family = "value"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "when_parent_ends", type = "ChildAtParentEnd" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "when_parent_ends", type = "ChildAtParentEnd" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction or Graph", default = "none" }]
 returns = "ChildPending of the run_child outcome, with the typed run ref of the child"
 
 [[call]]
@@ -576,7 +576,7 @@ capability = ["GRA-1", "GRA-2", "DEF-29"]
 surfaces = ["graph_builder"]
 name = "task"
 family = "builder"
-inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }]
+inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 returns = "WorkNode[T, E]"
 
 [[call]]
@@ -586,7 +586,7 @@ surfaces = ["graph_builder"]
 name = "child"
 family = "builder"
 targets = ["durable", "graph"]
-inputs = [{ name = "node_id", type = "text" }, { name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
+inputs = [{ name = "node_id", type = "text" }, { name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction or Graph", default = "none" }]
 returns = "WorkNode (a graph child adds EndJoinNotMet to the node outcome)"
 
 [[call]]

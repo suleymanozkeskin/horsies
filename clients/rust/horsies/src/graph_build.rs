@@ -568,6 +568,7 @@ impl GraphBuilderInner {
             run_limit_key_field,
             limit_key_json,
             deadline,
+            candidates: crate::durable_calls::candidates_of(opts.candidates.as_deref()),
         };
         self.nodes.push(GraphNodeSpec {
             step_seq,
@@ -642,6 +643,7 @@ impl GraphBuilderInner {
             run_limit_key_field,
             limit_key_json,
             deadline,
+            candidates: crate::durable_calls::candidates_of(opts.candidates.as_deref()),
         };
         self.nodes.push(GraphNodeSpec {
             step_seq,

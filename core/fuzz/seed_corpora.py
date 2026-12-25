@@ -342,7 +342,7 @@ def seed_value_codec() -> None:
 
 def seed_graph_blueprint() -> None:
     blueprint = {
-        "data_version": 5,
+        "data_version": 6,
         "nodes": [
             {
                 "step_seq": 1,
@@ -364,6 +364,7 @@ def seed_graph_blueprint() -> None:
                         "run_limit_key_field": "tenant",
                         "limit_key_json": "\"acme\"",
                         "deadline": {"AFTER_DUE": {"micros": 12000000, "scope": "BEFORE_EVERY_ATTEMPT"}},
+                        "among": ["fetch", "fetch_all"],
                     }
                 },
             },
@@ -412,6 +413,7 @@ def seed_graph_blueprint() -> None:
                         "run_limit_key_field": None,
                         "limit_key_json": None,
                         "deadline": {"AFTER_DUE": {"micros": 60000000}},
+                        "among": None,
                     }
                 },
             },

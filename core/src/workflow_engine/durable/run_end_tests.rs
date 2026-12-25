@@ -772,6 +772,7 @@ fn batch_turn(
                 task_name: task_name.to_owned(),
                 items: hooked_items(count),
                 items_after: 0,
+                candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
             };
             let handles = ctx.start_tasks(batch).await?;
             // The last step first: a refused one has its end at once.

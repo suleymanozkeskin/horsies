@@ -1017,46 +1017,71 @@ class WorkflowContext:
     def run_step[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
+        among: Sequence[Task[In, T, E]] | None = None,
     ) -> StepOutcome[T, E]:
-        """Runs a queued task step and waits for its end. The declared errors `E` come as themselves."""
+        """Runs a queued task step and waits for its end. The declared errors `E` come as themselves.
+
+        `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
+        the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     def start_step[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
+        among: Sequence[Task[In, T, E]] | None = None,
     ) -> Pending[StepOutcome[T, E]]:
-        """Starts a queued task step with no wait (`end_hooks` 0 to 8)."""
+        """Starts a queued task step with no wait (`end_hooks` 0 to 8).
+
+        `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
+        the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     def start_steps[In, T, E](
-        self, task: Task[In, T, E], items: Sequence[StepItem[In]]
+        self, task: Task[In, T, E], items: Sequence[StepItem[In]], *, among: Sequence[Task[In, T, E]] | None = None
     ) -> tuple[Pending[StepOutcome[T, E]], ...]:
         """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
         order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
-        failed; the other items start."""
+        failed; the other items start.
+
+        `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
+        the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     def run_inline_step[In, T, E](
-        self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
+        self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = (),
+        among: Sequence[Task[In, T, E]] | None = None,
     ) -> StepOutcome[T, E]:
-        """Runs a short task in the seat of the wake-up, with no queue (so no deadline and no priority)."""
+        """Runs a short task in the seat of the wake-up, with no queue (so no deadline and no priority).
+
+        `among`: the tasks that this call can run, for a `task` that the code picks at run time. A pick outside
+        the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     def run_database_step[In, T, E](
-        self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
+        self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = (),
+        among: Sequence[DatabaseStepTask[In, T, E]] | None = None,
     ) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
+        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step.
+
+        `among`: the tasks that this call can run, for a `task` that the code picks at run time. A pick outside
+        the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     @overload
     def run_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
-        end_hooks: Sequence[EndHook] = (),
+        end_hooks: Sequence[EndHook] = (), among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> ChildOutcome[T, E]:
-        """Starts a child run and waits for its end (nesting depth at most 32)."""
+        """Starts a child run and waits for its end (nesting depth at most 32).
+
+        `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
+        the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     @overload
     def run_child[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = ()
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        among: Sequence[Graph[In, T]] | None = None,
     ) -> GraphChildOutcome[T]: ...
     @overload
     def start_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
     @overload
     def start_child[In, T](
         self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        among: Sequence[Graph[In, T]] | None = None,
     ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,

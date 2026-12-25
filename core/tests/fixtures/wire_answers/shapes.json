@@ -542,6 +542,7 @@
 "SLEEP_LONGER_THAN_DEADLINE":"Make the sleep shorter than the run deadline, or raise the deadline.",
 "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT":"Choose an execution mode that this client runs; the detail names the mode it does not run.",
 "NODE_DEFINITION_NOT_IN_DEFINITIONS":"List the task or workflow of the node in `Definitions`.",
+"NODE_DEFINITION_NOT_IN_CANDIDATES":"Add the task or workflow of the node to `among` of the call, or pick one of its list.",
 "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR":"Make the child node that starts this graph again wait for another node, or change its input, so that the nesting ends.",
 "CHILD_NESTING_CANNOT_END":"Make the child nesting end: let the input decide when to stop, before the depth limit.",
 "RUN_LIMIT_SCOPE_INVALID":"Fit the scope to the key: `per_key` with a `field`, `per_creating_run` or an unkeyed limit without one.",
