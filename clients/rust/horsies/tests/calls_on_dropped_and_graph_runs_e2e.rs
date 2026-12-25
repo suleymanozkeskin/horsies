@@ -10,7 +10,7 @@ use std::time::Duration;
 use horsies::{
     AllOf, AnyHeldCall, Attempt, AttemptStop, CallerTransaction, ChangeToken, Client,
     CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions,
-    DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, EndRequestOutcome,
+    DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, RequestEndOutcome,
     Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HeldAnswer,
     HeldSignalReason, NameKind, NamedTarget, NoError, PageRequest, PublishedValue,
     RecordedRequestEndReason, RecordedVersionMoveReason, RequestEndReason, Retention, Retry,
@@ -343,7 +343,7 @@ async fn an_end_request_and_a_version_move_of_a_graph_run_answer_the_graph_that_
             .await
             .expect("the end request answers");
         match ended {
-            EndRequestOutcome::NotApplied(RequestEndReason::RunOfAnotherDefinition(reason)) => {
+            RequestEndOutcome::NotApplied(RequestEndReason::RunOfAnotherDefinition(reason)) => {
                 assert_eq!(reason.found, the_graph);
             }
             other => panic!("the end request: {other:?}"),

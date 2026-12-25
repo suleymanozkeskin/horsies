@@ -53,7 +53,7 @@ pub async fn send_with_the_order(
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-- `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
+- `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
 - `tx.now()` also has `send_batch` and `rerun`, with no key.
 - `tx.after_commit()` has every keyed call, every start and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.held_answer(&held.call)`. `held.call.to_string()` is the text to store, and `AnyHeldCall::parse(text)` reads it back.
 - When the apply refuses a held call, horsies writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/horsies/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.

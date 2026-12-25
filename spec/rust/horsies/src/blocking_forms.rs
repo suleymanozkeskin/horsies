@@ -164,14 +164,14 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
-    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
+    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TxSendReason> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed sends.
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TxBatchSendReason> {
         unimplemented!("API design crate")
     }
     pub fn rerun<R: RunRef>(
@@ -190,7 +190,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         key: Once,
     ) -> Result<
         SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
-        TransactionKeyedSendReason,
+        TxKeyedSendReason,
     > {
         unimplemented!("API design crate")
     }
@@ -200,33 +200,33 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
         SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
-        TransactionKeyedBatchSendReason,
+        TxKeyedBatchSendReason,
     > {
         unimplemented!("API design crate")
     }
     pub fn start<S: StartCall>(
         &mut self,
         call: S,
-    ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
+    ) -> Result<StartHeld<S::Run>, TxStartReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TxKeyedStartReason> {
         unimplemented!("API design crate")
     }
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
+    ) -> Result<StartBatchHeld<S::Run>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TxBatchStartReason>
     {
         unimplemented!("API design crate")
     }
@@ -236,7 +236,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignalHeld<R>, TransactionSignalReason> {
+    ) -> Result<SignalHeld<R>, TxSignalReason> {
         unimplemented!("API design crate")
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
@@ -246,7 +246,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
+    ) -> Result<SignalOrStartHeld<S::Run, R>, TxSignalOrStartReason> {
         unimplemented!("API design crate")
     }
     pub fn rerun_keyed<R: RunRef>(
@@ -254,7 +254,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TransactionKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TxKeyedRerunReason> {
         unimplemented!("API design crate")
     }
 }
@@ -841,7 +841,7 @@ impl Client {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<RequestEndReason> {
+    ) -> RequestEndOutcome<RequestEndReason> {
         unimplemented!("API design crate")
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.
@@ -1011,7 +1011,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<NoWaitRequestEndReason> {
+    ) -> RequestEndOutcome<NoWaitRequestEndReason> {
         unimplemented!("API design crate")
     }
     pub fn move_to_version<In, T, E>(

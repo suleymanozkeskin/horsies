@@ -37,6 +37,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import model as model_module  # noqa: E402
 import parity_facts  # noqa: E402
+import set_names  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 TYPESCRIPT_FACTS = API_DIR / "tests" / "typescript" / "parity" / "facts.ts"
@@ -991,7 +992,7 @@ def check_held_answers(model: model_module.Model, package: PyPackage, resolver: 
         if type_name not in package.classes:
             report.add("held answer", verb, f"no held call class {type_name}")
     for name, uses in model.held_answers.items():
-        alias = "".join(part.capitalize() for part in name.split("_")) + "HeldAnswer"
+        alias = set_names.ruled_name(set_names.load(), "Held", name, "Answer")
         if alias not in package.aliases:
             report.add("held answer", name, f"no alias {alias}")
             continue
@@ -1102,6 +1103,15 @@ class AdapterFailed(Exception):
     """A language adapter could not read its projection (exit 2)."""
 
 
+def check_set_names(language: str, path: Path, report: Report) -> None:
+    """The names of the exact sets have the word order of `model/set-names.toml`. `path` is a folder, or the entry file of
+    a TypeScript surface: the types of that surface stand in the files beside it."""
+    folder = path.parent if path.is_file() else path
+    for name, problem in set_names.refused_names(language, folder):
+        report.add("set name", name, problem)
+    report.count("set name")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     _ = parser.add_argument("--language", required=True, choices=("python", "typescript", "rust"))
@@ -1130,6 +1140,7 @@ def main() -> int:
     except AdapterFailed as error:
         print(f"adapter failed: {error}")
         return 2
+    check_set_names(args.language, path, report)
     for line in report.differences:
         print(line)
     checked = ", ".join(f"{kind}: {count}" for kind, count in sorted(report.checked.items()))

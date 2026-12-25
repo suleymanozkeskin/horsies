@@ -364,7 +364,7 @@ import type {
   GraphRunRef as GraphRunRefOf,
   InvalidCall,
   InvalidCallCode,
-  KeyedSendBatchOutcome,
+  KeyedBatchSendOutcome,
   KeyedSendItem,
   KeyedSendOptions,
   QuarantineId,
@@ -373,7 +373,7 @@ import type {
   KeyedStartOptions,
   Repeatable,
   RunningSteps,
-  SendBatchOutcome,
+  BatchSendOutcome,
   SendItem,
   SendOptions,
   SendOutcome,
@@ -4075,17 +4075,17 @@ export function createHorsiesApp(
     },
 
     async sendBatch<I, O, E>(task: TaskDefinition<I, O, E>, items: readonly SendItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `SendBatchOutcome` of the call.
-      return (await writeTaskBatch(task, items, false)) as SendBatchOutcome<TaskRunRef<I, O, E>>;
+      // SAFETY: the result is the exact `BatchSendOutcome` of the call.
+      return (await writeTaskBatch(task, items, false)) as BatchSendOutcome<TaskRunRef<I, O, E>>;
     },
 
     async sendBatchKeyed<I, O, E>(task: TaskDefinition<I, O, E>, items: readonly KeyedSendItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `KeyedSendBatchOutcome` of the call.
-      return (await writeTaskBatch(task, items, true)) as KeyedSendBatchOutcome<TaskRunRef<I, O, E>>;
+      // SAFETY: the result is the exact `KeyedBatchSendOutcome` of the call.
+      return (await writeTaskBatch(task, items, true)) as KeyedBatchSendOutcome<TaskRunRef<I, O, E>>;
     },
 
     async startBatch<I, O, E>(workflow: WorkflowDefinition<I, O, E>, items: readonly StartItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `StartBatchOutcome` of the call.
+      // SAFETY: the result is the exact `BatchStartOutcome` of the call.
       return (await writeWorkflowBatch(workflow, items, false)) as never;
     },
 
@@ -4093,7 +4093,7 @@ export function createHorsiesApp(
       workflow: WorkflowDefinition<I, O, E>,
       items: readonly KeyedStartItem<NoInfer<I>>[],
     ) {
-      // SAFETY: the result is the exact `KeyedStartBatchOutcome` of the call.
+      // SAFETY: the result is the exact `KeyedBatchStartOutcome` of the call.
       return (await writeWorkflowBatch(workflow, items, true)) as never;
     },
 

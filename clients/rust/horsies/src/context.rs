@@ -21,7 +21,7 @@ use crate::definitions::{
 use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
+    RequestEndOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
     MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
     MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
     SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
@@ -274,7 +274,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<NoWaitRequestEndReason> {
+    ) -> RequestEndOutcome<NoWaitRequestEndReason> {
         crate::commands::request_end(&self.runner, run.id(), run.named_workflow(), window, reason)
             .await
     }
@@ -2132,18 +2132,18 @@ macro_rules! step_not_failure_from {
 }
 
 step_not_failure_from!(
-    TransactionSendReason => NotSent,
-    TransactionKeyedSendReason => NotSent,
-    TransactionBatchSendReason => NotSent,
-    TransactionKeyedBatchSendReason => NotSent,
-    TransactionStartReason => NotStarted,
-    TransactionKeyedStartReason => NotStarted,
-    TransactionBatchStartReason => NotStarted,
-    TransactionSignalReason => NotSignaled,
-    TransactionSignalOrStartReason => NotSignaledOrStarted,
-    TransactionTaskRerunReason => NotRerun,
-    TransactionWorkflowRerunReason => NotRerun,
-    TransactionKeyedRerunReason => NotRerun,
+    TxSendReason => NotSent,
+    TxKeyedSendReason => NotSent,
+    TxBatchSendReason => NotSent,
+    TxKeyedBatchSendReason => NotSent,
+    TxStartReason => NotStarted,
+    TxKeyedStartReason => NotStarted,
+    TxBatchStartReason => NotStarted,
+    TxSignalReason => NotSignaled,
+    TxSignalOrStartReason => NotSignaledOrStarted,
+    TxTaskRerunReason => NotRerun,
+    TxWorkflowRerunReason => NotRerun,
+    TxKeyedRerunReason => NotRerun,
 );
 
 macro_rules! attempt_keyed_maybe_from {

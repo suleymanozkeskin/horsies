@@ -326,63 +326,63 @@ class HeldCall:
 
 @final
 class HeldSend[R = AnyTaskRunRef](HeldCall):
-    """A held unkeyed send. `app.held_answer(call)` gives `SendHeldAnswer[R]` or a pending answer."""
+    """A held unkeyed send. `app.held_answer(call)` gives `HeldSendAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldSendKeyed[R = AnyTaskRunRef](HeldCall):
-    """A held keyed send. `app.held_answer(call)` gives `SendKeyedHeldAnswer[R]` or a pending answer."""
+    """A held keyed send. `app.held_answer(call)` gives `HeldKeyedSendAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldSendBatch[R = AnyTaskRunRef](HeldCall):
-    """A held unkeyed send batch. `app.held_answer(call)` gives `SendBatchHeldAnswer[R]` or a pending answer."""
+    """A held unkeyed send batch. `app.held_answer(call)` gives `HeldBatchSendAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldSendBatchKeyed[R = AnyTaskRunRef](HeldCall):
-    """A held keyed send batch. `app.held_answer(call)` gives `SendBatchKeyedHeldAnswer[R]` or a pending answer."""
+    """A held keyed send batch. `app.held_answer(call)` gives `HeldKeyedBatchSendAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldStart[R = AnyWorkflowRunRef](HeldCall):
-    """A held unkeyed start. `app.held_answer(call)` gives `StartHeldAnswer[R]` or a pending answer."""
+    """A held unkeyed start. `app.held_answer(call)` gives `HeldStartAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldStartKeyed[R = AnyWorkflowRunRef](HeldCall):
-    """A held keyed start. `app.held_answer(call)` gives `StartKeyedHeldAnswer[R]` or a pending answer."""
+    """A held keyed start. `app.held_answer(call)` gives `HeldKeyedStartAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldStartBatch[R = AnyWorkflowRunRef](HeldCall):
-    """A held unkeyed start batch. `app.held_answer(call)` gives `StartBatchHeldAnswer[R]` or a pending answer."""
+    """A held unkeyed start batch. `app.held_answer(call)` gives `HeldBatchStartAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldStartBatchKeyed[R = AnyWorkflowRunRef](HeldCall):
-    """A held keyed start batch. `app.held_answer(call)` gives `StartBatchKeyedHeldAnswer[R]` or a pending answer."""
+    """A held keyed start batch. `app.held_answer(call)` gives `HeldKeyedBatchStartAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldSignal[S = SignalSent](HeldCall):
-    """A held signal. `app.held_answer(call)` gives `SignalHeldAnswer[S]` or a pending answer."""
+    """A held signal. `app.held_answer(call)` gives `HeldSignalAnswer[S]` or a pending answer."""
     def _sent_type(self) -> S: ...
 
 @final
 class HeldSignalOrStart[R = AnyWorkflowRunRef, S = SignalSent](HeldCall):
-    """A held signal_or_start. `app.held_answer(call)` gives `SignalOrStartHeldAnswer[R, S]` or a pending answer."""
+    """A held signal_or_start. `app.held_answer(call)` gives `HeldSignalOrStartAnswer[R, S]` or a pending answer."""
     def _run_type(self) -> R: ...
     def _sent_type(self) -> S: ...
 
 @final
 class HeldRerun[R = AnyRunRef](HeldCall):
-    """A held unkeyed rerun. `app.held_answer(call)` gives `RerunHeldAnswer[R]` or a pending answer."""
+    """A held unkeyed rerun. `app.held_answer(call)` gives `HeldRerunAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
 class HeldRerunKeyed[R = AnyRunRef](HeldCall):
-    """A held keyed rerun. `app.held_answer(call)` gives `RerunKeyedHeldAnswer[R]` or a pending answer."""
+    """A held keyed rerun. `app.held_answer(call)` gives `HeldKeyedRerunAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 type AnyHeldCall = (
@@ -1178,43 +1178,43 @@ type RunForKeyOutcome[R] = (
 )
 
 # The answer of the apply of each held call (app.held_answer), beyond the pending answers.
-type SendHeldAnswer[R] = (
+type HeldSendAnswer[R] = (
     Sent[R] | NotSent[RunLimitFull] | NotSent[IdRangeClosed] | NotSent[ValueErased] | NotSent[ApplyRefused]
     | MaybeSent[R, OutcomeUnknowable]
 )
-type SendKeyedHeldAnswer[R] = (
+type HeldKeyedSendAnswer[R] = (
     Sent[R] | KeyConflict[R] | NotSent[RunLimitFull] | NotSent[IdRangeClosed] | NotSent[ValueErased]
     | NotSent[ApplyRefused] | MaybeSent[R, OutcomeUnknowable]
 )
-type SendBatchHeldAnswer[R] = (
+type HeldBatchSendAnswer[R] = (
     BatchSent[R] | NotSent[BatchItemRunLimitFull] | NotSent[IdRangeClosed] | NotSent[ValueErased]
     | NotSent[ApplyRefused] | MaybeBatchSent[R, OutcomeUnknowable]
 )
-type SendBatchKeyedHeldAnswer[R] = (
+type HeldKeyedBatchSendAnswer[R] = (
     BatchSent[R] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull] | NotSent[IdRangeClosed]
     | NotSent[ValueErased] | NotSent[ApplyRefused] | MaybeBatchSent[R, OutcomeUnknowable]
 )
-type StartHeldAnswer[R] = (
+type HeldStartAnswer[R] = (
     Started[R] | NotStarted[RunLimitFull] | NotStarted[IdRangeClosed] | NotStarted[ValueErased]
     | NotStarted[ApplyRefused] | MaybeStarted[R, OutcomeUnknowable]
 )
-type StartKeyedHeldAnswer[R] = (
+type HeldKeyedStartAnswer[R] = (
     Started[R] | KeyConflict[R] | NotStarted[RunLimitFull] | NotStarted[IdRangeClosed] | NotStarted[ValueErased]
     | NotStarted[ApplyRefused] | MaybeStarted[R, OutcomeUnknowable]
 )
-type StartBatchHeldAnswer[R] = (
+type HeldBatchStartAnswer[R] = (
     BatchStarted[R] | NotStarted[BatchItemRunLimitFull] | NotStarted[IdRangeClosed] | NotStarted[ValueErased]
     | NotStarted[ApplyRefused] | MaybeBatchStarted[R, OutcomeUnknowable]
 )
-type StartBatchKeyedHeldAnswer[R] = (
+type HeldKeyedBatchStartAnswer[R] = (
     BatchStarted[R] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull] | NotStarted[IdRangeClosed]
     | NotStarted[ValueErased] | NotStarted[ApplyRefused] | MaybeBatchStarted[R, OutcomeUnknowable]
 )
-type SignalHeldAnswer[S] = (
+type HeldSignalAnswer[S] = (
     Signaled[S] | _SignalTarget | NotSignaled[ValueErased] | NotSignaled[ApplyRefused]
     | MaybeSignaled[S, OutcomeUnknowable]
 )
-type SignalOrStartHeldAnswer[R, S] = (
+type HeldSignalOrStartAnswer[R, S] = (
     SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
@@ -1222,7 +1222,7 @@ type SignalOrStartHeldAnswer[R, S] = (
     | NotSignaledOrStarted[ValueErased] | NotSignaledOrStarted[ApplyRefused]
     | MaybeSignaledOrStarted[R, S, OutcomeUnknowable]
 )
-type RerunHeldAnswer[R] = (
+type HeldRerunAnswer[R] = (
     Rerun[R] | NotRerun[RerunRefusedSourceCompleted] | NotRerun[RerunRefusedSourceNotEnded]
     | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[RunNotFound] | NotRerun[RunDroppedByRetention]
     | NotRerun[RunOfAnotherDefinition] | NotRerun[IdRangeClosed] | NotRerun[ApplyRefused]
@@ -1230,7 +1230,7 @@ type RerunHeldAnswer[R] = (
 )
 # A held rerun has one answer set for a task source and a workflow source (RerunSourceIsChild is decided at the
 # apply, from the stored request).
-type RerunKeyedHeldAnswer[R] = RerunHeldAnswer[R] | KeyConflict[R] | NotRerun[ValueErased]
+type HeldKeyedRerunAnswer[R] = HeldRerunAnswer[R] | KeyConflict[R] | NotRerun[ValueErased]
 
 type HeldAnswerOutcome[A] = (
     A | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | NotRead[InvalidCall[HeldAnswerInvalid]]
@@ -1242,15 +1242,15 @@ type TxSendOutcome[R] = (
     SentOnCommit[R] | NotSent[CallerTransactionFailed[TxSendCallerCause]] | NotSent[InvalidCall[TxSendInvalid]]
     | NotSent[DeployError[TxSendDeploy]]
 )
-type TxSendKeyedOutcome[R] = (
+type TxKeyedSendOutcome[R] = (
     SendHeld[R, HeldSendKeyed[R]] | NotSent[CallerTransactionFailed[TxSendKeyedCallerCause]]
     | NotSent[InvalidCall[TxSendKeyedInvalid]] | NotSent[DeployError[TxSendKeyedDeploy]]
 )
-type TxSendBatchOutcome[R] = (
+type TxBatchSendOutcome[R] = (
     BatchSentOnCommit[R] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxSendBatchCallerCause]]
     | NotSent[InvalidCall[TxSendBatchInvalid]] | NotSent[DeployError[TxSendBatchDeploy]]
 )
-type TxSendBatchKeyedOutcome[R] = (
+type TxKeyedBatchSendOutcome[R] = (
     SendBatchHeld[R, HeldSendBatchKeyed[R]] | NotSent[BatchItemRefused]
     | NotSent[CallerTransactionFailed[TxSendBatchKeyedCallerCause]] | NotSent[InvalidCall[TxSendBatchKeyedInvalid]]
     | NotSent[DeployError[TxSendBatchKeyedDeploy]]
@@ -1259,16 +1259,16 @@ type TxStartOutcome[R] = (
     StartHeld[R, HeldStart[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]]
     | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
 )
-type TxStartKeyedOutcome[R] = (
+type TxKeyedStartOutcome[R] = (
     StartHeld[R, HeldStartKeyed[R]] | NotStarted[CallerTransactionFailed[TxStartKeyedCallerCause]]
     | NotStarted[InvalidCall[TxStartKeyedInvalid]] | NotStarted[DeployError[TxStartKeyedDeploy]]
 )
-type TxStartBatchOutcome[R] = (
+type TxBatchStartOutcome[R] = (
     StartBatchHeld[R, HeldStartBatch[R]] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]]
     | NotStarted[DeployError[TxStartBatchDeploy]]
 )
-type TxStartBatchKeyedOutcome[R] = (
+type TxKeyedBatchStartOutcome[R] = (
     StartBatchHeld[R, HeldStartBatchKeyed[R]] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]]
     | NotStarted[DeployError[TxStartBatchDeploy]]
@@ -1290,7 +1290,7 @@ type TxWorkflowRerunOutcome[R] = (
     RerunOnCommit[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[CallerTransactionFailed[TxRerunCallerCause]]
     | NotRerun[InvalidCall[TxRerunInvalid]] | NotRerun[DeployError[TxRerunDeploy]]
 )
-type TxRerunKeyedOutcome[R] = (
+type TxKeyedRerunOutcome[R] = (
     RerunHeld[R, HeldRerunKeyed[R]] | _RerunSource | NotRerun[RerunSourceIsChild]
     | NotRerun[CallerTransactionFailed[TxRerunKeyedCallerCause]] | NotRerun[InvalidCall[TxRerunKeyedInvalid]]
     | NotRerun[DeployError[TxRerunKeyedDeploy]]
@@ -1301,16 +1301,16 @@ type OutboxSendOutcome[R] = (
     SendHeld[R, HeldSend[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 )
-type OutboxSendKeyedOutcome[R] = (
+type OutboxKeyedSendOutcome[R] = (
     SendHeld[R, HeldSendKeyed[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 )
-type OutboxSendBatchOutcome[R] = (
+type OutboxBatchSendOutcome[R] = (
     SendBatchHeld[R, HeldSendBatch[R]] | NotSent[BatchItemRefused]
     | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]]
     | NotSent[DeployError[OutboxCallDeploy]]
 )
-type OutboxSendBatchKeyedOutcome[R] = (
+type OutboxKeyedBatchSendOutcome[R] = (
     SendBatchHeld[R, HeldSendBatchKeyed[R]] | NotSent[BatchItemRefused]
     | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]]
     | NotSent[DeployError[OutboxCallDeploy]]
@@ -1319,16 +1319,16 @@ type OutboxStartOutcome[R] = (
     StartHeld[R, HeldStart[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
 )
-type OutboxStartKeyedOutcome[R] = (
+type OutboxKeyedStartOutcome[R] = (
     StartHeld[R, HeldStartKeyed[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
 )
-type OutboxStartBatchOutcome[R] = (
+type OutboxBatchStartOutcome[R] = (
     StartBatchHeld[R, HeldStartBatch[R]] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]]
     | NotStarted[DeployError[OutboxCallDeploy]]
 )
-type OutboxStartBatchKeyedOutcome[R] = (
+type OutboxKeyedBatchStartOutcome[R] = (
     StartBatchHeld[R, HeldStartBatchKeyed[R]] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]]
     | NotStarted[DeployError[OutboxCallDeploy]]
@@ -1346,7 +1346,7 @@ type OutboxRerunOutcome[R] = (
     RerunHeld[R, HeldRerun[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]]
 )
-type OutboxRerunKeyedOutcome[R] = (
+type OutboxKeyedRerunOutcome[R] = (
     RerunHeld[R, HeldRerunKeyed[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]]
 )

@@ -340,7 +340,7 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     type RerunReason = TaskRerunReason;
     type KeyedRerunReason = KeyedTaskRerunReason;
     type RepeatRerunReason = RepeatTaskRerunReason;
-    type TransactionRerunReason = TransactionTaskRerunReason;
+    type TransactionRerunReason = TxTaskRerunReason;
     type ChangeOfEndReason = ChangeOfTaskEndReason;
     type StepOutcome = Result<T, StepError<E, NodeEndReason>>;
     fn id(&self) -> &TaskRunId {
@@ -365,7 +365,7 @@ impl<In, T, E> RunRef for DurableRunRef<In, T, E> {
     type RerunReason = WorkflowRerunReason;
     type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
-    type TransactionRerunReason = TransactionWorkflowRerunReason;
+    type TransactionRerunReason = TxWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
     type StepOutcome = Result<T, StepError<E, ChildStepEndReason>>;
     fn id(&self) -> &WorkflowRunId {
@@ -390,7 +390,7 @@ impl<In, T> RunRef for GraphRunRef<In, T> {
     type RerunReason = WorkflowRerunReason;
     type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
-    type TransactionRerunReason = TransactionWorkflowRerunReason;
+    type TransactionRerunReason = TxWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
     type StepOutcome = Result<T, StepError<NoError, GraphChildStepEndReason>>;
     fn id(&self) -> &WorkflowRunId {

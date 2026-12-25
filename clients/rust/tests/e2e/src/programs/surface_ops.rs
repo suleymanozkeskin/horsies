@@ -24,7 +24,7 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, CancelScope, ChangeOf, CommandApplied, CommandOutcome,
     Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef,
-    EndRequestOutcome, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef,
+    RequestEndOutcome, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef,
     GraphSpec, HorsiesError, KeyedSent, MatchKeyRequired, NoError, Once, Origin, PublishedValue,
     QuarantineId, RunStop, RunningSteps, Signal, StartOutcome, StepError, Task, TaskCall,
     TaskRunEndReason, TaskRunRef, TaskSpec, VersionMoveOutcome, Worker, WorkflowContext,
@@ -722,10 +722,10 @@ impl Task for SurfaceCommands {
             .request_end(&end_run, END_REQUEST_WINDOW, "surface: end")
             .await
         {
-            EndRequestOutcome::EndRequestRecorded { .. } => "EndRequestRecorded".to_owned(),
-            EndRequestOutcome::EarlierEndRequestKept { .. } => "EarlierEndRequestKept".to_owned(),
-            EndRequestOutcome::NotApplied(reason) => format!("NotApplied:{reason:?}"),
-            EndRequestOutcome::MaybeApplied(_) => "MaybeApplied".to_owned(),
+            RequestEndOutcome::EndRequestRecorded { .. } => "EndRequestRecorded".to_owned(),
+            RequestEndOutcome::EarlierEndRequestKept { .. } => "EarlierEndRequestKept".to_owned(),
+            RequestEndOutcome::NotApplied(reason) => format!("NotApplied:{reason:?}"),
+            RequestEndOutcome::MaybeApplied(_) => "MaybeApplied".to_owned(),
         };
         let _cleanup = app
             .cancel(&end_run, RunningSteps::LetRunningStepsFinish, "cleanup")

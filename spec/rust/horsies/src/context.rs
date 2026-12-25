@@ -13,7 +13,7 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
+    RequestEndOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
     MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
     MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
     SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
@@ -200,7 +200,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<NoWaitRequestEndReason> {
+    ) -> RequestEndOutcome<NoWaitRequestEndReason> {
         unimplemented!("API design crate")
     }
     pub async fn move_to_version<In, T, E>(
@@ -959,18 +959,18 @@ macro_rules! step_not_failure_from {
 }
 
 step_not_failure_from!(
-    TransactionSendReason,
-    TransactionKeyedSendReason,
-    TransactionBatchSendReason,
-    TransactionKeyedBatchSendReason,
-    TransactionStartReason,
-    TransactionKeyedStartReason,
-    TransactionBatchStartReason,
-    TransactionSignalReason,
-    TransactionSignalOrStartReason,
-    TransactionTaskRerunReason,
-    TransactionWorkflowRerunReason,
-    TransactionKeyedRerunReason,
+    TxSendReason,
+    TxKeyedSendReason,
+    TxBatchSendReason,
+    TxKeyedBatchSendReason,
+    TxStartReason,
+    TxKeyedStartReason,
+    TxBatchStartReason,
+    TxSignalReason,
+    TxSignalOrStartReason,
+    TxTaskRerunReason,
+    TxWorkflowRerunReason,
+    TxKeyedRerunReason,
 );
 
 macro_rules! attempt_keyed_maybe_from {

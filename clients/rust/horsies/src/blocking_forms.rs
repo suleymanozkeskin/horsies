@@ -458,7 +458,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
-    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
+    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TxSendReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.now();
         runtime.run("CallsNow::send", twin.send(call))
@@ -467,7 +467,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TxBatchSendReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.now();
         runtime.run("CallsNow::send_batch", twin.send_batch(calls))
@@ -490,7 +490,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         key: Once,
     ) -> Result<
         SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
-        TransactionKeyedSendReason,
+        TxKeyedSendReason,
     > {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
@@ -502,7 +502,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
         SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
-        TransactionKeyedBatchSendReason,
+        TxKeyedBatchSendReason,
     > {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
@@ -511,10 +511,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
             twin.send_batch_keyed(items),
         )
     }
-    pub fn start<S: StartCall>(
-        &mut self,
-        call: S,
-    ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
+    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TxStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run("CallsAfterCommit::start", twin.start(call))
@@ -523,7 +520,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TxKeyedStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run("CallsAfterCommit::start_keyed", twin.start_keyed(call, key))
@@ -531,7 +528,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
+    ) -> Result<StartBatchHeld<S::Run>, TxBatchStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run("CallsAfterCommit::start_batch", twin.start_batch(calls))
@@ -539,8 +536,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
-    {
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TxBatchStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -554,7 +550,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignalHeld<R>, TransactionSignalReason> {
+    ) -> Result<SignalHeld<R>, TxSignalReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run("CallsAfterCommit::signal", twin.signal(run, signal))
@@ -566,7 +562,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
+    ) -> Result<SignalOrStartHeld<S::Run, R>, TxSignalOrStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -579,7 +575,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TransactionKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TxKeyedRerunReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -1314,7 +1310,7 @@ impl Client {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<RequestEndReason> {
+    ) -> RequestEndOutcome<RequestEndReason> {
         self.runtime.run(
             "Client::request_end",
             self.inner.request_end(run, window, reason),
@@ -1517,7 +1513,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<NoWaitRequestEndReason> {
+    ) -> RequestEndOutcome<NoWaitRequestEndReason> {
         self.runtime.run(
             "NoWaitApp::request_end",
             self.inner.request_end(run, window, reason),

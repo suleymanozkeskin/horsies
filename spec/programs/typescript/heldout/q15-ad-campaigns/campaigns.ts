@@ -20,7 +20,7 @@ import {
 } from "horsies";
 import type {
   CallerConnection,
-  KeyedStartBatchOutcome,
+  KeyedBatchStartOutcome,
   KeyedStartItem,
   PageCursor,
   Reason,
@@ -59,7 +59,7 @@ import {
   type LimitDashboardOutcome,
   type LimitEntryView,
   type ReportWaitOutcome,
-  type StartBatchOutcome,
+  type BatchStartOutcome,
 } from "./domain.js";
 
 const MAX_ENGINE_BATCH_SIZE = 1_000;
@@ -256,7 +256,7 @@ function rejectedItem(requests: readonly CampaignReportRequest[], index: number,
 async function startKeyedBatchUntilKnown(
   app: Horsies,
   requests: readonly CampaignReportRequest[],
-): Promise<KeyedStartBatchOutcome<CampaignRun>> {
+): Promise<KeyedBatchStartOutcome<CampaignRun>> {
   const items = toBatchItems(requests);
   let outcome = await app.startBatchKeyed(campaignReportWorkflow, items);
   for (let attempt = 1; attempt < SAME_CALL_ATTEMPTS && outcome.kind === "MAYBE_BATCH_STARTED"; attempt += 1) {
@@ -273,7 +273,7 @@ async function startKeyedBatchUntilKnown(
 export async function startCampaignBatch(
   app: Horsies,
   requests: readonly CampaignReportRequest[],
-): Promise<StartBatchOutcome> {
+): Promise<BatchStartOutcome> {
   const precheck = validateCampaignBatch(requests);
   switch (precheck.kind) {
     case "INVALID_CAMPAIGN":

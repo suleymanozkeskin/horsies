@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, Deadline, DurableFunction, DurableRunRef, EndRequestOutcome, Graph, InvalidCall,
+    Client, Deadline, DurableFunction, DurableRunRef, RequestEndOutcome, Graph, InvalidCall,
     KeyedSendOutcome, Once, ParseInvalid, PublishedAnswer, Reason, ReasonCode, ReplyWaitAnswer,
     RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
     StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
@@ -289,12 +289,12 @@ pub async fn cancel_invoice(app: &Client, run_id: &str, note: &str) -> Reply {
     // A command gives one flat outcome: its answers, NotApplied(N) with the reason set N of that
     // command, and MaybeApplied.
     match app.request_end(&run, END_WINDOW, note).await {
-        EndRequestOutcome::EndRequestRecorded { .. }
-        | EndRequestOutcome::EarlierEndRequestKept { .. } => {
+        RequestEndOutcome::EndRequestRecorded { .. }
+        | RequestEndOutcome::EarlierEndRequestKept { .. } => {
             Reply::new(202, [("status", "end requested".to_string())])
         }
-        EndRequestOutcome::NotApplied(reason) => reply_for(&reason),
-        EndRequestOutcome::MaybeApplied(maybe) => reply_for(&maybe.reason),
+        RequestEndOutcome::NotApplied(reason) => reply_for(&reason),
+        RequestEndOutcome::MaybeApplied(maybe) => reply_for(&maybe.reason),
     }
 }
 

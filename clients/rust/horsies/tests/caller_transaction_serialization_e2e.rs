@@ -9,7 +9,7 @@ use std::time::Duration;
 use horsies::{
     Attempt, AttemptStop, CallerStatementCause, Definitions, Execution, NoError, Reason, Retention,
     Retry, RetryCondition, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    TransactionSendReason, TxSendCallerCause,
+    TxSendReason, TxSendCallerCause,
 };
 use horsies_test_support::database::TestDatabase;
 use sqlx::Connection;
@@ -39,9 +39,9 @@ fn definitions() -> Definitions {
     Definitions::new().task::<DoubleTask>()
 }
 
-fn assert_serialization_refusal(outcome: Result<impl std::fmt::Debug, TransactionSendReason>) {
+fn assert_serialization_refusal(outcome: Result<impl std::fmt::Debug, TxSendReason>) {
     match outcome {
-        Err(TransactionSendReason::CallerTransactionFailed(failed)) => {
+        Err(TxSendReason::CallerTransactionFailed(failed)) => {
             assert_eq!(
                 failed.retry(),
                 RetryCondition::AfterCallerTransactionRestart

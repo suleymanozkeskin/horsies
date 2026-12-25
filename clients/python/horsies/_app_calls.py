@@ -758,7 +758,7 @@ class AsyncCallsNow:
             _decoder(decode_send_in_caller_reply, task, keyed=False),
         )
 
-    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> TxBatchSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._calls.database, task, items),
@@ -797,7 +797,7 @@ class AsyncCallsAfterCommit:
     def __init__(self, calls: _AsyncTransactionCalls) -> None:
         self._calls = calls
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxKeyedSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
             build_send_in_caller_call(self._calls.database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
@@ -805,7 +805,7 @@ class AsyncCallsAfterCommit:
             _decoder(decode_send_in_caller_reply, task, keyed=True),
         )
 
-    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> TxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._calls.database, task, items),
@@ -837,10 +837,10 @@ class AsyncCallsAfterCommit:
         )
 
     @overload
-    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_keyed(
         self,
@@ -860,10 +860,10 @@ class AsyncCallsAfterCommit:
         )
 
     @overload
-    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> TxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> TxBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
         return await self._calls.run(
@@ -874,10 +874,10 @@ class AsyncCallsAfterCommit:
         )
 
     @overload
-    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> TxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> TxKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> TxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> TxKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
         return await self._calls.run(
@@ -938,13 +938,13 @@ class AsyncCallsAfterCommit:
         )
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> TxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> TxKeyedRerunOutcome[TaskRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> TxRerunKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> TxKeyedRerunOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> TxKeyedRerunOutcome[GraphRunRef[In, T]]: ...
 
     async def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
         return await self._calls.run(
@@ -1019,7 +1019,7 @@ class AsyncOutboxCallsAfterCommit:
             _decoder(decode_send_in_caller_reply, task, keyed=False),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxSendKeyedOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxKeyedSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
             build_send_in_caller_call(self._calls.database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
@@ -1027,7 +1027,7 @@ class AsyncOutboxCallsAfterCommit:
             _decoder(decode_send_in_caller_reply, task, keyed=True),
         )
 
-    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> OutboxSendBatchOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> OutboxBatchSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._calls.database, task, items),
@@ -1035,7 +1035,7 @@ class AsyncOutboxCallsAfterCommit:
             _decoder(decode_send_batch_in_caller_reply, task, keyed=False),
         )
 
-    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> OutboxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> OutboxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._calls.database, task, items),
@@ -1067,10 +1067,10 @@ class AsyncOutboxCallsAfterCommit:
         )
 
     @overload
-    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_keyed(
         self,
@@ -1090,10 +1090,10 @@ class AsyncOutboxCallsAfterCommit:
         )
 
     @overload
-    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> OutboxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> OutboxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> OutboxStartBatchOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> OutboxBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
         return await self._calls.run(
@@ -1104,10 +1104,10 @@ class AsyncOutboxCallsAfterCommit:
         )
 
     @overload
-    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> OutboxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> OutboxKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> OutboxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> OutboxKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
         return await self._calls.run(
@@ -1185,13 +1185,13 @@ class AsyncOutboxCallsAfterCommit:
         )
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> OutboxKeyedRerunOutcome[TaskRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> OutboxKeyedRerunOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> OutboxKeyedRerunOutcome[GraphRunRef[In, T]]: ...
 
     async def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
         return await self._calls.run(
@@ -2080,43 +2080,43 @@ class AsyncHorsies(AsyncNoWaitApp):
         return AsyncOutboxTransaction(self._core, connection, database=database)
 
     @overload
-    async def held_answer[R](self, call: HeldSend[R]) -> HeldAnswerOutcome[SendHeldAnswer[R]]:
+    async def held_answer[R](self, call: HeldSend[R]) -> HeldAnswerOutcome[HeldSendAnswer[R]]:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own.
         """
 
     @overload
-    async def held_answer[R](self, call: HeldSendKeyed[R]) -> HeldAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldSendKeyed[R]) -> HeldAnswerOutcome[HeldKeyedSendAnswer[R]]: ...
 
     @overload
-    async def held_answer[R](self, call: HeldSendBatch[R]) -> HeldAnswerOutcome[SendBatchHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldSendBatch[R]) -> HeldAnswerOutcome[HeldBatchSendAnswer[R]]: ...
 
     @overload
-    async def held_answer[R](self, call: HeldSendBatchKeyed[R]) -> HeldAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldSendBatchKeyed[R]) -> HeldAnswerOutcome[HeldKeyedBatchSendAnswer[R]]: ...
 
     @overload
-    async def held_answer[R](self, call: HeldStart[R]) -> HeldAnswerOutcome[StartHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStart[R]) -> HeldAnswerOutcome[HeldStartAnswer[R]]: ...
 
     @overload
-    async def held_answer[R](self, call: HeldStartKeyed[R]) -> HeldAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStartKeyed[R]) -> HeldAnswerOutcome[HeldKeyedStartAnswer[R]]: ...
 
     @overload
-    async def held_answer[R](self, call: HeldStartBatch[R]) -> HeldAnswerOutcome[StartBatchHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStartBatch[R]) -> HeldAnswerOutcome[HeldBatchStartAnswer[R]]: ...
 
     @overload
-    async def held_answer[R](self, call: HeldStartBatchKeyed[R]) -> HeldAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStartBatchKeyed[R]) -> HeldAnswerOutcome[HeldKeyedBatchStartAnswer[R]]: ...
 
     @overload
-    async def held_answer[S](self, call: HeldSignal[S]) -> HeldAnswerOutcome[SignalHeldAnswer[S]]: ...
+    async def held_answer[S](self, call: HeldSignal[S]) -> HeldAnswerOutcome[HeldSignalAnswer[S]]: ...
 
     @overload
-    async def held_answer[R, S](self, call: HeldSignalOrStart[R, S]) -> HeldAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
+    async def held_answer[R, S](self, call: HeldSignalOrStart[R, S]) -> HeldAnswerOutcome[HeldSignalOrStartAnswer[R, S]]: ...
 
     @overload
-    async def held_answer[R](self, call: HeldRerun[R]) -> HeldAnswerOutcome[RerunHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldRerun[R]) -> HeldAnswerOutcome[HeldRerunAnswer[R]]: ...
 
     @overload
-    async def held_answer[R](self, call: HeldRerunKeyed[R]) -> HeldAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldRerunKeyed[R]) -> HeldAnswerOutcome[HeldKeyedRerunAnswer[R]]: ...
 
     async def held_answer(self, call: HeldCall) -> Any:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,

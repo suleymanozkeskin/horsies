@@ -523,7 +523,7 @@ calls = [
 source = "a write that can end in a Maybe gives one flat outcome enum; `CommandOutcome<N>`: `N` is the reason set of the command"
 
 [[outcome_enum]]
-enum = "EndRequestOutcome"
+enum = "RequestEndOutcome"
 calls = ["app.request_end", "no_wait_app.request_end"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 

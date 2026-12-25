@@ -386,13 +386,13 @@ pub mod t28 {
 #[cfg(feature = "t29_transient_error_in_a_caller_transaction")]
 pub mod t29 {
     use crate::fixtures::*;
-    use horsies::{CallerTransaction, Task, TransactionSendReason};
+    use horsies::{CallerTransaction, Task, TxSendReason};
     /// A fault of a statement on the caller connection aborts the caller's transaction: a call there answers
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
         matches!(
             tx.now().send(Charge::call(order)).await,
-            Err(TransactionSendReason::TransientError(_))
+            Err(TxSendReason::TransientError(_))
         )
     }
 }
@@ -1554,7 +1554,7 @@ pub mod own_run_ref {
         type RerunReason = horsies::TaskRerunReason;
         type KeyedRerunReason = horsies::KeyedTaskRerunReason;
         type RepeatRerunReason = horsies::RepeatTaskRerunReason;
-        type TransactionRerunReason = horsies::TransactionTaskRerunReason;
+        type TransactionRerunReason = horsies::TxTaskRerunReason;
         type ChangeOfEndReason = horsies::ChangeOfTaskEndReason;
         type StepOutcome = ();
         fn id(&self) -> &String {
@@ -1768,7 +1768,7 @@ pub mod state_change_cause_misses_quarantine_lift {
 
 #[cfg(feature = "transaction_call_reason_misses_deploy")]
 pub mod transaction_call_reason_misses_deploy {
-    use horsies::TransactionSendReason as N;
+    use horsies::TxSendReason as N;
     /// A match on the reasons of a call in a caller transaction names `DeployError` too (E0004). (v9 named
     /// `TransientError`; v10 has none there: a fault of the caller connection is `CallerTransactionFailed`.)
     pub fn case(reason: N) -> &'static str {

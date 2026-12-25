@@ -13441,32 +13441,32 @@ impl FromAnyRefusal for RunForKeyReason {
 
 /// The reasons of `calls_now.send:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionSendReason {
+pub enum TxSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendCallerCause>),
     InvalidCall(InvalidCall<TxSendInvalid>),
     DeployError(DeployError<TxSendDeploy>),
 }
 
-reason_set!(TransactionSendReason {
+reason_set!(TxSendReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionSendReason {
+impl FromAnyRefusal for TxSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionSendReason::CallerTransactionFailed)
+                .map(TxSendReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionSendReason::InvalidCall)
+                .map(TxSendReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionSendReason::DeployError)
+                .map(TxSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13527,32 +13527,32 @@ impl FromAnyRefusal for TransactionSendReason {
 
 /// The reasons of `calls_after_commit.send_keyed:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionKeyedSendReason {
+pub enum TxKeyedSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendKeyedCallerCause>),
     InvalidCall(InvalidCall<TxSendKeyedInvalid>),
     DeployError(DeployError<TxSendKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedSendReason {
+reason_set!(TxKeyedSendReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionKeyedSendReason {
+impl FromAnyRefusal for TxKeyedSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionKeyedSendReason::CallerTransactionFailed)
+                .map(TxKeyedSendReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionKeyedSendReason::InvalidCall)
+                .map(TxKeyedSendReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionKeyedSendReason::DeployError)
+                .map(TxKeyedSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13613,37 +13613,35 @@ impl FromAnyRefusal for TransactionKeyedSendReason {
 
 /// The reasons of `calls_now.send_batch:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionBatchSendReason {
+pub enum TxBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxSendBatchCallerCause>),
     InvalidCall(InvalidCall<TxSendBatchInvalid>),
     DeployError(DeployError<TxSendBatchDeploy>),
 }
 
-reason_set!(TransactionBatchSendReason {
+reason_set!(TxBatchSendReason {
     BatchItemRefused,
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionBatchSendReason {
+impl FromAnyRefusal for TxBatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => {
-                Ok(TransactionBatchSendReason::BatchItemRefused(found))
-            }
+            AnyRefusal::BatchItemRefused(found) => Ok(TxBatchSendReason::BatchItemRefused(found)),
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionBatchSendReason::CallerTransactionFailed)
+                .map(TxBatchSendReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionBatchSendReason::InvalidCall)
+                .map(TxBatchSendReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionBatchSendReason::DeployError)
+                .map(TxBatchSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13703,37 +13701,37 @@ impl FromAnyRefusal for TransactionBatchSendReason {
 
 /// The reasons of `calls_after_commit.send_batch_keyed:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionKeyedBatchSendReason {
+pub enum TxKeyedBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxSendBatchKeyedCallerCause>),
     InvalidCall(InvalidCall<TxSendBatchKeyedInvalid>),
     DeployError(DeployError<TxSendBatchKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedBatchSendReason {
+reason_set!(TxKeyedBatchSendReason {
     BatchItemRefused,
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionKeyedBatchSendReason {
+impl FromAnyRefusal for TxKeyedBatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::BatchItemRefused(found) => {
-                Ok(TransactionKeyedBatchSendReason::BatchItemRefused(found))
+                Ok(TxKeyedBatchSendReason::BatchItemRefused(found))
             }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionKeyedBatchSendReason::CallerTransactionFailed)
+                .map(TxKeyedBatchSendReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionKeyedBatchSendReason::InvalidCall)
+                .map(TxKeyedBatchSendReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionKeyedBatchSendReason::DeployError)
+                .map(TxKeyedBatchSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13793,32 +13791,32 @@ impl FromAnyRefusal for TransactionKeyedBatchSendReason {
 
 /// The reasons of `calls_after_commit.start:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionStartReason {
+pub enum TxStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartCallerCause>),
     InvalidCall(InvalidCall<TxStartInvalid>),
     DeployError(DeployError<TxStartDeploy>),
 }
 
-reason_set!(TransactionStartReason {
+reason_set!(TxStartReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionStartReason {
+impl FromAnyRefusal for TxStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionStartReason::CallerTransactionFailed)
+                .map(TxStartReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionStartReason::InvalidCall)
+                .map(TxStartReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionStartReason::DeployError)
+                .map(TxStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13879,32 +13877,32 @@ impl FromAnyRefusal for TransactionStartReason {
 
 /// The reasons of `calls_after_commit.start_keyed:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionKeyedStartReason {
+pub enum TxKeyedStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartKeyedCallerCause>),
     InvalidCall(InvalidCall<TxStartKeyedInvalid>),
     DeployError(DeployError<TxStartKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedStartReason {
+reason_set!(TxKeyedStartReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionKeyedStartReason {
+impl FromAnyRefusal for TxKeyedStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionKeyedStartReason::CallerTransactionFailed)
+                .map(TxKeyedStartReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionKeyedStartReason::InvalidCall)
+                .map(TxKeyedStartReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionKeyedStartReason::DeployError)
+                .map(TxKeyedStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13965,37 +13963,35 @@ impl FromAnyRefusal for TransactionKeyedStartReason {
 
 /// The reasons of `calls_after_commit.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionBatchStartReason {
+pub enum TxBatchStartReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxStartBatchCallerCause>),
     InvalidCall(InvalidCall<TxStartBatchInvalid>),
     DeployError(DeployError<TxStartBatchDeploy>),
 }
 
-reason_set!(TransactionBatchStartReason {
+reason_set!(TxBatchStartReason {
     BatchItemRefused,
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionBatchStartReason {
+impl FromAnyRefusal for TxBatchStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => {
-                Ok(TransactionBatchStartReason::BatchItemRefused(found))
-            }
+            AnyRefusal::BatchItemRefused(found) => Ok(TxBatchStartReason::BatchItemRefused(found)),
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionBatchStartReason::CallerTransactionFailed)
+                .map(TxBatchStartReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionBatchStartReason::InvalidCall)
+                .map(TxBatchStartReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionBatchStartReason::DeployError)
+                .map(TxBatchStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14055,32 +14051,32 @@ impl FromAnyRefusal for TransactionBatchStartReason {
 
 /// The reasons of `calls_after_commit.signal:NotSignaled`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionSignalReason {
+pub enum TxSignalReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalCallerCause>),
     InvalidCall(InvalidCall<TxSignalInvalid>),
     DeployError(DeployError<TxSignalDeploy>),
 }
 
-reason_set!(TransactionSignalReason {
+reason_set!(TxSignalReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionSignalReason {
+impl FromAnyRefusal for TxSignalReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionSignalReason::CallerTransactionFailed)
+                .map(TxSignalReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionSignalReason::InvalidCall)
+                .map(TxSignalReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionSignalReason::DeployError)
+                .map(TxSignalReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14141,32 +14137,32 @@ impl FromAnyRefusal for TransactionSignalReason {
 
 /// The reasons of `calls_after_commit.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionSignalOrStartReason {
+pub enum TxSignalOrStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalOrStartCallerCause>),
     InvalidCall(InvalidCall<TxSignalOrStartInvalid>),
     DeployError(DeployError<TxSignalOrStartDeploy>),
 }
 
-reason_set!(TransactionSignalOrStartReason {
+reason_set!(TxSignalOrStartReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionSignalOrStartReason {
+impl FromAnyRefusal for TxSignalOrStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionSignalOrStartReason::CallerTransactionFailed)
+                .map(TxSignalOrStartReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionSignalOrStartReason::InvalidCall)
+                .map(TxSignalOrStartReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionSignalOrStartReason::DeployError)
+                .map(TxSignalOrStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14227,7 +14223,7 @@ impl FromAnyRefusal for TransactionSignalOrStartReason {
 
 /// The reasons of `calls_now.rerun.task:NotRerun`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionTaskRerunReason {
+pub enum TxTaskRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RunNotFound(RunNotFound),
@@ -14239,7 +14235,7 @@ pub enum TransactionTaskRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionTaskRerunReason {
+reason_set!(TxTaskRerunReason {
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RunNotFound,
@@ -14251,36 +14247,36 @@ reason_set!(TransactionTaskRerunReason {
     DeployError
 });
 
-impl FromAnyRefusal for TransactionTaskRerunReason {
+impl FromAnyRefusal for TxTaskRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
-                TransactionTaskRerunReason::RerunRefusedSourceCompleted(found),
-            ),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
-                TransactionTaskRerunReason::RerunRefusedSourceNotEnded(found),
-            ),
-            AnyRefusal::RunNotFound(found) => Ok(TransactionTaskRerunReason::RunNotFound(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(TxTaskRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(TxTaskRerunReason::RerunRefusedSourceNotEnded(found))
+            }
+            AnyRefusal::RunNotFound(found) => Ok(TxTaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(TransactionTaskRerunReason::RunDroppedByRetention(found))
+                Ok(TxTaskRerunReason::RunDroppedByRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
-                Ok(TransactionTaskRerunReason::RunNotFoundMayStillCommit(found))
+                Ok(TxTaskRerunReason::RunNotFoundMayStillCommit(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(TransactionTaskRerunReason::RunOfAnotherDefinition(found))
+                Ok(TxTaskRerunReason::RunOfAnotherDefinition(found))
             }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionTaskRerunReason::CallerTransactionFailed)
+                .map(TxTaskRerunReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionTaskRerunReason::InvalidCall)
+                .map(TxTaskRerunReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionTaskRerunReason::DeployError)
+                .map(TxTaskRerunReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14335,7 +14331,7 @@ impl FromAnyRefusal for TransactionTaskRerunReason {
 
 /// The reasons of `calls_now.rerun.workflow:NotRerun`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionWorkflowRerunReason {
+pub enum TxWorkflowRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RerunSourceIsChild(RerunSourceIsChild),
@@ -14348,7 +14344,7 @@ pub enum TransactionWorkflowRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionWorkflowRerunReason {
+reason_set!(TxWorkflowRerunReason {
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RerunSourceIsChild,
@@ -14361,41 +14357,39 @@ reason_set!(TransactionWorkflowRerunReason {
     DeployError
 });
 
-impl FromAnyRefusal for TransactionWorkflowRerunReason {
+impl FromAnyRefusal for TxWorkflowRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
-                TransactionWorkflowRerunReason::RerunRefusedSourceCompleted(found),
-            ),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
-                TransactionWorkflowRerunReason::RerunRefusedSourceNotEnded(found),
-            ),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(TxWorkflowRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(TxWorkflowRerunReason::RerunRefusedSourceNotEnded(found))
+            }
             AnyRefusal::RerunSourceIsChild(found) => {
-                Ok(TransactionWorkflowRerunReason::RerunSourceIsChild(found))
+                Ok(TxWorkflowRerunReason::RerunSourceIsChild(found))
             }
-            AnyRefusal::RunNotFound(found) => {
-                Ok(TransactionWorkflowRerunReason::RunNotFound(found))
-            }
+            AnyRefusal::RunNotFound(found) => Ok(TxWorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(TransactionWorkflowRerunReason::RunDroppedByRetention(found))
+                Ok(TxWorkflowRerunReason::RunDroppedByRetention(found))
             }
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
-                TransactionWorkflowRerunReason::RunNotFoundMayStillCommit(found),
-            ),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(
-                TransactionWorkflowRerunReason::RunOfAnotherDefinition(found),
-            ),
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(TxWorkflowRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(TxWorkflowRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionWorkflowRerunReason::CallerTransactionFailed)
+                .map(TxWorkflowRerunReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionWorkflowRerunReason::InvalidCall)
+                .map(TxWorkflowRerunReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionWorkflowRerunReason::DeployError)
+                .map(TxWorkflowRerunReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14449,7 +14443,7 @@ impl FromAnyRefusal for TransactionWorkflowRerunReason {
 
 /// The reasons of `calls_after_commit.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionKeyedRerunReason {
+pub enum TxKeyedRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RerunSourceIsChild(RerunSourceIsChild),
@@ -14462,7 +14456,7 @@ pub enum TransactionKeyedRerunReason {
     DeployError(DeployError<TxRerunKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedRerunReason {
+reason_set!(TxKeyedRerunReason {
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RerunSourceIsChild,
@@ -14475,39 +14469,39 @@ reason_set!(TransactionKeyedRerunReason {
     DeployError
 });
 
-impl FromAnyRefusal for TransactionKeyedRerunReason {
+impl FromAnyRefusal for TxKeyedRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
-                TransactionKeyedRerunReason::RerunRefusedSourceCompleted(found),
-            ),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
-                TransactionKeyedRerunReason::RerunRefusedSourceNotEnded(found),
-            ),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(TxKeyedRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(TxKeyedRerunReason::RerunRefusedSourceNotEnded(found))
+            }
             AnyRefusal::RerunSourceIsChild(found) => {
-                Ok(TransactionKeyedRerunReason::RerunSourceIsChild(found))
+                Ok(TxKeyedRerunReason::RerunSourceIsChild(found))
             }
-            AnyRefusal::RunNotFound(found) => Ok(TransactionKeyedRerunReason::RunNotFound(found)),
+            AnyRefusal::RunNotFound(found) => Ok(TxKeyedRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(TransactionKeyedRerunReason::RunDroppedByRetention(found))
+                Ok(TxKeyedRerunReason::RunDroppedByRetention(found))
             }
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
-                TransactionKeyedRerunReason::RunNotFoundMayStillCommit(found),
-            ),
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(TxKeyedRerunReason::RunNotFoundMayStillCommit(found))
+            }
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(TransactionKeyedRerunReason::RunOfAnotherDefinition(found))
+                Ok(TxKeyedRerunReason::RunOfAnotherDefinition(found))
             }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionKeyedRerunReason::CallerTransactionFailed)
+                .map(TxKeyedRerunReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionKeyedRerunReason::InvalidCall)
+                .map(TxKeyedRerunReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionKeyedRerunReason::DeployError)
+                .map(TxKeyedRerunReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -22720,52 +22714,40 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         &["app.repeat.rerun_workflow:NotRerun"],
     ),
     ("RunForKeyReason", &["app.run_for_key:NotRead"]),
-    ("TransactionSendReason", &["calls_now.send:NotSent"]),
+    ("TxSendReason", &["calls_now.send:NotSent"]),
     (
-        "TransactionKeyedSendReason",
+        "TxKeyedSendReason",
         &["calls_after_commit.send_keyed:NotSent"],
     ),
+    ("TxBatchSendReason", &["calls_now.send_batch:NotSent"]),
     (
-        "TransactionBatchSendReason",
-        &["calls_now.send_batch:NotSent"],
-    ),
-    (
-        "TransactionKeyedBatchSendReason",
+        "TxKeyedBatchSendReason",
         &["calls_after_commit.send_batch_keyed:NotSent"],
     ),
+    ("TxStartReason", &["calls_after_commit.start:NotStarted"]),
     (
-        "TransactionStartReason",
-        &["calls_after_commit.start:NotStarted"],
-    ),
-    (
-        "TransactionKeyedStartReason",
+        "TxKeyedStartReason",
         &["calls_after_commit.start_keyed:NotStarted"],
     ),
     (
-        "TransactionBatchStartReason",
+        "TxBatchStartReason",
         &[
             "calls_after_commit.start_batch:NotStarted",
             "calls_after_commit.start_batch_keyed:NotStarted",
         ],
     ),
+    ("TxSignalReason", &["calls_after_commit.signal:NotSignaled"]),
     (
-        "TransactionSignalReason",
-        &["calls_after_commit.signal:NotSignaled"],
-    ),
-    (
-        "TransactionSignalOrStartReason",
+        "TxSignalOrStartReason",
         &["calls_after_commit.signal_or_start:NotSignaledOrStarted"],
     ),
+    ("TxTaskRerunReason", &["calls_now.rerun.task:NotRerun"]),
     (
-        "TransactionTaskRerunReason",
-        &["calls_now.rerun.task:NotRerun"],
-    ),
-    (
-        "TransactionWorkflowRerunReason",
+        "TxWorkflowRerunReason",
         &["calls_now.rerun.workflow:NotRerun"],
     ),
     (
-        "TransactionKeyedRerunReason",
+        "TxKeyedRerunReason",
         &["calls_after_commit.rerun_keyed:NotRerun"],
     ),
     (

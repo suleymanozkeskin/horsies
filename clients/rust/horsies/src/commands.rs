@@ -50,11 +50,11 @@ impl<N> From<CommandRefused<N>> for CommandOutcome<N> {
     }
 }
 
-impl<N> From<CommandRefused<N>> for EndRequestOutcome<N> {
+impl<N> From<CommandRefused<N>> for RequestEndOutcome<N> {
     fn from(refused: CommandRefused<N>) -> Self {
         match refused {
-            CommandRefused::NotApplied(reason) => EndRequestOutcome::NotApplied(reason),
-            CommandRefused::MaybeApplied(maybe) => EndRequestOutcome::MaybeApplied(maybe),
+            CommandRefused::NotApplied(reason) => RequestEndOutcome::NotApplied(reason),
+            CommandRefused::MaybeApplied(maybe) => RequestEndOutcome::MaybeApplied(maybe),
         }
     }
 }
@@ -446,7 +446,7 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
     named: NamedWorkflow<'_>,
     window: Duration,
     reason: &str,
-) -> EndRequestOutcome<N> {
+) -> RequestEndOutcome<N> {
     let call = CallName::RequestWorkflowEnd;
     let window = match wire::duration_micros(call, "window", window) {
         Ok(value) => value,
@@ -463,8 +463,8 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
             earlier_request_kept,
             ..
         }) => match earlier_request_kept {
-            true => EndRequestOutcome::EarlierEndRequestKept { window_ends_at },
-            false => EndRequestOutcome::EndRequestRecorded { window_ends_at },
+            true => RequestEndOutcome::EarlierEndRequestKept { window_ends_at },
+            false => RequestEndOutcome::EndRequestRecorded { window_ends_at },
         },
         Err(refusal) => command_error(refusal).into(),
     }

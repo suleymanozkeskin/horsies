@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use horsies::{
-    EndRequestOutcome, PublishedAnswer, ReasonCode, RunDeadline, RunEndKind, SendOutcome,
+    RequestEndOutcome, PublishedAnswer, ReasonCode, RunDeadline, RunEndKind, SendOutcome,
     SignalOutcome, StartOutcome, StateChangeCause, StepFacts, Task, WaitAnswer, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{
@@ -225,7 +225,7 @@ async fn scenario(mode: Mode) {
         .request_end(&desks[&Awaited::EndRequest], STEP_BOUND, "the desk closes")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     ledger::open_gate(&url, COURIER_GATE)

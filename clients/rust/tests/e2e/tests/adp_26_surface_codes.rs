@@ -9,7 +9,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, Client, CodecContext,
     CommandOutcome, Config, Database, Decoded, DurableFunction, DurableFunctionCall,
-    DurableRunEndReason, DurableRunRef, EndHooksAnswer, EndRequestOutcome, FireOutcome, Graph,
+    DurableRunEndReason, DurableRunRef, EndHooksAnswer, RequestEndOutcome, FireOutcome, Graph,
     HeldAnswer, LimitPlace, LiveCheckAnswer, NoError, NodeEndReason, OutboxCallReason,
     OutboxInstallOutcome, PublishedWaitAnswer, QuarantineReason, Reason, ReasonCode, RefFact,
     RunningSteps, Schedule, ScheduleCreateOutcome, ScheduleCreateReason, SchedulePattern,
@@ -827,7 +827,7 @@ async fn surface_codes_serialization_and_paused_timer_causes() {
         .request_end(&sleeper, Duration::from_secs(2), "shutdown")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     wait_ending(&app, &sleeper, "the end window entered ending").await;
@@ -878,7 +878,7 @@ async fn surface_codes_serialization_and_paused_timer_causes() {
         .request_end(&waiter, Duration::from_secs(2), "end the waiter")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     let end = wait_for_end(&app, &waiter, STEP_BOUND).await;

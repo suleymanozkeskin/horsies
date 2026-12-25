@@ -135,9 +135,9 @@ const probeOwners = [...new Set(["app", "no_wait_app"].flatMap((s) => (formsFile
 /** A lost write with no key for each Maybe kind that every owner repeats: `repeat` of it gives the outcome of the repeat. */
 const LOST_WRITES: Readonly<Record<string, string>> = {
   MaybeSent: 'Extract<H.SendOutcome, { readonly kind: "MAYBE_SENT" }>',
-  MaybeBatchSent: 'Extract<H.SendBatchOutcome, { readonly kind: "MAYBE_BATCH_SENT" }>',
+  MaybeBatchSent: 'Extract<H.BatchSendOutcome, { readonly kind: "MAYBE_BATCH_SENT" }>',
   MaybeStarted: 'Extract<H.StartOutcome, { readonly kind: "MAYBE_STARTED" }>',
-  MaybeBatchStarted: 'Extract<H.StartBatchOutcome, { readonly kind: "MAYBE_BATCH_STARTED" }>',
+  MaybeBatchStarted: 'Extract<H.BatchStartOutcome, { readonly kind: "MAYBE_BATCH_STARTED" }>',
   MaybeSignaled: 'Extract<H.SignalOutcome<H.SignalSent, H.LostReply<"ONLY_AS_REPEAT">>, { readonly kind: "MAYBE_SIGNALED" }>',
 };
 const PROBE_TEXT = [

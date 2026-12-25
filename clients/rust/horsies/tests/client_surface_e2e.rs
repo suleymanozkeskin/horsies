@@ -479,7 +479,7 @@ async fn a_history_says_that_the_reason_of_an_end_request_is_erased_and_stays_re
             let requested = client
                 .request_end(&run, Duration::from_secs(3_600), "wind down")
                 .await;
-            let horsies::EndRequestOutcome::EndRequestRecorded { window_ends_at } = requested
+            let horsies::RequestEndOutcome::EndRequestRecorded { window_ends_at } = requested
             else {
                 panic!("the end request is recorded: {requested:?}");
             };

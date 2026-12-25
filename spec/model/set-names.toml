@@ -1,0 +1,24 @@
+# The names of the exact sets: the outcomes, the reasons and the held answers of one call. The three clients write the
+# same words in the same order.
+#
+# A name is: place, qualifiers, target, verb, kind. Each part but the verb and the kind can be absent. Examples:
+# `KeyedSendOutcome` (app.send_keyed), `TxKeyedBatchSendOutcome` (tx.after_commit.send_batch_keyed),
+# `NoWaitTaskCancelOutcome`, `HeldKeyedSendAnswer`.
+#
+# `tools/set_names.py` reads this table. `tools/check_parity.py` refuses a public type whose name is made of these words
+# only and that has them in another order, and a name with one of the refused words.
+
+[order]
+# Where the call is made: in a caller transaction on the horsies database, in the transaction of an app database, the
+# answer of a held call, a client that does not wait, a recorded call of a durable function, the repeat of a lost call.
+place = ["Tx", "Outbox", "Held", "NoWait", "Recorded", "Repeat"]
+# Both can be present, in this order.
+qualifier = ["Keyed", "Batch"]
+target = ["Task", "Workflow", "Reply", "Published", "Output", "Live"]
+verb = ["SignalOrStart", "Send", "Start", "Signal", "Rerun", "Cancel", "Wait", "Check"]
+kind = ["Outcome", "Reason", "Answer"]
+
+[refused_word]
+# Another word for a place, with the word of this table.
+Transaction = "Tx"
+Repeated = "Repeat"

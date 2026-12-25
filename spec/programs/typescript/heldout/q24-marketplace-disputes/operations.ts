@@ -39,7 +39,7 @@ function stateText(status: TaskRunState | WorkflowRunState): string {
 import {
   assertNever,
   type DisputeLinksOutcome,
-  type EndRequestOutcome,
+  type RequestEndOutcome,
   type HookRunView,
   type IncidentScanOutcome,
   type IncidentSuspectReport,
@@ -69,7 +69,7 @@ export async function requestDisputeEnd(
   rawDisputeRunId: string,
   reason: string,
   window: Duration,
-): Promise<EndRequestOutcome> {
+): Promise<RequestEndOutcome> {
   const parsed = WorkflowRunId.parse(rawDisputeRunId);
   if (parsed.kind !== "OK") {
     return { kind: "REFUSED", reason: formatReason(parsed.error) };

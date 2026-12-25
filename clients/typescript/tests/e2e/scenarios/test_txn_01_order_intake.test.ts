@@ -19,11 +19,11 @@ const STEP_BOUND = harness.STEP_BOUND;
 
 interface RawPlaced {
   readonly orderId: string;
-  readonly sent: H.TransactionSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
-  readonly started: H.TransactionStartOutcome<H.DurableRunRef<OrderRef, Done, never>>;
-  readonly signalled: H.TransactionSignalOutcome<H.SignalSent>;
-  readonly invoiced: H.TransactionStartOutcome<H.GraphRunRef<OrderRef, Done>>;
-  readonly keyed: H.TransactionKeyedSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
+  readonly sent: H.TxSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
+  readonly started: H.TxStartOutcome<H.DurableRunRef<OrderRef, Done, never>>;
+  readonly signalled: H.TxSignalOutcome<H.SignalSent>;
+  readonly invoiced: H.TxStartOutcome<H.GraphRunRef<OrderRef, Done>>;
+  readonly keyed: H.TxKeyedSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
 }
 
 interface Placed {

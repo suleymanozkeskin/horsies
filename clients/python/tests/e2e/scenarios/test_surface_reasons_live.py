@@ -784,8 +784,8 @@ async def transaction_send[In, T, E, Seen](
     *,
     key: horsies.Once,
     commit: bool,
-    before_commit: Callable[[horsies.TxSendKeyedOutcome[horsies.TaskRunRef[In, T, E]]], Awaitable[Seen]] | None = None,
-) -> tuple[horsies.TxSendKeyedOutcome[horsies.TaskRunRef[In, T, E]], Seen | None]:
+    before_commit: Callable[[horsies.TxKeyedSendOutcome[horsies.TaskRunRef[In, T, E]]], Awaitable[Seen]] | None = None,
+) -> tuple[horsies.TxKeyedSendOutcome[horsies.TaskRunRef[In, T, E]], Seen | None]:
     """Sends with a key in a caller transaction and commits or rolls it back; `before_commit(held)` runs inside the
     transaction. Gives `(held outcome, before_commit result)`."""
     inside: list[Seen] = []
@@ -814,7 +814,7 @@ async def test_surface_02_held_answer_reports_pending_rollback_apply_and_refusal
 
         # CallNotCommittedYet: the caller transaction is still open; then CallNotCommitted after rollback.
         async def read_while_open(
-            held: horsies.TxSendKeyedOutcome[horsies.TaskRunRef[Label, Done, Never]],
+            held: horsies.TxKeyedSendOutcome[horsies.TaskRunRef[Label, Done, Never]],
         ) -> horsies.CallNotCommittedYet:
             assert isinstance(held, horsies.SendHeld), held
             answer = await app.held_answer(held.call)

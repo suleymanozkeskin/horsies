@@ -9236,100 +9236,100 @@ reason_set!(RunForKeyReason { InvalidCall, DeployError, TransientError });
 
 /// The reasons of `calls_now.send:NotSent`.
 #[derive(Debug, Clone)]
-pub enum TransactionSendReason {
+pub enum TxSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendCallerCause>),
     InvalidCall(InvalidCall<TxSendInvalid>),
     DeployError(DeployError<TxSendDeploy>),
 }
 
-reason_set!(TransactionSendReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxSendReason { CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_after_commit.send_keyed:NotSent`.
 #[derive(Debug, Clone)]
-pub enum TransactionKeyedSendReason {
+pub enum TxKeyedSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendKeyedCallerCause>),
     InvalidCall(InvalidCall<TxSendKeyedInvalid>),
     DeployError(DeployError<TxSendKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedSendReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxKeyedSendReason { CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_now.send_batch:NotSent`.
 #[derive(Debug, Clone)]
-pub enum TransactionBatchSendReason {
+pub enum TxBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxSendBatchCallerCause>),
     InvalidCall(InvalidCall<TxSendBatchInvalid>),
     DeployError(DeployError<TxSendBatchDeploy>),
 }
 
-reason_set!(TransactionBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_after_commit.send_batch_keyed:NotSent`.
 #[derive(Debug, Clone)]
-pub enum TransactionKeyedBatchSendReason {
+pub enum TxKeyedBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxSendBatchKeyedCallerCause>),
     InvalidCall(InvalidCall<TxSendBatchKeyedInvalid>),
     DeployError(DeployError<TxSendBatchKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxKeyedBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_after_commit.start:NotStarted`.
 #[derive(Debug, Clone)]
-pub enum TransactionStartReason {
+pub enum TxStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartCallerCause>),
     InvalidCall(InvalidCall<TxStartInvalid>),
     DeployError(DeployError<TxStartDeploy>),
 }
 
-reason_set!(TransactionStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxStartReason { CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_after_commit.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
-pub enum TransactionKeyedStartReason {
+pub enum TxKeyedStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartKeyedCallerCause>),
     InvalidCall(InvalidCall<TxStartKeyedInvalid>),
     DeployError(DeployError<TxStartKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxKeyedStartReason { CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_after_commit.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
-pub enum TransactionBatchStartReason {
+pub enum TxBatchStartReason {
     BatchItemRefused(BatchItemRefused),
     CallerTransactionFailed(CallerTransactionFailed<TxStartBatchCallerCause>),
     InvalidCall(InvalidCall<TxStartBatchInvalid>),
     DeployError(DeployError<TxStartBatchDeploy>),
 }
 
-reason_set!(TransactionBatchStartReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxBatchStartReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_after_commit.signal:NotSignaled`.
 #[derive(Debug, Clone)]
-pub enum TransactionSignalReason {
+pub enum TxSignalReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalCallerCause>),
     InvalidCall(InvalidCall<TxSignalInvalid>),
     DeployError(DeployError<TxSignalDeploy>),
 }
 
-reason_set!(TransactionSignalReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxSignalReason { CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_after_commit.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
-pub enum TransactionSignalOrStartReason {
+pub enum TxSignalOrStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalOrStartCallerCause>),
     InvalidCall(InvalidCall<TxSignalOrStartInvalid>),
     DeployError(DeployError<TxSignalOrStartDeploy>),
 }
 
-reason_set!(TransactionSignalOrStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxSignalOrStartReason { CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_now.rerun.task:NotRerun`.
 #[derive(Debug, Clone)]
-pub enum TransactionTaskRerunReason {
+pub enum TxTaskRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RunNotFound(RunNotFound),
@@ -9341,11 +9341,11 @@ pub enum TransactionTaskRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionTaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxTaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_now.rerun.workflow:NotRerun`.
 #[derive(Debug, Clone)]
-pub enum TransactionWorkflowRerunReason {
+pub enum TxWorkflowRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RerunSourceIsChild(RerunSourceIsChild),
@@ -9358,11 +9358,11 @@ pub enum TransactionWorkflowRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionWorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxWorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `calls_after_commit.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
-pub enum TransactionKeyedRerunReason {
+pub enum TxKeyedRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RerunSourceIsChild(RerunSourceIsChild),
@@ -9375,7 +9375,7 @@ pub enum TransactionKeyedRerunReason {
     DeployError(DeployError<TxRerunKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TxKeyedRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
 
 /// The reasons of `outbox_calls_after_commit.send:NotSent`, `outbox_calls_after_commit.send_keyed:NotSent`, `outbox_calls_after_commit.start:NotStarted`, `outbox_calls_after_commit.start_keyed:NotStarted`, `outbox_calls_after_commit.signal:NotSignaled`, `outbox_calls_after_commit.signal_or_start:NotSignaledOrStarted`, `outbox_calls_after_commit.rerun:NotRerun`, `outbox_calls_after_commit.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]

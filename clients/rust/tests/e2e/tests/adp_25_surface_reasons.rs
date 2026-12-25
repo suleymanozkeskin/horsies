@@ -15,7 +15,7 @@ use horsies::{
     AnyHeldCall, AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome,
     BatchStartOutcome, BlockingTask, BuiltInCode, CallName, CancelScope, ChildProcessState, Client,
     CommandOutcome, Config, Database, Deadline, Definitions, DrainClock, DrainReason,
-    DurableFunction, DurableRunRef, DurableStepReadReason, EndRequestOutcome, ExecutionKind,
+    DurableFunction, DurableRunRef, DurableStepReadReason, RequestEndOutcome, ExecutionKind,
     FeedPosition, FeedReadOutcome, FeedReadReason, FeedStart, FireOutcome, Graph,
     GraphStepReadReason, HeldAnswer, HeldNewRunReason, KeyedRun, KeyedSendOutcome, LimitKey,
     LimitPlace, LiveCheckAnswer, NameKind, NamedTarget, NotCompleted, Once, OpsReadReason, Origin,
@@ -1190,7 +1190,7 @@ async fn surface_02_durable_wait_and_returned_outcomes() {
         .request_end(&ending, program::END_WINDOW, "surface: graceful end")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     assert_eq!(
@@ -1976,7 +1976,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
         .request_end(&active_run, end_window, "surface: read end fields")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     let end_fields = workflow_state(&app, &active_run).await;
@@ -2818,7 +2818,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
     let requested = app
         .request_end(&unknown_durable, Duration::from_secs(10), "cn")
         .await;
-    let EndRequestOutcome::NotApplied(reason) = requested else {
+    let RequestEndOutcome::NotApplied(reason) = requested else {
         panic!("request_end: {requested:?}");
     };
     named(&reason, CallName::RequestWorkflowEnd);

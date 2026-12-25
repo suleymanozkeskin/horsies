@@ -929,7 +929,7 @@ pub enum CommandApplied {
 
 /// The answer of `ctx.request_end` in a durable body (certain): the end request is recorded, or an earlier one stays
 /// with its window. A run still open at `window_ends_at` ends cancelled. `app.request_end` gives
-/// [`EndRequestOutcome`].
+/// [`RequestEndOutcome`].
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "request_end answers EndRequestRecorded or EarlierEndRequestKept"]
 pub enum EndRequestAnswer {
@@ -980,7 +980,7 @@ pub enum CommandOutcome<N> {
 /// refused, or it may have been applied.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "request_end answers EndRequestRecorded, EarlierEndRequestKept, NotApplied or MaybeApplied"]
-pub enum EndRequestOutcome<N> {
+pub enum RequestEndOutcome<N> {
     EndRequestRecorded { window_ends_at: Timestamp },
     EarlierEndRequestKept { window_ends_at: Timestamp },
     NotApplied(N),

@@ -2100,7 +2100,7 @@ type LostCallText<Why extends MaybeReason> = Why extends LostReply ? () => strin
 
 /** The send may have committed. `run`: the run that it has if it exists. With `LostReply<"ONLY_AS_REPEAT">` it is
  * `Repeatable`: `app.repeat(it)` repairs it; with `"SAME_CALL_AGAIN"` the same call again repairs it. */
-export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedSendOutcome<R>>
+export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatSendOutcome<R>>
   extends Outcome<"MAYBE_SENT"> {
   readonly run: R;
   readonly reason: Why;
@@ -2128,7 +2128,7 @@ export interface NotStarted<Why extends Reason = NotStartedReason> extends Outco
   readonly reason: Why;
 }
 /** The start may have committed. `run`: the run that it has if it exists. */
-export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedStartOutcome<R>>
+export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatStartOutcome<R>>
   extends Outcome<"MAYBE_STARTED"> {
   readonly run: R;
   readonly reason: Why;
@@ -2168,7 +2168,7 @@ export interface NotSignaled<Why extends Reason = NotSignaledReason> extends Out
   readonly reason: Why;
 }
 /** The signal may have committed. With a dedup key the same call again is safe; with none only `app.repeat`. */
-export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatedSignalOutcome<S>>
+export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatSignalOutcome<S>>
   extends Outcome<"MAYBE_SIGNALED"> {
   readonly reason: Why;
   readonly toText: LostCallText<Why>;
@@ -2214,7 +2214,7 @@ export interface NotRerun<Why extends Reason = NotRerunReason> extends Outcome<"
   readonly reason: Why;
 }
 /** The rerun may have committed. `run`: the new run if it exists. */
-export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedRerunOutcome<R>>
+export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatRerunOutcome<R>>
   extends Outcome<"MAYBE_RERUN"> {
   readonly run: R;
   readonly reason: Why;
@@ -2703,7 +2703,7 @@ export interface ShortSample {
   readonly rowsRead: number;
 }
 /** The live check did not run. */
-export interface NotChecked<Why extends Reason = CheckLiveReason> extends Outcome<"NOT_CHECKED"> {
+export interface NotChecked<Why extends Reason = LiveCheckReason> extends Outcome<"NOT_CHECKED"> {
   readonly reason: Why;
 }
 /** The call created the outbox table and its queue index in the separate app database. */
@@ -2737,28 +2737,28 @@ export type TargetNotReadable = RunNotFound | RunDroppedByRetention | RunNotFoun
 // ── send ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export type SendReason = RunLimitFull | SendFaults;
-export type SendKeyedReason = RunLimitFull | SendKeyedFaults;
-export type SendBatchReason = BatchItemRefused | BatchItemRunLimitFull | SendBatchFaults;
-export type SendBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | SendBatchKeyedFaults;
+export type KeyedSendReason = RunLimitFull | SendKeyedFaults;
+export type BatchSendReason = BatchItemRefused | BatchItemRunLimitFull | SendBatchFaults;
+export type KeyedBatchSendReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | SendBatchKeyedFaults;
 export type RepeatSendReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatSendFaults;
-export type RepeatSendBatchReason =
+export type RepeatBatchSendReason =
   | RepeatRefusedFirstCallNotCommitted
   | BatchItemRefused
   | BatchItemRunLimitFull
   | RepeatSendBatchFaults;
 /** `ctx.send` of a durable body: a recorded call answers no passing fault and no lost reply. */
 export type RecordedSendReason = RunLimitFull | RecordedSendFaults;
-export type RecordedSendKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
-export type TransactionSendReason = TxSendTransactionFailure | TxSendFaults;
-export type TransactionSendKeyedReason = TxSendKeyedTransactionFailure | TxSendKeyedFaults;
-export type TransactionSendBatchReason = BatchItemRefused | TxSendBatchTransactionFailure | TxSendBatchFaults;
-export type TransactionSendBatchKeyedReason = BatchItemRefused | TxSendBatchKeyedTransactionFailure | TxSendBatchKeyedFaults;
+export type RecordedKeyedSendReason = RunLimitFull | RecordedSendKeyedFaults;
+export type TxSendReason = TxSendTransactionFailure | TxSendFaults;
+export type TxKeyedSendReason = TxSendKeyedTransactionFailure | TxSendKeyedFaults;
+export type TxBatchSendReason = BatchItemRefused | TxSendBatchTransactionFailure | TxSendBatchFaults;
+export type TxKeyedBatchSendReason = BatchItemRefused | TxSendBatchKeyedTransactionFailure | TxSendBatchKeyedFaults;
 export type OutboxSendReason = OutboxCallTransactionFailure | OutboxCallFaults;
-export type OutboxSendBatchReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
+export type OutboxBatchSendReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
 /** The reasons of a held call that horsies applied after the commit. */
 export type HeldSendReason = RunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
-export type HeldSendBatchReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
-export type HeldSendBatchKeyedReason =
+export type HeldBatchSendReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
+export type HeldKeyedBatchSendReason =
   | BatchItemKeyConflict
   | BatchItemRunLimitFull
   | IdRangeClosed
@@ -2768,24 +2768,24 @@ export type HeldSendBatchKeyedReason =
 export type NotSentReason =
   | AttemptLostClaim
   | SendReason
-  | SendKeyedReason
-  | SendBatchReason
-  | SendBatchKeyedReason
+  | KeyedSendReason
+  | BatchSendReason
+  | KeyedBatchSendReason
   | RepeatSendReason
-  | RepeatSendBatchReason
+  | RepeatBatchSendReason
   | RecordedSendReason
-  | RecordedSendKeyedReason
-  | TransactionSendReason
-  | TransactionSendKeyedReason
-  | TransactionSendBatchReason
-  | TransactionSendBatchKeyedReason
+  | RecordedKeyedSendReason
+  | TxSendReason
+  | TxKeyedSendReason
+  | TxBatchSendReason
+  | TxKeyedBatchSendReason
   | OutboxSendReason
-  | OutboxSendBatchReason
+  | OutboxBatchSendReason
   | HeldSendReason
-  | HeldSendBatchKeyedReason;
+  | HeldKeyedBatchSendReason;
 
 /** The runs of a batch whose send may have committed. */
-export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedSendBatchOutcome<R>>
+export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatBatchSendOutcome<R>>
   extends Outcome<"MAYBE_BATCH_SENT"> {
   readonly runs: readonly R[];
   readonly reason: Why;
@@ -2796,90 +2796,90 @@ export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = May
 export type SendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
   | NotSent<SendReason>
-  | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatedSendOutcome<R>>;
+  | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatSendOutcome<R>>;
 export type KeyedSendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
   | KeyConflict<R>
-  | NotSent<SendKeyedReason>
+  | NotSent<KeyedSendReason>
   | MaybeSent<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type SendBatchOutcome<R = AnyTaskRunRef> =
+export type BatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSent<R>
-  | NotSent<SendBatchReason>
-  | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatedSendBatchOutcome<R>>;
-export type KeyedSendBatchOutcome<R = AnyTaskRunRef> =
+  | NotSent<BatchSendReason>
+  | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchSendOutcome<R>>;
+export type KeyedBatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSent<R>
-  | NotSent<SendBatchKeyedReason>
+  | NotSent<KeyedBatchSendReason>
   | MaybeBatchSent<R, LostReply<"SAME_CALL_AGAIN">, never>;
 /** What `app.repeat` gives for a lost send: the first call if it committed, else the same request applied now. */
-export type RepeatedSendOutcome<R = AnyTaskRunRef> =
+export type RepeatSendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
   | NotSent<RepeatSendReason>
-  | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatedSendOutcome<R>>
+  | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatSendOutcome<R>>
   | MaybeSent<R, OutcomeUnknowable, never>;
-export type RepeatedSendBatchOutcome<R = AnyTaskRunRef> =
+export type RepeatBatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSent<R>
-  | NotSent<RepeatSendBatchReason>
-  | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatedSendBatchOutcome<R>>
+  | NotSent<RepeatBatchSendReason>
+  | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchSendOutcome<R>>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type RecordedSendOutcome<R = AnyTaskRunRef> = Sent<R> | NotSent<RecordedSendReason>;
-export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | KeyConflict<R> | NotSent<RecordedSendKeyedReason>;
-export type TransactionSendOutcome<R = AnyTaskRunRef> = SentOnCommit<R> | NotSent<TransactionSendReason>;
-export type TransactionKeyedSendOutcome<R = AnyTaskRunRef> =
+export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | KeyConflict<R> | NotSent<RecordedKeyedSendReason>;
+export type TxSendOutcome<R = AnyTaskRunRef> = SentOnCommit<R> | NotSent<TxSendReason>;
+export type TxKeyedSendOutcome<R = AnyTaskRunRef> =
   | SendHeld<R, HeldSendKeyed<R>>
-  | NotSent<TransactionSendKeyedReason>;
-export type TransactionSendBatchOutcome<R = AnyTaskRunRef> =
+  | NotSent<TxKeyedSendReason>;
+export type TxBatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSentOnCommit<R>
-  | NotSent<TransactionSendBatchReason>;
-export type TransactionKeyedSendBatchOutcome<R = AnyTaskRunRef> =
+  | NotSent<TxBatchSendReason>;
+export type TxKeyedBatchSendOutcome<R = AnyTaskRunRef> =
   | SendBatchHeld<R, HeldSendBatchKeyed<R>>
-  | NotSent<TransactionSendBatchKeyedReason>;
+  | NotSent<TxKeyedBatchSendReason>;
 export type OutboxSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldSend<R>> | NotSent<OutboxSendReason>;
 export type OutboxKeyedSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldSendKeyed<R>> | NotSent<OutboxSendReason>;
-export type OutboxSendBatchOutcome<R = AnyTaskRunRef> =
+export type OutboxBatchSendOutcome<R = AnyTaskRunRef> =
   | SendBatchHeld<R, HeldSendBatch<R>>
-  | NotSent<OutboxSendBatchReason>;
-export type OutboxKeyedSendBatchOutcome<R = AnyTaskRunRef> =
+  | NotSent<OutboxBatchSendReason>;
+export type OutboxKeyedBatchSendOutcome<R = AnyTaskRunRef> =
   | SendBatchHeld<R, HeldSendBatchKeyed<R>>
-  | NotSent<OutboxSendBatchReason>;
+  | NotSent<OutboxBatchSendReason>;
 /** What `app.heldAnswer` gives for a held send, after the apply. */
 export type HeldSendAnswer<R = AnyTaskRunRef> = Sent<R> | NotSent<HeldSendReason> | MaybeSent<R, OutcomeUnknowable, never>;
-export type HeldSendKeyedAnswer<R = AnyTaskRunRef> =
+export type HeldKeyedSendAnswer<R = AnyTaskRunRef> =
   | Sent<R>
   | KeyConflict<R>
   | NotSent<HeldSendReason>
   | MaybeSent<R, OutcomeUnknowable, never>;
-export type HeldSendBatchAnswer<R = AnyTaskRunRef> =
+export type HeldBatchSendAnswer<R = AnyTaskRunRef> =
   | BatchSent<R>
-  | NotSent<HeldSendBatchReason>
+  | NotSent<HeldBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
-export type HeldSendBatchKeyedAnswer<R = AnyTaskRunRef> =
+export type HeldKeyedBatchSendAnswer<R = AnyTaskRunRef> =
   | BatchSent<R>
-  | NotSent<HeldSendBatchKeyedReason>
+  | NotSent<HeldKeyedBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 
 // ── start ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export type StartReason = RunLimitFull | StartFaults;
-export type StartKeyedReason = RunLimitFull | StartKeyedFaults;
-export type StartBatchReason = BatchItemRefused | BatchItemRunLimitFull | StartBatchFaults;
-export type StartBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | StartBatchKeyedFaults;
+export type KeyedStartReason = RunLimitFull | StartKeyedFaults;
+export type BatchStartReason = BatchItemRefused | BatchItemRunLimitFull | StartBatchFaults;
+export type KeyedBatchStartReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | StartBatchKeyedFaults;
 export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatStartFaults;
-export type RepeatStartBatchReason =
+export type RepeatBatchStartReason =
   | RepeatRefusedFirstCallNotCommitted
   | BatchItemRefused
   | BatchItemRunLimitFull
   | RepeatStartBatchFaults;
 /** `ctx.start` takes the codes of a recorded send: a start has the same checks as a send. */
 export type RecordedStartReason = RunLimitFull | RecordedSendFaults;
-export type RecordedStartKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
-export type TransactionStartReason = TxStartTransactionFailure | TxStartFaults;
-export type TransactionStartKeyedReason = TxStartKeyedTransactionFailure | TxStartKeyedFaults;
-export type TransactionStartBatchReason = BatchItemRefused | TxStartBatchTransactionFailure | TxStartBatchFaults;
+export type RecordedKeyedStartReason = RunLimitFull | RecordedSendKeyedFaults;
+export type TxStartReason = TxStartTransactionFailure | TxStartFaults;
+export type TxKeyedStartReason = TxStartKeyedTransactionFailure | TxStartKeyedFaults;
+export type TxBatchStartReason = BatchItemRefused | TxStartBatchTransactionFailure | TxStartBatchFaults;
 export type OutboxStartReason = OutboxCallTransactionFailure | OutboxCallFaults;
-export type OutboxStartBatchReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
+export type OutboxBatchStartReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
 export type HeldStartReason = RunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
-export type HeldStartBatchReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
-export type HeldStartBatchKeyedReason =
+export type HeldBatchStartReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
+export type HeldKeyedBatchStartReason =
   | BatchItemKeyConflict
   | BatchItemRunLimitFull
   | IdRangeClosed
@@ -2889,26 +2889,26 @@ export type HeldStartBatchKeyedReason =
 export type NotStartedReason =
   | AttemptLostClaim
   | StartReason
-  | StartKeyedReason
-  | StartBatchReason
-  | StartBatchKeyedReason
+  | KeyedStartReason
+  | BatchStartReason
+  | KeyedBatchStartReason
   | RepeatStartReason
-  | RepeatStartBatchReason
+  | RepeatBatchStartReason
   | RecordedStartReason
-  | RecordedStartKeyedReason
-  | TransactionStartReason
-  | TransactionStartKeyedReason
-  | TransactionStartBatchReason
+  | RecordedKeyedStartReason
+  | TxStartReason
+  | TxKeyedStartReason
+  | TxBatchStartReason
   | OutboxStartReason
-  | OutboxStartBatchReason
+  | OutboxBatchStartReason
   | HeldStartReason
-  | HeldStartBatchKeyedReason;
+  | HeldKeyedBatchStartReason;
 
 /** The runs of a batch whose start may have committed. */
 export interface MaybeBatchStarted<
   R = AnyWorkflowRunRef,
   Why extends MaybeReason = MaybeReason,
-  Rep = RepeatedStartBatchOutcome<R>,
+  Rep = RepeatBatchStartOutcome<R>,
 > extends Outcome<"MAYBE_BATCH_STARTED"> {
   readonly runs: readonly R[];
   readonly reason: Why;
@@ -2919,73 +2919,73 @@ export interface MaybeBatchStarted<
 export type StartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | NotStarted<StartReason>
-  | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatedStartOutcome<R>>;
+  | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatStartOutcome<R>>;
 export type KeyedStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | KeyConflict<R>
-  | NotStarted<StartKeyedReason>
+  | NotStarted<KeyedStartReason>
   | MaybeStarted<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type StartBatchOutcome<R = AnyWorkflowRunRef> =
+export type BatchStartOutcome<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
-  | NotStarted<StartBatchReason>
-  | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatedStartBatchOutcome<R>>;
-export type KeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
+  | NotStarted<BatchStartReason>
+  | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchStartOutcome<R>>;
+export type KeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
-  | NotStarted<StartBatchKeyedReason>
+  | NotStarted<KeyedBatchStartReason>
   | MaybeBatchStarted<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type RepeatedStartOutcome<R = AnyWorkflowRunRef> =
+export type RepeatStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | NotStarted<RepeatStartReason>
-  | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatedStartOutcome<R>>
+  | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatStartOutcome<R>>
   | MaybeStarted<R, OutcomeUnknowable, never>;
-export type RepeatedStartBatchOutcome<R = AnyWorkflowRunRef> =
+export type RepeatBatchStartOutcome<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
-  | NotStarted<RepeatStartBatchReason>
-  | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatedStartBatchOutcome<R>>
+  | NotStarted<RepeatBatchStartReason>
+  | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchStartOutcome<R>>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 export type RecordedStartOutcome<R = AnyWorkflowRunRef> = Started<R> | NotStarted<RecordedStartReason>;
 export type RecordedKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | KeyConflict<R>
-  | NotStarted<RecordedStartKeyedReason>;
-export type TransactionStartOutcome<R = AnyWorkflowRunRef> =
+  | NotStarted<RecordedKeyedStartReason>;
+export type TxStartOutcome<R = AnyWorkflowRunRef> =
   | StartHeld<R, HeldStart<R>>
-  | NotStarted<TransactionStartReason>;
-export type TransactionKeyedStartOutcome<R = AnyWorkflowRunRef> =
+  | NotStarted<TxStartReason>;
+export type TxKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | StartHeld<R, HeldStartKeyed<R>>
-  | NotStarted<TransactionStartKeyedReason>;
-export type TransactionStartBatchOutcome<R = AnyWorkflowRunRef> =
+  | NotStarted<TxKeyedStartReason>;
+export type TxBatchStartOutcome<R = AnyWorkflowRunRef> =
   | StartBatchHeld<R, HeldStartBatch<R>>
-  | NotStarted<TransactionStartBatchReason>;
-export type TransactionKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
+  | NotStarted<TxBatchStartReason>;
+export type TxKeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
   | StartBatchHeld<R, HeldStartBatchKeyed<R>>
-  | NotStarted<TransactionStartBatchReason>;
+  | NotStarted<TxBatchStartReason>;
 export type OutboxStartOutcome<R = AnyWorkflowRunRef> = StartHeld<R, HeldStart<R>> | NotStarted<OutboxStartReason>;
 export type OutboxKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | StartHeld<R, HeldStartKeyed<R>>
   | NotStarted<OutboxStartReason>;
-export type OutboxStartBatchOutcome<R = AnyWorkflowRunRef> =
+export type OutboxBatchStartOutcome<R = AnyWorkflowRunRef> =
   | StartBatchHeld<R, HeldStartBatch<R>>
-  | NotStarted<OutboxStartBatchReason>;
-export type OutboxKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
+  | NotStarted<OutboxBatchStartReason>;
+export type OutboxKeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
   | StartBatchHeld<R, HeldStartBatchKeyed<R>>
-  | NotStarted<OutboxStartBatchReason>;
+  | NotStarted<OutboxBatchStartReason>;
 export type HeldStartAnswer<R = AnyWorkflowRunRef> =
   | Started<R>
   | NotStarted<HeldStartReason>
   | MaybeStarted<R, OutcomeUnknowable, never>;
-export type HeldStartKeyedAnswer<R = AnyWorkflowRunRef> =
+export type HeldKeyedStartAnswer<R = AnyWorkflowRunRef> =
   | Started<R>
   | KeyConflict<R>
   | NotStarted<HeldStartReason>
   | MaybeStarted<R, OutcomeUnknowable, never>;
-export type HeldStartBatchAnswer<R = AnyWorkflowRunRef> =
+export type HeldBatchStartAnswer<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
-  | NotStarted<HeldStartBatchReason>
+  | NotStarted<HeldBatchStartReason>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
-export type HeldStartBatchKeyedAnswer<R = AnyWorkflowRunRef> =
+export type HeldKeyedBatchStartAnswer<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
-  | NotStarted<HeldStartBatchKeyedReason>
+  | NotStarted<HeldKeyedBatchStartReason>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 
 // ── signal ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2999,7 +2999,7 @@ type SignalTargetReason =
 export type SignalReason = SignalTargetReason | SignalFaults;
 export type RepeatSignalReason = RepeatRefusedFirstCallNotCommitted | SignalTargetReason | RepeatSignalFaults;
 export type RecordedSignalReason = SignalTargetReason | RecordedSignalFaults;
-export type TransactionSignalReason = TxSignalTransactionFailure | TxSignalFaults;
+export type TxSignalReason = TxSignalTransactionFailure | TxSignalFaults;
 export type OutboxSignalReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type HeldSignalReason = SignalTargetReason | ValueErased | ApplyRefused<ApplyRefusedFaults>;
 /** Every reason of `NOT_SIGNALED`. */
@@ -3008,7 +3008,7 @@ export type NotSignaledReason =
   | SignalReason
   | RepeatSignalReason
   | RecordedSignalReason
-  | TransactionSignalReason
+  | TxSignalReason
   | OutboxSignalReason
   | HeldSignalReason;
 
@@ -3021,21 +3021,21 @@ type SignalLostReply<Opt> = Opt extends { readonly dedupKey: string }
     ? LostReply
     : LostReply<"ONLY_AS_REPEAT">;
 /** The repeat outcome of a lost signal: only a signal with no dedup key is repaired by `app.repeat`. */
-type SignalRepeat<S, L extends LostReply> = L extends LostReply<"ONLY_AS_REPEAT"> ? RepeatedSignalOutcome<S> : never;
+type SignalRepeat<S, L extends LostReply> = L extends LostReply<"ONLY_AS_REPEAT"> ? RepeatSignalOutcome<S> : never;
 
 export type SignalOutcome<S = SignalSent, L extends LostReply = LostReply> =
   | Signaled<S>
   | NotSignaled<SignalReason>
   | MaybeSignaled<S, L, SignalRepeat<S, L>>;
-export type RepeatedSignalOutcome<S = SignalSent> =
+export type RepeatSignalOutcome<S = SignalSent> =
   | Signaled<S>
   | NotSignaled<RepeatSignalReason>
-  | MaybeSignaled<S, LostReply<"ONLY_AS_REPEAT">, RepeatedSignalOutcome<S>>
+  | MaybeSignaled<S, LostReply<"ONLY_AS_REPEAT">, RepeatSignalOutcome<S>>
   | MaybeSignaled<S, OutcomeUnknowable, never>;
 export type RecordedSignalOutcome<S = SignalSent> = Signaled<S> | NotSignaled<RecordedSignalReason>;
-export type TransactionSignalOutcome<S = SignalSent> =
+export type TxSignalOutcome<S = SignalSent> =
   | SignalHeld<S>
-  | NotSignaled<TransactionSignalReason>;
+  | NotSignaled<TxSignalReason>;
 export type OutboxSignalOutcome<S = SignalSent> = SignalHeld<S> | NotSignaled<OutboxSignalReason>;
 export type HeldSignalAnswer<S = SignalSent> =
   | Signaled<S>
@@ -3053,7 +3053,7 @@ type SignalOrStartTargetReason =
   | SignalDedupKeyConflict;
 export type SignalOrStartReason = SignalOrStartTargetReason | SignalOrStartFaults;
 export type RecordedSignalOrStartReason = SignalOrStartTargetReason | RecordedSignalOrStartFaults;
-export type TransactionSignalOrStartReason = TxSignalOrStartTransactionFailure | TxSignalOrStartFaults;
+export type TxSignalOrStartReason = TxSignalOrStartTransactionFailure | TxSignalOrStartFaults;
 export type OutboxSignalOrStartReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type HeldSignalOrStartReason =
   | SignalOrStartTargetReason
@@ -3072,9 +3072,9 @@ export type RecordedSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> 
   | StartedWithSignal<R, S>
   | KeyConflict<R>
   | NotSignaledOrStarted<RecordedSignalOrStartReason>;
-export type TransactionSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
+export type TxSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignalOrStartHeld<R, S>
-  | NotSignaledOrStarted<TransactionSignalOrStartReason>;
+  | NotSignaledOrStarted<TxSignalOrStartReason>;
 export type OutboxSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignalOrStartHeld<R, S>
   | NotSignaledOrStarted<OutboxSignalOrStartReason>;
@@ -3089,23 +3089,23 @@ export type HeldSignalOrStartAnswer<R = AnyWorkflowRunRef, S = SignalSent> =
 
 type RerunTaskTargetReason = RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | RunLimitFull | TargetNotReadable;
 type RerunWorkflowTargetReason = RerunTaskTargetReason | RerunSourceIsChild;
-export type RerunTaskReason = RerunTaskTargetReason | RerunTaskFaults;
-export type RerunTaskKeyedReason = RerunTaskTargetReason | RerunTaskKeyedFaults;
-export type RerunWorkflowReason = RerunWorkflowTargetReason | RerunWorkflowFaults;
-export type RerunWorkflowKeyedReason = RerunWorkflowTargetReason | RerunWorkflowKeyedFaults;
-export type RepeatRerunTaskReason = RepeatRefusedFirstCallNotCommitted | RerunTaskTargetReason | RepeatRerunTaskFaults;
-export type RepeatRerunWorkflowReason =
+export type TaskRerunReason = RerunTaskTargetReason | RerunTaskFaults;
+export type KeyedTaskRerunReason = RerunTaskTargetReason | RerunTaskKeyedFaults;
+export type WorkflowRerunReason = RerunWorkflowTargetReason | RerunWorkflowFaults;
+export type KeyedWorkflowRerunReason = RerunWorkflowTargetReason | RerunWorkflowKeyedFaults;
+export type RepeatTaskRerunReason = RepeatRefusedFirstCallNotCommitted | RerunTaskTargetReason | RepeatRerunTaskFaults;
+export type RepeatWorkflowRerunReason =
   | RepeatRefusedFirstCallNotCommitted
   | RerunWorkflowTargetReason
   | RepeatRerunWorkflowFaults;
-export type TransactionRerunTaskReason =
+export type TxTaskRerunReason =
   | RerunRefusedSourceCompleted
   | RerunRefusedSourceNotEnded
   | TargetNotReadable
   | TxRerunTransactionFailure
   | TxRerunFaults;
-export type TransactionRerunWorkflowReason = TransactionRerunTaskReason | RerunSourceIsChild;
-export type TransactionRerunKeyedReason =
+export type TxWorkflowRerunReason = TxTaskRerunReason | RerunSourceIsChild;
+export type TxKeyedRerunReason =
   | RerunRefusedSourceCompleted
   | RerunRefusedSourceNotEnded
   | RerunSourceIsChild
@@ -3123,71 +3123,71 @@ export type HeldRerunReason =
   | RunOfAnotherDefinition
   | IdRangeClosed
   | ApplyRefused<ApplyRefusedFaults>;
-export type HeldRerunKeyedReason = HeldRerunReason | ValueErased;
+export type HeldKeyedRerunReason = HeldRerunReason | ValueErased;
 /** Every reason of `NOT_RERUN`. */
 export type NotRerunReason =
-  | RerunTaskReason
-  | RerunTaskKeyedReason
-  | RerunWorkflowReason
-  | RerunWorkflowKeyedReason
-  | RepeatRerunTaskReason
-  | RepeatRerunWorkflowReason
-  | TransactionRerunWorkflowReason
-  | TransactionRerunKeyedReason
+  | TaskRerunReason
+  | KeyedTaskRerunReason
+  | WorkflowRerunReason
+  | KeyedWorkflowRerunReason
+  | RepeatTaskRerunReason
+  | RepeatWorkflowRerunReason
+  | TxWorkflowRerunReason
+  | TxKeyedRerunReason
   | OutboxRerunReason
-  | HeldRerunKeyedReason;
+  | HeldKeyedRerunReason;
 
-export type RerunTaskOutcome<R = AnyTaskRunRef> =
+export type TaskRerunOutcome<R = AnyTaskRunRef> =
   | Rerun<R>
-  | NotRerun<RerunTaskReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunTaskOutcome<R>>;
-export type RerunTaskKeyedOutcome<R = AnyTaskRunRef> =
-  | Rerun<R>
-  | KeyConflict<R>
-  | NotRerun<RerunTaskKeyedReason>
-  | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type RerunWorkflowOutcome<R = AnyWorkflowRunRef> =
-  | Rerun<R>
-  | NotRerun<RerunWorkflowReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunWorkflowOutcome<R>>;
-export type RerunWorkflowKeyedOutcome<R = AnyWorkflowRunRef> =
+  | NotRerun<TaskRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatTaskRerunOutcome<R>>;
+export type KeyedTaskRerunOutcome<R = AnyTaskRunRef> =
   | Rerun<R>
   | KeyConflict<R>
-  | NotRerun<RerunWorkflowKeyedReason>
+  | NotRerun<KeyedTaskRerunReason>
   | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type RepeatedRerunTaskOutcome<R = AnyTaskRunRef> =
+export type WorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | Rerun<R>
-  | NotRerun<RepeatRerunTaskReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunTaskOutcome<R>>
+  | NotRerun<WorkflowRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatWorkflowRerunOutcome<R>>;
+export type KeyedWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
+  | Rerun<R>
+  | KeyConflict<R>
+  | NotRerun<KeyedWorkflowRerunReason>
+  | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
+export type RepeatTaskRerunOutcome<R = AnyTaskRunRef> =
+  | Rerun<R>
+  | NotRerun<RepeatTaskRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatTaskRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
-export type RepeatedRerunWorkflowOutcome<R = AnyWorkflowRunRef> =
+export type RepeatWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | Rerun<R>
-  | NotRerun<RepeatRerunWorkflowReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunWorkflowOutcome<R>>
+  | NotRerun<RepeatWorkflowRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatWorkflowRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
 /** The repeat outcome of a lost rerun of a task run or of a workflow run. */
-export type RepeatedRerunOutcome<R = AnyRunRef> =
+export type RepeatRerunOutcome<R = AnyRunRef> =
   | Rerun<R>
-  | NotRerun<RepeatRerunTaskReason | RepeatRerunWorkflowReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunOutcome<R>>
+  | NotRerun<RepeatTaskRerunReason | RepeatWorkflowRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
-export type TransactionRerunTaskOutcome<R = AnyTaskRunRef> = RerunOnCommit<R> | NotRerun<TransactionRerunTaskReason>;
-export type TransactionRerunWorkflowOutcome<R = AnyWorkflowRunRef> =
+export type TxTaskRerunOutcome<R = AnyTaskRunRef> = RerunOnCommit<R> | NotRerun<TxTaskRerunReason>;
+export type TxWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | RerunOnCommit<R>
-  | NotRerun<TransactionRerunWorkflowReason>;
-export type TransactionRerunKeyedOutcome<R = AnyRunRef> =
+  | NotRerun<TxWorkflowRerunReason>;
+export type TxKeyedRerunOutcome<R = AnyRunRef> =
   | RerunHeld<R, HeldRerunKeyed<R>>
-  | NotRerun<TransactionRerunKeyedReason>;
+  | NotRerun<TxKeyedRerunReason>;
 export type OutboxRerunOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerun<R>> | NotRerun<OutboxRerunReason>;
-export type OutboxRerunKeyedOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerunKeyed<R>> | NotRerun<OutboxRerunReason>;
+export type OutboxKeyedRerunOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerunKeyed<R>> | NotRerun<OutboxRerunReason>;
 export type HeldRerunAnswer<R = AnyRunRef> =
   | Rerun<R>
   | NotRerun<HeldRerunReason>
   | MaybeRerun<R, OutcomeUnknowable, never>;
-export type HeldRerunKeyedAnswer<R = AnyRunRef> =
+export type HeldKeyedRerunAnswer<R = AnyRunRef> =
   | Rerun<R>
   | KeyConflict<R>
-  | NotRerun<HeldRerunKeyedReason>
+  | NotRerun<HeldKeyedRerunReason>
   | MaybeRerun<R, OutcomeUnknowable, never>;
 
 /** A workflow run ref of either form, with its values left encoded: the answer of `app.workflowRun(id)`, and the run
@@ -3216,14 +3216,14 @@ export type HistoryReason = TargetNotReadable | ReadPagesFaults;
 export type WaitReason = TargetNotReadable | ValueErased | WaitRunFaults;
 export type WaitChangeReason = TargetNotReadable | WaitChangeFaults;
 export type WaitChangeAfterTokenReason = TokenOfAnotherRun | TargetNotReadable | WaitChangeAfterFaults;
-export type WaitPublishedReason = TargetNotReadable | ValueErased | WaitPublishedFaults;
+export type PublishedWaitReason = TargetNotReadable | ValueErased | WaitPublishedFaults;
 export type WaitPublishedAfterTokenReason =
   | TokenOfAnotherRun
   | TargetNotReadable
   | ValueErased
   | WaitPublishedAfterFaults;
-export type WaitOutputReason = TargetNotReadable | ValueErased | WaitOutputFaults;
-export type WaitReplyReason = RunDroppedByRetention | ValueErased | WaitReplyFaults;
+export type OutputWaitReason = TargetNotReadable | ValueErased | WaitOutputFaults;
+export type ReplyWaitReason = RunDroppedByRetention | ValueErased | WaitReplyFaults;
 export type RunForKeyReason = RunForKeyFaults;
 /** `app.workflowRun`: the run of the id is not readable, or the read failed. */
 export type WorkflowRunReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
@@ -3249,7 +3249,7 @@ export type GraphWaitOutcome<O> =
   | NotCompleted<WorkflowRunEndReason | EndJoinNotMet>
   | StillOpen<WorkflowRunStateCode>
   | NotRead<WaitReason>;
-export type WaitReplyOutcome<V> = Replied<V> | ReplyNotComing | StillOpen<WorkflowRunStateCode> | NotRead<WaitReplyReason>;
+export type ReplyWaitOutcome<V> = Replied<V> | ReplyNotComing | StillOpen<WorkflowRunStateCode> | NotRead<ReplyWaitReason>;
 export type StateOutcome<S> = Found<S> | NotRead<StateReason>;
 export type PublishedOutcome<V> = Published<V> | NotPublishedYet | NotRead<PublishedReason>;
 export type RecordedPublishedOutcome<V> = Published<V> | NotPublishedYet | NotRead<RecordedPublishedReason>;
@@ -3330,7 +3330,7 @@ export type DrainWorkerReason = WorkerNotFound | WorkerAlreadyDeclaredDead | Ops
 export type QueueCommandReason = QueueCommandFaults;
 export type LimitCommandReason = LimitCommandFaults;
 export type ReplayTestReason = ReplayTestFaults;
-export type CheckLiveReason = OpsReadFaults;
+export type LiveCheckReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
 
 export type ScheduleCreateOutcome = ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
@@ -3343,7 +3343,7 @@ export type FeedRegisterOutcome =
 export type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved<FeedUnregisterReason> | MaybeReaderRemoved;
 export type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead<FeedReadReason> | MaybeAcknowledged;
 export type ReplayTestOutcome = ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested<ReplayTestReason>;
-export type CheckLiveOutcome = LiveCheckPassed | LiveCheckReport | NotChecked<CheckLiveReason>;
+export type LiveCheckOutcome = LiveCheckPassed | LiveCheckReport | NotChecked<LiveCheckReason>;
 export type OutboxInstallOutcome = OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled<OutboxInstallReason>;
 
 // ── what a body returns ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -4462,12 +4462,12 @@ interface WriteCalls<Self extends WriteCaller> {
   sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
-  ): Promise<SendBatchOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
+  ): Promise<BatchSendOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
   /** Sends every keyed item in one transaction, or none (1 to 1,000 items). */
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
-  ): Promise<KeyedSendBatchOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
+  ): Promise<KeyedBatchSendOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
   /** Starts a workflow run with no key. A graph run is built by its first wake-up. */
   start<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
@@ -4493,19 +4493,19 @@ interface WriteCalls<Self extends WriteCaller> {
   startBatch<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<StartBatchOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
+  ): Promise<BatchStartOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatch<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<StartBatchOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
+  ): Promise<BatchStartOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<KeyedStartBatchOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
+  ): Promise<KeyedBatchStartOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatchKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<KeyedStartBatchOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
+  ): Promise<KeyedBatchStartOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   /** Sends a signal with no reply type to a workflow run. The lost reply follows the dedup key. */
   signal<N extends string, P, M extends MatchKey, const Opt extends SignalOptions = {}>(
     run: AnyWorkflowRunRef,
@@ -5482,18 +5482,18 @@ export interface CallsNow {
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: SendOptions,
-  ): Promise<TransactionSendOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxSendOutcome<TaskRunRef<I, O, E>>>;
   /** 1 to 1,000 items. */
   sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
-  ): Promise<TransactionSendBatchOutcome<TaskRunRef<I, O, E>>>;
-  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TransactionRerunTaskOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxBatchSendOutcome<TaskRunRef<I, O, E>>>;
+  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TxTaskRerunOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
     options: CommandOptions,
-  ): Promise<TransactionRerunWorkflowOutcome<DurableRunRef<I, O, E>>>;
-  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<TransactionRerunWorkflowOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxWorkflowRerunOutcome<DurableRunRef<I, O, E>>>;
+  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<TxWorkflowRerunOutcome<GraphRunRef<I, O>>>;
 }
 
 /** `tx.afterCommit`: the held calls (`…_HELD`). The transaction stores the call in one row, and horsies applies it after
@@ -5504,79 +5504,79 @@ export interface CallsAfterCommit {
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options: KeyedSendOptions,
-  ): Promise<TransactionKeyedSendOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxKeyedSendOutcome<TaskRunRef<I, O, E>>>;
   /** 1 to 1,000 keyed items. */
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
-  ): Promise<TransactionKeyedSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxKeyedBatchSendOutcome<TaskRunRef<I, O, E>>>;
   start<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: StartOptions,
-  ): Promise<TransactionStartOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<TxStartOutcome<DurableRunRef<I, O, E>>>;
   start<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options?: StartOptions,
-  ): Promise<TransactionStartOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxStartOutcome<GraphRunRef<I, O>>>;
   startKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options: KeyedStartOptions,
-  ): Promise<TransactionKeyedStartOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<TxKeyedStartOutcome<DurableRunRef<I, O, E>>>;
   startKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options: KeyedStartOptions,
-  ): Promise<TransactionKeyedStartOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxKeyedStartOutcome<GraphRunRef<I, O>>>;
   startBatch<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TransactionStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<TxBatchStartOutcome<DurableRunRef<I, O, E>>>;
   startBatch<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TransactionStartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxBatchStartOutcome<GraphRunRef<I, O>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<TransactionKeyedStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<TxKeyedBatchStartOutcome<DurableRunRef<I, O, E>>>;
   startBatchKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<TransactionKeyedStartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxKeyedBatchStartOutcome<GraphRunRef<I, O>>>;
   /** The apply finds its run after the commit, so a signal to a run that the same transaction starts arrives. */
   signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
     signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
     ...options: SignalArguments<M>
-  ): Promise<TransactionSignalOutcome<SignalSent>>;
+  ): Promise<TxSignalOutcome<SignalSent>>;
   signal<N extends string, P, R, M extends MatchKey>(
     run: AnyDurableRunRef,
     signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
     ...options: SignalArguments<M>
-  ): Promise<TransactionSignalOutcome<SentAnswer<R>>>;
+  ): Promise<TxSignalOutcome<SentAnswer<R>>>;
   signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
     options: SignalOrStartOptions<M>,
-  ): Promise<TransactionSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
+  ): Promise<TxSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
   signalOrStart<I, O, N extends string, P, M extends MatchKey>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
     options: SignalOrStartOptions<M>,
-  ): Promise<TransactionSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
+  ): Promise<TxSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   rerunKeyed<R extends AnyRunRef>(
     source: R,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<TransactionRerunKeyedOutcome<R>>;
+  ): Promise<TxKeyedRerunOutcome<R>>;
 }
 
 /** The open transaction of the caller on the horsies database (or the step transaction of a database step task). Its two
@@ -5608,11 +5608,11 @@ export interface OutboxCallsAfterCommit {
   sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
-  ): Promise<OutboxSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<OutboxBatchSendOutcome<TaskRunRef<I, O, E>>>;
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
-  ): Promise<OutboxKeyedSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<OutboxKeyedBatchSendOutcome<TaskRunRef<I, O, E>>>;
   start<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -5636,19 +5636,19 @@ export interface OutboxCallsAfterCommit {
   startBatch<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<OutboxStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<OutboxBatchStartOutcome<DurableRunRef<I, O, E>>>;
   startBatch<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<OutboxStartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<OutboxBatchStartOutcome<GraphRunRef<I, O>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<OutboxKeyedStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<OutboxKeyedBatchStartOutcome<DurableRunRef<I, O, E>>>;
   startBatchKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<OutboxKeyedStartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<OutboxKeyedBatchStartOutcome<GraphRunRef<I, O>>>;
   signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
     signal: SignalDefinition<N, P, never, M>,
@@ -5679,7 +5679,7 @@ export interface OutboxCallsAfterCommit {
   rerunKeyed<R extends AnyRunRef>(
     source: R,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<OutboxRerunKeyedOutcome<R>>;
+  ): Promise<OutboxKeyedRerunOutcome<R>>;
 }
 
 /** The open transaction of the caller on a separate `AppDatabase`. It has only `afterCommit`: no call can be a part of the
@@ -5864,7 +5864,7 @@ export interface Ops {
   /** The time of the PostgreSQL database. */
   databaseTime(): Promise<Found<Instant> | NotRead<OpsReadFaults>>;
   /** The live checks of this build against the database. */
-  checkLive(): Promise<CheckLiveOutcome>;
+  checkLive(): Promise<LiveCheckOutcome>;
   /** Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
    * transaction). The schema must exist. */
   installOutbox(database: string): Promise<OutboxInstallOutcome>;
@@ -5901,25 +5901,25 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now.
    * A rerun of a workflow run keeps the version and the run limit of its source. A lost reply is repaired by
    * `app.repeat`. */
-  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<RerunTaskOutcome<TaskRunRef<I, O, E>>>;
+  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TaskRerunOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
     options: CommandOptions,
-  ): Promise<RerunWorkflowOutcome<DurableRunRef<I, O, E>>>;
-  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<RerunWorkflowOutcome<GraphRunRef<I, O>>>;
+  ): Promise<WorkflowRerunOutcome<DurableRunRef<I, O, E>>>;
+  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<WorkflowRerunOutcome<GraphRunRef<I, O>>>;
   /** A rerun with a key: `KEY_CONFLICT` is one more outcome, and a lost reply is repaired by the same call. */
   rerunKeyed<I, O, E>(
     source: TaskRunRef<I, O, E>,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<RerunTaskKeyedOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<KeyedTaskRerunOutcome<TaskRunRef<I, O, E>>>;
   rerunKeyed<I, O, E>(
     source: DurableRunRef<I, O, E>,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<RerunWorkflowKeyedOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<KeyedWorkflowRerunOutcome<DurableRunRef<I, O, E>>>;
   rerunKeyed<I, O>(
     source: GraphRunRef<I, O>,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<RerunWorkflowKeyedOutcome<GraphRunRef<I, O>>>;
+  ): Promise<KeyedWorkflowRerunOutcome<GraphRunRef<I, O>>>;
   /** The run that a key names (key text: 1 to 255 bytes). */
   runForKey<I, O, E>(
     definition: TaskDefinition<I, O, E>,
@@ -5951,17 +5951,17 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * committed yet, not applied yet, or never committed. One form per held verb: it gives the answers of that verb
    * only. The parsed union `HeldCall` is refused: switch on its `kind` first. */
   heldAnswer<R>(call: HeldSend<R>): Promise<HeldSendAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldSendKeyed<R>): Promise<HeldSendKeyedAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldSendBatch<R>): Promise<HeldSendBatchAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldSendBatchKeyed<R>): Promise<HeldSendBatchKeyedAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldSendKeyed<R>): Promise<HeldKeyedSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldSendBatch<R>): Promise<HeldBatchSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldSendBatchKeyed<R>): Promise<HeldKeyedBatchSendAnswer<R> | HeldAnswerPending>;
   heldAnswer<R>(call: HeldStart<R>): Promise<HeldStartAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldStartKeyed<R>): Promise<HeldStartKeyedAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldStartBatch<R>): Promise<HeldStartBatchAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldStartBatchKeyed<R>): Promise<HeldStartBatchKeyedAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldStartKeyed<R>): Promise<HeldKeyedStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldStartBatch<R>): Promise<HeldBatchStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldStartBatchKeyed<R>): Promise<HeldKeyedBatchStartAnswer<R> | HeldAnswerPending>;
   heldAnswer<S>(call: HeldSignal<S>): Promise<HeldSignalAnswer<S> | HeldAnswerPending>;
   heldAnswer<R, S>(call: HeldSignalOrStart<R, S>): Promise<HeldSignalOrStartAnswer<R, S> | HeldAnswerPending>;
   heldAnswer<R>(call: HeldRerun<R>): Promise<HeldRerunAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldRerunKeyed<R>): Promise<HeldRerunKeyedAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldRerunKeyed<R>): Promise<HeldKeyedRerunAnswer<R> | HeldAnswerPending>;
   /** Waits until the run ends, up to `maxWait` (>= 0, no maximum). A `maxWait` of zero reads the current answer once:
    * `STILL_OPEN` when the run is open (zero is a length, not a sentinel). A pause is not an end: the wait goes on. The
    * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. */
@@ -5985,7 +5985,7 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
     run: Ref,
     published: PublishedValue<V>,
     options: { readonly after?: undefined; readonly maxWait: Duration },
-  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedReason>>;
+  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<PublishedWaitReason>>;
   waitPublished<V, Ref extends AnyRunRef>(
     run: Ref,
     published: PublishedValue<V>,
@@ -5993,14 +5993,14 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedAfterTokenReason>>;
   /** Waits up to `maxWait` (>= 0; zero reads once and gives `STILL_OPEN` when no reply came yet) for the reply to a
    * signal sent with a reply type. */
-  waitReply<R>(sent: SignalAwaitingReply<R>, options: { readonly maxWait: Duration }): Promise<WaitReplyOutcome<R>>;
+  waitReply<R>(sent: SignalAwaitingReply<R>, options: { readonly maxWait: Duration }): Promise<ReplyWaitOutcome<R>>;
   /** Live output after `after` (default: chunk 1 of the newest attempt), up to 1,000 chunks or 4 MiB per read, waiting
    * up to `maxWait` (>= 0; zero reads once and gives `NO_OUTPUT_YET` when no chunk is there). It follows the newest
    * attempt until the task run ends (`OUTPUT_DONE`). */
   waitOutput(
     run: AnyTaskRunRef,
     options: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration },
-  ): Promise<OutputRead | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
+  ): Promise<OutputRead | OutputDone | NoOutputYet | NotRead<OutputWaitReason>>;
   input<I>(
     run: TaskRunRef<I, unknown, unknown> | DurableRunRef<I, unknown, unknown> | GraphRunRef<I, unknown>,
   ): Promise<Found<I> | NotRead<InputReason>>;
