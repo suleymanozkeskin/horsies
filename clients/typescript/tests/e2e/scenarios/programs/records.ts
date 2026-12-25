@@ -522,7 +522,7 @@ export function program(): Program {
     output: EchoSchema,
     execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
-    waitsOn: [
+    otherTargets: [
       doubleInt,
       halveFloat,
       exclaimText,
@@ -547,7 +547,7 @@ export function program(): Program {
     errors: [DataRejected],
     execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
-    waitsOn: [
+    otherTargets: [
       doubleInt,
       halveFloat,
       exclaimText,
@@ -582,7 +582,7 @@ export function program(): Program {
     output: h.object({ blob: h.string() }),
     execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
-    waitsOn: [
+    otherTargets: [
       doubleInt,
       halveFloat,
       exclaimText,

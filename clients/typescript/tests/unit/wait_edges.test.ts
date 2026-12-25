@@ -2,7 +2,7 @@
 // set HORSIES_NATIVE_ADDON_PATH.
 //
 // The edges are the same in every client for the same program: a durable function lists the targets of its call
-// sites and its `waitsOn`; a graph lists the targets of its nodes and its `waitsOn`.
+// sites and its `otherTargets`; a graph lists the targets of its nodes and its `otherTargets`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

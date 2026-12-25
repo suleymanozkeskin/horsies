@@ -88,7 +88,7 @@ const passesOn = defineDurableFunction({
   name: "stored_values_passes_on",
   input: h.none(),
   output: h.array(h.string()),
-  waitsOn: [measure, report],
+  otherTargets: [measure, report],
   ...workflowOptions,
 });
 
