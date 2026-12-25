@@ -2843,3 +2843,60 @@ fn a_task_reference_tag_other_than_wait_edge_or_hook_is_refused_and_never_a_hook
         assert!(refused.contains(&format!("reference {tag}")), "{refused}");
     }
 }
+
+/// The read of what the live workers registered uses one connection at a
+/// time: a client whose pool has one connection gets its findings.
+#[tokio::test]
+async fn the_registration_findings_need_one_connection_of_the_pool() {
+    use crate::broker::registries::ClusterSettingsDeclaration;
+    use crate::workflow_engine::port_tests::support::GraphTestHarness as Harness;
+
+    let h = Harness::default_harness().await;
+    // A checkout of the pool of one waits 2 s at most.
+    let one = crate::broker::pools::core_pool_of_one_for_test_url(h.db.url(), 2);
+    let cluster = ClusterSettingsDeclaration {
+        stored_value_limit: 8_388_608,
+        cluster_cap: None,
+        worker_snapshot_days: 7,
+        incident_record_days: 30,
+        request_record_days: 1,
+        batches_at_once: 4,
+        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+    };
+
+    let findings =
+        super::workers::registration_findings(&one, StatementLog::Off, &[], &cluster).await;
+
+    let report = format!("{findings:?}");
+    one.close();
+    h.teardown().await;
+    assert!(findings.is_ok(), "{report}");
+}
+
+/// Every check of the live check holds one connection for all its reads: the
+/// whole live check runs on a pool of one connection.
+#[tokio::test]
+async fn the_whole_live_check_needs_one_connection_of_the_pool() {
+    let harness = GraphTestHarness::default_harness().await;
+    // A checkout of the pool of one waits 2 s at most.
+    let one = crate::broker::pools::core_pool_of_one_for_test_url(harness.db.url(), 2);
+    let config = config_of(harness.db.url());
+    let declared = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    let inputs = LiveCheckInputs {
+        declared: &declared,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+
+    let answer = check_live(&one, StatementLog::Off, &inputs).await;
+
+    let report = format!("{answer:?}");
+    one.close();
+    harness.teardown().await;
+    assert!(answer.is_ok(), "{report}");
+}
