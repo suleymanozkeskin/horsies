@@ -133,27 +133,7 @@ horsies worker app.ts
 | `horsies check <module> --live` | Also reads the database and its server settings. |
 | `horsies worker <module>` | Runs `app.serve()` of the exported `app` until a stop. |
 
-| `horsies check` exit code | Meaning |
-|---------------------------|---------|
-| 0 | The check listed nothing. |
-| 1 | The check listed findings only. |
-| 2 | The check listed a problem, or the live check was refused by the deployment. |
-| 3 | The live check did not run for a transient cause. |
-| 5 | Importing the module raised, or the module has no `definitions`. |
-| 64 | The command line is wrong. |
-| 70 | An error stopped the check. The stack and `CHECK_CRASHED: <error>` are on stderr. |
-
-| `horsies worker` exit code | Meaning |
-|----------------------------|---------|
-| 0 | The worker stopped. |
-| 1 | The worker was refused for its configuration. |
-| 2 | The module has no `app`, or the app has no `worker`. |
-| 3 | The worker was refused for its deployment, for example a missing database, or a stored schema that serves only newer builds, at start or while the worker runs. |
-| 4 | The worker could not reach the database. |
-| 5 | The worker stopped itself because its liveness check failed. |
-| 6 | Importing the module raised. |
-| 64 | The command line is wrong. |
-| 70 | A defect ended the worker. The same command may succeed later. |
+`horsies check` exits with 0 when it lists nothing, with 7 for findings only, and with 8 for at least one problem. `horsies worker` exits with 0 after a stop. Every other code names a cause: see [Exit Codes](/horsies/typescript/cli/#exit-codes).
 
 A refusal of a worker is written to stderr with its code:
 

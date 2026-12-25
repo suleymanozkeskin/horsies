@@ -184,7 +184,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         monkeypatch.setattr(cli_mod, 'load_app_object', fake_load)
         return cli_mod.main(['check', '--live', 'unused:APP'])
 
-    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 1
+    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 7
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\nlive check passed\n'
     assert out.err == (
@@ -197,7 +197,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             horsies.LiveCheckReport(problems=(), findings=(live_finding,), installation='inst-1', short_samples=())
         )
-        == 1
+        == 7
     )
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\n'
@@ -214,7 +214,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             horsies.LiveCheckReport(problems=(live_problem,), findings=(), installation='inst-1', short_samples=())
         )
-        == 2
+        == 8
     )
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\n'
@@ -240,7 +240,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
                 ),
             )
         )
-        == 3
+        == 4
     )
     out = capsys.readouterr()
     assert out.err == (
@@ -262,7 +262,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
                 ),
             )
         )
-        == 2
+        == 3
     )
     out = capsys.readouterr()
     assert out.err == (
@@ -362,26 +362,33 @@ def test_the_check_of_an_app_says_when_a_lost_worker_is_dead_and_its_work_recove
 def test_the_exit_statuses_of_the_check_command_are_the_closed_set_of_the_core() -> None:
     assert [
         cli_mod.EXIT_OK,
-        cli_mod.EXIT_FINDINGS,
-        cli_mod.EXIT_REFUSED,
+        cli_mod.EXIT_DEPLOYMENT_PROBLEM,
         cli_mod.EXIT_TRANSIENT,
         cli_mod.EXIT_IMPORT_ERROR,
+        cli_mod.EXIT_FINDINGS,
+        cli_mod.EXIT_PROBLEMS,
         cli_mod.EXIT_USAGE_INVALID,
         cli_mod.EXIT_CHECK_CRASHED,
-    ] == [0, 1, 2, 3, 5, 64, 70]
+    ] == [0, 3, 4, 6, 7, 8, 64, 70]
+    worker_numbers = {number: code for code, number in WORKER_EXIT_CODE_NUMBERS.items()}
+    # A number that both commands give means the same; findings and problems have numbers that no worker gives.
+    assert worker_numbers[cli_mod.EXIT_DEPLOYMENT_PROBLEM] is WorkerExitCode.DEPLOYMENT_PROBLEM
+    assert worker_numbers[cli_mod.EXIT_TRANSIENT] is WorkerExitCode.DATABASE_UNREACHABLE
+    assert worker_numbers[cli_mod.EXIT_IMPORT_ERROR] is WorkerExitCode.MODULE_IMPORT_FAILED
+    assert not {cli_mod.EXIT_FINDINGS, cli_mod.EXIT_PROBLEMS} & worker_numbers.keys()
     assert cli_mod.EXIT_CHECK_CRASHED == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT]
     assert cli_mod.EXIT_USAGE_INVALID == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.USAGE_INVALID]
-    assert [_core.check_exit_code_named(name) for name in ('PASSED', 'FINDINGS', 'PROBLEMS', 'TRANSIENT')] == [0, 1, 2, 3]
+    assert [_core.check_exit_code_named(name) for name in ('PASSED', 'FINDINGS', 'PROBLEMS', 'TRANSIENT')] == [0, 7, 8, 4]
     with pytest.raises(ValueError, match='unknown check exit code'):
         _core.check_exit_code_named('passed')
 
 
 def test_a_list_of_problems_and_findings_ends_by_its_worst_entry() -> None:
     assert _core.check_exit_code_of_listed(0, 0) == 0
-    assert _core.check_exit_code_of_listed(0, 3) == 1
-    assert _core.check_exit_code_of_listed(1, 0) == 2
-    assert _core.check_exit_code_of_listed(2, 5) == 2
-    assert _core.check_exit_code_of_not_run('TRANSIENT_FAULT') == 3
-    assert _core.check_exit_code_of_not_run('DEPLOY_REFUSAL') == 2
+    assert _core.check_exit_code_of_listed(0, 3) == 7
+    assert _core.check_exit_code_of_listed(1, 0) == 8
+    assert _core.check_exit_code_of_listed(2, 5) == 8
+    assert _core.check_exit_code_of_not_run('TRANSIENT_FAULT') == 4
+    assert _core.check_exit_code_of_not_run('DEPLOY_REFUSAL') == 3
     with pytest.raises(ValueError, match='unknown cause'):
         _core.check_exit_code_of_not_run('OTHER')
