@@ -37,9 +37,12 @@ use crate::feed::refusal_codes::code_text;
 /// decision of the engine reads it.
 pub const REFUSED_CALLS_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The most refused calls of one read, newest first. Engine tuning: the read
-/// takes one small row for each. When the window has more, the counts cover the
-/// shorter window that the report names, so they stay exact.
+/// The most refused calls of one read, newest first. Engine tuning: the web UI
+/// repeats this read while a page is open, and it takes one row of about 100
+/// bytes for each refusal, so 10,000 rows stay near 1 MB. A higher bound covers
+/// the whole window at a higher rate of refusals; a lower one makes the read
+/// cheaper. The counts stay correct in both cases: when the window has more
+/// refusals, the report names the shorter window that the counts cover.
 pub const REFUSED_CALLS_MAXIMUM: usize = 10_000;
 
 /// The calls of one refusal code.
