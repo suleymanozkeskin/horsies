@@ -197,6 +197,7 @@ check FEED_SEQUENCER_LAG: PASSING
 check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
 check UNSERVED_ROUTES: PASSING
+check APP_DATABASE_RELAYS: PASSING
 database clock within 5 s of this host: true
 live check FINDING SYNCHRONOUS_REPLICATION_OFF
 live check PROBLEM IDLE_TRANSACTION_TIMEOUT_OFF
@@ -268,6 +269,7 @@ The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) o
 | `queues` | The queues that the worker claims from. |
 | `tasksWithoutBody`, `tasksWithoutBodyCount` | Tasks that the worker released because it holds no body for them, and their count. |
 | `childProcesses`, `childProcessCount` | One entry per child process: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING` or `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck`, `drain`. `drain` is `NO_DRAIN_CLOCK` or `RUNNING` with `startedAt` and `deadline`: the time at which the worker kills the draining child at the latest. |
+| `appDatabasesWithoutListen` | The app databases whose relay should listen and has no `LISTEN` now. The relay polls, and the worker tries the `LISTEN` again. |
 
 The lists `tasksWithoutBody` and `childProcesses` hold up to 64 items each. The count fields hold the full number.
 
@@ -283,6 +285,7 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for too long. |
 | `UNSERVED_ROUTES` | Due work waits on a queue and an execution mode that no live worker serves, or whose live workers have no seat in service. |
+| `APP_DATABASE_RELAYS` | A relay of an app database on a live worker should listen, and its `LISTEN` is not set up. The relay polls: each held call is still applied, at most about 5 seconds later. |
 
 `FUTURE_ID_RANGES` is the readiness check for sends. A send, a start or a fire by hand during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes. Before any worker has registered its definitions, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead`, a send is refused with `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker waits for both: the entry of the worker is of kind `WORKER_FACTS`, and the check passes.
 

@@ -480,6 +480,18 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             &format!("child process {child_pid} was killed and its exit was not seen"),
             runtime_state(),
         ),
+        LiveFinding::AppDatabaseRelayWithoutListen {
+            worker_id,
+            database,
+        } => advice(
+            CheckProblemCode::AppDatabaseRelayWithoutListen,
+            database,
+            &format!(
+                "the relay on worker {worker_id} polls, because its LISTEN is not set up; the \
+                 worker tries it again"
+            ),
+            runtime_state(),
+        ),
         LiveFinding::TaskRunsWithoutLiveWorker { task, task_runs } => advice(
             CheckProblemCode::TaskRunsWithoutLiveWorker,
             task,

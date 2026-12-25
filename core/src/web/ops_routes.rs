@@ -78,6 +78,7 @@ const fn check_name_text(name: HealthCheckName) -> &'static str {
         HealthCheckName::PinnedRanges => "PINNED_RANGES",
         HealthCheckName::EndingRuns => "ENDING_RUNS",
         HealthCheckName::UnservedRoutes => "UNSERVED_ROUTES",
+        HealthCheckName::AppDatabaseRelays => "APP_DATABASE_RELAYS",
     }
 }
 
@@ -106,7 +107,7 @@ impl From<&HealthCheck> for CheckView {
     }
 }
 
-/// The eight checks, in the order of the report.
+/// The nine checks, in the order of the report.
 #[derive(Debug, Serialize)]
 pub(crate) struct HealthView {
     pub(super) checks: Vec<CheckView>,

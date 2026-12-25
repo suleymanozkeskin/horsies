@@ -222,6 +222,7 @@ impl CheckProblemCode {
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
             | C::ChildProcessExitNotSeen
+            | C::AppDatabaseRelayWithoutListen
             | C::TaskRunsWithoutLiveWorker => K::RuntimeState,
             C::VersionWithOpenRunsRemoved
             | C::AwaitedSignalRemoved
@@ -366,6 +367,7 @@ impl CheckProblemCode {
             CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseIsHorsiesDatabase => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseUnreadable => CheckOrigin::Live,
+            CheckProblemCode::AppDatabaseRelayWithoutListen => CheckOrigin::Live,
             CheckProblemCode::ServerConnectionLimitUnreadable => CheckOrigin::Live,
             CheckProblemCode::OutcomeDiscardedWithoutIgnore => CheckOrigin::Client,
             CheckProblemCode::DeclaredErrorIsFinal => CheckOrigin::Client,

@@ -289,6 +289,9 @@ pub enum LiveFinding {
     },
     /// A live worker killed a child process and saw no exit.
     ChildProcessExitNotSeen { worker_id: i32, child_pid: i32 },
+    /// The relay of an app database on a live worker should listen and has no
+    /// LISTEN now: it polls.
+    AppDatabaseRelayWithoutListen { worker_id: i32, database: String },
     /// Task runs wait for a task whose registering worker is dead.
     TaskRunsWithoutLiveWorker { task: String, task_runs: u64 },
     /// A registration of this build would meet a conflict with the registry.
@@ -437,7 +440,7 @@ pub async fn check_live(
         )
         .await?,
     );
-    findings.extend(workers::child_exit_findings(pool, log).await?);
+    findings.extend(workers::snapshot_findings(pool, log).await?);
     findings.extend(workers::orphaned_task_run_findings(pool, log).await?);
     findings.extend(routes::unserved_route_findings(pool, log).await?);
     let installation = read_installation_on(pool).await?;

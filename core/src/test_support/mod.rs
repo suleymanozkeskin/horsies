@@ -22,6 +22,7 @@ pub(crate) mod own_process;
 pub(crate) mod partitions;
 pub(crate) mod queue_plans;
 pub(crate) mod schema_rules;
+pub(crate) mod gated_server;
 pub(crate) mod silent_server;
 pub(crate) mod sql;
 pub(crate) mod stack;

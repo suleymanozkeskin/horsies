@@ -2911,6 +2911,8 @@ CREATE TABLE horsies_worker_states (
     hostname text NOT NULL,
     profile_name text NULL,               -- the name of the worker, a free text with no control character (the check
                                           -- and the start of the worker refuse one); NULL: none
+    app_databases_without_listen text[] NOT NULL, -- the app databases whose relay should listen and has no LISTEN now:
+                                                  -- it polls (at most MAX_APP_DATABASES)
     CONSTRAINT horsies_worker_states_counts CHECK (
         attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0
         AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0
@@ -2936,6 +2938,11 @@ CREATE TABLE horsies_worker_states (
             (CASE WHEN cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END)
         AND cardinality(tasks_without_body) <= 64 AND cardinality(tasks_without_body) <= tasks_without_body_count
         AND array_position(tasks_without_body, NULL) IS NULL
+    ),
+    CONSTRAINT horsies_worker_states_app_databases_list CHECK (
+        array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM
+            (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END)
+        AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL
     ),
     CONSTRAINT horsies_worker_states_child_list CHECK (
         array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END)

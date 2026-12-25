@@ -1541,6 +1541,9 @@ pub struct WorkerFacts {
     pub tasks_without_body_count: u32,
     pub child_processes: Vec<ChildProcessFacts>,
     pub child_process_count: u32,
+    /// The app databases whose relay should listen and has no LISTEN now: the relay polls, and the worker tries the
+    /// LISTEN again.
+    pub app_databases_without_listen: Vec<String>,
 }
 
 /// One worker of a health report: one that wrote a snapshot, or one that registered and wrote none yet.
@@ -1573,6 +1576,8 @@ pub enum HealthCheckName {
     EndingRuns,
     /// A live worker serves each queue and execution mode with due work.
     UnservedRoutes,
+    /// Each relay of an app database that should listen has its LISTEN; without it the relay polls.
+    AppDatabaseRelays,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

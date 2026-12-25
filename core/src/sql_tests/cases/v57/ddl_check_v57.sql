@@ -3335,9 +3335,9 @@ SELECT format($f$INSERT INTO horsies_worker_states (worker_id, snapshot_at, work
     children_memory_bytes, pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated,
     seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state,
     handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck,
-    child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name%s)
+    child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name, app_databases_without_listen%s)
     VALUES (9001, clock_timestamp(), now(), 104857600, NULL, 4001, 250, 3, 1, 2, 4, 2, 0, 0, %s, 0, 3, 1,
-    '{1}', %s, %s, %s, %s, %s, %s, %s, '{}', 'host-a', 'default'%s)$f$,
+    '{1}', %s, %s, %s, %s, %s, %s, %s, '{}', 'host-a', 'default', '{}'%s)$f$,
     CASE WHEN p_cols = '' THEN '' ELSE ', ' || p_cols END, p_child_count,
     quote_literal(array_fill(5001, ARRAY[p_children])::text), quote_literal(array_fill(2, ARRAY[p_children])::text),
     quote_literal(array_fill(p_state, ARRAY[p_children])::text), quote_literal(array_fill(3, ARRAY[p_children])::text),
@@ -3370,6 +3370,8 @@ SELECT ddl_case('L', 'L12 worker snapshot: a drain clock start with no deadline'
 SELECT ddl_case('L', 'L12 worker snapshot: a drain clock with a NULL start',
     'REFUSE horsies_worker_states_child_drain_clocks',
     l_snapshot(p_state => 2, p_drain_started => '{NULL}', p_drain_deadline => '{"2027-01-15 08:05:00+00"}'));
+SELECT ddl_case('L', 'L12 worker snapshot: an app database with no name in the list of the relays without a LISTEN',
+    'REFUSE horsies_worker_states_app_databases_list', replace(l_snapshot(), $x$'default', '{}'$x$, $x$'default', '{NULL}'$x$));
 SELECT ddl_case('L', 'L12 worker snapshot: telemetry state 5', 'REFUSE horsies_worker_states_telemetry_known',
     replace(l_snapshot(), ', 0, 3, 1,' || chr(10), ', 0, 5, 1,' || chr(10)));
 SELECT ddl_case('L', 'L12 worker snapshot: handler child state 5', 'REFUSE horsies_worker_states_handler_child_known',

@@ -1583,7 +1583,7 @@ promise = "The feed is densely ordered by commit."
 id = "O03p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "Horsies compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start; an unreachable app database does not refuse the boot by this check, but a relay that listens still needs its LISTEN. There is no URL comparison."
+promise = "Horsies compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start. An app database that does not answer refuses no start: the worker serves all its other work, and a relay that listens polls until its LISTEN works, which the health report and check --live show. A LISTEN URL that delivers no notice refuses the start. There is no URL comparison."
 
 [[promises]]
 id = "O3"

@@ -32,6 +32,7 @@ use crate::broker::ops::worker_facts::{
 use crate::broker::repeat::WorkerIdText;
 use crate::catalog::ChildProcessExitKind;
 use crate::client::{Connected, ConnectedScope};
+use crate::core::config::app_databases::{APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES};
 use crate::core::config::worker_profile::PROFILE_NAME_MAX_BYTES;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_WORKER_ID,
@@ -104,6 +105,7 @@ closed_choice!(
         HealthCheckName::PinnedRanges => "PINNED_RANGES",
         HealthCheckName::EndingRuns => "ENDING_RUNS",
         HealthCheckName::UnservedRoutes => "UNSERVED_ROUTES",
+        HealthCheckName::AppDatabaseRelays => "APP_DATABASE_RELAYS",
     }
 );
 
@@ -231,6 +233,15 @@ wire_answer_rw!(SnapshotFacts {
         Items(snapshot.child_processes.clone())
     },
     child_process_count: UnsignedCount = |snapshot| count(snapshot.child_process_count),
+    app_databases_without_listen: Items<Text<APP_DATABASE_NAME_MAX_BYTES>, MAX_APP_DATABASES> = |snapshot| {
+        Items(
+            snapshot
+                .app_databases_without_listen
+                .iter()
+                .map(|database| bounded_text(database))
+                .collect(),
+        )
+    },
 } reads {
     let _sum_of_the_running_counts = seats_busy;
     SnapshotFacts {
@@ -253,6 +264,11 @@ wire_answer_rw!(SnapshotFacts {
         tasks_without_body_count: u32_of(tasks_without_body_count),
         child_processes: child_processes.0,
         child_process_count: u32_of(child_process_count),
+        app_databases_without_listen: app_databases_without_listen
+            .0
+            .into_iter()
+            .map(|database| database.0)
+            .collect(),
     }
 });
 

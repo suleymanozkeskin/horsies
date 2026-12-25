@@ -1,4 +1,4 @@
-//! The health report: the facts of the workers and eight checks.
+//! The health report: the facts of the workers and nine checks.
 //!
 //! Each check is a pure decision over a fact type of this module
 //! (`decide_*`); a decision names no clock and reads nothing. The reads that
@@ -92,6 +92,7 @@ pub enum HealthCheckName {
     PinnedRanges,
     EndingRuns,
     UnservedRoutes,
+    AppDatabaseRelays,
 }
 
 /// The outcome of one check.
@@ -111,7 +112,7 @@ pub struct HealthCheck {
 }
 
 /// The health report: the worker facts, how the child processes of the
-/// workers ended, and the eight checks.
+/// workers ended, and the nine checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthReport {
     pub workers: WorkerFactsRead,
@@ -384,6 +385,41 @@ pub fn decide_task_body_missing(workers: &WorkerFactsRead) -> HealthCheck {
     verdict(!lines.is_empty(), HealthCheckName::TaskBodyMissing, detail)
 }
 
+/// `AppDatabaseRelays`: fails when the relay of an app database on a live worker
+/// should listen and has no LISTEN. The relay polls then: every call is still
+/// relayed, only later. A worker whose app database does not answer serves all
+/// its other work, so this check is what shows the state.
+pub fn decide_app_database_relays(workers: &WorkerFactsRead) -> HealthCheck {
+    let lines: Vec<String> = workers
+        .reported()
+        .filter(|worker| match worker.state {
+            WorkerStateOfRow::DeclaredDead { .. } | WorkerStateOfRow::Stopped { .. } => false,
+            WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => {
+                !worker.snapshot.app_databases_without_listen.is_empty()
+            }
+        })
+        .map(|worker| {
+            format!(
+                "worker {} polls these app databases, because their LISTEN is not set up ({})",
+                worker.worker_id,
+                named(&worker.snapshot.app_databases_without_listen)
+            )
+        })
+        .collect();
+    let detail = match lines.is_empty() {
+        true => format!(
+            "{} workers have the LISTEN of each relay that listens",
+            workers.reported().count()
+        ),
+        false => named(&lines),
+    };
+    verdict(
+        !lines.is_empty(),
+        HealthCheckName::AppDatabaseRelays,
+        detail,
+    )
+}
+
 /// The longest wait of a pending group before `FeedSequencerLag` fails.
 pub fn feed_sequencer_stall_limit() -> Duration {
     Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS) * FEED_SEQUENCER_STALL_INTERVALS
@@ -537,6 +573,7 @@ pub fn build_health_report(facts: HealthFacts) -> HealthReport {
         decide_pinned_ranges(&facts.inputs.retention.pinned),
         decide_ending_runs(&facts.ending),
         decide_unserved_routes(&facts.routes),
+        decide_app_database_relays(&facts.workers),
     ];
     HealthReport {
         workers: facts.workers,
@@ -604,7 +641,7 @@ pub struct HealthReadSettings<'watch> {
 
 /// Reads the facts of the schema, the workers, the child process exits, the
 /// ending runs, the due work, the event feed and the retention ranges, and decides the
-/// eight checks. Writes nothing.
+/// nine checks. Writes nothing.
 ///
 /// A first read of a `sequencer_watch` sees a pending group for the first
 /// time, so its waiting time is 0: the sequencer check fails only after a

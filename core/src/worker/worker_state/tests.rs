@@ -99,6 +99,7 @@ fn base_snapshot(worker_id: i32) -> WorkerStateSnapshot {
         tasks_without_body: vec![],
         hostname: "worker-node-01.internal".to_owned(),
         profile_name: Some("web-prod_1.0".to_owned()),
+        app_databases_without_listen: vec!["billing".to_owned(), "orders".to_owned()],
     }
 }
 

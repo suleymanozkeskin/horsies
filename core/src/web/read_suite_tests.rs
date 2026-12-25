@@ -291,7 +291,8 @@ async fn the_health_read_answers_the_seven_checks_in_order_and_the_schema_passes
             "FEED_SEQUENCER_LAG",
             "PINNED_RANGES",
             "ENDING_RUNS",
-            "UNSERVED_ROUTES"
+            "UNSERVED_ROUTES",
+            "APP_DATABASE_RELAYS"
         ]
     );
     assert_eq!(body["checks"][0]["status"], "PASSING", "{body}");

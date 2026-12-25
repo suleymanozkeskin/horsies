@@ -1,22 +1,31 @@
 //! The relay wake of one separate app database on a worker: how its relay
-//! learns that the outbox has new rows. Set up once, at the worker's start.
+//! learns that the outbox has new rows.
 //!
 //! - A listen wake ([`RelayWake::ListenOnDatabaseUrl`],
 //!   [`RelayWake::ListenOnSessionUrl`]) holds one LISTEN on
 //!   [`APP_OUTBOX_NOTICE_CHANNEL`] (payload: the app database name) on the
-//!   process listener of its URL. Before it subscribes, the start runs the
-//!   LISTEN probe ([`probe_session_listen_capability`]): a NOTIFY sent
-//!   through the relay pool (the database URL) must reach the LISTEN within
-//!   [`SESSION_CAPABILITY_TIMEOUT`]. A URL that does not deliver it (a
-//!   transaction pooler) refuses the start. The relay passes at each notice,
-//!   at each reconnect of the listener (notices may have been lost), and at
-//!   a safety pass [`RELAY_LISTEN_SAFETY_PASS_EVERY`] after its last pass,
-//!   which catches a notice lost in any other way.
+//!   process listener of its URL. Before it subscribes, it runs the LISTEN
+//!   probe ([`probe_session_listen_capability`]): a NOTIFY sent through the
+//!   relay pool (the database URL) must reach the LISTEN within
+//!   [`SESSION_CAPABILITY_TIMEOUT`]. The relay passes at each notice, at each
+//!   reconnect of the listener (notices may have been lost), and at a safety
+//!   pass [`RELAY_LISTEN_SAFETY_PASS_EVERY`] after its last pass, which
+//!   catches a notice lost in any other way.
 //! - A poll wake ([`RelayWake::Poll`]) holds no LISTEN: the relay passes
 //!   every interval.
-//! - There is no fallback from one wake to another: a LISTEN that cannot be
-//!   set up refuses the worker's start, and a listener that stops while the
-//!   relay runs ends every relay of the worker with that cause.
+//! - The worker's start tries each LISTEN once, for at most
+//!   [`FIRST_LISTEN_WAIT`]. A LISTEN that a later attempt can set up (its
+//!   database does not answer) does not stop the start: the relay runs with
+//!   the safety pass alone, so it relays every row and only its wake is later.
+//!   Beside its passes it tries the LISTEN again with the waits of the
+//!   database start ([`StartRetrySchedule::WORKER_START`]), without an end,
+//!   and it listens from the first attempt that works.
+//! - Only a failure that can clear starts the relay without its LISTEN. A LISTEN
+//!   that can never work with its settings refuses the start, so a wrong
+//!   configuration is seen at the deploy: a URL through a transaction pooler, a
+//!   refused setting, a wrong password, a database that does not exist.
+//! - A listener that stops while the relay runs ends every relay of the worker
+//!   with that cause.
 
 #![deny(
     clippy::too_many_lines,
@@ -27,22 +36,28 @@
     clippy::unused_result_ok
 )]
 
+use std::num::NonZeroU64;
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::outbox::{AppOutbox, APP_OUTBOX_NOTICE_CHANNEL};
+use crate::broker::error::is_retryable_statement_failure;
+use crate::broker::outbox::APP_OUTBOX_NOTICE_CHANNEL;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::{
     fixed_channel, probe_session_listen_capability, CheckInterruption, ListenError,
     ListenProbeFailure, ProcessListener, SESSION_CAPABILITY_TIMEOUT,
 };
-use crate::core::config::app_databases::{RelayWake, SeparateAppDatabase};
+use crate::core::config::app_databases::{AppDatabaseName, RelayWake, SeparateAppDatabase};
 use crate::db::{
     ConnectPurpose, CorePool, MaskedUrl, PayloadFilter, SocketSettings, StatementFailure,
     WakeEvent, WakeSubscription,
 };
+use crate::worker::backoff::{doubled_wait, jittered_wait, StartRetrySchedule};
 use crate::worker::config::CLAIM_POLL_INTERVAL;
+use crate::worker::reconnect_flush::JitterFraction;
 
 /// The longest a listening relay (of a separate app database, or of the held
 /// commands of the horsies database) waits after its last pass before it reads
@@ -52,8 +67,15 @@ use crate::worker::config::CLAIM_POLL_INTERVAL;
 /// than a claim does.
 pub const RELAY_LISTEN_SAFETY_PASS_EVERY: Duration = CLAIM_POLL_INTERVAL;
 
-/// Why the relay of one separate app database cannot start. Nothing of the
-/// relay stays open.
+/// The longest the start of a worker waits for the first LISTEN of its relays
+/// (all of them together: they are tried side by side). It is the safety pass
+/// ([`RELAY_LISTEN_SAFETY_PASS_EVERY`]): a relay with no LISTEN looks at its
+/// outbox after that time anyway. It is above [`SESSION_CAPABILITY_TIMEOUT`],
+/// so a URL that delivers no notice is found by the first attempt.
+pub(super) const FIRST_LISTEN_WAIT: Duration = RELAY_LISTEN_SAFETY_PASS_EVERY;
+
+/// Why the relay of one separate app database cannot start, or why its LISTEN
+/// was not set up. Nothing of the attempt stays open.
 #[derive(Debug, thiserror::Error)]
 pub enum AppOutboxRelayRefusal {
     /// The relay pool settings (the URL, a TLS file, a password file) were
@@ -107,18 +129,62 @@ impl AppOutboxRelayRefusal {
             ListenProbeFailure::Interrupted(interruption) => Self::ProbeInterrupted(interruption),
         }
     }
+
+    /// Whether a later attempt with the same settings can work. Pure.
+    fn is_retryable(&self) -> bool {
+        match self {
+            Self::PoolSettings(_) | Self::ListenNotDelivered { .. } => false,
+            Self::ListenNotSetUp(refused) => refused.is_retryable(),
+            Self::ProbeNotifyFailed(failure) => is_retryable_statement_failure(failure),
+            Self::ProbeInterrupted(_) => true,
+        }
+    }
+}
+
+/// Why a relay runs without its LISTEN after the start of its worker.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum FirstListenMissed {
+    /// The attempt failed, and a later one can work.
+    #[error("{0}")]
+    Failed(AppOutboxRelayRefusal),
+    /// The attempt had no answer within the bound.
+    #[error("the LISTEN of the relay was not set up within {} ms", .waited.as_millis())]
+    NoAnswer { waited: Duration },
+}
+
+/// How the first LISTEN of a relay ended, when it does not refuse the start.
+#[derive(Debug)]
+pub(super) enum FirstListen {
+    /// The relay has the wake that its app database declares.
+    WakeReady,
+    /// The relay runs with the safety pass alone and tries its LISTEN again.
+    Missed(FirstListenMissed),
 }
 
 /// How the relay of one app database learns of new outbox rows.
 pub(super) enum RelayWakeSource {
     /// A LISTEN on the notice channel, with the safety pass.
-    Notices(NoticeWake),
+    Listen(ListenWake),
     /// No LISTEN: a pass every `every`.
     Poll { every: Duration },
 }
 
+/// The wake of a relay that listens. Until its LISTEN is set up, the relay has
+/// the safety pass alone.
+pub(super) struct ListenWake {
+    /// The app database, which is the payload of its notices.
+    database: AppDatabaseName,
+    listen_url: String,
+    socket: SocketSettings,
+    /// Set once, by the attempt that worked.
+    notices: OnceLock<NoticeWake>,
+    /// Wakes the relay when a later attempt set the LISTEN up: a row that
+    /// committed before it sent its notice to nobody.
+    set_up_later: Notify,
+}
+
 /// The LISTEN of one app database's relay.
-pub(super) struct NoticeWake {
+struct NoticeWake {
     /// Keeps the process listener of the subscription open while the relay
     /// runs.
     _listener: ProcessListener,
@@ -130,8 +196,8 @@ pub(super) struct NoticeWake {
 /// What ended the wait of a relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum WaitEnd {
-    /// Run a pass now: a notice, a reconnect of the listener, the safety
-    /// pass, or the poll interval.
+    /// Run a pass now: a notice, a LISTEN that was set up, a reconnect of the
+    /// listener, the safety pass, or the poll interval.
     Pass,
     /// The worker stops its relays.
     Stop,
@@ -141,70 +207,189 @@ pub(super) enum WaitEnd {
     ListenerStopped { listen_url: MaskedUrl },
 }
 
-/// Sets up the wake of the relay of `outbox`, as `declared` says. A listen
-/// wake runs the LISTEN probe through `relay_pool` on the listener of its
-/// URL (with `socket`), then subscribes to the notices of `outbox`. A poll
-/// wake connects to nothing.
-///
-/// Errors: [`AppOutboxRelayRefusal`] other than `PoolSettings`; nothing stays
-/// subscribed.
-pub(super) async fn set_up_wake(
-    declared: &SeparateAppDatabase,
-    outbox: &AppOutbox,
-    relay_pool: &CorePool,
-    socket: SocketSettings,
-) -> Result<RelayWakeSource, AppOutboxRelayRefusal> {
-    let listen_url = match declared.relay_wake() {
-        RelayWake::Poll { every } => return Ok(RelayWakeSource::Poll { every: every.get() }),
-        RelayWake::ListenOnDatabaseUrl => declared.database_url(),
-        RelayWake::ListenOnSessionUrl { session_url } => session_url.as_str(),
-    };
-    let listener = ProcessListener::on_session_url(listen_url, socket, ConnectPurpose::Writes);
-    probe_session_listen_capability(relay_pool, &listener, SESSION_CAPABILITY_TIMEOUT)
-        .await
-        .map_err(AppOutboxRelayRefusal::of_probe)?;
-    let started = listener
-        .start()
-        .await
-        .map_err(AppOutboxRelayRefusal::ListenNotSetUp)?;
-    let listen_url = started.masked_url().clone();
-    let subscription = started
-        .subscribe_wake(
-            fixed_channel(APP_OUTBOX_NOTICE_CHANNEL),
-            PayloadFilter::Payload(outbox.database().as_str().to_owned()),
-        )
-        .await
-        .map_err(AppOutboxRelayRefusal::ListenNotSetUp)?;
-    Ok(RelayWakeSource::Notices(NoticeWake {
-        _listener: listener,
-        listen_url,
-        subscription,
-    }))
-}
-
 impl RelayWakeSource {
+    /// The wake that `declared` asks for the relay of `database`, with `socket`
+    /// for its listener. Connects to nothing. Pure.
+    pub(super) fn of_declaration(
+        database: AppDatabaseName,
+        declared: &SeparateAppDatabase,
+        socket: SocketSettings,
+    ) -> Self {
+        let listen_url = match declared.relay_wake() {
+            RelayWake::Poll { every } => return Self::Poll { every: every.get() },
+            RelayWake::ListenOnDatabaseUrl => declared.database_url(),
+            RelayWake::ListenOnSessionUrl { session_url } => session_url.as_str(),
+        };
+        Self::Listen(ListenWake {
+            database,
+            listen_url: listen_url.to_owned(),
+            socket,
+            notices: OnceLock::new(),
+            set_up_later: Notify::new(),
+        })
+    }
+
+    /// Whether the relay should listen and has no LISTEN now. Pure.
+    pub(super) fn lacks_its_listen(&self) -> bool {
+        match self {
+            Self::Listen(listen) => listen.notices.get().is_none(),
+            Self::Poll { .. } => false,
+        }
+    }
+
+    /// The one LISTEN attempt of the worker's start, for at most `bound`. A
+    /// polling relay has nothing to set up. A failure that can clear is
+    /// [`FirstListen::Missed`]: the relay starts and polls.
+    ///
+    /// Errors: [`AppOutboxRelayRefusal`] that no later attempt can clear (a URL
+    /// through a transaction pooler, a refused setting, a wrong password, a
+    /// database that does not exist): the worker does not start.
+    pub(super) async fn first_listen(
+        &self,
+        relay_pool: &CorePool,
+        bound: Duration,
+    ) -> Result<FirstListen, AppOutboxRelayRefusal> {
+        let Self::Listen(listen) = self else {
+            return Ok(FirstListen::WakeReady);
+        };
+        match tokio::time::timeout(bound, listen.set_up(relay_pool)).await {
+            Ok(Ok(())) => Ok(FirstListen::WakeReady),
+            Ok(Err(cause)) if cause.is_retryable() => {
+                Ok(FirstListen::Missed(FirstListenMissed::Failed(cause)))
+            }
+            Ok(Err(cause)) => Err(cause),
+            Err(_elapsed) => Ok(FirstListen::Missed(FirstListenMissed::NoAnswer {
+                waited: bound,
+            })),
+        }
+    }
+
+    /// Tries a missing LISTEN again until it is set up or `stop` is cancelled,
+    /// with the waits of `schedule` (its longest wait again and again after its
+    /// last doubling). Logs each failed attempt and the one that worked.
+    /// Returns at once when no LISTEN is missing.
+    pub(super) async fn listen_again(
+        &self,
+        relay_pool: &CorePool,
+        schedule: &StartRetrySchedule,
+        stop: &CancellationToken,
+    ) {
+        let Self::Listen(listen) = self else {
+            return;
+        };
+        let mut retry = NonZeroU64::MIN;
+        while listen.notices.get().is_none() {
+            let wait = jittered_wait(doubled_wait(schedule, retry), JitterFraction::random());
+            let attempt = async {
+                tokio::time::sleep(wait).await;
+                listen.set_up(relay_pool).await
+            };
+            tokio::select! {
+                () = stop.cancelled() => return,
+                tried = attempt => match tried {
+                    Ok(()) => listen.report_set_up_later(),
+                    Err(cause) => tracing::warn!(
+                        database = %listen.database,
+                        error = %cause,
+                        "the relay of app database {} still has no LISTEN ({cause}); it polls, \
+                         and the worker tries again",
+                        listen.database
+                    ),
+                },
+            }
+            retry = retry.saturating_add(1);
+        }
+    }
+
     /// Waits until the next pass of the relay is due, or `stop` is
-    /// cancelled. A listen wake waits at most `safety_pass_every`.
+    /// cancelled. A relay that listens waits at most `safety_pass_every`, with
+    /// its LISTEN and without it.
     pub(super) async fn wait(
         &self,
         stop: &CancellationToken,
         safety_pass_every: Duration,
     ) -> WaitEnd {
-        match self {
-            Self::Poll { every } => tokio::select! {
-                () = stop.cancelled() => WaitEnd::Stop,
-                () = tokio::time::sleep(*every) => WaitEnd::Pass,
-            },
-            Self::Notices(notices) => tokio::select! {
-                () = stop.cancelled() => WaitEnd::Stop,
-                event = notices.subscription.recv() => match event {
-                    WakeEvent::Notified | WakeEvent::Gap => WaitEnd::Pass,
-                    WakeEvent::Stopped => WaitEnd::ListenerStopped {
-                        listen_url: notices.listen_url.clone(),
-                    },
-                },
-                () = tokio::time::sleep(safety_pass_every) => WaitEnd::Pass,
-            },
+        let (every, listen) = match self {
+            Self::Poll { every } => (*every, None),
+            Self::Listen(listen) => (safety_pass_every, Some(listen)),
+        };
+        tokio::select! {
+            () = stop.cancelled() => WaitEnd::Stop,
+            ended = next_notice(listen) => ended,
+            () = tokio::time::sleep(every) => WaitEnd::Pass,
         }
+    }
+}
+
+/// The next event of the LISTEN of `listen`: a notice, a LISTEN that a later
+/// attempt set up, or the stop of its listener. Never ends for a relay that
+/// polls.
+async fn next_notice(listen: Option<&ListenWake>) -> WaitEnd {
+    let Some(listen) = listen else {
+        return std::future::pending().await;
+    };
+    let Some(notices) = listen.notices.get() else {
+        listen.set_up_later.notified().await;
+        return WaitEnd::Pass;
+    };
+    tokio::select! {
+        () = listen.set_up_later.notified() => WaitEnd::Pass,
+        event = notices.subscription.recv() => match event {
+            WakeEvent::Notified | WakeEvent::Gap => WaitEnd::Pass,
+            WakeEvent::Stopped => WaitEnd::ListenerStopped {
+                listen_url: notices.listen_url.clone(),
+            },
+        },
+    }
+}
+
+impl ListenWake {
+    /// Sets the LISTEN up: runs the LISTEN probe through `relay_pool` on the
+    /// listener of the URL, then subscribes to the notices of the app database.
+    /// One attempt at a time: the start of the worker makes the first, and the
+    /// loop of the relay every later one.
+    ///
+    /// Errors: [`AppOutboxRelayRefusal`] other than `PoolSettings`; nothing
+    /// stays subscribed.
+    async fn set_up(&self, relay_pool: &CorePool) -> Result<(), AppOutboxRelayRefusal> {
+        let listener =
+            ProcessListener::on_session_url(&self.listen_url, self.socket, ConnectPurpose::Writes);
+        probe_session_listen_capability(relay_pool, &listener, SESSION_CAPABILITY_TIMEOUT)
+            .await
+            .map_err(AppOutboxRelayRefusal::of_probe)?;
+        let started = listener
+            .start()
+            .await
+            .map_err(AppOutboxRelayRefusal::ListenNotSetUp)?;
+        let listen_url = started.masked_url().clone();
+        let subscription = started
+            .subscribe_wake(
+                fixed_channel(APP_OUTBOX_NOTICE_CHANNEL),
+                PayloadFilter::Payload(self.database.as_str().to_owned()),
+            )
+            .await
+            .map_err(AppOutboxRelayRefusal::ListenNotSetUp)?;
+        let set = self.notices.set(NoticeWake {
+            _listener: listener,
+            listen_url,
+            subscription,
+        });
+        assert!(
+            set.is_ok(),
+            "the LISTEN of the relay of app database {} was set up twice",
+            self.database
+        );
+        Ok(())
+    }
+
+    /// Logs that a later attempt set the LISTEN up, and wakes the relay for
+    /// the rows that committed before it.
+    fn report_set_up_later(&self) {
+        tracing::info!(
+            database = %self.database,
+            "the relay of app database {} listens now; it polled until its LISTEN was set up",
+            self.database
+        );
+        self.set_up_later.notify_one();
     }
 }

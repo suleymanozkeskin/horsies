@@ -145,10 +145,20 @@ async fn relay_world() -> RelayWorld {
 /// The world whose app database relay wakes as `wake` says, with its outbox
 /// in `schema` (created when it is not `public`).
 pub(super) async fn relay_world_with(wake: WorldWake, schema: OutboxSchema) -> RelayWorld {
+    let app_db = TestDatabase::create_empty().await;
+    let wake = wake.relay_wake(app_db.url());
+    relay_world_on(app_db, wake, schema).await
+}
+
+/// The world on the app database `app_db`, whose relay wakes as `wake` says.
+pub(super) async fn relay_world_on(
+    app_db: TestDatabase,
+    wake: RelayWake,
+    schema: OutboxSchema,
+) -> RelayWorld {
     let cfg = HarnessConfig::default()
         .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("ask", 4));
     let h = GraphTestHarness::new(cfg).await;
-    let app_db = TestDatabase::create_empty().await;
     let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
     if schema != OutboxSchema::public() {
         app_db
@@ -157,7 +167,7 @@ pub(super) async fn relay_world_with(wake: WorldWake, schema: OutboxSchema) -> R
             .await
             .expect("create the outbox schema");
     }
-    let declared = SeparateAppDatabase::new(app_db.url(), schema, wake.relay_wake(app_db.url()));
+    let declared = SeparateAppDatabase::new(app_db.url(), schema, wake);
     let outbox = AppOutbox::of_declaration(orders(), &declared);
     ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
         .await

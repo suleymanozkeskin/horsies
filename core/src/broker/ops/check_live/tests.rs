@@ -1044,7 +1044,7 @@ async fn insert_snapshot(
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  child_drain_started_at, child_drain_deadline, \
-                 tasks_without_body, hostname, profile_name \
+                 tasks_without_body, hostname, profile_name, app_databases_without_listen \
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
@@ -1052,7 +1052,7 @@ async fn insert_snapshot(
                  0, 0, 1, 1, $2, \
                  $3, $4, $4, $4, $4, \
                  '{}', '{}', \
-                 $3, 'test-worker-host', NULL \
+                 $3, 'test-worker-host', NULL, '{}' \
              )",
             &[
                 &worker_id,
@@ -1844,6 +1844,64 @@ async fn a_killed_child_whose_exit_nobody_saw_is_child_process_exit_not_seen() {
         )),
         "{after:?}"
     );
+}
+
+/// A relay without its LISTEN on a live worker is a finding that names the app
+/// database and the worker. The same snapshot of a worker that is declared dead
+/// gives none.
+#[tokio::test]
+async fn a_relay_without_its_listen_on_a_live_worker_is_app_database_relay_without_listen() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let config = config_of(fx.pool.url());
+    let request = declared(&[], &[]);
+    let inputs = LiveCheckInputs {
+        declared: &request,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+    let without_listen = |findings: &[LiveFinding]| -> Vec<(i32, String)> {
+        findings
+            .iter()
+            .filter_map(|finding| match finding {
+                LiveFinding::AppDatabaseRelayWithoutListen {
+                    worker_id,
+                    database,
+                } => Some((*worker_id, database.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    insert_serving_worker(&client, fx.ids.worker_id, fx.ids.queues["default"]).await;
+    assert!(without_listen(&findings_of(&fx, &inputs).await).is_empty());
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states SET app_databases_without_listen = '{billing,orders}'",
+            &[],
+        )
+        .await
+        .expect("two relays without a LISTEN in the snapshot");
+    let worker = fx.ids.worker_id;
+    assert_eq!(
+        without_listen(&findings_of(&fx, &inputs).await),
+        [
+            (worker, "billing".to_owned()),
+            (worker, "orders".to_owned())
+        ]
+    );
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
+            &[&worker],
+        )
+        .await
+        .expect("declare the worker dead");
+    assert!(without_listen(&findings_of(&fx, &inputs).await).is_empty());
 }
 
 async fn findings_of(fx: &TaskSendFixture, inputs: &LiveCheckInputs<'_>) -> Vec<LiveFinding> {
@@ -2673,6 +2731,10 @@ fn every_live_finding_has_a_problem_with_a_live_code() {
         LiveFinding::ChildProcessExitNotSeen {
             worker_id: 1,
             child_pid: 2,
+        },
+        LiveFinding::AppDatabaseRelayWithoutListen {
+            worker_id: 1,
+            database: "orders".to_owned(),
         },
         LiveFinding::TaskRunsWithoutLiveWorker {
             task: "t".to_owned(),

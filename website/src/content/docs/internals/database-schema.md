@@ -743,6 +743,7 @@ CHECK constraints: 8.
 | `tasks_without_body` | `integer[]` | no | the task names whose entries it claimed and released since its start because it registered no body for them (the health read lists their names), at most MONITORING_LIST_CAP |
 | `hostname` | `text` | no |  |
 | `profile_name` | `text` | yes | the name of the worker, a free text with no control character; NULL: none |
+| `app_databases_without_listen` | `text[]` | no | the app databases whose relay should listen and has no LISTEN now: it polls (at most MAX_APP_DATABASES) |
 
 Indexes:
 

@@ -1918,6 +1918,7 @@ def _worker_facts(w: wo.ReadHealthAnsWorkersWorkersItemReportedWorker) -> Worker
         tasks_without_body_count=s.tasks_without_body_count,
         child_processes=children,
         child_process_count=s.child_process_count,
+        app_databases_without_listen=s.app_databases_without_listen,
     )
 
 

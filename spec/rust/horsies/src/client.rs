@@ -595,6 +595,8 @@ pub enum CheckProblemCode {
     AppDatabaseIsHorsiesDatabase,
     /// Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked.
     AppDatabaseUnreadable,
+    /// Live check, a finding: the relay of an `AppDatabase` on a live worker should listen and has no LISTEN now.
+    AppDatabaseRelayWithoutListen,
     /// Live check: the server's connection limit cannot be read.
     ServerConnectionLimitUnreadable,
     /// A finding of `horsies check`: a body is above the scan bound (source size or nesting depth).
