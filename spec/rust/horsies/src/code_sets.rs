@@ -11180,7 +11180,10 @@ pub enum NewSegmentReason {
     InvalidCall(InvalidCall<RecordedValueInvalid>),
 }
 
-reason_set!(NewSegmentReason { NewSegmentWithOpenSteps, InvalidCall });
+reason_set!(NewSegmentReason {
+    NewSegmentWithOpenSteps,
+    InvalidCall
+});
 
 /// The reasons of `change_of.end.task:NotRead`.
 #[derive(Debug, Clone)]
