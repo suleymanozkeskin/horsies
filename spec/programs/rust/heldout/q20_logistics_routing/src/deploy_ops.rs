@@ -62,7 +62,7 @@ pub async fn run_pre_deploy_checks(
         ReplayAnswer::ReplayClean { report } => ReplayVerdict::Clean {
             tested: report.tested,
         },
-        ReplayAnswer::ReplayFoundProblems { groups } => ReplayVerdict::FoundProblems {
+        ReplayAnswer::ReplayFoundProblems { groups, .. } => ReplayVerdict::FoundProblems {
             mismatches: groups
                 .iter()
                 .map(|group| ReplayMismatchSummary {
