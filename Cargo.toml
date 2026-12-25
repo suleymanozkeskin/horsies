@@ -22,7 +22,6 @@ exclude = [
     "clients/rust/tests/program-support",
     "clients/rust/tests/support",
     "clients/rust/tests/arbitrary-precision",
-    "clients/rust/tests/queue_mismatch",
     "clients/rust/tests/worker",
     "clients/rust/tests/e2e",
     "clients/rust/tests/ended-spans",

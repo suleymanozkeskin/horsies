@@ -416,6 +416,38 @@ async fn a_held_end_reaches_its_self_stop_bound_after_t_self_and_asks_the_stop()
     assert_eq!(ends.claim_gate(), ClaimGate::LivenessClosed);
 }
 
+/// An end that waited behind other ends counts its self-stop time from the last
+/// answer that they got, and never from before its present start.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_waited_behind_others_counts_from_their_last_answer() {
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), Duration::from_secs(10));
+    let before_the_hold = Instant::now();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    let held_end = held(&ends, 64);
+    assert_eq!(
+        held_end.waited_behind_others(before_the_hold),
+        LongHold::NoneMore
+    );
+    assert_eq!(
+        held_end.time_left(Instant::now()),
+        HoldTimeLeft::Left(Duration::from_secs(10))
+    );
+    tokio::time::advance(Duration::from_secs(12)).await;
+    let answered_at = Instant::now();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert_eq!(
+        held_end.waited_behind_others(answered_at),
+        LongHold::PassedOneMore {
+            held_for: Duration::from_secs(12),
+        }
+    );
+    assert_eq!(
+        held_end.time_left(Instant::now()),
+        HoldTimeLeft::Left(Duration::from_secs(6))
+    );
+}
+
 /// A send that waited in the database starts the self-stop time again, and the
 /// hold says each time that it passed one more `T_self`.
 #[tokio::test(start_paused = true)]
