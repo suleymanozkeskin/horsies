@@ -346,7 +346,12 @@ def __getattr__(name: str) -> Any:
             return _build(
                 'ig-metrics',
                 isolated=1,
-                telemetry=horsies.Telemetry(metrics_port=int(environment.required_variable('HORSIES_METRICS_PORT'))),
+                telemetry=horsies.Telemetry(
+                    metrics=horsies.MetricsEndpoint(
+                        port=int(environment.required_variable('HORSIES_METRICS_PORT')),
+                        host=environment.variable_or('HORSIES_METRICS_HOST', 'localhost'),
+                    )
+                ),
                 **_SHORT_LEASE,
             )
         case 'ig_collector_app':

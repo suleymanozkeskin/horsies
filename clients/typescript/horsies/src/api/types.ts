@@ -3624,10 +3624,25 @@ export type DeclaredError<C extends string, D = Record<never, never>> = { readon
 /** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`). They are not outcomes of a call, so they stay out of `OutcomeKind`. */
 export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
 
-/** The built-in codes that a retry policy can name: every `BuiltInCode` but `UNHANDLED_MAYBE_OUTCOME`. The forgotten
- * Maybe may be the Maybe of an unkeyed call, and a retry could write twice, so the type refuses the code (and
- * `create` refuses it too, as `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`, for a policy that the type did not see). */
-export type RetryableBuiltInCode = Exclude<BuiltInCode, "UNHANDLED_MAYBE_OUTCOME">;
+/** The built-in codes that a retry policy can name. The type leaves out the codes that no policy retries:
+ *
+ * - `UNHANDLED_MAYBE_OUTCOME`: the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice.
+ * - `STORED_INPUT_UNREADABLE` and `TASK_RUN_RECORD_UNREADABLE`: the next attempt reads the same stored bytes.
+ * - `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`: a step or a wait
+ *   of a workflow ends with them, and no attempt of a task does.
+ *
+ * `create` and `horsies check` refuse them too, for a policy that the type did not see:
+ * `RETRY_ON_UNHANDLED_MAYBE_OUTCOME` for the first code, `RETRY_CODE_NOT_DECLARED_BY_TASK` for the others. */
+export type RetryableBuiltInCode = Exclude<
+  BuiltInCode,
+  | "UNHANDLED_MAYBE_OUTCOME"
+  | "STORED_INPUT_UNREADABLE"
+  | "TASK_RUN_RECORD_UNREADABLE"
+  | "STEP_INPUT_REFUSED"
+  | "RUN_LIMIT_FULL"
+  | "CHILD_DEPTH_LIMIT_REACHED"
+  | "SIGNAL_WAIT_TIMED_OUT"
+>;
 
 /** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
  * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed; `UNHANDLED_MAYBE_OUTCOME` never:
@@ -4472,6 +4487,11 @@ export interface Attempt {
   /** The stop request that reached this attempt. A body with `"LEAVE_TO_BODY"` stops when it sees one: it returns the
    * `StopRequested` (see `TaskResult`). */
   stopRequest(): StopRequested | NoStopRequest;
+  /** Aborts when the first stop request reaches this attempt while its body runs; aborted already when one reached it
+   * before. Give it to a call that takes an `AbortSignal`, such as `fetch`: the call then rejects with an `AbortError`.
+   * Catch that error, and return the `StopRequested` that `stopRequest()` gives. Each read gives the same signal. A body
+   * that blocks its thread gets no event: it reads `stopRequest()`. */
+  readonly stopSignal: AbortSignal;
   /** Publishes the latest value of a declared name of this task run. No outcome: horsies records a failure, and the
    * run goes on. */
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
@@ -5028,11 +5048,20 @@ export interface Scheduler {
   readonly checkInterval?: Duration | undefined;
 }
 export type LogFormat = "TEXT" | "JSON";
-/** Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export. `metricsPort`: TCP port for the
- * Prometheus-format metrics HTTP server (absent: metrics endpoint off). */
+/** Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`).
+ *
+ * - `port`: a TCP port, 1 to 65,535.
+ * - `host`: the host name or IP address that it listens on, 1 to 253 bytes; an IPv6 address without brackets. With
+ *   `"localhost"` (the default) only the same machine or container reaches it. `"0.0.0.0"` listens on every IPv4
+ *   address, for a Prometheus or a Kubernetes probe that comes from outside. The endpoint has no authentication. */
+export interface MetricsEndpoint {
+  readonly port: number;
+  readonly host?: string | undefined;
+}
+/** Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export. */
 export interface Telemetry {
   readonly logs?: LogFormat | undefined;
-  readonly metricsPort?: number | undefined;
+  readonly metrics?: MetricsEndpoint | undefined;
   readonly otlpTraceEndpoint?: string | undefined;
 }
 /** A logger of the core. The names are those of the Python client, so a record has the same logger in every client. */
@@ -6023,6 +6052,11 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
+  /** The same app with `giveUpAfter` as the bound of its calls (zero is one try), in place of the bound of the app. It
+   * shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+   * bound does not change it. Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative
+   * bound and a bound with a part below a microsecond. */
+  withGiveUpAfter(giveUpAfter: Duration): Horsies;
   /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
    * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
    * the block. */

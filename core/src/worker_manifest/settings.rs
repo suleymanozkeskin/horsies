@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::sections::{
@@ -54,9 +54,7 @@ use crate::client::worker_settings::{
     RecycleAfterCount, RecycleSettings, SchedulerSettings, SharedProcessSettings,
     SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
 };
-use crate::client::{
-    DatabaseSettings, MetricsPort, OtlpEndpoint, SessionConnection, TelemetrySettings,
-};
+use crate::client::{DatabaseSettings, OtlpEndpoint, SessionConnection, TelemetrySettings};
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::child_sizing::{
@@ -70,13 +68,8 @@ use crate::core::config::{PayloadPolicy, PostgresConfig, RecoveryConfig, Retenti
 use crate::core::defaults::MAX_CLAIM_RENEW_AGE_MICROS;
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
 use crate::manifest::{SendManifest, SessionDatabase};
-use crate::telemetry::listen::{ListenHost, ListenPort};
 use crate::worker::executor::supervisor::spawner::ChildCommand;
 use crate::worker_manifest::{SchedulerCheckIntervalSeconds, SchedulerChoice};
-
-/// The host of the metrics endpoint: v9 binds the metrics port on
-/// localhost.
-const METRICS_HOST: &str = "localhost";
 
 /// The pool of an isolated child process: no connection kept open, at most
 /// [`DEFAULT_ISOLATED_POOL_CONNECTIONS`], no ping.
@@ -119,8 +112,6 @@ pub(crate) enum WorkerSettingField {
     PreloadCommand,
     /// A value of v9 `Cluster`, which the definitions hold.
     Cluster(ClusterSettingField),
-    /// v9 `Telemetry.metrics_port`.
-    MetricsPort,
 }
 
 /// A setting of a group of child processes.
@@ -178,8 +169,7 @@ impl WorkerSettingField {
             | Self::Queue { .. }
             | Self::LaunchCommand
             | Self::PreloadCommand
-            | Self::Cluster(_)
-            | Self::MetricsPort => false,
+            | Self::Cluster(_) => false,
         }
     }
 }
@@ -223,7 +213,6 @@ impl std::fmt::Display for WorkerSettingField {
             Self::SchedulerCheckInterval => f.write_str("scheduler.check_interval"),
             Self::LaunchCommand => f.write_str("launch.command"),
             Self::PreloadCommand => f.write_str("launch.preload.command"),
-            Self::MetricsPort => f.write_str("telemetry.metrics_port"),
         }
     }
 }
@@ -1184,33 +1173,6 @@ fn database_of(database: &DatabaseSettings, connect: &PostgresConfig) -> WorkerD
     }
 }
 
-/// The metrics endpoint of v9 `Telemetry.metrics_port`: on localhost. Pure.
-fn metrics_of(metrics: MetricsPort) -> MetricsEndpoint {
-    match metrics {
-        MetricsPort::Off => MetricsEndpoint::NoMetricsEndpoint,
-        MetricsPort::Port(port) => MetricsEndpoint::ListenAddress {
-            host: metrics_host(),
-            port: listen_port(port),
-        },
-    }
-}
-
-/// The host of the metrics endpoint. Pure.
-fn metrics_host() -> ListenHost {
-    match ListenHost::new(METRICS_HOST) {
-        Ok(host) => host,
-        Err(refused) => unreachable!("`{METRICS_HOST}` is a listen host: {refused:?}"),
-    }
-}
-
-/// The listen port of a port that is not 0. Pure.
-fn listen_port(port: NonZeroU16) -> ListenPort {
-    match ListenPort::new(u32::from(port.get())) {
-        Some(port) => port,
-        None => unreachable!("a port from 1 to 65535 is a listen port: {port}"),
-    }
-}
-
 /// The claim section of a worker as the check reads it.
 pub(crate) enum ClaimSection {
     /// Built of the settings and of the queues and the cluster settings of
@@ -1400,7 +1362,7 @@ impl WorkerManifest {
             profile: ProfileRequest::Named {
                 name: worker.name.clone(),
             },
-            metrics_endpoint: metrics_of(parts.telemetry.metrics),
+            metrics_endpoint: parts.telemetry.metrics.clone(),
             recovery,
             claim,
             retention,

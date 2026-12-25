@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    AppDatabase, Cap, Config, Database, IsolatedProcesses, Queue, RelayWake, Scheduler,
-    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker,
+    AppDatabase, Cap, Config, Database, IsolatedProcesses, MetricsEndpoint, Queue, RelayWake,
+    Scheduler, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker,
     WorkflowPolicy,
 };
 use horsies_test_support::database::url_with_query_parameter;
@@ -199,7 +199,7 @@ fn telemetry_from_env() -> Telemetry {
     if let Ok(port) = std::env::var(METRICS_PORT_ENV)
         && let Ok(port) = port.parse::<u16>()
     {
-        telemetry = telemetry.metrics_port(port);
+        telemetry = telemetry.metrics(MetricsEndpoint::new(port));
     }
     if let Ok(endpoint) = std::env::var(OTLP_ENDPOINT_ENV)
         && !endpoint.is_empty()
