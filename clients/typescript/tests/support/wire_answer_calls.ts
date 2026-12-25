@@ -440,7 +440,7 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
     "feed.register": (app) => app.feed.register("sample_reader", { start: "NOW", maxLag: Duration.minutes(5) }),
   },
   unregister_feed_reader: { "feed.unregister": (app) => app.feed.unregister("sample_reader") },
-  read_feed: { "feed.acknowledgeAndRead": (app) => app.feed.acknowledgeAndRead("sample_reader", { acknowledgeTo: POSITION, maxWait: WAIT }) },
+  read_feed: { "feed.acknowledge_and_read": (app) => app.feed.acknowledgeAndRead("sample_reader", { acknowledgeTo: POSITION, maxWait: WAIT }) },
   read_feed_position: { "feed.current_position": (app) => app.feed.currentPosition() },
   list_runs: { "ops.list_runs": (app) => app.ops.listRuns(RunFilter.openTaskRuns(), { pageSize: 5 }) },
   read_health: { "ops.health": (app) => app.ops.health() },
