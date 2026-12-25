@@ -1097,7 +1097,9 @@ def compile_client_config(
     logs = cast('object', telemetry._logs)
     tel_dict: BridgeDict = {
         'logs': logs.value if isinstance(logs, LogFormat) else logs,
-        'metrics_port': telemetry._metrics_port,
+        'metrics': None
+        if telemetry._metrics is None
+        else {'port': telemetry._metrics._port, 'host': telemetry._metrics._host},
         'otlp_trace': telemetry._otlp_trace_endpoint,
     }
     return {

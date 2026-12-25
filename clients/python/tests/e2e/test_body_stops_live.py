@@ -245,6 +245,47 @@ async def test_a_neighbour_in_the_shared_child_completes_when_a_body_exits_or_st
     assert isinstance(beside_out, horsies.Completed), beside_out
 
 
+# --- a body that waits for its stop request
+
+WAITS_FOR_THE_STOP = pytest.mark.parametrize(
+    'task', [apps.shared_waits_for_the_stop, apps.isolated_waits_for_the_stop], ids=['shared', 'isolated']
+)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@WAITS_FOR_THE_STOP
+async def test_a_cancel_wakes_a_body_that_waits_for_its_stop_request(
+    db_url: str, tmp_path: pathlib.Path, task: horsies.Task[apps.Trace, int, Never]
+) -> None:
+    path = tmp_path / 'lines'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            run = await sent(app, task, apps.Trace(path=str(path), seconds=50.0))
+            await until(lambda: bool(_lines(path)), seconds=20, what='the body waits')
+            cancel = await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='wait test')
+            assert isinstance(cancel, horsies.Applied), cancel
+            out = await end(app, run, seconds=30)
+    assert _lines(path) == ['waiting', horsies.StopCause.TASK_RUN_CANCEL.value]
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.Cancelled), out
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@WAITS_FOR_THE_STOP
+async def test_a_body_that_cancels_its_wait_for_a_stop_request_completes(
+    db_url: str, tmp_path: pathlib.Path, task: horsies.Task[apps.Trace, int, Never]
+) -> None:
+    path = tmp_path / 'lines'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            out = await end(app, await sent(app, task, apps.Trace(path=str(path), seconds=0.2)), seconds=30)
+    assert _lines(path) == ['waiting']
+    assert out == horsies.Completed(1), out
+
+
 # --- what a library reads of the asyncio tasks of a body
 
 

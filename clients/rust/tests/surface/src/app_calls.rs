@@ -22,7 +22,7 @@ use horsies::{
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, SignalError,
     SignalOrStartError, StateChangeCause, StateWaitError, StepOutcome, StepReadError,
     StepsReadError, Task, TaskRerunError, TaskRunEndCause, TaskRunRef, TaskRunStateCode,
-    TaskTransactionRerunError, TaskWaitError, Telemetry, TransactionBatchError,
+    TaskTransactionRerunError, TaskWaitError, MetricsEndpoint, Telemetry, TransactionBatchError,
     TransactionCallError, ValueCodec, ValueReadError, Worker, WorkerId, WorkflowPolicy,
     WorkflowRerunError, WorkflowRunEndCause, WorkflowRunId, WorkflowRunRef, WorkflowRunStateCode,
     WorkflowTransactionRerunError, WorkflowWaitError,
@@ -108,7 +108,7 @@ pub fn config(url: &str) -> Config {
         .pooler_session_url(url);
     let telemetry = Telemetry::new()
         .logs(LogFormat::Json)
-        .metrics_port(9_100)
+        .metrics(MetricsEndpoint::new(9_100))
         .otlp_trace_endpoint("http://otel:4317");
     let _defaults = (
         Cluster::default(),

@@ -2,14 +2,13 @@
 //! boundary structs.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings, LogFormat,
-    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
+    MetricsEndpoint, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
     PreloadSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
     RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
@@ -17,6 +16,7 @@ use horsies_core::client::{
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
+use horsies_core::telemetry::listen::{ListenHost, ListenPort};
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use serde::Deserialize;
 
@@ -144,8 +144,14 @@ pub struct SchedulerDto {
 #[derive(Debug, Deserialize)]
 pub struct TelemetryDto {
     pub logs: String,
-    pub metrics_port: Option<u16>,
+    pub metrics: Option<MetricsEndpointDto>,
     pub otlp_trace: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MetricsEndpointDto {
+    pub host: ListenHost,
+    pub port: ListenPort,
 }
 
 /// Parse a JSON client configuration string into `ClientConfigData`.
@@ -377,13 +383,12 @@ fn convert_telemetry_settings(dto: TelemetryDto) -> Result<TelemetrySettings, St
         "JSON" => LogFormat::Json,
         other => return Err(format!("unknown logs format {other:?}")),
     };
-    let metrics = match dto.metrics_port {
-        None => MetricsPort::Off,
-        Some(port) => {
-            let nz =
-                NonZeroU16::new(port).ok_or_else(|| "metrics_port must be 1..=65535".to_owned())?;
-            MetricsPort::Port(nz)
-        }
+    let metrics = match dto.metrics {
+        None => MetricsEndpoint::NoMetricsEndpoint,
+        Some(endpoint) => MetricsEndpoint::ListenAddress {
+            host: endpoint.host,
+            port: endpoint.port,
+        },
     };
     let otlp_trace = match dto.otlp_trace {
         None => OtlpEndpoint::Off,
@@ -418,7 +423,7 @@ mod tests {
             "app_databases": {},
             "worker": null,
             "scheduler": null,
-            "telemetry": { "logs": "TEXT", "metrics_port": null, "otlp_trace": null },
+            "telemetry": { "logs": "TEXT", "metrics": null, "otlp_trace": null },
             "sends_and_starts_allowed": true,
             "give_up_after_micros": null
         }"#;
@@ -454,7 +459,7 @@ mod tests {
                 "app_databases": {{}},
                 "worker": null,
                 "scheduler": null,
-                "telemetry": {{ "logs": "TEXT", "metrics_port": null, "otlp_trace": null }},
+                "telemetry": {{ "logs": "TEXT", "metrics": null, "otlp_trace": null }},
                 "sends_and_starts_allowed": true,
                 "give_up_after_micros": {micros}
             }}"#

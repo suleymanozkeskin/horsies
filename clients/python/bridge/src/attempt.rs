@@ -325,6 +325,31 @@ impl CoreAttempt {
         }
     }
 
+    /// An asyncio future of the stop request, as [`Self::stop_request`] gives
+    /// it, once one reaches the attempt; at once when one reached it before.
+    /// The attempt of a stand-in that no stop reaches never settles it. A
+    /// cancel of the future drops the wait.
+    fn wait_stop_request_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let signal = self.cancel_signal.clone();
+        call_async(
+            py,
+            core,
+            "CoreAttempt.wait_stop_request_async",
+            CallKind::Read,
+            async move {
+                let stop = match signal {
+                    Some(signal) => signal.wait_stop_request().await,
+                    None => std::future::pending().await,
+                };
+                (
+                    cancel_cause_name(stop.cause),
+                    stop.requested_at.timestamp_micros(),
+                )
+            },
+        )
+    }
+
     /// The body returned a value or an error: ask the core whether the end
     /// path of the run, the encode of the result, may run. Call it before the
     /// encode, for a blocking body on its own thread.

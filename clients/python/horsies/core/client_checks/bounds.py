@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 
 METRICS_PORT_MINIMUM: Final[int] = 1
 METRICS_PORT_MAXIMUM: Final[int] = 65_535
+METRICS_HOST_MAXIMUM_BYTES: Final[int] = 253
+"""The longest DNS name (RFC 1035, 253 characters without the final dot), as the core bounds it."""
 
 OTLP_ENDPOINT_MAXIMUM_BYTES: Final[int] = 2_048
 OUTBOX_SCHEMA_MAXIMUM_BYTES: Final[int] = 63
@@ -390,13 +392,38 @@ def _choice_problem(path: str, value: object, choices: type[Enum]) -> ConfigProb
     return _out_of_bound(f'config {path}', f'{field} is {value!r}; it is one of {", ".join(values)}')
 
 
+def _metrics_endpoint_problems(metrics: Mapping[str, object]) -> list[ConfigProblem]:
+    """The problems of the compiled metrics endpoint `metrics`: a port outside the TCP ports, and a host that is empty, too
+    long or not UTF-8. Pure."""
+    found: list[ConfigProblem] = []
+    port = metrics['port']
+    if isinstance(port, int) and not isinstance(port, bool) and not METRICS_PORT_MINIMUM <= port <= METRICS_PORT_MAXIMUM:
+        found.append(
+            _out_of_bound(
+                'config telemetry.metrics.port', f'port is {port}; it is {METRICS_PORT_MINIMUM} to {METRICS_PORT_MAXIMUM}'
+            )
+        )
+    host = metrics['host']
+    if isinstance(host, str) and is_unencodable_text(host):
+        found.append(_unencodable_setting('telemetry.metrics.host'))
+    elif isinstance(host, str):
+        size = len(host.encode('utf-8'))
+        if size == 0 or size > METRICS_HOST_MAXIMUM_BYTES:
+            found.append(
+                _out_of_bound(
+                    'config telemetry.metrics.host', f'host is {size} bytes; it is 1 to {METRICS_HOST_MAXIMUM_BYTES} bytes'
+                )
+            )
+    return found
+
+
 def config_bound_problems(
     # SAFETY: `config` is the compiled client settings from `compile_client_config`: a mapping from section name to a value that each section reads and checks by its own type.
     config: Mapping[str, object], duplicate_app_databases: tuple[str, ...] = ()
 ) -> list[ConfigProblem]:
     """The bound problems of the compiled settings (`compile_client_config`), which are not declarations and which the
     bridge reads in a fixed width: a number outside the width of its field, a duration below zero
-    (`DURATION_NOT_ABOVE_ZERO`), a metrics port outside 1 to 65535, a choice outside its enum, an app database
+    (`DURATION_NOT_ABOVE_ZERO`), a metrics endpoint outside its bounds, a choice outside its enum, an app database
     name listed twice (`APP_DATABASE_NAME_REPEATED`), and a text that UTF-8 cannot encode. The cluster settings are part
     of the definitions, whose numbers the core checks; every other positive setting goes to the core, which gives its
     cause code. The launch command of the children is a text of the operating system, which the bridge reads as it is."""
@@ -430,14 +457,10 @@ def config_bound_problems(
     logs = _choice_problem('telemetry.logs', telemetry['logs'], LogFormat)
     if logs is not None:
         found.append(logs)
-    port = telemetry['metrics_port']
-    if isinstance(port, int) and not isinstance(port, bool) and not METRICS_PORT_MINIMUM <= port <= METRICS_PORT_MAXIMUM:
-        found.append(
-            _out_of_bound(
-                'config telemetry.metrics_port',
-                f'metrics_port is {port}; it is {METRICS_PORT_MINIMUM} to {METRICS_PORT_MAXIMUM}',
-            )
-        )
+    metrics = telemetry['metrics']
+    if isinstance(metrics, Mapping):
+        # SAFETY: the isinstance above proves a mapping; `compile_client_config` writes its text keys `port` and `host`.
+        found.extend(_metrics_endpoint_problems(cast('Mapping[str, object]', metrics)))
     otlp = telemetry.get('otlp_trace')
     if isinstance(otlp, str) and is_unencodable_text(otlp):
         found.append(_unencodable_setting('telemetry.otlp_trace'))

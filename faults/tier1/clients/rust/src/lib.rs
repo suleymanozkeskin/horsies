@@ -14,7 +14,7 @@ use horsies::{
     InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, NoError, Once, Origin,
     OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task, TaskRunFacts, TaskRunId,
-    TaskRunRef, TaskRunState, TaskRunStateCode, TaskSpec, Telemetry, WaitAnswer, WaitError, Worker,
+    TaskRunRef, TaskRunState, TaskRunStateCode, TaskSpec, MetricsEndpoint, Telemetry, WaitAnswer, WaitError, Worker,
 };
 use horsies_core::text_forms::{TaskRunIdText, TextFormError};
 use serde::{Deserialize, Serialize};
@@ -1007,7 +1007,7 @@ fn build_config(
     let mut config = Config::new(database);
     if let Ok(raw_metrics) = std::env::var("FAULT_METRICS_PORT") {
         if let Ok(port) = raw_metrics.trim().parse::<u16>() {
-            config = config.telemetry(Telemetry::new().metrics_port(port));
+            config = config.telemetry(Telemetry::new().metrics(MetricsEndpoint::new(port)));
         }
     }
 

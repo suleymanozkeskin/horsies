@@ -83,6 +83,25 @@ async def _hold_flow(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.W
             return horsies.Ok(f'other outcome {other}')
 
 
+@shared_task('stand_in_async_hold', timeout=timedelta(seconds=1), retention=WEEK)
+async def _async_hold(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+@horsies.durable_function(
+    'stand_in_async_hold_flow',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    retention=WEEK,
+    waits_on=(_async_hold,),
+)
+async def _async_hold_flow(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[str]:
+    """Runs `_async_hold` as an inline step and gives how it ended."""
+    return horsies.Ok(f'{await ctx.run_inline_step(_async_hold, value)}')
+
+
 def _held_until_a_stop(attempt: horsies.Attempt) -> str:
     """The cause of the stop that reached `attempt`, or that none came within `LONGEST_HOLD`."""
     give_up_at = time.monotonic() + LONGEST_HOLD.total_seconds()
@@ -146,6 +165,48 @@ async def test_the_stand_in_of_a_task_in_an_inline_step_sees_the_timeout_of_its_
     assert isinstance(end, horsies.Completed), end
     assert 'TASK_TIMEOUT' in end.value, end.value
     assert cause == horsies.StopCause.TIMEOUT_PASSED.value
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_stand_in_of_a_task_in_an_inline_step_waits_for_the_timeout_of_its_step(db_url: str) -> None:
+    causes: list[horsies.StopCause] = []
+
+    async def stand_in(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
+        _ = value
+        stop = await asyncio.wait_for(attempt.wait_stop_request(), LONGEST_HOLD.total_seconds())
+        causes.append(stop.cause)
+        # A wait after the stop gives it at once.
+        return await asyncio.wait_for(attempt.wait_stop_request(), LONGEST_HOLD.total_seconds())
+
+    definitions = horsies.Definitions(tasks=(_async_hold,), workflows=(_async_hold_flow,))
+    async with await open_runtime(definitions, db_url) as rt:
+        rt.with_body(_async_hold, stand_in)
+        started = await rt.app.start(_async_hold_flow, 'x')
+        assert isinstance(started, horsies.Started), started
+        _ = await run_idle(rt)
+        end = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
+    assert causes == [horsies.StopCause.TIMEOUT_PASSED]
+    assert isinstance(end, horsies.Completed) and 'TASK_TIMEOUT' in end.value, end
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_wait_of_an_attempt_that_no_stop_reaches_ends_only_with_its_cancel(db_url: str) -> None:
+    async def stand_in(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str, _Declined]:
+        try:
+            stop = await asyncio.wait_for(attempt.wait_stop_request(), timeout=0.2)
+        except TimeoutError:
+            return horsies.Ok(value)
+        return stop
+
+    async with await open_runtime(horsies.Definitions(tasks=(_charge,)), db_url) as rt:
+        rt.with_body(_charge, stand_in)
+        sent = await rt.app.send(_charge, 'x')
+        assert isinstance(sent, horsies.Sent), sent
+        _ = await run_idle(rt)
+        end = await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
+    assert end == horsies.Completed('x'), end
 
 
 @pytest.mark.integration
