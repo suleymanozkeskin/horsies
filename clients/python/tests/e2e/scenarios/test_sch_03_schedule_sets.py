@@ -32,7 +32,7 @@ from tests.e2e.scenarios.programs.schedule_sets import (
 PROGRAM: Final = 'tests.e2e.scenarios.programs.schedule_sets'
 DEPLOYMENT_PROBLEM_EXIT_CODE: Final = 3
 EXIT_OK: Final = 0
-EXIT_FINDINGS: Final = 1
+EXIT_FINDINGS: Final = 7
 CHECK_BOUND: Final = timedelta(seconds=60)
 FINDING_LINE: Final = (
     '[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile sch03-worker): the schedule set billing lists 1 schedule(s), and '

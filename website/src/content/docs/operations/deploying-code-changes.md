@@ -62,7 +62,7 @@ The live check cannot see one conflict, because it depends on the workers that s
 
 The command prints three lines for each problem and finding: the code with its subject and detail, the place to change (`-->`) and the suggested fix (`= fix:`). The place is the definition in the code of this build. A setting of the server, a fact of the live workers or runs, and a definition that this build no longer declares have no place in the code, and the line names that cause.
 
-The command exits with 2 when it prints a problem and with 1 when it prints findings only:
+The command exits with 8 when it prints a problem and with 7 when it prints findings only:
 
 ```text
 [FINDING] RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL (per_customer): live max_open 2, seed of this build 1

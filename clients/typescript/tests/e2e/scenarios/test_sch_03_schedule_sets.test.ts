@@ -25,7 +25,7 @@ import {
 const WORKER_EXIT_BOUND_MS = 60_000;
 const DEPLOYMENT_PROBLEM_EXIT_CODE = 3;
 const EXIT_OK = 0;
-const EXIT_FINDINGS = 1;
+const EXIT_FINDINGS = 7;
 const CHECK_BOUND_MS = 60_000;
 
 const FINDING_LINE =

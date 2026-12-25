@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(transient.lines[3].text, "transient error (DB): down");
         let deploy =
             render_live_check_not_run(&[finding()], NotRunCause::DeployRefusal, "SCH", "missing");
-        assert_eq!(deploy.exit_code, CheckExitCode::Problems);
+        assert_eq!(deploy.exit_code, CheckExitCode::DeploymentProblem);
         assert_eq!(deploy.lines[3].text, "deploy error (SCH): missing");
     }
 }

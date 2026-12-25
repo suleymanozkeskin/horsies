@@ -1442,15 +1442,15 @@ reason = "The part below one microsecond that a floating-point product may carry
 language = "typescript"
 file = "clients/typescript/horsies/src/tools/command-line.ts"
 scopes = ["TOOL_USAGE"]
-values = [2]
-reason = "The exit code 2 of the command line: usage."
+values = [64]
+reason = "The process exit code of a tool command that was called wrong (`EX_USAGE` of sysexits.h), as of every other command."
 
 [[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/tools/result.ts"
 scopes = ["<module>"]
-values = [2]
-reason = "The member 2 of the closed exit-code type `CommandExitCode` (0 passed, 1 failed, 2 usage)."
+values = [64]
+reason = "The member 64 of the closed exit-code type `CommandExitCode` (0 passed, 1 failed, 64 the arguments are wrong)."
 
 [[structural]]
 language = "typescript"

@@ -182,7 +182,7 @@ horsies get-docs                           # download the docs of the installed 
 ```
 
 `module:attr` is a Python locator. `attr` is a `Definitions`, an `AsyncHorsies` or a `Horsies` (`--live` and `worker` need an app).
-Exit codes of `check`: 0 passed, 1 findings only, 2 a problem, 3 transient fault, 5 the import of the locator raised, 64 usage invalid, 70 an exception stopped the check.
+Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised, 7 findings only, 8 a problem, 64 usage invalid, 70 an exception stopped the check.
 Each problem and finding is three lines on stderr. The third line is the suggested fix:
 
 ```text
@@ -219,7 +219,7 @@ async def run_check_example(url: str) -> None:
 - `Err(InvalidConfig(problems=...))` lists every problem. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`PROBLEM` or `FINDING`), `subject`, `detail` and `location`: `SourceLocation(file, line, column)` or `NoSourceLocation(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
-  `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ` are findings: `check` exits 1 and `create` does not refuse.
+  `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ` are findings: `check` exits 7 and `create` does not refuse.
 - `await app.ops.check_live()` (or `horsies check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckReport`.
   An `idle_in_transaction_session_timeout` of 0 is a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`), and PostgreSQL has 0 by default. Set it above 0 and below the wake-up time limit, or `horsies check --live` exits 2.
