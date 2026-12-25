@@ -16,7 +16,8 @@
 //!   does not scan.
 //!
 //! - `wait_first!` and `blocking::wait_first!` wait for the first of 2 to 8 named members. These are compile
-//!   errors: a repeated name, the name `_`, fewer than 2 members, more than 8 members, and no `timeout` arm.
+//!   errors: a repeated name, the name `_`, a name that is no ASCII identifier, fewer than 2 members, more than 8
+//!   members, and no `timeout` arm.
 //!
 //! Written with no `syn` or `quote` (no crates.io on this machine).
 

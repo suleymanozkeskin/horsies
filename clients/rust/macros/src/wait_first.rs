@@ -230,6 +230,14 @@ fn read_timeout_arm(
     Ok(Some((TimeoutArm { binding, body }, next)))
 }
 
+/// Whether each character of the identifier is an ASCII letter, a digit or `_`: the names of members have one rule in
+/// every client. The compiler already refuses a digit in front. A raw identifier (`r#type`) has a `#`.
+fn is_member_name(identifier: &str) -> bool {
+    identifier
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 /// Reads `name = member => body` at `at`.
 fn read_member_arm(tokens: &[TokenTree], at: usize) -> Result<(MemberArm, usize), CallRefused> {
     let Some(TokenTree::Ident(name)) = tokens.get(at) else {
@@ -240,6 +248,12 @@ fn read_member_arm(tokens: &[TokenTree], at: usize) -> Result<(MemberArm, usize)
     };
     if is_word(tokens.get(at), "_") {
         return refused(name.span(), "`_` names no member: give the member a name");
+    }
+    if !is_member_name(&name.to_string()) {
+        return refused(
+            name.span(),
+            format!("the name `{name}` has a character outside `A-Z`, `a-z`, `0-9` and `_`"),
+        );
     }
     if !is_punct(tokens.get(at + 1), '=') || is_arrow(tokens, at + 1) {
         return refused(
@@ -569,6 +583,21 @@ mod tests {
             refusal("ctx, until = day, { timeout = one => {}, b = two => {}, timeout => {} }")
                 .contains("no member has this name")
         );
+    }
+
+    #[test]
+    fn a_name_has_ascii_letters_digits_and_underscores_only() {
+        for name in ["größe", "r#type"] {
+            let arguments = format!(
+                "ctx, until = day, {{ {name} = one => {{}}, b = two => {{}}, timeout => {{}} }}"
+            );
+            assert!(
+                refusal(&arguments).contains("has a character outside"),
+                "{name}"
+            );
+        }
+        let accepted = "ctx, until = day, { _first_2 = one => {}, B = two => {}, timeout => {} }";
+        assert!(read_call(accepted.parse().expect("parses")).is_ok());
     }
 
     #[test]

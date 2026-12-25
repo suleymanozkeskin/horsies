@@ -749,6 +749,22 @@ pub mod wait_first_with_the_name_underscore {
     }
 }
 
+#[cfg(feature = "wait_first_with_a_name_outside_ascii")]
+pub mod wait_first_with_a_name_outside_ascii {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A name of a member of `wait_first!` is an ASCII identifier: the message says "has a character outside".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            größe = NUDGE.arrival() => read(größe),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
 #[cfg(feature = "wait_first_without_a_timeout_arm")]
 pub mod wait_first_without_a_timeout_arm {
     use crate::fixtures::*;

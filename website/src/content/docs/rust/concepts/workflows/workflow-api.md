@@ -250,7 +250,7 @@ wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::Stop
 
 - Each arm is `name = member => code`. The name is the answer of the member in its arm. The code is a part of the body: `return`, `?` and `.await` work in it.
 - The last arm is `timeout => code`, or `timeout(name) => code` when the code reads the bound that passed.
-- A call has 2 to 8 members, and each has its own name; the macro refuses another call at compile time. A name that starts with `_` says that the code does not read the answer.
+- A call has 2 to 8 members, and each has its own name of ASCII letters, digits and `_`; the macro refuses another call at compile time. A name that starts with `_` says that the code does not read the answer.
 - `unfinished` says what happens to the members that have not finished when the answer comes. `Unfinished::LetRun` is the value when you leave it out. `Unfinished::Stop` stops the open steps and children, also when `until` passes, and the answer comes when they have ended.
 - For one member, write `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
 - A blocking body uses `blocking::wait_first!`, with the same arms.
