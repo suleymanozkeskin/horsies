@@ -23,7 +23,7 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const COMMAND_LINE: &str = env!("CARGO_BIN_EXE_e2e-cli");
 const DEPLOYMENT_PROBLEM_EXIT_CODE: i32 = 3;
 const EXIT_OK: i32 = 0;
-const EXIT_FINDINGS: i32 = 1;
+const EXIT_FINDINGS: i32 = 7;
 const FINDING_LINE: &str = "[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile sch03-worker): the schedule set billing \
      lists 1 schedule(s), and the app has no scheduler: they do not fire on this worker";
 

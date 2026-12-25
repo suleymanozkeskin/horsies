@@ -198,7 +198,7 @@ describe("live check report carries static findings", () => {
     locationCause: "SERVER_SETTING" as const,
   };
 
-  it("exits 1 on passed live check with static findings, 2 on live problem, 3 on transient, 2 on deploy", () => {
+  it("exits 7 on passed live check with static findings, 8 on live problem, 4 on transient, 3 on deploy", () => {
     const bodySource = [
       { stream: "STDERR", text: "  --> src/flows.ts:12:3" },
       { stream: "STDERR", text: "  = fix: Ship the source of the body with the app, so that the check can scan it." },
@@ -216,7 +216,7 @@ describe("live check report carries static findings", () => {
 
     const passed = renderLiveCheckReport("PASSED", "inst-1", [staticFinding], []);
 
-    assert.equal(passed.exitCode, 1);
+    assert.equal(passed.exitCode, 7);
     assert.deepEqual(passed.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
       ...bodySource,
@@ -226,7 +226,7 @@ describe("live check report carries static findings", () => {
 
     const foundFinding = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", [staticFinding], [liveFinding]);
 
-    assert.equal(foundFinding.exitCode, 1);
+    assert.equal(foundFinding.exitCode, 7);
     assert.deepEqual(foundFinding.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
       ...bodySource,
@@ -237,7 +237,7 @@ describe("live check report carries static findings", () => {
 
     const foundProblem = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", [staticFinding], [liveProblem]);
 
-    assert.equal(foundProblem.exitCode, 2);
+    assert.equal(foundProblem.exitCode, 8);
     assert.deepEqual(foundProblem.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
       ...bodySource,
@@ -248,7 +248,7 @@ describe("live check report carries static findings", () => {
 
     const transient = renderLiveCheckReport("TRANSIENT_FAULT", null, [staticFinding], [], "DATABASE_UNREACHABLE", "no route");
 
-    assert.equal(transient.exitCode, 3);
+    assert.equal(transient.exitCode, 4);
     assert.deepEqual(transient.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
       ...bodySource,
@@ -257,7 +257,7 @@ describe("live check report carries static findings", () => {
 
     const deploy = renderLiveCheckReport("DEPLOY_REFUSAL", null, [staticFinding], [], "DATABASE_SCHEMA_OBJECT_MISSING", "no schema");
 
-    assert.equal(deploy.exitCode, 2);
+    assert.equal(deploy.exitCode, 3);
     assert.deepEqual(deploy.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
       ...bodySource,
@@ -270,12 +270,12 @@ describe("the exit statuses of `horsies check` are the closed set of the core", 
   it("each status is the number that the core gives", () => {
     const exits = loadCheckExits();
 
-    assert.deepEqual([exits.passed, exits.appImportRaised, exits.usageInvalid], [0, 5, 64]);
+    assert.deepEqual([exits.passed, exits.appImportRaised, exits.usageInvalid], [0, 6, 64]);
     assert.equal(exits.ofListed([]), 0);
-    assert.equal(exits.ofListed([{ severity: "FINDING" }]), 1);
-    assert.equal(exits.ofListed([{ severity: "FINDING" }, { severity: "PROBLEM" }]), 2);
-    assert.equal(exits.ofNotRun("TRANSIENT_FAULT"), 3);
-    assert.equal(exits.ofNotRun("DEPLOY_REFUSAL"), 2);
+    assert.equal(exits.ofListed([{ severity: "FINDING" }]), 7);
+    assert.equal(exits.ofListed([{ severity: "FINDING" }, { severity: "PROBLEM" }]), 8);
+    assert.equal(exits.ofNotRun("TRANSIENT_FAULT"), 4);
+    assert.equal(exits.ofNotRun("DEPLOY_REFUSAL"), 3);
   });
 });
 
@@ -385,11 +385,11 @@ describe("`horsies check` of an app names a worker that lists schedules and has 
     }
   };
 
-  it("one finding and the exit status 1 with no scheduler, and nothing with one", () => {
+  it("one finding and the exit status 7 with no scheduler, and nothing with one", () => {
     const without = checked("");
     const lines = without.stderr.split("\n").filter((line) => line !== "");
 
-    assert.equal(without.status, 1, without.stderr);
+    assert.equal(without.status, 7, without.stderr);
     assert.equal(lines.length, 3, without.stderr);
     assert.equal(
       lines[0],
@@ -425,7 +425,7 @@ describe("`horsies check` prints the place of a problem", () => {
       const res = spawnSync(process.execPath, [BIN_PATH, "check", "defs.ts"], { cwd: folder, encoding: "utf8", timeout: 30_000 });
       const lines = res.stderr.split("\n");
 
-      assert.equal(res.status, 2, res.stderr);
+      assert.equal(res.status, 8, res.stderr);
       assert.match(lines[0] ?? "", /^\[PROBLEM\] RETRY_CODE_NOT_DECLARED_BY_TASK \(task charge\): /);
       assert.match(lines[1] ?? "", /^ {2}--> defs\.ts:3:\d+$/);
     } finally {

@@ -238,29 +238,11 @@ horsies worker app.ts
 - After the drain the process ends when nothing of your module is open any more. A cleanup of the module (a listener for `SIGTERM` or `SIGINT`, or for `beforeExit`) has up to `shutdownWaitLimit` for it. Close in it what the module opened. Without a cleanup, a handle that stays open (a timer, a client that connects at import) ends the process 5 seconds after the drain. In a child process, open handles and a cleanup at `beforeExit` have 5 seconds.
 - A worker whose liveness check fails stops itself (exit code 5). Its process writes the cause to standard error and ends at once. No cleanup of the module runs.
 
-| `horsies worker` exit code | Meaning |
-|----------------------------|---------|
-| 0 | The worker stopped on a signal or a drain request (`STOPPED`). |
-| 1 | The worker was refused for its settings (`CONFIG_INVALID`). |
-| 2 | No `app` export, or `WORKER_CONFIG_MISSING`. |
-| 3 | A deployment problem (a `DeployError`), for example a missing database, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). The refusal text goes to standard error. |
-| 4 | The database could not be reached (`DATABASE_UNREACHABLE`). |
-| 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
-| 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
-| 64 | The command line is wrong (`USAGE_INVALID`). |
-| 70 | A defect ended the worker (`WORKER_DEFECT`), for example a service loop of the worker that died. The settings were accepted: start the worker again. |
+The exit code of `horsies worker` names the cause of its end. All codes of all commands are in one table: [Exit Codes](/horsies/typescript/cli/#exit-codes). Start the worker again after 4 (the database could not be reached), 5 (it stopped itself) and 70 (a defect).
 
 After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment. Child processes that cannot start any more can have a cause that passes, such as a short outage of a service that the start of a child needs: a restart then helps. Use a supervisor that starts the worker again with a growing pause.
 
-| `horsies check` exit code | Meaning |
-|---------------------------|---------|
-| 0 | The check listed nothing. |
-| 1 | The check listed findings only. |
-| 2 | The check listed a problem, or the live check was refused by the deployment. |
-| 3 | The live check did not run for a transient cause. |
-| 5 | Importing the module raised, or the module has no app and no `definitions`. |
-| 64 | The command line is wrong. |
-| 70 | An error stopped the check. The stack and `CHECK_CRASHED: <error>` are on stderr. |
+`horsies check` gives 0 when it lists nothing, 7 for findings only, and 8 for at least one problem.
 
 `app.serve()` returns `OK` with a `WorkerStopped` (`cause` is `"STOP_SIGNAL"` or `"DRAIN_REQUEST"`, and `stoppedAt`), or `ERR` with the refusal. A process with no `worker` gets `WORKER_CONFIG_MISSING`.
 
