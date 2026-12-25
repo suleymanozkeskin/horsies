@@ -9,7 +9,9 @@
 //! a limited run that arrives later, owes; when the first delayed limited run
 //! that the last round read is due; at each reconnect of its listener; and
 //! every claim poll, which finds a run or a change whose notice was lost. A
-//! pass is one bounded batch. A round that leaves work asks for the next round
+//! pass is one bounded batch. The round of the claim poll has no reason to
+//! find work, so it reads first which pass has some ([`WaitingWork`]): an idle
+//! worker sends one statement for it. A round that leaves work asks for the next round
 //! at once, so a backlog takes the time of its passes, not one wake for each
 //! batch. The recovery turn runs one pass of each too.
 
@@ -24,15 +26,17 @@
 
 use std::sync::Arc;
 
+use tokio::time::Instant;
+
 use crate::broker::claims::NextDue;
-use crate::broker::core_rows::StatementLog;
+use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::{
     read_next_arrival, run_arrival_pass, run_workflow_arrival_pass, ArrivalPassReport,
 };
 use crate::broker::BrokerError;
-use crate::db::CorePool;
+use crate::db::{CorePool, TypedStatement};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::recovery::{ReaperPassReport, StepOutcome};
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
@@ -70,6 +74,69 @@ impl WaitingRuns {
                 WaitingRunPass::TaskArrivals,
                 WaitingRunPass::WorkflowArrivals,
             ],
+        }
+    }
+}
+
+/// What waits for a pass, read with no lock, and when the next limited run arrives. An index
+/// probe answers each part. A row that commits after the read owes its own notice, and the next
+/// poll finds it when that notice is lost, as with the reads of the passes themselves.
+static READ_WAITING_WORK: TypedStatement = TypedStatement::new(
+    "waiting_runs_read_waiting_work",
+    "SELECT \
+         EXISTS (SELECT 1 FROM horsies.horsies_run_change_notices) AS change_is_told, \
+         EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue q \
+                 WHERE q.arrives_at >= '-infinity'::timestamptz \
+                   AND q.arrives_at <= horsies.horsies_now()) AS task_run_arrives, \
+         EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q \
+                 WHERE q.arrives_at >= '-infinity'::timestamptz \
+                   AND q.arrives_at <= horsies.horsies_now()) AS workflow_run_arrives, \
+         extract(epoch FROM \
+             least( \
+                 (SELECT q.arrives_at FROM horsies.horsies_attempt_queue q \
+                  WHERE q.arrives_at > horsies.horsies_now() \
+                  ORDER BY q.arrives_at LIMIT 1), \
+                 (SELECT q.arrives_at FROM horsies.horsies_wake_up_queue q \
+                  WHERE q.arrives_at > horsies.horsies_now() \
+                  ORDER BY q.arrives_at LIMIT 1) \
+             ) - horsies.horsies_clock_timestamp() \
+         )::float8 AS next_arrival_seconds",
+    &[],
+);
+
+/// What [`READ_WAITING_WORK`] answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WaitingWork {
+    change_is_told: bool,
+    task_run_arrives: bool,
+    workflow_run_arrives: bool,
+    next_arrival: NextDue,
+}
+
+impl WaitingWork {
+    /// Errors: the failure of the statement, or a row that breaks its contract.
+    async fn read(pool: &CorePool, log: StatementLog) -> Result<Self, BrokerError> {
+        let statement = &READ_WAITING_WORK;
+        let deadline = pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(pool, statement, deadline).await?;
+        let rows = query_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
+        let answered_at = Instant::now();
+        let row = one_row(rows, statement)?;
+        let seconds_away: Option<f64> = column(&row, statement, "next_arrival_seconds")?;
+        Ok(Self {
+            change_is_told: column(&row, statement, "change_is_told")?,
+            task_run_arrives: column(&row, statement, "task_run_arrives")?,
+            workflow_run_arrives: column(&row, statement, "workflow_run_arrives")?,
+            next_arrival: NextDue::from_seconds_away(seconds_away, answered_at),
+        })
+    }
+
+    /// Whether `pass` has a row to look at. Pure.
+    const fn has(&self, pass: WaitingRunPass) -> bool {
+        match pass {
+            WaitingRunPass::ChangeWaiters => self.change_is_told,
+            WaitingRunPass::TaskArrivals => self.task_run_arrives,
+            WaitingRunPass::WorkflowArrivals => self.workflow_run_arrives,
         }
     }
 }
@@ -134,7 +201,12 @@ impl WaitingRunPasses<'_> {
     /// next of them is due ([`read_next_arrival`]).
     pub(crate) async fn run_round(&self, waiting: WaitingRuns) -> RoundEnd {
         let mut more_can_wait = false;
+        let found = self.waiting_work(waiting).await;
         for pass in waiting.passes() {
+            if found.is_some_and(|work| !work.has(*pass)) {
+                self.note_nothing_waits(*pass);
+                continue;
+            }
             match self.run_pass(*pass).await {
                 PassWork::NoneDone => {}
                 PassWork::Done => NoticePump::poke(self.notice_pump),
@@ -146,8 +218,40 @@ impl WaitingRunPasses<'_> {
         }
         match more_can_wait {
             true => RoundEnd::MoreCanWait,
-            false => RoundEnd::NoMoreFound(self.next_arrival(waiting).await),
+            false => RoundEnd::NoMoreFound(match found {
+                Some(work) if !work.task_run_arrives && !work.workflow_run_arrives => {
+                    NextArrival::Read(work.next_arrival)
+                }
+                Some(_) | None => self.next_arrival(waiting).await,
+            }),
         }
+    }
+
+    /// What waits for a pass, for a round with no reason to find work. `None` for a round that a
+    /// notice or a due time started, and after a failed read: then every pass looks itself, and
+    /// it logs its own failure.
+    async fn waiting_work(&self, waiting: WaitingRuns) -> Option<WaitingWork> {
+        match waiting {
+            WaitingRuns::ForAChange | WaitingRuns::ToArrive => None,
+            WaitingRuns::All => WaitingWork::read(self.pool, self.log).await.ok(),
+        }
+    }
+
+    /// Counts `pass` as one that ran and found nothing.
+    fn note_nothing_waits(&self, pass: WaitingRunPass) {
+        let mut report = ReaperPassReport::default();
+        match pass {
+            WaitingRunPass::ChangeWaiters => {
+                report.change_waiter_pass = StepOutcome::Done(ChangeWaiterPassReport::default());
+            }
+            WaitingRunPass::TaskArrivals => {
+                report.arrival_pass = StepOutcome::Done(ArrivalPassReport::default());
+            }
+            WaitingRunPass::WorkflowArrivals => {
+                report.workflow_arrival_pass = StepOutcome::Done(ArrivalPassReport::default());
+            }
+        }
+        self.telemetry.reaper_pass(&report);
     }
 
     /// When the next limited run arrives, for a round that looked for `waiting`.
@@ -258,7 +362,6 @@ fn arrival_work_of(report: &ArrivalPassReport, batch: i32) -> PassWork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::core_rows::checkout_batch;
     use crate::broker::enqueue_task::SendMode;
     use crate::broker::outbox::send_in_caller_tx;
     use crate::broker::pools::open_pools_with_held_pump_for_test_url;
@@ -266,7 +369,7 @@ mod tests {
     use crate::core::history::enqueue::{
         prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
     };
-    use crate::db::{IsolationLevel, TypedStatement};
+    use crate::db::IsolationLevel;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
     static TEST_CHECKOUT: TypedStatement =
@@ -381,5 +484,72 @@ mod tests {
             PassWork::MoreCanWait
         );
         assert_eq!(pass(CHANGE_NOTICE_BATCH, 0, 0), PassWork::NoneDone);
+    }
+
+    fn passes_of<'a>(fx: &'a TaskSendFixture, pools: &'a Arc<OpenPools>) -> WaitingRunPasses<'a> {
+        WaitingRunPasses {
+            pool: &fx.core,
+            log: StatementLog::Off,
+            notice_pump: pools,
+            telemetry: &WorkerTelemetry::Off,
+            arrival_batch: 16,
+            workflow_arrival_batch: 16,
+        }
+    }
+
+    /// The round of the poll on an idle database: one read, and no transaction.
+    #[tokio::test]
+    async fn a_poll_that_finds_nothing_sends_one_statement() {
+        let fx = TaskSendFixture::new().await;
+        let pools = open_pools_with_held_pump_for_test_url(fx.pool.url());
+        let passes = passes_of(&fx, &pools);
+        let _warm = passes.run_round(WaitingRuns::All).await;
+        let before = fx.core.statements_sent();
+        let end = passes.run_round(WaitingRuns::All).await;
+        assert_eq!(fx.core.statements_sent() - before, 1);
+        assert_eq!(
+            end,
+            RoundEnd::NoMoreFound(NextArrival::Read(NextDue::NoneWaits))
+        );
+    }
+
+    /// The poll repairs a lost notice: nobody told this worker of the row.
+    #[tokio::test]
+    async fn a_poll_runs_the_pass_of_a_change_whose_notice_was_lost() {
+        let fx = TaskSendFixture::new().await;
+        let pools = open_pools_with_held_pump_for_test_url(fx.pool.url());
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        let _told = client
+            .execute(
+                "INSERT INTO horsies.horsies_run_change_notices ( \
+                     target_id, target_kind, fact_kind, value_name_id, noticed_at) \
+                 VALUES (gen_random_uuid(), 1, 1, 0, horsies.horsies_now())",
+                &[],
+            )
+            .await
+            .expect("a change notice");
+        let _end = passes_of(&fx, &pools).run_round(WaitingRuns::All).await;
+        let left: i64 = client
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_run_change_notices",
+                &[],
+            )
+            .await
+            .expect("count the notices")
+            .get(0);
+        assert_eq!(
+            left, 0,
+            "no run waits for the change, so its notice is spent"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_poll_arrives_a_due_run_whose_notice_was_lost() {
+        let fx = TaskSendFixture::new().await;
+        send_limited_tasks(&fx, 1).await;
+        let pools = open_pools_with_held_pump_for_test_url(fx.pool.url());
+        assert_eq!(runs_to_arrive(&fx).await, 1);
+        let _end = passes_of(&fx, &pools).run_round(WaitingRuns::All).await;
+        assert_eq!(runs_to_arrive(&fx).await, 0);
     }
 }
